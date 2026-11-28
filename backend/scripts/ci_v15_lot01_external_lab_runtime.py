@@ -1,10 +1,10 @@
 """End-to-end isolated HTTPS LAB with real Desktop login and two browser engines.
 No production routes, credentials or patient records. Evidence is booleans only.
 """
-import os,json,ssl,urllib.request,urllib.error
+import os,json,ssl,urllib.request,urllib.error,re
 from pathlib import Path
 from datetime import timedelta
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect as pw_expect
 from backend import database,models
 from backend.routers.external_lab_rehearsal import assert_lab,ORIGIN,PREFIX
 from backend.services.pocket_external_device_candidate import now_utc
@@ -91,7 +91,7 @@ try:
                 key_id="deviceA"
                 page.locator("#key-id").fill(key_id)
                 page.get_by_role("button",name="Créer une clé").click()
-                page.wait_for_function("document.querySelector('#key-fingerprint').textContent.length===64")
+                pw_expect(page.locator("#key-fingerprint")).to_have_text(re.compile(r"^[0-9a-f]{64}$"))
                 pub=page.locator("#public-key").input_value()
                 import hashlib
                 fp=hashlib.sha256(bytes.fromhex(pub)).hexdigest()
@@ -105,12 +105,12 @@ try:
                     with desktop.expect_response(lambda r:r.url.endswith(PREFIX+"/owner/"+action) and r.request.method=="POST") as response:
                         desktop.locator('[data-owner-action="'+action+'"]').click()
                     res=response.value
-                    desktop.wait_for_function("!document.querySelector('[data-owner-action]').disabled")
+                    pw_expect(desktop.locator('[data-owner-action="prepare"]')).to_be_enabled()
                     assert desktop.locator("#owner-password").input_value()=="" and not desktop.locator("#owner-confirm").is_checked()
                     return res.status,res.json() if res.ok else None
                 # Refuse before server call without explicit confirmation.
                 desktop.locator('[data-owner-action="prepare"]').click()
-                desktop.wait_for_function("document.querySelector('#owner-state').textContent==='Action refusée ou indisponible'")
+                pw_expect(desktop.locator("#owner-state")).to_have_text("Action refusée ou indisponible")
                 check(name+" Desktop requires explicit confirmation",desktop.locator("#handoff").input_value()=="")
                 code,row=owner_click("prepare")
                 check(name+" Desktop owner prepares exact binding",code==200 and json.loads(desktop.locator("#handoff").input_value())==row)
@@ -124,13 +124,13 @@ try:
                     page.locator("#"+field).fill(v)
                 page.locator("#received-invitation").fill(json.dumps(row))
                 page.locator("#accept-invitation").click()
-                page.wait_for_function("document.querySelector('#state').textContent==='Accès refusé ou indisponible'")
+                pw_expect(page.locator("#state")).to_have_text("Accès refusé ou indisponible")
                 check(name+" Pocket invitation requires explicit confirmation",page.locator("#state").inner_text()=="Accès refusé ou indisponible")
                 page.locator("#confirm-invitation").check()
                 with page.expect_response(lambda r:r.url.endswith(PREFIX+"/enrollment/complete") and r.request.method=="POST") as response:
                     page.locator("#accept-invitation").click()
                 res=response.value
-                page.wait_for_function("document.querySelector('#state').textContent.startsWith('Invitation acceptée')")
+                pw_expect(page.locator("#state")).to_have_text(re.compile(r"^Invitation acceptée"))
                 check(name+" browser signature accepted by actual server",res.status==200 and res.json()["device_id"]==row["device_id"])
                 check(name+" Pocket clears accepted invitation",page.locator("#received-invitation").input_value()=="" and not page.locator("#confirm-invitation").is_checked())
                 check(name+" enrollment replay refused",expect(page,"/enrollment/complete",proof)["status"]==403)
@@ -198,16 +198,16 @@ try:
                 for field,v in {"key-id":"replacement","public-key":replacement,"device-id":recovered["device_id"],"principal-id":recovered["principal_id"],"cabinet-id":str(ca),"lab-id":str(lab),"order-id":str(order)}.items():
                     page.locator("#"+field).fill(v)
                 page.get_by_role("button",name="Ouvrir une session").click()
-                page.wait_for_function("document.querySelector('#state').textContent==='Session active'")
+                pw_expect(page.locator("#state")).to_have_text("Session active")
                 check(name+" UI opens bound session by real click",page.locator("#state").inner_text()=="Session active")
                 page.get_by_role("button",name="Consulter").click()
-                page.wait_for_function("document.querySelector('#state').textContent==='Lecture autorisée'")
+                pw_expect(page.locator("#state")).to_have_text("Lecture autorisée")
                 check(name+" UI displays only minimal assigned order",page.locator("#result").inner_text().startswith("Commande "+str(order)+" · ") and "SYNTH_PRIVATE" not in page.locator("body").inner_text())
                 check(name+" UI mobile no horizontal overflow",page.evaluate("document.documentElement.scrollWidth<=innerWidth"))
                 page.get_by_role("button",name="Verrouiller").click()
                 check(name+" UI lock clears projection",page.locator("#result").inner_text()=="" and page.locator("#state").inner_text()=="Verrouillé")
                 page.get_by_role("button",name="Consulter").click()
-                page.wait_for_function("document.querySelector('#state').textContent==='Accès refusé ou indisponible'")
+                pw_expect(page.locator("#state")).to_have_text("Accès refusé ou indisponible")
                 check(name+" UI locked read denied",page.locator("#result").inner_text()=="")
                 from sqlalchemy import select
                 from backend.services.pocket_external_actor_audit_candidate import external_audit
