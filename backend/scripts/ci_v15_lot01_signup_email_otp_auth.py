@@ -254,14 +254,17 @@ async def run():
         check("old desktop access denied after rotation",r.status_code==401)
         r=await admin.post("/api/auth/refresh",json={"refresh_token":old_admin_refresh})
         check("old desktop refresh denied after rotation",r.status_code==401)
-        async with httpx.AsyncClient(transport=transport,base_url=base) as fresh:
+        # Independent synthetic workstation IP; the prior client retains its real rate-limit budget.
+        fresh_transport=httpx.ASGITransport(app=app,client=("127.0.0.2",12346))
+        async with httpx.AsyncClient(transport=fresh_transport,base_url=base) as fresh:
             r=await fresh.post("/api/mobile/refresh-token",json={"refresh_token":mobile_refresh})
             check("old mobile refresh denied after rotation",r.status_code==401)
             r=await fresh.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":password})
             check("old password denied after rotation",r.status_code==401)
             r=await fresh.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":new_password})
             check("new password authenticates same singleton",r.status_code==200)
-            r=await fresh.get("/api/auth/me")
+            new_access=r.json()["access_token"]
+            r=await fresh.get("/api/auth/me",headers={"Authorization":"Bearer "+new_access})
             check("new desktop session retains exact SuperAdmin identity",r.status_code==200 and r.json()["is_superadmin"] is True and r.json()["id"]==principal_id)
     assert len(rows)==66 and len({r["label"] for r in rows})==66
 try:
