@@ -3,7 +3,7 @@ No route, production migration, enrollment or automatic grant. The eventual
 authority must create/revoke these bindings independently of external callers.
 Caller owns the transaction; commit before disclosing a projection.
 """
-from sqlalchemy import Table, Column, String, Integer, DateTime, UniqueConstraint, CheckConstraint, select
+from sqlalchemy import Table, Column, String, Integer, DateTime, Index, CheckConstraint, select
 from backend import models
 from backend.services.pocket_external_store_candidate import metadata, principals, sessions, digest_token
 from backend.services.pocket_external_device_candidate import stage_signed_read
@@ -15,7 +15,10 @@ lab_bindings = Table("pocket_external_lab_bindings_candidate", metadata,
     Column("lab_id", Integer, nullable=False),
     Column("revoked_at", DateTime),
     CheckConstraint("cabinet_id > 0 AND lab_id > 0"),
-    UniqueConstraint("cabinet_id", "lab_id"))
+    )
+# Retain revoked generations; only one live binding per cabinet/lab.
+Index("uq_external_lab_binding_active",lab_bindings.c.cabinet_id,lab_bindings.c.lab_id,unique=True,
+      sqlite_where=lab_bindings.c.revoked_at.is_(None),postgresql_where=lab_bindings.c.revoked_at.is_(None))
 
 class ProjectionRefused(Exception):
     pass
