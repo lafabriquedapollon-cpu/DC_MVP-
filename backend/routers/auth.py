@@ -108,7 +108,7 @@ async def get_current_user(
     except (JWTError, ValueError, KeyError, TypeError):
         raise credentials_exception
 
-    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user) or not signup_otp.desktop_token_allowed(db,user,payload):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
@@ -326,8 +326,8 @@ async def login_for_access_token(
             detail="Votre demande d'acces a ete refusee par votre praticien.",
         )
 
-    access_token = create_access_token(data={"sub": user.email})
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    access_token = create_access_token(data=signup_otp.desktop_claims(db,user))
+    refresh_token = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     audit_service.log(
         db=db,
@@ -386,15 +386,15 @@ async def refresh_access_token(
         raise credentials_exception
 
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user) or not signup_otp.desktop_token_allowed(db,user,payload):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
         raise credentials_exception
 
     token_blacklist.revoke(refresh_token_value, db)
-    new_access = create_access_token(data={"sub": user.email})
-    new_refresh = create_refresh_token(data={"sub": user.email})
+    new_access = create_access_token(data=signup_otp.desktop_claims(db,user))
+    new_refresh = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     _set_auth_cookies(response, new_access, new_refresh)
     return {
@@ -702,8 +702,8 @@ async def google_callback(
         _google_clear_state_cookie(redirect)
         return redirect
 
-    access_token = create_access_token(data={"sub": user.email})
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    access_token = create_access_token(data=signup_otp.desktop_claims(db,user))
+    refresh_token = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     audit_service.log(
         db=db,
