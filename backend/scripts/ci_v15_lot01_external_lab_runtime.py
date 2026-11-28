@@ -75,21 +75,64 @@ try:
                 response=page.goto(ORIGIN+PREFIX+"/shell")
                 check(name+" CSP delivered",response.status==200 and "script-src 'self'" in response.headers["content-security-policy"])
                 check(name+" inline script blocked",page.evaluate("""async()=>{const s=document.createElement('script');s.textContent='window.labInjection=true';document.body.append(s);await new Promise(r=>setTimeout(r,50));return window.labInjection!==true;}"""))
+                page.set_viewport_size({"width":390,"height":844})
+                page.screenshot(path=str(Path(os.environ["DC_EVIDENCE"],name+"-pocket-empty.png")),full_page=True)
+                # Distinct browser context with real Desktop credentials established by login().
+                desktop_context=browser.new_context(ignore_https_errors=True,viewport={"width":1280,"height":900})
+                desktop_context.add_cookies([
+                    {"name":"access_token","value":owner["Authorization"].split(" ",1)[1],"url":ORIGIN,"httpOnly":True,"secure":True,"sameSite":"Strict"},
+                    {"name":"dc_workstation","value":owner["Cookie"].split("=",1)[1],"url":ORIGIN,"httpOnly":True,"secure":True,"sameSite":"Strict"},
+                ])
+                desktop=desktop_context.new_page()
+                check(name+" owner-only Desktop shell",desktop.goto(ORIGIN+PREFIX+"/desktop").status==200 and desktop.get_by_role("heading",name="Accès des laboratoires").is_visible())
+                desktop.screenshot(path=str(Path(os.environ["DC_EVIDENCE"],name+"-desktop-empty.png")),full_page=True)
+                check(name+" Desktop 1280 no horizontal overflow",desktop.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+                check(name+" Pocket context cannot open owner Desktop",context.request.get(ORIGIN+PREFIX+"/desktop").status==401)
                 key_id="deviceA"
-                pub=page.evaluate("""async()=>{const k=await import('/api/external-lab-rehearsal/client.mjs');return await k.createDeviceKey('deviceA');}""")
+                page.locator("#key-id").fill(key_id)
+                page.get_by_role("button",name="Créer une clé").click()
+                page.wait_for_function("document.querySelector('#key-fingerprint').textContent.length===64")
+                pub=page.locator("#public-key").input_value()
                 import hashlib
                 fp=hashlib.sha256(bytes.fromhex(pub)).hexdigest()
                 lab,order=fixtures[name]
-                code,row,_=http(PREFIX+"/owner/prepare",prepare_payload(lab,pub,fp),owner)
-                check(name+" Desktop owner prepares exact binding",code==200)
+                check(name+" Pocket fingerprint matches local public key",page.locator("#key-fingerprint").inner_text()==fp)
+                for field,v in {"owner-lab":str(lab),"owner-public":pub,"owner-fingerprint":fp,"owner-order":str(order)}.items():
+                    desktop.locator("#"+field).fill(v)
+                def owner_click(action):
+                    desktop.locator("#owner-password").fill(password)
+                    desktop.locator("#owner-confirm").check()
+                    with desktop.expect_response(lambda r:r.url.endswith(PREFIX+"/owner/"+action) and r.request.method=="POST") as response:
+                        desktop.locator('[data-owner-action="'+action+'"]').click()
+                    res=response.value
+                    desktop.wait_for_function("!document.querySelector('[data-owner-action]').disabled")
+                    assert desktop.locator("#owner-password").input_value()=="" and not desktop.locator("#owner-confirm").is_checked()
+                    return res.status,res.json() if res.ok else None
+                # Refuse before server call without explicit confirmation.
+                desktop.locator('[data-owner-action="prepare"]').click()
+                desktop.wait_for_function("document.querySelector('#owner-state').textContent==='Action refusée ou indisponible'")
+                check(name+" Desktop requires explicit confirmation",desktop.locator("#handoff").input_value()=="")
+                code,row=owner_click("prepare")
+                check(name+" Desktop owner prepares exact binding",code==200 and json.loads(desktop.locator("#handoff").input_value())==row)
                 i=intent(row)
                 expected=["dc/external-lab-enrollment/v1",row["nonce"],ca,lab,pub,row["principal_id"],row["organization_id"],row["device_id"],i[-1]]
                 bad=expected.copy();bad[2]=other
                 check(name+" altered approved cabinet refused before signature",refused_sign(page,key_id,pub,row,bad))
                 sig=signed(page,key_id,pub,row,expected)
                 proof={"nonce":row["nonce"],"signature_hex":sig}
-                r=expect(page,"/enrollment/complete",proof)
-                check(name+" browser signature accepted by actual server",r["status"]==200 and r["body"]["device_id"]==row["device_id"])
+                for field,v in {"device-id":row["device_id"],"principal-id":row["principal_id"],"cabinet-id":str(ca),"lab-id":str(lab)}.items():
+                    page.locator("#"+field).fill(v)
+                page.locator("#received-invitation").fill(json.dumps(row))
+                page.locator("#accept-invitation").click()
+                page.wait_for_function("document.querySelector('#state').textContent==='Accès refusé ou indisponible'")
+                check(name+" Pocket invitation requires explicit confirmation",page.locator("#state").inner_text()=="Accès refusé ou indisponible")
+                page.locator("#confirm-invitation").check()
+                with page.expect_response(lambda r:r.url.endswith(PREFIX+"/enrollment/complete") and r.request.method=="POST") as response:
+                    page.locator("#accept-invitation").click()
+                res=response.value
+                page.wait_for_function("document.querySelector('#state').textContent.startsWith('Invitation acceptée')")
+                check(name+" browser signature accepted by actual server",res.status==200 and res.json()["device_id"]==row["device_id"])
+                check(name+" Pocket clears accepted invitation",page.locator("#received-invitation").input_value()=="" and not page.locator("#confirm-invitation").is_checked())
                 check(name+" enrollment replay refused",expect(page,"/enrollment/complete",proof)["status"]==403)
                 sc={"device_id":row["device_id"],"cabinet_id":ca}
                 r=expect(page,"/session/challenge",sc);assert r["status"]==200
@@ -101,7 +144,7 @@ try:
                 raw=r["body"]["token"]
                 rd={"raw_token":raw,"device_id":row["device_id"],"cabinet_id":ca,"resource_id":order}
                 check(name+" read denied before explicit grant",expect(page,"/read/challenge",rd)["status"]==403)
-                check(name+" owner grant",http(PREFIX+"/owner/grant",{"principal_id":row["principal_id"],"order_id":order,"password":password,"confirm":True},owner)[0]==200)
+                check(name+" owner grant",owner_click("grant")[0]==200 and desktop.locator("#owner-state").inner_text()=="Commande attribuée")
                 r=expect(page,"/read/challenge",rd);assert r["status"]==200
                 m=r["body"];digest=hashlib.sha256(("dc/external-session/v1:"+raw).encode()).hexdigest()
                 exp=["dc/external-device-read/v1",digest,row["device_id"],"assigned-order.read",ca,order,m["nonce"]]
@@ -121,10 +164,12 @@ try:
                 replacement=page.evaluate("""async()=>{const k=await import('/api/external-lab-rehearsal/client.mjs');return await k.createDeviceKey('replacement');}""")
                 replacement_fp=hashlib.sha256(bytes.fromhex(replacement)).hexdigest()
                 check(name+" recovery refused before owner revocation",http(PREFIX+"/owner/recover",prepare_payload(lab,replacement,replacement_fp),owner)[0]==403)
-                check(name+" Desktop revocation commits",http(PREFIX+"/owner/revoke",{"lab_id":lab,"password":password,"confirm":True},owner)[0]==200)
+                check(name+" Desktop revocation commits",owner_click("revoke")[0]==200 and desktop.locator("#owner-state").inner_text()=="Identité révoquée")
                 check(name+" revoked token cannot challenge",expect(page,"/read/challenge",rd)["status"]==403)
                 check(name+" revoked device cannot issue session",expect(page,"/session/challenge",sc)["status"]==403)
-                code,recovered,_=http(PREFIX+"/owner/recover",prepare_payload(lab,replacement,replacement_fp),owner)
+                desktop.locator("#owner-public").fill(replacement)
+                desktop.locator("#owner-fingerprint").fill(replacement_fp)
+                code,recovered=owner_click("recover")
                 check(name+" explicit owner recovery creates distinct identity",code==200 and all(recovered[k]!=row[k] for k in ("device_id","principal_id","organization_id")))
                 ri=intent(recovered)
                 exp=["dc/external-lab-enrollment/v1",recovered["nonce"],ca,lab,replacement,recovered["principal_id"],recovered["organization_id"],recovered["device_id"],ri[-1]]
@@ -141,7 +186,7 @@ try:
                 new_rd={"raw_token":new_raw,"device_id":recovered["device_id"],"cabinet_id":ca,"resource_id":order}
                 check(name+" recovery inherits no previous assignment",expect(page,"/read/challenge",new_rd)["status"]==403)
                 check(name+" old generation remains denied",expect(page,"/session/challenge",sc)["status"]==403 and expect(page,"/read/challenge",rd)["status"]==403)
-                check(name+" owner explicitly regrants new generation",http(PREFIX+"/owner/grant",{"principal_id":recovered["principal_id"],"order_id":order,"password":password,"confirm":True},owner)[0]==200)
+                check(name+" owner explicitly regrants new generation",owner_click("grant")[0]==200)
                 r=expect(page,"/read/challenge",new_rd);assert r["status"]==200
                 m=r["body"];digest=hashlib.sha256(("dc/external-session/v1:"+new_raw).encode()).hexdigest()
                 exp=["dc/external-device-read/v1",digest,recovered["device_id"],"assigned-order.read",ca,order,m["nonce"]]
@@ -170,8 +215,9 @@ try:
                     actor_rows=db.execute(select(external_audit).where(external_audit.c.principal_id==recovered["principal_id"])).mappings().all()
                     check(name+" audit external actor distinct and exact",len(actor_rows)==5 and all(a["device_id"]==recovered["device_id"] and a["cabinet_id"]==ca for a in actor_rows) and sorted(a["action"] for a in actor_rows)==["ENROLLMENT_COMPLETED","ORDER_READ","ORDER_READ","SESSION_ISSUED","SESSION_ISSUED"])
                     check(name+" audit exact resource projection",all(a["resource_id"]==(order if a["action"]=="ORDER_READ" else lab) for a in actor_rows))
-                check(name+" owner revokes replacement",http(PREFIX+"/owner/revoke",{"lab_id":lab,"password":password,"confirm":True},owner)[0]==200)
+                check(name+" owner revokes replacement",owner_click("revoke")[0]==200)
                 check(name+" replacement denied after revocation",expect(page,"/read/challenge",new_rd)["status"]==403)
+                desktop_context.close()
                 context.close()
             finally:browser.close()
     # 2 prior owner prepare successes, use wrong keys to exhaust the same fixed budget.
@@ -180,7 +226,7 @@ try:
         assert code==403
     code,_,headers=http(PREFIX+"/owner/prepare",prepare_payload(fixtures["chromium"][0],"0"*64,"0"*64),owner)
     check("owner prepare sixth request rate limited",code==429 and int(headers["Retry-After"])>0)
-    assert [r['label'] for r in rows]==["verified TLS certificate and real health","owner route refuses anonymous","external route refuses foreign origin","chromium CSP delivered","chromium inline script blocked","chromium Desktop owner prepares exact binding","chromium altered approved cabinet refused before signature","chromium browser signature accepted by actual server","chromium enrollment replay refused","chromium real session minted no-store","chromium read denied before explicit grant","chromium owner grant","chromium minimized actual order projection","chromium signed read replay refused","chromium cross cabinet session denied","chromium key survives page reload","chromium lost key fails closed","chromium recovery refused before owner revocation","chromium Desktop revocation commits","chromium revoked token cannot challenge","chromium revoked device cannot issue session","chromium explicit owner recovery creates distinct identity","chromium replacement browser proof completes","chromium replacement session issued","chromium recovery inherits no previous assignment","chromium old generation remains denied","chromium owner explicitly regrants new generation","chromium replacement reads only explicit minimized order","chromium UI opens bound session by real click","chromium UI displays only minimal assigned order","chromium UI mobile no horizontal overflow","chromium UI lock clears projection","chromium UI locked read denied","chromium audit external actor distinct and exact","chromium audit exact resource projection","chromium owner revokes replacement","chromium replacement denied after revocation","webkit CSP delivered","webkit inline script blocked","webkit Desktop owner prepares exact binding","webkit altered approved cabinet refused before signature","webkit browser signature accepted by actual server","webkit enrollment replay refused","webkit real session minted no-store","webkit read denied before explicit grant","webkit owner grant","webkit minimized actual order projection","webkit signed read replay refused","webkit cross cabinet session denied","webkit key survives page reload","webkit lost key fails closed","webkit recovery refused before owner revocation","webkit Desktop revocation commits","webkit revoked token cannot challenge","webkit revoked device cannot issue session","webkit explicit owner recovery creates distinct identity","webkit replacement browser proof completes","webkit replacement session issued","webkit recovery inherits no previous assignment","webkit old generation remains denied","webkit owner explicitly regrants new generation","webkit replacement reads only explicit minimized order","webkit UI opens bound session by real click","webkit UI displays only minimal assigned order","webkit UI mobile no horizontal overflow","webkit UI lock clears projection","webkit UI locked read denied","webkit audit external actor distinct and exact","webkit audit exact resource projection","webkit owner revokes replacement","webkit replacement denied after revocation","owner prepare sixth request rate limited"]
+    assert [r['label'] for r in rows]==["verified TLS certificate and real health","owner route refuses anonymous","external route refuses foreign origin","chromium CSP delivered","chromium inline script blocked","chromium owner-only Desktop shell","chromium Desktop 1280 no horizontal overflow","chromium Pocket context cannot open owner Desktop","chromium Pocket fingerprint matches local public key","chromium Desktop requires explicit confirmation","chromium Desktop owner prepares exact binding","chromium altered approved cabinet refused before signature","chromium Pocket invitation requires explicit confirmation","chromium browser signature accepted by actual server","chromium Pocket clears accepted invitation","chromium enrollment replay refused","chromium real session minted no-store","chromium read denied before explicit grant","chromium owner grant","chromium minimized actual order projection","chromium signed read replay refused","chromium cross cabinet session denied","chromium key survives page reload","chromium lost key fails closed","chromium recovery refused before owner revocation","chromium Desktop revocation commits","chromium revoked token cannot challenge","chromium revoked device cannot issue session","chromium explicit owner recovery creates distinct identity","chromium replacement browser proof completes","chromium replacement session issued","chromium recovery inherits no previous assignment","chromium old generation remains denied","chromium owner explicitly regrants new generation","chromium replacement reads only explicit minimized order","chromium UI opens bound session by real click","chromium UI displays only minimal assigned order","chromium UI mobile no horizontal overflow","chromium UI lock clears projection","chromium UI locked read denied","chromium audit external actor distinct and exact","chromium audit exact resource projection","chromium owner revokes replacement","chromium replacement denied after revocation","webkit CSP delivered","webkit inline script blocked","webkit owner-only Desktop shell","webkit Desktop 1280 no horizontal overflow","webkit Pocket context cannot open owner Desktop","webkit Pocket fingerprint matches local public key","webkit Desktop requires explicit confirmation","webkit Desktop owner prepares exact binding","webkit altered approved cabinet refused before signature","webkit Pocket invitation requires explicit confirmation","webkit browser signature accepted by actual server","webkit Pocket clears accepted invitation","webkit enrollment replay refused","webkit real session minted no-store","webkit read denied before explicit grant","webkit owner grant","webkit minimized actual order projection","webkit signed read replay refused","webkit cross cabinet session denied","webkit key survives page reload","webkit lost key fails closed","webkit recovery refused before owner revocation","webkit Desktop revocation commits","webkit revoked token cannot challenge","webkit revoked device cannot issue session","webkit explicit owner recovery creates distinct identity","webkit replacement browser proof completes","webkit replacement session issued","webkit recovery inherits no previous assignment","webkit old generation remains denied","webkit owner explicitly regrants new generation","webkit replacement reads only explicit minimized order","webkit UI opens bound session by real click","webkit UI displays only minimal assigned order","webkit UI mobile no horizontal overflow","webkit UI lock clears projection","webkit UI locked read denied","webkit audit external actor distinct and exact","webkit audit exact resource projection","webkit owner revokes replacement","webkit replacement denied after revocation","owner prepare sixth request rate limited"]
     assert all(r['pass'] is True for r in rows)
 finally:
     Path(os.environ["DC_EVIDENCE"],"external-lab-runtime.json").write_text(json.dumps(rows,indent=2))
