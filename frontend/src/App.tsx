@@ -10,6 +10,7 @@ import { useAuthStore } from './stores/useAuthStore';
 import { hasAccess } from './utils/accessControl';
 import { isCommandCabinetLabEnabled } from './features/command/command-cabinet-readonly-policy';
 import { canViewMigrationStudio } from './features/admin/migration/MappingStudioPolicy';
+import { ExternalLabDesktopEntry, isExternalLabRehearsalBuild } from './features/mobile/security/ExternalLabDesktopEntry';
 
 // Chargés immédiatement (première interaction utilisateur)
 import { Dashboard } from './pages/Dashboard';
@@ -331,7 +332,7 @@ const ProtectedRoutes = () => {
           <Route path="/analytics" element={<Analytics />} />
           <Route
             path="/labo"
-            element={<ComingSoon title="Module Labo" description="Ce module n’est pas disponible dans cette version." />} />
+            element={isExternalLabRehearsalBuild ? <ExternalLabDesktopEntry /> : <ComingSoon title="Module Labo" description="Ce module n’est pas disponible dans cette version." />} />
           <Route path="/stock" element={<StockPage />} />
           <Route path="/approvisionnement" element={<PermissionRoute permission="patients"><PartnerMarketplacePage /></PermissionRoute>} />
           <Route
