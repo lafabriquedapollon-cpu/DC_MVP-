@@ -16,7 +16,7 @@ from backend.routers.auth import get_current_user
 from backend.routers.workstation_mode import _find_workstation
 from backend.utils.rate_limit import check_rate_limit
 from backend.services.pocket_external_lab_authority_candidate import stage_grant, stage_revoke, AuthorityRefused
-from backend.services.pocket_external_lab_enrollment_candidate import stage_prepare, stage_complete, stage_revoke_enrollment
+from backend.services.pocket_external_lab_enrollment_candidate import stage_prepare, stage_recover, stage_complete, stage_revoke_enrollment
 from backend.services.pocket_external_lab_session_candidate import stage_session_challenge, stage_issue_session, SessionRefused
 from backend.services.pocket_external_lab_projection_candidate import stage_lab_projection, ProjectionRefused
 from backend.services.pocket_external_device_candidate import stage_challenge, message
@@ -89,6 +89,13 @@ def create_router():
         check_rate_limit(request,"external-lab-owner-prepare",max_attempts=5)
         args=await body(request,{"lab_id":int,"public_key_hex":str,"verified_fingerprint":str,"password":str,"confirm":bool})
         row=invoke(db,stage_prepare,**ctx,**args)
+        return output({**challenge_payload(row),"device_id":row["device_id"],"principal_id":row["principal_id"],"organization_id":row["organization_id"]})
+    @router.post("/owner/recover")
+    async def recover(request:Request,db=Depends(database.get_db),user=Depends(get_current_user)):
+        ctx=owner(request,db,user)
+        check_rate_limit(request,"external-lab-owner-recover",max_attempts=5)
+        args=await body(request,{"lab_id":int,"public_key_hex":str,"verified_fingerprint":str,"password":str,"confirm":bool})
+        row=invoke(db,stage_recover,**ctx,**args)
         return output({**challenge_payload(row),"device_id":row["device_id"],"principal_id":row["principal_id"],"organization_id":row["organization_id"]})
     @router.post("/owner/grant")
     async def grant(request:Request,db=Depends(database.get_db),user=Depends(get_current_user)):
