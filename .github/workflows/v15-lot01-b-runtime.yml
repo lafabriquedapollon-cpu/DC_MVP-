@@ -62,7 +62,7 @@ jobs:
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
           ns="dc-rehearsal-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab" "$GITHUB_WORKSPACE/frontend/dist-rehearsal"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
           export DC_LAB_ROOT="$lab"
@@ -81,7 +81,7 @@ jobs:
           export SUPERADMIN_EMAIL=ci-platform-admin@example.com
           export ALLOWED_ORIGINS=https://127.0.0.1:8443
           export DC_SYNTH_PASSWORD="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_urlsafe(24))')"
-          export VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false
+          export VITE_API_URL=https://127.0.0.1:8443 VITE_ENABLE_HTTPS=false VITE_DC_EXTERNAL_LAB_REHEARSAL=true VITE_TELEMETRY_ENABLED=false
           export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db"
           export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
           export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
@@ -95,6 +95,8 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           echo LAB_LOOPBACK_ONLY
+          npm --prefix frontend run build:rehearsal
+          test -f frontend/dist-rehearsal/index.html
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
           # Deterministic regression of the receive/deadline contract in the LAB.
@@ -217,13 +219,19 @@ jobs:
           if __name__ == "__main__":
               with open(os.path.join(os.environ["DC_LAB_ROOT"], "shutdown-stacks.log"), "a") as stacks:
                   faulthandler.register(signal.SIGUSR1, file=stacks, all_threads=True)
+                  from pathlib import Path
+                  from backend.core.paths import AppPaths
+                  AppPaths.get_static_dir=staticmethod(lambda: Path(os.environ["DC_CHECKOUT"])/"frontend"/"dist-rehearsal")
                   from backend.main import app
                   from backend.routers.external_lab_rehearsal import create_router, assert_lab, PREFIX, metadata
                   from backend import database
                   assert_lab()
                   metadata.create_all(database.engine)
                   before=len(app.router.routes)
-                  app.include_router(create_router(), prefix=PREFIX)
+                  lab_router=create_router()
+                  app.include_router(lab_router, prefix=PREFIX)
+                  pocket_entry=next(r.endpoint for r in lab_router.routes if r.path=="/shell")
+                  app.add_api_route("/mobile/laboratory",pocket_entry,methods=["GET"],include_in_schema=False)
                   added=app.router.routes[before:]
                   app.router.routes[:]=added+app.router.routes[:before]
                   root=os.environ["DC_LAB_ROOT"]
