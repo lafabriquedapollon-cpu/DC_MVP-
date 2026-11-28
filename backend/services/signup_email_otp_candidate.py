@@ -75,7 +75,14 @@ def stage_issue(db, *, user_id, key, deliver):
     if sends>MAX_SENDS:
         raise EmailVerificationRefused("verification refused")
     generation=secrets.token_hex(32)
-    code=f"{secrets.randbelow(1000000):06d}"
+    # A resend must not accidentally make the previous six digits valid again.
+    # Bound retry count; no code returned on failure.
+    for _ in range(16):
+        code=f"{secrets.randbelow(1000000):06d}"
+        if row is None or not hmac.compare_digest(row["digest"],_digest(key,user_id,row["email"],row["generation"],code)):
+            break
+    else:
+        raise EmailVerificationRefused("verification unavailable")
     values=dict(email=u.email,generation=generation,digest=_digest(key,user_id,u.email,generation,code),
         sent_at=now,expires_at=now+TTL,window_started=now if fresh else row["window_started"],
         send_count=sends,attempts=0,verified_at=None)
