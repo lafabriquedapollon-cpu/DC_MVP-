@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useOfflineQueue } from '../../hooks/useOfflineQueue';
 import { CloudOff, RefreshCw, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -69,13 +69,33 @@ const OfflineQueueViewerContent: React.FC = () => {
   );
 };
 
+// Public/auth pages must not read the staff queue or overlay controls.
+const publicPaths = new Set(['/login','/register','/landing','/download','/activate','/welcome','/terms','/privacy']);
+const PublicConnectionNotice: React.FC = () => {
+  const [offline, setOffline] = useState(() => !navigator.onLine);
+  useEffect(() => {
+    const onOffline = () => setOffline(true);
+    const onOnline = () => setOffline(false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+  // Advisory only: a local LAN backend may still be reachable.
+  return offline ? <div data-public-connectivity role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-900">
+    Réseau signalé hors ligne. Le serveur local peut rester accessible.
+  </div> : null;
+};
 export const OfflineQueueViewer: React.FC = () => {
   const location = useLocation();
 
   // Workstation recovery and public kiosk surfaces must not mount staff queue
   // storage or obscure local controls. Hub and Control Center retain their own
   // server status. All other routes keep the existing queue viewer unchanged.
-  const { pathname } = location;
+  const pathname = location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (publicPaths.has(pathname)) return <PublicConnectionNotice />;
   if (pathname === '/hub' || pathname === '/control-center'
     || pathname === '/station' || pathname.startsWith('/station/')) return null;
   return <OfflineQueueViewerContent />;
