@@ -24,7 +24,7 @@ from backend.services.pocket_external_store_candidate import metadata, digest_to
 
 ORIGIN="https://127.0.0.1:8443"
 PREFIX="/api/external-lab-rehearsal"
-CSP="default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
+CSP="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
 def assert_lab():
     root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
     target=root/"fresh-rehearsal.db"
@@ -142,8 +142,17 @@ def create_router():
     @router.get("/shell")
     async def shell(request:Request):
         transport(request,post=False)
-        return HTMLResponse("<!doctype html><html lang='en'><meta charset='utf-8'><title>Synthetic Pocket LAB</title><body><h1>External laboratory LAB</h1><script type='module' src='/api/external-lab-rehearsal/client.mjs'></script></body></html>",
+        return HTMLResponse("""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crown Pocket — Laboratoire LAB</title><link rel="stylesheet" href="/api/external-lab-rehearsal/pocket.css"></head><body><main><header><p>Crown Pocket · LAB synthétique</p><h1>Accès laboratoire</h1><p>Uniquement les commandes attribuées par le cabinet.</p></header><section aria-labelledby="binding-title"><h2 id="binding-title">Appareil et liaison approuvée</h2><label>Identifiant local de clé<input data-binding id="key-id" autocomplete="off"></label><button type="button" data-action id="create-key">Créer une clé</button><label>Clé publique vérifiée<input data-binding id="public-key" autocomplete="off"></label><label>Appareil<input data-binding id="device-id" autocomplete="off"></label><label>Identité laboratoire<input data-binding id="principal-id" autocomplete="off"></label><label>Cabinet<input data-binding id="cabinet-id" inputmode="numeric"></label><label>Laboratoire<input data-binding id="lab-id" inputmode="numeric"></label><button type="button" data-action id="connect">Ouvrir une session</button></section><section aria-labelledby="read-title"><h2 id="read-title">Commande attribuée</h2><label>Numéro de commande<input id="order-id" inputmode="numeric"></label><button type="button" data-action id="read-order">Consulter</button><p id="result" aria-live="polite"></p></section><section><h2>Sécurité</h2><p id="state" role="status">Verrouillé</p><button type="button" id="lock">Verrouiller</button><button type="button" data-action id="forget-key">Supprimer la clé locale</button></section></main><script type="module" src="/api/external-lab-rehearsal/pocket.mjs"></script></body></html>""",
             headers={"Content-Security-Policy":CSP,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+    @router.get("/pocket.mjs")
+    async def pocket(request:Request):
+        transport(request,post=False)
+        path=Path(__file__).resolve().parents[2]/"frontend/src/features/mobile/security/externalLabPocketRehearsal.mjs"
+        return Response(path.read_text(),media_type="text/javascript",headers={"Cache-Control":"no-store","Content-Security-Policy":CSP})
+    @router.get("/pocket.css")
+    async def pocket_css(request:Request):
+        transport(request,post=False)
+        return Response("body{margin:0;background:#f4f6f8;color:#172b3c;font:16px system-ui}main{max-width:38rem;margin:auto;padding:20px}section{background:white;padding:18px;border:1px solid #d2dce2;border-radius:12px;margin:16px 0}h1{font-size:1.7rem}h2{font-size:1.15rem}label{display:block;margin:12px 0}input{display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid #61798b;border-radius:7px;font:inherit}button{padding:12px 16px;margin:4px 4px 4px 0;border:0;border-radius:8px;background:#174c68;color:white;font:inherit;min-height:44px}button:disabled{opacity:.6}button:focus-visible,input:focus-visible{outline:3px solid #b95300;outline-offset:2px}p{overflow-wrap:anywhere}",media_type="text/css",headers={"Cache-Control":"no-store","Content-Security-Policy":CSP})
     @router.get("/client.mjs")
     async def client(request:Request):
         transport(request,post=False)
