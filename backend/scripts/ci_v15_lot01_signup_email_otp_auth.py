@@ -391,7 +391,64 @@ async def run():
             r=await isolated.get("/api/auth/me",headers={"Authorization":"Bearer "+r.json()["access_token"]})
             check("recovered session still exact SuperAdmin",r.status_code==200 and r.json()["is_superadmin"] is True and r.json()["id"]==principal_id)
         check("recovery exposes no public API routes",not any("recovery" in getattr(route,"path","") and "superadmin" in getattr(route,"path","") for route in app.routes))
-    assert len(rows)==98 and len({r["label"] for r in rows})==98
+        # Candidate IAM applies before issuing any additional Pocket credentials.
+        from backend.core.key_material import mobile_pairing_key_hex
+        from backend.routers.mobile import _resolve_bridge_target
+        blocked_device=str(uuid.uuid4())
+        blocked_access=_create_mobile_jwt(uid,"DENTISTE",uid,blocked_device)
+        blocked_refresh=_create_mobile_refresh_jwt(uid,"DENTISTE",uid,blocked_device)
+        blocked_jti=jwt.decode(blocked_refresh,SECRET_KEY,algorithms=[ALGORITHM])["jti"]
+        with database.SessionLocal() as db:
+            with db.begin():
+                db.add(models.MobilePairedDevice(device_id=blocked_device,user_id=uid,employer_id=uid,client_public_key_hex="04"+"00"*64,refresh_jti=blocked_jti))
+                blocked_pair=models.ZKAPairingToken(token=str(uuid.uuid4()),user_id=uid,employer_id=uid,public_id="SYNTHETIC",master_key=mobile_pairing_key_hex(),role="DENTISTE",expires_at=datetime.utcnow()+timedelta(minutes=5))
+                db.add(blocked_pair);db.flush();blocked_pair_id=blocked_pair.id;blocked_pair_token=blocked_pair.token
+        set_state(uid,approval_status="pending")
+        with database.SessionLocal() as db:
+            try:_resolve_bridge_target(db,db.get(models.User,uid),uid)
+            except HTTPException as exc:check("Pocket bridge denies pending owner",exc.status_code==403)
+            else:check("Pocket bridge denies pending owner",False)
+            try:_decode_mobile_identity("Bearer "+blocked_access,db)
+            except HTTPException as exc:check("Pocket access denies pending owner",exc.status_code==401)
+            else:check("Pocket access denies pending owner",False)
+        boundary_transport=httpx.ASGITransport(app=app,client=("127.0.0.4",12348))
+        async with httpx.AsyncClient(transport=boundary_transport,base_url=base) as boundary:
+            r=await boundary.post("/api/mobile/refresh-token",json={"refresh_token":blocked_refresh})
+            check("Pocket refresh denies pending owner with active device",r.status_code==401)
+            r=await boundary.post("/api/mobile/claim-token",json={"token":blocked_pair_token,"client_public_key_hex":"04"+"00"*64})
+            check("Pocket claim denies pending owner before ECDH",r.status_code==403)
+            with database.SessionLocal() as db:
+                check("denied Pocket requests preserve pairing and refresh",db.get(models.ZKAPairingToken,blocked_pair_id).used_at is None and db.get(models.MobilePairedDevice,blocked_device).refresh_jti==blocked_jti)
+            # Simulate only the provider network boundary, never the application OAuth guard.
+            from unittest.mock import patch
+            from backend.routers import auth as auth_router
+            state=secrets.token_urlsafe(24)
+            async def oauth_case(address,verified):
+                def provider(req):
+                    if str(req.url)==auth_router._GOOGLE_TOKEN_URL:
+                        return httpx.Response(200,json={"access_token":"synthetic-provider-token"})
+                    if str(req.url)==auth_router._GOOGLE_USERINFO_URL:
+                        return httpx.Response(200,json={"email":address,"verified_email":verified,"name":"Synthetic"})
+                    raise AssertionError("unexpected outbound URL")
+                provider_client=httpx.AsyncClient(transport=httpx.MockTransport(provider))
+                boundary.cookies.set(auth_router._GOOGLE_STATE_COOKIE,state,path="/api/auth/google")
+                with patch.object(auth_router.httpx,"AsyncClient",return_value=provider_client):
+                    response=await boundary.get("/api/auth/google/callback",params={"state":state,"code":"synthetic"},follow_redirects=False)
+                return response
+            r=await oauth_case(settings.SUPERADMIN_EMAIL,True)
+            check("OAuth verified reserved address cannot mint SuperAdmin JWT",r.status_code in (302,307) and "error=account_inactive" in r.headers["location"] and not any(x.startswith("access_token=") for x in r.headers.get_list("set-cookie")))
+            r=await oauth_case(email,True)
+            check("OAuth pending owner denied despite verified provider email",r.status_code in (302,307) and "error=account_inactive" in r.headers["location"] and not any(x.startswith("access_token=") for x in r.headers.get_list("set-cookie")))
+            set_state(uid,approval_status="approved")
+            r=await oauth_case(email,False)
+            check("OAuth unverified email denied for approved owner",r.status_code in (302,307) and "error=account_inactive" in r.headers["location"])
+            r=await oauth_case(email,True)
+            check("OAuth approved verified ordinary owner succeeds",r.status_code in (302,307) and "google=success" in r.headers["location"] and any(x.startswith("access_token=") for x in r.headers.get_list("set-cookie")))
+            with patch.dict(os.environ,{"SUPERADMIN_SECRET":"synthetic-demo-secret"}):
+                r=await boundary.get("/api/public/demo-requests",headers={"X-Superadmin-Secret":"synthetic-demo-secret"})
+            check("legacy shared secret alone cannot read demo requests in LAB",r.status_code==403)
+
+    assert len(rows)==108 and len({r["label"] for r in rows})==108
 try:
     asyncio.run(run())
 finally:
