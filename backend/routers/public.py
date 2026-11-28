@@ -112,6 +112,11 @@ def list_demo_requests(
     x_superadmin_secret: str = Header(default="", alias="X-Superadmin-Secret"),
 ):
     """Shared-secret fallback kept out of URLs/log query strings and compared in constant time."""
+    from backend.services import signup_email_otp_rehearsal as signup_otp
+    # The legacy shared secret cannot represent the single bound principal.
+    # This fallback is unavailable in the candidate; no change outside LAB.
+    if signup_otp.enabled():
+        raise HTTPException(status_code=403, detail="Forbidden")
     expected = os.getenv("SUPERADMIN_SECRET", "")
     if not expected or not x_superadmin_secret or not hmac.compare_digest(x_superadmin_secret, expected):
         raise HTTPException(status_code=403, detail="Forbidden")
