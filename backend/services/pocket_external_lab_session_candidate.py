@@ -11,6 +11,7 @@ from sqlalchemy import Table, Column, String, Integer, DateTime, ForeignKey, sel
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from backend import models
+from backend.services.pocket_external_actor_audit_candidate import stage_external_audit
 from backend.services.pocket_external_store_candidate import metadata, principals, sessions, digest_token
 from backend.services.pocket_external_device_candidate import devices, now_utc, _hex
 from backend.services.pocket_external_lab_projection_candidate import lab_bindings
@@ -92,6 +93,7 @@ def stage_issue_session(db,*,nonce,signature_hex):
     expires=now+timedelta(minutes=10)
     db.execute(insert(sessions).values(token_digest=digest_token(raw),principal_id=row["principal_id"],
         device_id=row["device_id"],issued_at=now,expires_at=expires))
+    stage_external_audit(db,principal_id=row["principal_id"],device_id=row["device_id"],cabinet_id=row["cabinet_id"],action="SESSION_ISSUED",resource_id=row["lab_id"])
     db.add(models.AuditLog(user_id=row["cabinet_id"],employer_id=row["cabinet_id"],
         action="EXTERNAL_LAB_SESSION_ISSUED",resource_type="Lab",resource_id=str(row["lab_id"]),
         severity="CRITICAL",details="External laboratory device proof verified; prior session revoked."))
