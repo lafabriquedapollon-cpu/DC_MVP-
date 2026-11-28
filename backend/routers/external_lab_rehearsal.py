@@ -139,6 +139,12 @@ def create_router():
         transport(request);check_rate_limit(request,"external-lab-read-complete",max_attempts=30)
         args=await body(request,{"raw_token":str,"device_id":str,"cabinet_id":int,"resource_id":int,"nonce":str,"signature_hex":str})
         return output(invoke(db,stage_lab_projection,**args))
+    @router.get("/owner/availability")
+    async def owner_availability(request:Request,db=Depends(database.get_db),user=Depends(get_current_user)):
+        transport(request,post=False)
+        if user.employer_id is not None or user.role not in (models.UserRole.ADMIN,models.UserRole.DENTISTE) or _find_workstation(request,db,user.id) is None:
+            raise HTTPException(403,"owner workstation required")
+        return output({"available":True,"mode":"synthetic-rehearsal"})
     @router.get("/desktop")
     async def desktop(request:Request,db=Depends(database.get_db),user=Depends(get_current_user)):
         transport(request,post=False)
