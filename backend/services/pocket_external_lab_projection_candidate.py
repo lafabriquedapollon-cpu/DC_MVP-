@@ -5,6 +5,7 @@ Caller owns the transaction; commit before disclosing a projection.
 """
 from sqlalchemy import Table, Column, String, Integer, DateTime, Index, CheckConstraint, select
 from backend import models
+from backend.services.pocket_external_actor_audit_candidate import stage_external_audit
 from backend.services.pocket_external_store_candidate import metadata, principals, sessions, digest_token
 from backend.services.pocket_external_device_candidate import stage_signed_read
 
@@ -33,7 +34,7 @@ def stage_lab_projection(db, *, raw_token, device_id, cabinet_id, resource_id, n
     j,l,patient,act=models.LabJob,models.Lab,models.Patient,models.Acte
     # Only allow-listed columns. Never material, notes, patient/act identifiers,
     # names, contacts, finances, clinical history, media or free text.
-    row=db.execute(select(j.id,j.status,j.deadline)
+    row=db.execute(select(j.id,j.status,j.deadline,p.c.id.label('external_principal_id'))
         .select_from(s.join(p,s.c.principal_id==p.c.id)
             .join(b,b.c.organization_id==p.c.organization_id)
             .join(l,l.id==b.c.lab_id)
@@ -46,4 +47,5 @@ def stage_lab_projection(db, *, raw_token, device_id, cabinet_id, resource_id, n
             act.patient_id==patient.id,j.id==resource_id)).one_or_none()
     if row is None:
         raise ProjectionRefused("read refused")
+    stage_external_audit(db,principal_id=row.external_principal_id,device_id=device_id,cabinet_id=cabinet_id,action="ORDER_READ",resource_id=resource_id)
     return {"order_id":row.id,"status":row.status.value,"deadline":row.deadline.isoformat()}
