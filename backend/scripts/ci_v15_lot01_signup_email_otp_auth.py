@@ -9,6 +9,11 @@ from backend import database,models
 from backend.routers.external_lab_rehearsal import assert_lab
 from backend.services import signup_email_otp_rehearsal as otp
 from backend.services.signup_email_otp_candidate import _row
+from backend.services import superadmin_recovery_candidate as rec
+from backend.services.mobile_biometric import b64url_encode as b64
+import cbor2,hashlib
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 assert_lab()
 assert os.environ["DC_TEST_SCOPE"]=="email-otp-auth"
 rows=[];mailbox={}
@@ -16,6 +21,11 @@ password=os.environ["DC_SYNTH_PASSWORD"]
 rotation_secret=secrets.token_hex(32)
 next_rotation_secret=secrets.token_hex(32)
 new_password=secrets.token_hex(24)
+recovery_code=secrets.token_hex(32)
+recovery_key=ec.generate_private_key(ec.SECP256R1())
+recovery_cid=secrets.token_bytes(32)
+pub=recovery_key.public_key().public_numbers()
+recovery_cose=cbor2.dumps({1:2,3:-7,-1:1,-2:pub.x.to_bytes(32,"big"),-3:pub.y.to_bytes(32,"big")})
 email="ci-otp-signup@example.com"
 unknown="ci-otp-unknown@example.com"
 base="http://127.0.0.1:8008"
@@ -38,6 +48,7 @@ with database.SessionLocal() as db:
         principal_id=principal.id
         assert not is_superadmin_user(principal)
         otp.stage_bind_superadmin(db,user_id=principal_id,rotation_secret=rotation_secret)
+        rec.stage_fixture_provision(db,user_id=principal_id,credential_id=recovery_cid,public_key=recovery_cose,recovery_code=recovery_code,confirm=True)
 
 def check(label,value):
     row={"label":label,"pass":bool(value)};rows.append(row);print(json.dumps(row),flush=True);assert row["pass"],label
@@ -266,7 +277,121 @@ async def run():
             new_access=r.json()["access_token"]
             r=await fresh.get("/api/auth/me",headers={"Authorization":"Bearer "+new_access})
             check("new desktop session retains exact SuperAdmin identity",r.status_code==200 and r.json()["is_superadmin"] is True and r.json()["id"]==principal_id)
-    assert len(rows)==66 and len({r["label"] for r in rows})==66
+            admin_access=new_access
+            # New refresh is obtained from the same signed generation via normal login.
+            r=await fresh.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":new_password})
+            admin_access=r.json()["access_token"]
+            admin_refresh=r.json()["refresh_token"]
+
+        # RECOVERY-01: true WebAuthn verifier with a software ES256 fixture.
+        # No claim of hardware provenance or real trusted-workstation qualification.
+        from sqlalchemy import update
+        from sqlalchemy.exc import OperationalError
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        recovered_password=secrets.token_hex(24)
+        replacement_code=secrets.token_hex(32)
+        replacement_rotation=secrets.token_hex(32)
+        args=dict(user_id=principal_id,code=recovery_code,new_password=recovered_password,
+            next_code=replacement_code,next_rotation=replacement_rotation,confirm=True)
+        def begin(**overrides):
+            with database.SessionLocal() as db:
+                with db.begin():return rec.stage_begin(db,**{**args,**overrides})
+        def refused_begin(**overrides):
+            try:begin(**overrides)
+            except EmailVerificationRefused:return True
+            return False
+        def assertion(challenge,*,key=recovery_key,cid=recovery_cid,flags=5,origin=rec.ORIGIN,count=1):
+            raw=json.dumps({"type":"webauthn.get","origin":origin,"challenge":b64(challenge),"crossOrigin":False},separators=(",",":")).encode()
+            auth=hashlib.sha256(rec.RP_ID.encode()).digest()+bytes([flags])+count.to_bytes(4,"big")
+            sig=key.sign(auth+hashlib.sha256(raw).digest(),ec.ECDSA(hashes.SHA256()))
+            return {"id":b64(cid),"rawId":b64(cid),"type":"public-key","response":{"clientDataJSON":b64(raw),"authenticatorData":b64(auth),"signature":b64(sig)}}
+        def complete(proof,**overrides):
+            with database.SessionLocal() as db:
+                with db.begin():return rec.stage_complete(db,assertion=proof,**{**args,**overrides})
+        check("recovery refuses wrong independent code",refused_begin(code=secrets.token_hex(32)))
+        check("recovery refuses missing explicit confirmation",refused_begin(confirm=False))
+        check("recovery refuses different principal",refused_begin(user_id=ordinary_id))
+        check("recovery refuses unchanged replacement code",refused_begin(next_code=recovery_code))
+        check("recovery refuses same replacement factors",refused_begin(next_rotation=replacement_code))
+        challenge=begin()
+        check("recovery challenge cannot be replaced while live",refused_begin())
+        check("recovery requires second proof not only code",not complete({}))
+        check("recovery rejects forged WebAuthn signature",not complete(assertion(challenge,key=ec.generate_private_key(ec.SECP256R1()))))
+        check("recovery rejects missing UV",not complete(assertion(challenge,flags=1)))
+        check("recovery rejects foreign WebAuthn origin",not complete(assertion(challenge,origin="https://wrong.invalid")))
+        check("recovery rejects changed intended password",not complete(assertion(challenge),new_password=secrets.token_hex(24)))
+        check("recovery attempt budget denies valid proof after five failures",not complete(assertion(challenge)))
+        with database.SessionLocal() as db:
+            check("failed proof budget persisted",rec._row(db)["attempts"]==rec.MAX_ATTEMPTS)
+        # Age only the synthetic challenge; never shorten real TTL.
+        def expire():
+            with database.SessionLocal() as db:
+                with db.begin():db.execute(update(rec.recovery).values(expires_at=datetime.utcnow()-timedelta(seconds=1)))
+        expire()
+        check("recovery rejects expired challenge",not complete(assertion(challenge)))
+        new_challenge=begin()
+        check("recovery new challenge differs after expiry",new_challenge!=challenge)
+        check("recovery rejects prior signed challenge",not complete(assertion(challenge)))
+        good=assertion(new_challenge)
+        with database.SessionLocal() as db:
+            baseline_identity=dict(otp._identity(db));baseline_recovery=dict(rec._row(db))
+        # A forced interruption after staging must not consume factors or change identity.
+        try:
+            with database.SessionLocal() as db:
+                with db.begin():
+                    assert rec.stage_complete(db,assertion=good,**args)
+                    raise RuntimeError("synthetic interruption")
+        except RuntimeError:
+            pass
+        with database.SessionLocal() as db:
+            check("recovery interrupted transaction preserves all security state",
+                dict(otp._identity(db))==baseline_identity and dict(rec._row(db))==baseline_recovery
+                and verify_password(new_password,db.get(models.User,principal_id).hashed_password))
+        # A new paired device and unused pairing created after the prior rotation.
+        recovery_device=str(uuid.uuid4())
+        recovery_mobile=_create_mobile_jwt(principal_id,"ADMIN",principal_id,recovery_device)
+        recovery_refresh=_create_mobile_refresh_jwt(principal_id,"ADMIN",principal_id,recovery_device)
+        recovery_jti=jwt.decode(recovery_refresh,SECRET_KEY,algorithms=[ALGORITHM])["jti"]
+        with database.SessionLocal() as db:
+            with db.begin():
+                db.add(models.MobilePairedDevice(device_id=recovery_device,user_id=principal_id,employer_id=principal_id,client_public_key_hex="04"+"00"*64,refresh_jti=recovery_jti))
+                pair=models.ZKAPairingToken(token=str(uuid.uuid4()),user_id=principal_id,employer_id=principal_id,public_id="SYNTHETIC",master_key=secrets.token_hex(32),role="ADMIN",expires_at=datetime.utcnow()+timedelta(minutes=5))
+                db.add(pair);db.flush();recovery_pair=pair.id
+        barrier=Barrier(2,timeout=15)
+        def race():
+            barrier.wait()
+            try:return complete(good)
+            except (OperationalError,EmailVerificationRefused):return False
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first=workers.submit(race);second=workers.submit(race)
+            results=[first.result(timeout=30),second.result(timeout=30)]
+        check("concurrent recovery commits exactly one winner",sorted(results)==[False,True])
+        with database.SessionLocal() as db:
+            identity=dict(otp._identity(db));state=dict(rec._row(db));u=db.get(models.User,principal_id)
+            check("recovery preserves exact singleton identity",identity["user_id"]==baseline_identity["user_id"] and identity["email"]==baseline_identity["email"] and is_superadmin_user(u))
+            check("recovery replaces credential generation and both independent codes",identity["generation"]!=baseline_identity["generation"] and identity["credential_binding"]!=baseline_identity["credential_binding"] and identity["rotation_digest"]!=baseline_identity["rotation_digest"] and state["code_digest"]!=baseline_recovery["code_digest"] and verify_password(recovered_password,u.hashed_password))
+            check("recovery consumes challenge and persists signature counter",state["challenge"] is None and state["sign_count"]==1 and state["attempts"]==0)
+            check("recovery revokes target device and pending pairing only",db.get(models.MobilePairedDevice,recovery_device).revoked_at is not None and db.get(models.ZKAPairingToken,recovery_pair) is None and db.get(models.MobilePairedDevice,other_device_id).revoked_at is None)
+            check("recovery audit unique and transactional",db.query(models.AuditLog).filter_by(user_id=principal_id,action="SUPERADMIN_RECOVERED").count()==1)
+        check("consumed recovery code cannot start a new ceremony",refused_begin())
+        check("consumed recovery challenge cannot replay",not complete(good))
+        isolated_transport=httpx.ASGITransport(app=app,client=("127.0.0.3",12347))
+        async with httpx.AsyncClient(transport=isolated_transport,base_url=base) as isolated:
+            r=await isolated.get("/api/auth/me",headers={"Authorization":"Bearer "+admin_access})
+            check("recovered identity rejects old Desktop access",r.status_code==401)
+            r=await isolated.post("/api/auth/refresh",json={"refresh_token":admin_refresh})
+            check("recovered identity rejects old Desktop refresh",r.status_code==401)
+            r=await isolated.post("/api/mobile/refresh-token",json={"refresh_token":recovery_refresh})
+            check("recovered identity rejects old Pocket refresh",r.status_code==401)
+            r=await isolated.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":new_password})
+            check("recovery rejects previous password",r.status_code==401)
+            r=await isolated.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":recovered_password})
+            check("recovery new password authenticates",r.status_code==200)
+            r=await isolated.get("/api/auth/me",headers={"Authorization":"Bearer "+r.json()["access_token"]})
+            check("recovered session still exact SuperAdmin",r.status_code==200 and r.json()["is_superadmin"] is True and r.json()["id"]==principal_id)
+        check("recovery exposes no public API routes",not any("recovery" in getattr(route,"path","") and "superadmin" in getattr(route,"path","") for route in app.routes))
+    assert len(rows)==98 and len({r["label"] for r in rows})==98
 try:
     asyncio.run(run())
 finally:
