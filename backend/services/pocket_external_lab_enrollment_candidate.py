@@ -11,7 +11,7 @@ import json
 import secrets
 import uuid
 from datetime import timedelta
-from sqlalchemy import Table, Column, String, Integer, DateTime, UniqueConstraint, select, insert, update
+from sqlalchemy import Table, Column, String, Integer, DateTime, Index, select, insert, update
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from backend import models
@@ -31,7 +31,9 @@ enrollments = Table("pocket_external_enrollments_candidate", metadata,
     Column("expires_at", DateTime, nullable=False),
     Column("used_at", DateTime),
     Column("cancelled_at", DateTime),
-    UniqueConstraint("cabinet_id", "lab_id"))
+    )
+Index("uq_external_lab_enrollment_active",enrollments.c.cabinet_id,enrollments.c.lab_id,unique=True,
+      sqlite_where=enrollments.c.cancelled_at.is_(None),postgresql_where=enrollments.c.cancelled_at.is_(None))
 
 def _deny():
     raise AuthorityRefused("enrollment refused")
@@ -57,8 +59,8 @@ def enrollment_message(row):
         row["organization_id"], row["device_id"], row["expires_at"].isoformat()],
         ensure_ascii=True,separators=(",",":")).encode("ascii")
 
-def stage_prepare(db, *, actor_id, cabinet_id, lab_id, public_key_hex,
-                  verified_fingerprint, password, confirm):
+def _prepare_generation(db, *, actor_id, cabinet_id, lab_id, public_key_hex,
+                  verified_fingerprint, password, confirm, recovery):
     _owner(db,actor_id,cabinet_id,password,confirm)
     _lab(db,cabinet_id,lab_id)
     try:
@@ -67,12 +69,17 @@ def stage_prepare(db, *, actor_id, cabinet_id, lab_id, public_key_hex,
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
     except (ValueError,TypeError):
         _deny()
-    # Never replace a prior key or binding, even if expired or revoked.
+    # Prior generations are immutable except their terminal cancellation.
     e,b,d=enrollments,lab_bindings,devices
-    if db.execute(select(e.c.nonce).where((e.c.public_key_hex==public_key_hex) |
-            ((e.c.cabinet_id==cabinet_id)&(e.c.lab_id==lab_id)))).first():
+    history=db.execute(select(e.c.nonce,e.c.cancelled_at).where(e.c.cabinet_id==cabinet_id,e.c.lab_id==lab_id)).all()
+    if recovery:
+        if not history or any(r.cancelled_at is None for r in history):
+            _deny()
+    elif history:
         _deny()
-    if db.execute(select(b.c.id).where(b.c.cabinet_id==cabinet_id,b.c.lab_id==lab_id)).first():
+    if db.execute(select(e.c.nonce).where(e.c.public_key_hex==public_key_hex)).first():
+        _deny()
+    if db.execute(select(b.c.id).where(b.c.cabinet_id==cabinet_id,b.c.lab_id==lab_id,b.c.revoked_at.is_(None))).first():
         _deny()
     if db.execute(select(d.c.id).where(d.c.public_key_hex==public_key_hex)).first():
         _deny()
@@ -81,8 +88,17 @@ def stage_prepare(db, *, actor_id, cabinet_id, lab_id, public_key_hex,
         organization_id=str(uuid.uuid4()),device_id=str(uuid.uuid4()),
         expires_at=now_utc()+timedelta(minutes=5))
     db.execute(insert(e).values(**row))
-    _audit(db,cabinet_id,lab_id,"EXTERNAL_LAB_ENROLLMENT_PREPARED")
+    _audit(db,cabinet_id,lab_id,"EXTERNAL_LAB_RECOVERY_PREPARED" if recovery else "EXTERNAL_LAB_ENROLLMENT_PREPARED")
     return {**row,"message":enrollment_message(row)}
+
+def stage_prepare(db, **kwargs):
+    return _prepare_generation(db, recovery=False, **kwargs)
+
+def stage_recover(db, **kwargs):
+    """Explicit owner-approved replacement only after old generation revoked.
+    New principal, device, organization; no prior grants or sessions inherited.
+    """
+    return _prepare_generation(db, recovery=True, **kwargs)
 
 def stage_complete(db, *, nonce, signature_hex):
     e=enrollments
@@ -118,7 +134,7 @@ def stage_revoke_enrollment(db, *, actor_id,cabinet_id,lab_id,password,confirm):
     _owner(db,actor_id,cabinet_id,password,confirm)
     _lab(db,cabinet_id,lab_id)
     e=enrollments
-    row=db.execute(select(e).where(e.c.cabinet_id==cabinet_id,e.c.lab_id==lab_id)).mappings().one_or_none()
+    row=db.execute(select(e).where(e.c.cabinet_id==cabinet_id,e.c.lab_id==lab_id,e.c.cancelled_at.is_(None))).mappings().one_or_none()
     if row is None or row["cancelled_at"] is not None:
         _deny()
     now=now_utc()
