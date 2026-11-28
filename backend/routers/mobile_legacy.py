@@ -336,10 +336,12 @@ def claim_pairing_token(
     if not user_id:
         raise HTTPException(status_code=409, detail="Ancien code d'appairage non compatible. Générez un nouveau QR.")
     user = db.query(models.User).filter(models.User.id == user_id).first()
+    from backend.services import signup_email_otp_rehearsal as signup_otp
     approval = getattr(user, "approval_status", "approved") if user else None
     if (
         not user
         or not user.is_active
+        or not signup_otp.auth_allowed(db,user)
             or (getattr(user, "employer_id", None) is not None and getattr(user, "is_archived", False))
         or user.get_employer_id() != record.employer_id
         or (getattr(user, "employer_id", None) is not None and (approval or "approved") != "approved")
@@ -513,9 +515,8 @@ def get_mobile_snapshot(
         .scalar() or 0
     )
 
-    from backend.config import settings as app_settings
-    _superadmin_email = app_settings.SUPERADMIN_EMAIL.lower().strip()
-    is_superadmin = bool(_superadmin_email and current_user.email and current_user.email.lower() == _superadmin_email)
+    from backend.routers.auth import is_superadmin_user
+    is_superadmin = is_superadmin_user(current_user)
 
     if not can_view_finance:
         finance_data = {
