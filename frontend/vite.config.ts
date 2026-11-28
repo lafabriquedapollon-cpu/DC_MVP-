@@ -53,7 +53,7 @@ export default defineConfig({
         importScripts: ['push-sw.js'],
         // Les navigations API doivent toujours atteindre FastAPI. Sans cette denylist,
         // Workbox peut servir index.html pour /api/auth/google/authorize et court-circuiter OAuth.
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/mobile\/laboratory(?:\/|$)/],
         // Zéro cache API dans le SW : MobileStorage est la source offline métier unique.
         runtimeCaching: []
       }
