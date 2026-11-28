@@ -116,8 +116,21 @@ def stage_complete(db,*,user_id,code,new_password,next_code,next_rotation,confir
             return False
         if len(json.dumps(assertion))>8192:
             return False
-        client=json.loads(b64url_decode(assertion["response"]["clientDataJSON"]))
-        if client.get("crossOrigin") is True or "topOrigin" in client:
+        def unique(pairs):
+            result={}
+            for key,value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON")
+                result[key]=value
+            return result
+        client=json.loads(b64url_decode(assertion["response"]["clientDataJSON"]),object_pairs_hook=unique)
+        auth_data=b64url_decode(assertion["response"]["authenticatorData"])
+        expected_id=b64url_encode(row["credential_id"])
+        # Narrow non-backup, UV+UP ES256 assertion profile for the candidate.
+        # A real physical key still requires attestation and LOT10 validation.
+        if (client.get("crossOrigin",False) is not False or "topOrigin" in client
+            or assertion.get("id")!=expected_id or assertion.get("rawId")!=expected_id
+            or len(auth_data)!=37 or auth_data[32]!=5):
             return False
         proof=verify_authentication_response(credential=assertion,expected_challenge=row["challenge"],
             expected_rp_id=RP_ID,expected_origin=ORIGIN,credential_public_key=row["public_key"],
