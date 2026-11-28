@@ -679,6 +679,12 @@ async def google_callback(
     email = userinfo.get("email")
     nom_complet = userinfo.get("name", "")
 
+    # In the isolated candidate, OAuth must not bypass reserved identity proof.
+    if signup_otp.enabled() and (not isinstance(email,str) or signup_otp.reserved(email) or userinfo.get("verified_email") is not True):
+        redirect = RedirectResponse(url=f"{frontend_url}/login?error=account_inactive")
+        _google_clear_state_cookie(redirect)
+        return redirect
+
     if not email:
         redirect = RedirectResponse(url=f"{frontend_url}/login?error=google_no_email")
         _google_clear_state_cookie(redirect)
