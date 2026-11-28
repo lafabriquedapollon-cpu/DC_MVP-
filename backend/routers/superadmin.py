@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from backend import database, models
 from backend.config import settings
 from backend.main import invalidate_license_cache
-from backend.routers.auth import get_current_user
+from backend.routers.auth import get_current_user, is_superadmin_user
 from backend.schemas.superadmin import (
     ClientBaseStats,
     ClientOut,
@@ -34,7 +34,7 @@ _SUPERADMIN_EMAIL = settings.SUPERADMIN_EMAIL.lower().strip()
 
 def verify_superadmin(current_user: models.User = Depends(get_current_user)):
     current_email = current_user.email.lower().strip()
-    if _SUPERADMIN_EMAIL and current_email == _SUPERADMIN_EMAIL:
+    if is_superadmin_user(current_user):
         return current_user
     raise HTTPException(status_code=403, detail="Accès refusé. Réservé au SuperAdmin.")
 

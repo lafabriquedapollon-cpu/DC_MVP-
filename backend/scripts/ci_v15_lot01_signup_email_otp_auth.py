@@ -24,6 +24,18 @@ def deliver(address,code):
     return True
 otp.configure(key=secrets.token_bytes(32),deliver=deliver)
 app.include_router(otp.create_router(),prefix="/api/auth")
+from backend.routers.auth import is_superadmin_user
+from backend.services.signup_email_otp_candidate import EmailVerificationRefused
+from sqlalchemy import insert
+from sqlalchemy.exc import IntegrityError
+from backend.config import settings
+with database.SessionLocal() as db:
+    with db.begin():
+        principal=db.query(models.User).filter_by(email=settings.SUPERADMIN_EMAIL).one()
+        principal_id=principal.id
+        assert not is_superadmin_user(principal)
+        otp.stage_bind_superadmin(db,user_id=principal_id)
+
 def check(label,value):
     row={"label":label,"pass":bool(value)};rows.append(row);print(json.dumps(row),flush=True);assert row["pass"],label
 def snapshot(address):
@@ -40,6 +52,40 @@ def set_state(uid,**values):
 def signup(address):
     return dict(email=address,password=password,nom_complet="CI Synthetic Applicant",accept_terms=True,accept_privacy=True)
 async def run():
+    with database.SessionLocal() as db:
+        bound=db.get(models.User,principal_id)
+        check("persisted singleton grants only provisioned synthetic admin",is_superadmin_user(bound))
+        ordinary=db.query(models.User).filter_by(email="ci-owner@example.com").one()
+        check("cabinet owner is not SuperAdmin",not is_superadmin_user(ordinary))
+        db.expunge(bound)
+        check("detached identity cannot obtain SuperAdmin",not is_superadmin_user(bound))
+    with database.SessionLocal() as db:
+        try:
+            otp.stage_bind_superadmin(db,user_id=principal_id)
+        except EmailVerificationRefused:
+            check("second provisioning refused",True)
+        else:check("second provisioning refused",False)
+        db.rollback()
+    with database.SessionLocal() as db:
+        try:
+            db.execute(insert(otp.superadmin_identity).values(singleton=2,user_id=999999,email="ci-second@example.com",credential_binding="0"*64))
+            db.commit()
+        except IntegrityError:
+            db.rollback();check("database rejects a second singleton slot",True)
+        else:check("database rejects a second singleton slot",False)
+    with database.SessionLocal() as db:
+        bound=db.get(models.User,principal_id)
+        bound.is_suspended=True
+        check("suspended bound account denied",not is_superadmin_user(bound))
+        db.rollback()
+        bound=db.get(models.User,principal_id)
+        bound.hashed_password="synthetic-changed-hash"
+        check("changed credential invalidates binding",not is_superadmin_user(bound))
+        db.rollback()
+        bound=db.get(models.User,principal_id)
+        bound.email="ci-changed@example.com"
+        check("changed email invalidates binding",not is_superadmin_user(bound))
+        db.rollback()
     transport=httpx.ASGITransport(app=app,client=("127.0.0.1",12345))
     async with httpx.AsyncClient(transport=transport,base_url=base,follow_redirects=False) as applicant, httpx.AsyncClient(transport=transport,base_url=base,follow_redirects=False) as admin:
         r=await admin.post("/api/auth/login",data={"username":"ci-platform-admin@example.com","password":password})
@@ -47,6 +93,8 @@ async def run():
         token=r.json()["access_token"];headers={"Authorization":"Bearer "+token}
         r=await admin.get("/api/workstation/state",headers=headers)
         check("existing platform admin workstation bootstraps",r.status_code==200)
+        reserved=await applicant.post("/api/auth/signup",json=signup(settings.SUPERADMIN_EMAIL.upper()))
+        check("reserved email signup generic no OTP delivery",reserved.status_code==202 and reserved.json()=={"status":"request_received"} and settings.SUPERADMIN_EMAIL not in mailbox)
         r=await applicant.post("/api/auth/signup",json=signup(email))
         check("real signup generic accepted without user or secret",r.status_code==202 and r.json()=={"status":"request_received"})
         uid=snapshot(email)[0];code=mailbox[email]
@@ -96,6 +144,18 @@ async def run():
         h={"Authorization":"Bearer "+access}
         r=await applicant.get("/api/auth/me",headers=h)
         check("approved verified identity is not SuperAdmin",r.status_code==200 and r.json()["is_superadmin"] is False)
+        r=await applicant.get("/api/superadmin/clients",headers=h)
+        check("ordinary approved account denied real SuperAdmin endpoint",r.status_code==403)
+        with database.SessionLocal() as db:
+            u=db.get(models.User,uid)
+            u.role=models.UserRole.ADMIN
+            check("cabinet ADMIN role cannot elevate",not is_superadmin_user(u))
+            db.rollback()
+            u=db.get(models.User,uid)
+            u.email=settings.SUPERADMIN_EMAIL.upper()
+            # No commit: exercise a competing identity in the actual policy.
+            check("case variant on another identity cannot elevate",not is_superadmin_user(u) and not otp.auth_allowed(db,u))
+            db.rollback()
         set_state(uid,approval_status="pending")
         r=await applicant.get("/api/auth/me",headers=h)
         check("existing access token refused after approval lost",r.status_code==401)
@@ -108,7 +168,7 @@ async def run():
             db.rollback()
         r=await applicant.post("/api/auth/refresh",json={"refresh_token":refresh})
         check("verified approved refresh succeeds",r.status_code==200)
-    assert len(rows)==26 and len({r["label"] for r in rows})==26
+    assert len(rows)==38 and len({r["label"] for r in rows})==38
 try:
     asyncio.run(run())
 finally:

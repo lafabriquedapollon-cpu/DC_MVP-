@@ -43,8 +43,7 @@ def is_archived_team_member(user: models.User | None) -> bool:
 def is_superadmin_user(user: models.User | None) -> bool:
     if not user or not getattr(user, "email", None):
         return False
-    superadmin_email = settings.SUPERADMIN_EMAIL.lower().strip()
-    return bool(superadmin_email and user.email.lower().strip() == superadmin_email)
+    return signup_otp.superadmin_allowed(user)
 
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
@@ -455,7 +454,7 @@ async def read_users_me(
         id=current_user.id,
         email=current_user.email,
         role=current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
-        is_superadmin=bool(superadmin_email and current_email == superadmin_email),
+        is_superadmin=is_superadmin_user(current_user),
         nom_complet=current_user.nom_complet,
         is_active=current_user.is_active,
         employer_id=current_user.employer_id,

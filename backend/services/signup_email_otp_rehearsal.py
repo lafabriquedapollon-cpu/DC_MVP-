@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 import json
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, update
+from sqlalchemy import func, update, Table, Column, Integer, String, CheckConstraint, select, insert
+from sqlalchemy.orm import object_session
 from sqlalchemy.exc import IntegrityError, OperationalError
 from backend import database, models
 from backend.config import settings
@@ -15,8 +16,52 @@ from backend.services.signup_email_otp_candidate import (
     metadata, _row, stage_issue, stage_verify, has_verified_email, EmailVerificationRefused,
 )
 
+# Singleton contract in isolated candidate metadata, never a production migration.
+superadmin_identity = Table("superadmin_identity_candidate", metadata,
+    Column("singleton", Integer, primary_key=True),
+    Column("user_id", Integer, nullable=False, unique=True),
+    Column("email", String(255), nullable=False, unique=True),
+    Column("credential_binding", String(64), nullable=False),
+    CheckConstraint("singleton = 1", name="superadmin_singleton_candidate"))
 _key = None
 _deliver = None
+
+def _binding(user):
+    import hashlib
+    # Fail closed if the account is recreated or its credential changes.
+    # A future approved rotation must explicitly re-provision the binding.
+    return hashlib.sha256((str(user.id)+"\\0"+str(user.email)+"\\0"+str(user.hashed_password)).encode()).hexdigest()
+
+def stage_bind_superadmin(db, *, user_id):
+    """Trusted fixture provisioning only; no endpoint or self-enrolment."""
+    from backend.routers.external_lab_rehearsal import assert_lab
+    assert_lab()
+    u=db.get(models.User,user_id)
+    if not u or not reserved(u.email) or u.employer_id is not None or u.role!=models.UserRole.ADMIN or not u.is_active or u.approval_status!="approved" or u.is_archived or u.is_suspended:
+        raise EmailVerificationRefused("binding refused")
+    if db.query(models.User).filter(func.lower(func.trim(models.User.email))==u.email.strip().lower()).count()!=1:
+        raise EmailVerificationRefused("binding refused")
+    if db.execute(select(superadmin_identity.c.singleton)).first() is not None:
+        raise EmailVerificationRefused("binding refused")
+    db.execute(insert(superadmin_identity).values(singleton=1,user_id=u.id,email=u.email.strip().lower(),credential_binding=_binding(u)))
+
+def superadmin_allowed(user):
+    """No email-only privilege within enabled candidate. Detached/missing DB fails closed."""
+    if user is None or not user.email or not reserved(user.email):
+        return False
+    if not enabled():
+        return True  # Legacy runtime unchanged until explicit release gate.
+    if user.employer_id is not None or user.role!=models.UserRole.ADMIN or not user.is_active or user.approval_status!="approved" or user.is_archived or user.is_suspended:
+        return False
+    db=object_session(user)
+    if db is None:
+        return False
+    try:
+        row=db.execute(select(superadmin_identity).where(superadmin_identity.c.singleton==1)).mappings().one_or_none()
+        return bool(row and row["user_id"]==user.id and row["email"]==user.email.strip().lower() and row["credential_binding"]==_binding(user))
+    except (IntegrityError,OperationalError):
+        return False
+
 
 def configure(*, key, deliver):
     global _key, _deliver
@@ -40,6 +85,8 @@ def managed(db,user):
 def auth_allowed(db,user):
     if not enabled() or user is None:
         return True
+    if reserved(user.email):
+        return superadmin_allowed(user)
     if user.employer_id is not None:
         return True
     if user.approval_status!="approved":

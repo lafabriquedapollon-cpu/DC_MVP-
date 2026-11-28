@@ -155,6 +155,10 @@ async def activate_trial_code(
         raise HTTPException(status_code=400, detail="Ce code est lié à une autre adresse email.")
 
     user = db.query(models.User).filter(models.User.email == normalized_email).first()
+    from backend.services import signup_email_otp_rehearsal as signup_otp
+    if signup_otp.enabled() and (signup_otp.reserved(normalized_email) or
+            (user is not None and signup_otp.approval_required(db,user))):
+        raise HTTPException(status_code=409,detail="Verification et approbation requises.")
     from backend.security import get_password_hash
 
     now = datetime.utcnow()
