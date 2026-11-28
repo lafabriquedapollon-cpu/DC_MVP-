@@ -118,9 +118,38 @@ try:
                 exp=["dc/external-lab-session/v1",m["nonce"],row["device_id"],row["principal_id"],ca,lab,i[-1]]
                 page.evaluate("""async()=>{const k=await import('/api/external-lab-rehearsal/client.mjs');await k.deleteDeviceKey('deviceA');}""")
                 check(name+" lost key fails closed",refused_sign(page,key_id,pub,m,exp))
+                replacement=page.evaluate("""async()=>{const k=await import('/api/external-lab-rehearsal/client.mjs');return await k.createDeviceKey('replacement');}""")
+                replacement_fp=hashlib.sha256(bytes.fromhex(replacement)).hexdigest()
+                check(name+" recovery refused before owner revocation",http(PREFIX+"/owner/recover",prepare_payload(lab,replacement,replacement_fp),owner)[0]==403)
                 check(name+" Desktop revocation commits",http(PREFIX+"/owner/revoke",{"lab_id":lab,"password":password,"confirm":True},owner)[0]==200)
                 check(name+" revoked token cannot challenge",expect(page,"/read/challenge",rd)["status"]==403)
                 check(name+" revoked device cannot issue session",expect(page,"/session/challenge",sc)["status"]==403)
+                code,recovered,_=http(PREFIX+"/owner/recover",prepare_payload(lab,replacement,replacement_fp),owner)
+                check(name+" explicit owner recovery creates distinct identity",code==200 and all(recovered[k]!=row[k] for k in ("device_id","principal_id","organization_id")))
+                ri=intent(recovered)
+                exp=["dc/external-lab-enrollment/v1",recovered["nonce"],ca,lab,replacement,recovered["principal_id"],recovered["organization_id"],recovered["device_id"],ri[-1]]
+                sig=signed(page,"replacement",replacement,recovered,exp)
+                check(name+" replacement browser proof completes",expect(page,"/enrollment/complete",{"nonce":recovered["nonce"],"signature_hex":sig})["status"]==200)
+                new_sc={"device_id":recovered["device_id"],"cabinet_id":ca}
+                r=expect(page,"/session/challenge",new_sc);assert r["status"]==200
+                m=r["body"];i=intent(m)
+                exp=["dc/external-lab-session/v1",m["nonce"],recovered["device_id"],recovered["principal_id"],ca,lab,i[-1]]
+                sig=signed(page,"replacement",replacement,m,exp)
+                r=expect(page,"/session/issue",{"nonce":m["nonce"],"signature_hex":sig})
+                check(name+" replacement session issued",r["status"]==200)
+                new_raw=r["body"]["token"]
+                new_rd={"raw_token":new_raw,"device_id":recovered["device_id"],"cabinet_id":ca,"resource_id":order}
+                check(name+" recovery inherits no previous assignment",expect(page,"/read/challenge",new_rd)["status"]==403)
+                check(name+" old generation remains denied",expect(page,"/session/challenge",sc)["status"]==403 and expect(page,"/read/challenge",rd)["status"]==403)
+                check(name+" owner explicitly regrants new generation",http(PREFIX+"/owner/grant",{"principal_id":recovered["principal_id"],"order_id":order,"password":password,"confirm":True},owner)[0]==200)
+                r=expect(page,"/read/challenge",new_rd);assert r["status"]==200
+                m=r["body"];digest=hashlib.sha256(("dc/external-session/v1:"+new_raw).encode()).hexdigest()
+                exp=["dc/external-device-read/v1",digest,recovered["device_id"],"assigned-order.read",ca,order,m["nonce"]]
+                sig=signed(page,"replacement",replacement,m,exp)
+                r=expect(page,"/read/complete",{**new_rd,"nonce":m["nonce"],"signature_hex":sig})
+                check(name+" replacement reads only explicit minimized order",r["status"]==200 and set(r["body"])=={"order_id","status","deadline"} and r["body"]["order_id"]==order)
+                check(name+" owner revokes replacement",http(PREFIX+"/owner/revoke",{"lab_id":lab,"password":password,"confirm":True},owner)[0]==200)
+                check(name+" replacement denied after revocation",expect(page,"/read/challenge",new_rd)["status"]==403)
                 context.close()
             finally:browser.close()
     # 2 prior owner prepare successes, use wrong keys to exhaust the same fixed budget.
@@ -129,7 +158,7 @@ try:
         assert code==403
     code,_,headers=http(PREFIX+"/owner/prepare",prepare_payload(fixtures["chromium"][0],"0"*64,"0"*64),owner)
     check("owner prepare sixth request rate limited",code==429 and int(headers["Retry-After"])>0)
-    assert [r['label'] for r in rows]==["verified TLS certificate and real health","owner route refuses anonymous","external route refuses foreign origin","chromium CSP delivered","chromium inline script blocked","chromium Desktop owner prepares exact binding","chromium altered approved cabinet refused before signature","chromium browser signature accepted by actual server","chromium enrollment replay refused","chromium real session minted no-store","chromium read denied before explicit grant","chromium owner grant","chromium minimized actual order projection","chromium signed read replay refused","chromium cross cabinet session denied","chromium key survives page reload","chromium lost key fails closed","chromium Desktop revocation commits","chromium revoked token cannot challenge","chromium revoked device cannot issue session","webkit CSP delivered","webkit inline script blocked","webkit Desktop owner prepares exact binding","webkit altered approved cabinet refused before signature","webkit browser signature accepted by actual server","webkit enrollment replay refused","webkit real session minted no-store","webkit read denied before explicit grant","webkit owner grant","webkit minimized actual order projection","webkit signed read replay refused","webkit cross cabinet session denied","webkit key survives page reload","webkit lost key fails closed","webkit Desktop revocation commits","webkit revoked token cannot challenge","webkit revoked device cannot issue session","owner prepare sixth request rate limited"]
+    assert [r['label'] for r in rows]==["verified TLS certificate and real health","owner route refuses anonymous","external route refuses foreign origin","chromium CSP delivered","chromium inline script blocked","chromium Desktop owner prepares exact binding","chromium altered approved cabinet refused before signature","chromium browser signature accepted by actual server","chromium enrollment replay refused","chromium real session minted no-store","chromium read denied before explicit grant","chromium owner grant","chromium minimized actual order projection","chromium signed read replay refused","chromium cross cabinet session denied","chromium key survives page reload","chromium lost key fails closed","chromium recovery refused before owner revocation","chromium Desktop revocation commits","chromium revoked token cannot challenge","chromium revoked device cannot issue session","chromium explicit owner recovery creates distinct identity","chromium replacement browser proof completes","chromium replacement session issued","chromium recovery inherits no previous assignment","chromium old generation remains denied","chromium owner explicitly regrants new generation","chromium replacement reads only explicit minimized order","chromium owner revokes replacement","chromium replacement denied after revocation","webkit CSP delivered","webkit inline script blocked","webkit Desktop owner prepares exact binding","webkit altered approved cabinet refused before signature","webkit browser signature accepted by actual server","webkit enrollment replay refused","webkit real session minted no-store","webkit read denied before explicit grant","webkit owner grant","webkit minimized actual order projection","webkit signed read replay refused","webkit cross cabinet session denied","webkit key survives page reload","webkit lost key fails closed","webkit recovery refused before owner revocation","webkit Desktop revocation commits","webkit revoked token cannot challenge","webkit revoked device cannot issue session","webkit explicit owner recovery creates distinct identity","webkit replacement browser proof completes","webkit replacement session issued","webkit recovery inherits no previous assignment","webkit old generation remains denied","webkit owner explicitly regrants new generation","webkit replacement reads only explicit minimized order","webkit owner revokes replacement","webkit replacement denied after revocation","owner prepare sixth request rate limited"]
     assert all(r['pass'] is True for r in rows)
 finally:
     Path(os.environ["DC_EVIDENCE"],"external-lab-runtime.json").write_text(json.dumps(rows,indent=2))
