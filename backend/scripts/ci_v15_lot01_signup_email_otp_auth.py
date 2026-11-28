@@ -115,15 +115,18 @@ async def run():
         v=await applicant.post(resend_path,json={"email":email,"password":password},headers=origin)
         check("resend cooldown generic and no new code",v.status_code==202 and mailbox[email]==code)
         from datetime import datetime,timedelta
+        from backend.routers.superadmin import _generate_trial_code
         with database.SessionLocal() as db:
             with db.begin():
                 trials={}
                 for kind,address in (("pending",email),("reserved",settings.SUPERADMIN_EMAIL)):
-                    t=models.TrialActivationCode(code=secrets.token_hex(16),email=address,trial_days=30,expires_at=datetime.utcnow()+timedelta(days=1),created_by_admin_id=principal_id)
+                    t=models.TrialActivationCode(code=_generate_trial_code(),email=address,trial_days=30,expires_at=datetime.utcnow()+timedelta(days=1),created_by_admin_id=principal_id)
                     db.add(t);db.flush();trials[kind]=(t.id,t.code,address)
         for kind,(trial_id,trial_code,address) in trials.items():
+            preview=await applicant.get("/api/public/trial-code/"+trial_code)
+            check("valid trial preview reaches activation precondition "+kind,preview.status_code==200 and preview.json()["email"]==address)
             r=await applicant.post("/api/public/activate-trial",json={**signup(address),"code":trial_code})
-            check("trial activation blocked for "+kind,r.status_code==409)
+            check("trial activation blocked for "+kind,r.status_code==409 and r.json().get("detail")=="Verification et approbation requises.")
             with database.SessionLocal() as db:
                 check("refused trial remains unconsumed "+kind,db.get(models.TrialActivationCode,trial_id).consumed_at is None)
         p="/api/superadmin/clients/"+str(uid)
@@ -180,7 +183,7 @@ async def run():
             db.rollback()
         r=await applicant.post("/api/auth/refresh",json={"refresh_token":refresh})
         check("verified approved refresh succeeds",r.status_code==200)
-    assert len(rows)==42 and len({r["label"] for r in rows})==42
+    assert len(rows)==44 and len({r["label"] for r in rows})==44
 try:
     asyncio.run(run())
 finally:
