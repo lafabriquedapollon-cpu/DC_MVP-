@@ -441,13 +441,34 @@ try{
   await ownerA.page.getByRole('button',{name:/Ambiance active/i}).waitFor();
   await shot(ownerA.page,'theme-before-desktop-1280');
   await shot(pa,'theme-before-pocket-390');
-  stage='theme-real-settings-save';
+  stage='theme-open-preset-picker';
   const nextTheme=ownerA.initial.selected_theme==='graphite'?'elite':'graphite';
-  await ownerA.page.getByRole('button',{name:/Ambiance active/i}).click();
-  await ownerA.page.getByRole('button',{name:nextTheme==='graphite'?/Swiss Clinic/:/Royal Elite/}).click();
-  await ownerA.page.getByRole('button',{name:/Appliquer l'ambiance/}).click();
-  await response(ownerA.page,'/api/clinics/me','PUT',200,()=>ownerA.page.getByRole('button',{name:'Enregistrer la configuration'}).click());
-  const saved=await readProfile(ownerA.page);
+  const ownerPage=ownerA.page;
+  await ownerPage.getByRole('button',{name:/Ambiance active/i}).click();
+  // StudioControlsCore also exposes Swiss Clinic / Royal Elite document
+  // template buttons. Scope to the portal containing the actual preset picker.
+  // The close control and preset title share the nearest modal container
+  // (its parent header followed by the cards and footer).
+  const modal=ownerPage.getByRole('button',{name:'Fermer les ambiances',exact:true}).locator('../..');
+  await modal.waitFor({state:'visible'});
+  stage='theme-select-exact-preset';
+  const presetName=nextTheme==='graphite'?'Swiss Clinic (Ligne Claire)':'Royal Elite (Classique)';
+  const preset=modal.getByRole('button').filter({has:ownerPage.getByRole('heading',{name:presetName,exact:true})});
+  console.log('LOT01_THEME_LOCATORS '+JSON.stringify({presetMatches:await preset.count(),modalMatches:await modal.count()}));
+  assert.equal(await preset.count(),1,'unique preset card within modal');
+  await preset.click();
+  stage='theme-apply-preset';
+  const apply=modal.getByRole('button',{name:/Appliquer l'ambiance/});
+  assert.equal(await apply.count(),1);
+  assert(await apply.isEnabled(),'selected preset enables apply');
+  await apply.click();
+  await modal.waitFor({state:'detached'});
+  stage='theme-save-http';
+  const save=ownerPage.getByTestId('settings-save-bar').getByRole('button',{name:'Enregistrer la configuration',exact:true});
+  await save.waitFor({state:'visible'});
+  await response(ownerPage,'/api/clinics/me','PUT',200,()=>save.click());
+  stage='theme-verify-persisted-profile';
+  const saved=await readProfile(ownerPage);
   assert.equal(saved.selected_theme,nextTheme);
   assert.notEqual(saved.selected_theme,ownerA.initial.selected_theme);
   assert.deepEqual(await readProfile(ownerB.page),ownerB.initial);
@@ -478,7 +499,7 @@ try{
 
 }catch(err){
   const pocketState=p&&!p.isClosed()?await p.evaluate(()=>({state:document.querySelector('[data-r5-pocket-platform]')?.getAttribute('data-r5-platform-state')||'absent',online:navigator.onLine,hidden:document.hidden,secure:window.isSecureContext})).catch(()=>null):null;
-  console.log('LOT01_HTTPS_DIAGNOSTIC '+JSON.stringify({stage,type:err?.name==='TimeoutError'?'TimeoutError':'Other',pocketState,observed:observed.slice(-40)}));
+  console.log('LOT01_HTTPS_DIAGNOSTIC '+JSON.stringify({stage,type:err?.name==='TimeoutError'?'TimeoutError':err?.name==='AssertionError'?'AssertionError':/strict mode violation/i.test(String(err?.message))?'LocatorStrictMode':/Target page, context or browser has been closed/i.test(String(err?.message))?'TargetClosed':'Other',pocketState,observed:observed.slice(-40)}));
   throw Error('HTTPS_E2E_FAILED_'+stage);
 }
 finally{
