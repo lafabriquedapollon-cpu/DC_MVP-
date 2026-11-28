@@ -3,6 +3,10 @@ Only the isolated CI harness can configure it. No real mail transport or migrati
 """
 from datetime import datetime, timedelta
 import json
+import hashlib
+import hmac
+import re
+import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, update, Table, Column, Integer, String, CheckConstraint, select, insert
@@ -22,6 +26,8 @@ superadmin_identity = Table("superadmin_identity_candidate", metadata,
     Column("user_id", Integer, nullable=False, unique=True),
     Column("email", String(255), nullable=False, unique=True),
     Column("credential_binding", String(64), nullable=False),
+    Column("generation", String(64), nullable=False),
+    Column("rotation_digest", String(64), nullable=True),
     CheckConstraint("singleton = 1", name="superadmin_singleton_candidate"))
 _key = None
 _deliver = None
@@ -32,7 +38,15 @@ def _binding(user):
     # A future approved rotation must explicitly re-provision the binding.
     return hashlib.sha256((str(user.id)+"\\0"+str(user.email)+"\\0"+str(user.hashed_password)).encode()).hexdigest()
 
-def stage_bind_superadmin(db, *, user_id):
+def _rotation_digest(value):
+    if type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}",value):
+        raise EmailVerificationRefused("rotation refused")
+    return hashlib.sha256(b"dc/superadmin-rotation/v1:"+bytes.fromhex(value)).hexdigest()
+
+def _identity(db):
+    return db.execute(select(superadmin_identity).where(superadmin_identity.c.singleton==1)).mappings().one_or_none()
+
+def stage_bind_superadmin(db, *, user_id, rotation_secret=None):
     """Trusted fixture provisioning only; no endpoint or self-enrolment."""
     from backend.routers.external_lab_rehearsal import assert_lab
     assert_lab()
@@ -43,7 +57,7 @@ def stage_bind_superadmin(db, *, user_id):
         raise EmailVerificationRefused("binding refused")
     if db.execute(select(superadmin_identity.c.singleton)).first() is not None:
         raise EmailVerificationRefused("binding refused")
-    db.execute(insert(superadmin_identity).values(singleton=1,user_id=u.id,email=u.email.strip().lower(),credential_binding=_binding(u)))
+    db.execute(insert(superadmin_identity).values(singleton=1,user_id=u.id,email=u.email.strip().lower(),credential_binding=_binding(u),generation=secrets.token_hex(32),rotation_digest=_rotation_digest(rotation_secret) if rotation_secret is not None else None))
 
 def superadmin_allowed(user):
     """No email-only privilege within enabled candidate. Detached/missing DB fails closed."""
@@ -62,6 +76,77 @@ def superadmin_allowed(user):
     except (IntegrityError,OperationalError):
         return False
 
+
+def desktop_claims(db,user):
+    data={"sub":user.email}
+    if enabled() and reserved(user.email):
+        if not superadmin_allowed(user):
+            raise HTTPException(403,"Access refused")
+        data["dc_superadmin_generation"]=_identity(db)["generation"]
+    return data
+
+def desktop_token_allowed(db,user,payload):
+    if not enabled():
+        return True
+    if reserved(user.email):
+        row=_identity(db)
+        generation=payload.get("dc_superadmin_generation")
+        return bool(row and type(generation) is str and hmac.compare_digest(row["generation"],generation))
+    return "dc_superadmin_generation" not in payload
+
+def stage_rotate_superadmin(db, *, user_id, current_password, new_password, rotation_secret, next_rotation_secret, confirm):
+    """Trusted local LAB procedure; no endpoint. Caller commits or rolls back whole transaction.
+    Current password + separately provisioned 256-bit secret + explicit confirmation.
+    No lost-password reset or email-only recovery. Consume secret by replacement.
+    """
+    from backend.routers.external_lab_rehearsal import assert_lab
+    assert_lab()
+    if not enabled() or confirm is not True or type(user_id) is not int:
+        raise EmailVerificationRefused("rotation refused")
+    if (type(current_password) is not str or type(new_password) is not str
+        or not 1<=len(current_password.encode("utf-8"))<=72
+        or not 12<=len(new_password.encode("utf-8"))<=72
+        or current_password==new_password):
+        raise EmailVerificationRefused("rotation refused")
+    presented=_rotation_digest(rotation_secret)
+    replacement=_rotation_digest(next_rotation_secret)
+    u=db.get(models.User,user_id)
+    row=_identity(db)
+    if (not u or not row or not superadmin_allowed(u)
+        or row["user_id"]!=user_id or not row["rotation_digest"]
+        or not hmac.compare_digest(row["rotation_digest"],presented)
+        or hmac.compare_digest(presented,replacement)
+        or not verify_password(current_password,u.hashed_password)):
+        raise EmailVerificationRefused("rotation refused")
+    old_hash=u.hashed_password
+    new_hash=get_password_hash(new_password)
+    generation=secrets.token_hex(32)
+    # Both CAS operations and device revocation belong to the same transaction.
+    changed=db.execute(update(models.User).where(models.User.id==user_id,
+        models.User.email==u.email,models.User.hashed_password==old_hash,
+        models.User.is_active.is_(True),models.User.is_archived.is_(False),
+        models.User.is_suspended.is_(False),models.User.employer_id.is_(None),
+        models.User.role==models.UserRole.ADMIN,models.User.approval_status=="approved"
+    ).values(hashed_password=new_hash))
+    if changed.rowcount!=1:
+        raise EmailVerificationRefused("rotation refused")
+    db.refresh(u)
+    changed=db.execute(update(superadmin_identity).where(superadmin_identity.c.singleton==1,
+        superadmin_identity.c.user_id==user_id,
+        superadmin_identity.c.generation==row["generation"],
+        superadmin_identity.c.rotation_digest==presented,
+        superadmin_identity.c.credential_binding==row["credential_binding"]
+    ).values(credential_binding=_binding(u),generation=generation,rotation_digest=replacement))
+    if changed.rowcount!=1:
+        raise EmailVerificationRefused("rotation refused")
+    db.execute(update(models.MobilePairedDevice).where(models.MobilePairedDevice.user_id==user_id,
+        models.MobilePairedDevice.employer_id==user_id,models.MobilePairedDevice.revoked_at.is_(None)
+    ).values(revoked_at=datetime.utcnow()))
+    db.query(models.ZKAPairingToken).filter(models.ZKAPairingToken.user_id==user_id,
+        models.ZKAPairingToken.employer_id==user_id,models.ZKAPairingToken.used_at.is_(None)).delete(synchronize_session=False)
+    # Audit contains only identity and action, never a credential or generation.
+    db.add(models.AuditLog(user_id=user_id,employer_id=user_id,action="SUPERADMIN_CREDENTIAL_ROTATED",
+        resource_type="User",resource_id=str(user_id),severity="INFO"))
 
 def configure(*, key, deliver):
     global _key, _deliver
@@ -87,6 +172,9 @@ def auth_allowed(db,user):
         return True
     if reserved(user.email):
         return superadmin_allowed(user)
+    identity=_identity(db)
+    if identity is not None and identity['user_id']==user.id:
+        return False
     if user.employer_id is not None:
         return True
     if user.approval_status!="approved":
