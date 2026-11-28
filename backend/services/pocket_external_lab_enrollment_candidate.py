@@ -15,6 +15,7 @@ from sqlalchemy import Table, Column, String, Integer, DateTime, Index, select, 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from backend import models
+from backend.services.pocket_external_actor_audit_candidate import stage_external_audit
 from backend.services.pocket_external_store_candidate import metadata, principals, sessions, assignments
 from backend.services.pocket_external_device_candidate import devices, now_utc, _hex
 from backend.services.pocket_external_lab_projection_candidate import lab_bindings
@@ -127,6 +128,7 @@ def stage_complete(db, *, nonce, signature_hex):
     db.execute(insert(principals).values(id=row["principal_id"],kind="laboratory",organization_id=row["organization_id"]))
     db.execute(insert(devices).values(id=row["device_id"],principal_id=row["principal_id"],public_key_hex=row["public_key_hex"]))
     db.execute(insert(lab_bindings).values(organization_id=row["organization_id"],cabinet_id=ca,lab_id=lab))
+    stage_external_audit(db,principal_id=row["principal_id"],device_id=row["device_id"],cabinet_id=ca,action="ENROLLMENT_COMPLETED",resource_id=lab)
     _audit(db,ca,lab,"EXTERNAL_LAB_ENROLLMENT_COMPLETED")
     return {"principal_id":row["principal_id"],"device_id":row["device_id"]}
 
