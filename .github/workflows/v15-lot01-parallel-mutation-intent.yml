@@ -1,7 +1,7 @@
 name: V1.5 LOT01 parallel A - mutation intent contract
 on:
   push:
-    branches: [ci/v15-lot01-parallel-a-authority-20261128, ci/v15-lot01-parallel-convergence-20261128]
+    branches: [ci/v15-lot01-parallel-a-authority-20261128, ci/v15-lot01-parallel-convergence-20261128, ci/v15-lot01-b-runtime-20261128]
 permissions:
   contents: read
 jobs:
