@@ -8,7 +8,7 @@ const positive=id=>{const x=val(id);if(!/^[1-9][0-9]*$/.test(x)||!Number.isSafeI
 const hex=x=>/^[0-9a-f]{64}$/.test(x);
 let busy=false, epoch=0;
 function clear(){
- epoch++;el('owner-password').value='';el('owner-confirm').checked=false;
+ epoch++;el('owner-password').value='';el('owner-confirm').checked=false;el('owner-action').value='';
  el('handoff').value='';show('owner-state','Prêt · confirmation requise');
 }
 async function run(action){
@@ -17,7 +17,7 @@ async function run(action){
  busy=true;for(const b of document.querySelectorAll('[data-owner-action]'))b.disabled=true;
  el('handoff').value='';
  try{
-  if(!el('owner-confirm').checked||!el('owner-password').value)throw Error('confirmation');
+  if(el('owner-action').value!==action||!el('owner-confirm').checked||!el('owner-password').value)throw Error('confirmation');
   const auth={password:el('owner-password').value,confirm:true};
   const lab=positive('owner-lab');
   let data,endpoint;
@@ -44,9 +44,12 @@ async function run(action){
    show('owner-state','Invitation préparée · transmettre au laboratoire vérifié');
   }else show('owner-state',action==='grant'?'Commande attribuée':'Identité révoquée');
  }catch{if(gen===epoch)show('owner-state','Action refusée ou indisponible');}
- finally{el('owner-password').value='';el('owner-confirm').checked=false;busy=false;for(const b of document.querySelectorAll('[data-owner-action]'))b.disabled=false;}
+ finally{el('owner-password').value='';el('owner-confirm').checked=false;el('owner-action').value='';busy=false;for(const b of document.querySelectorAll('[data-owner-action]'))b.disabled=false;}
 }
 for(const b of document.querySelectorAll('[data-owner-action]'))b.addEventListener('click',()=>run(b.dataset.ownerAction));
+for(const id of ['owner-lab','owner-public','owner-fingerprint','owner-principal','owner-order','owner-action']){
+ el(id).addEventListener('input',()=>{epoch++;el('owner-password').value='';el('owner-confirm').checked=false;show('owner-state','Prêt · confirmation requise');});
+}
 el('owner-clear').addEventListener('click',clear);
 window.addEventListener('pagehide',clear);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();});
