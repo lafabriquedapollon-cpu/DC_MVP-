@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SignupEmailVerification } from './SignupEmailVerification';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { authService } from '../services/auth';
 import { Lock, Mail, User, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
@@ -14,6 +15,7 @@ export const RegisterPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
   const [acceptTerms, setAcceptTerms] = useState(false);
   const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   useNavigate();
@@ -32,7 +34,12 @@ export const RegisterPage: React.FC = () => {
     setError('');
 
     try {
-      await authService.register(email, password, fullName, acceptTerms, acceptPrivacy);
+      const result = await authService.register(email, password, fullName, acceptTerms, acceptPrivacy);
+      setPassword('');
+      if (result?.status === 'request_received') {
+        setVerificationEmail(email.trim());
+        return;
+      }
       setSuccess(true);
       toast.success('Demande envoyée avec succès !');
     } catch (err: any) {
@@ -65,7 +72,9 @@ export const RegisterPage: React.FC = () => {
             </p>
           </div>
 
-          {success ? (
+          {verificationEmail !== null ? (
+            <SignupEmailVerification email={verificationEmail} onBack={() => setVerificationEmail(null)} />
+          ) : success ? (
             <motion.div 
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -88,11 +97,11 @@ export const RegisterPage: React.FC = () => {
           ) : (
             <form onSubmit={handleRegister} className="space-y-5">
             <div>
-              <label className="block text-sm font-bold text-text-main mb-1.5 ml-1">Nom Complet</label>
+              <label htmlFor="register-full-name" className="block text-sm font-bold text-text-main mb-1.5 ml-1">Nom Complet</label>
               <div className="relative">
                 <User className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted w-5 h-5" />
                 <input
-                  type="text"
+                  id="register-full-name" type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="w-full pl-12 pr-4 py-3 bg-background/50 border border-border-main rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-medium text-text-main"
@@ -103,11 +112,11 @@ export const RegisterPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-bold text-text-main mb-1.5 ml-1">Email Professionnel</label>
+              <label htmlFor="register-email" className="block text-sm font-bold text-text-main mb-1.5 ml-1">Email Professionnel</label>
               <div className="relative">
                 <Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted w-5 h-5" />
                 <input
-                  type="email"
+                  id="register-email" type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full pl-12 pr-4 py-3 bg-background/50 border border-border-main rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-medium text-text-main"
@@ -118,11 +127,11 @@ export const RegisterPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-bold text-text-main mb-1.5 ml-1">Mot de passe</label>
+              <label htmlFor="register-password" className="block text-sm font-bold text-text-main mb-1.5 ml-1">Mot de passe</label>
               <div className="relative">
                 <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-text-muted w-5 h-5" />
                 <input
-                  type="password"
+                  id="register-password" type="password" autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full pl-12 pr-4 py-3 bg-background/50 border border-border-main rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all font-medium text-text-main"
@@ -196,7 +205,7 @@ export const RegisterPage: React.FC = () => {
           </form>
           )}
 
-          {!success && (
+          {!success && verificationEmail === null && (
             <div className="mt-8 pt-6 border-t border-border-main flex flex-col items-center gap-4">
               <p className="text-sm text-text-muted">
                 Déjà inscrit ?{' '}

@@ -179,6 +179,18 @@ export const authService = {
     return response.data;
   },
 
+  async verifySignupEmail(email: string, password: string, code: string): Promise<boolean> {
+    const r=await fetch(API_URL+'/auth/signup-email/verify',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,code})});
+    if(!r.ok)throw Error('Verification unavailable');
+    const body=await r.json();
+    return body?.verified===true;
+  },
+
+  async resendSignupEmail(email: string, password: string): Promise<void> {
+    const r=await fetch(API_URL+'/auth/signup-email/resend',{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+    if(r.status!==202)throw Error('Verification unavailable');
+  },
+
   async previewTrialCode(code: string) {
     const response = await axios.get(`${API_URL}/public/trial-code/${encodeURIComponent(code)}`);
     return response.data;

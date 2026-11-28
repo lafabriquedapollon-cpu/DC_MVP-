@@ -232,6 +232,20 @@ jobs:
                   app.include_router(lab_router, prefix=PREFIX)
                   pocket_entry=next(r.endpoint for r in lab_router.routes if r.path=="/shell")
                   app.add_api_route("/mobile/laboratory",pocket_entry,methods=["GET"],include_in_schema=False)
+                  from backend.services import signup_email_otp_rehearsal as signup_otp
+                  import secrets
+                  def synthetic_deliver(email, code):
+                      # Ephemeral runner-only mailbox, no HTTP endpoint or artifact.
+                      names={"ci-otp-ui-chromium@example.com":"chromium","ci-otp-ui-webkit@example.com":"webkit"}
+                      if email not in names:
+                          return False
+                      path=Path(os.environ["DC_LAB_ROOT"])/("otp-ui-"+names[email])
+                      fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+                      with os.fdopen(fd,"w") as f:
+                          f.write(code)
+                      return True
+                  signup_otp.configure(key=secrets.token_bytes(32),deliver=synthetic_deliver)
+                  app.include_router(signup_otp.create_router(),prefix="/api/auth")
                   added=app.router.routes[before:]
                   app.router.routes[:]=added+app.router.routes[:before]
                   root=os.environ["DC_LAB_ROOT"]
