@@ -62,10 +62,12 @@ def _decode_mobile_identity(authorization: str, db: Session):
         if not device_id:
             raise err
         user = db.query(models.User).filter(models.User.id == user_id).first()
+        from backend.services import signup_email_otp_rehearsal as signup_otp
         approval = getattr(user, "approval_status", "approved") if user else None
         if (
             not user
             or not user.is_active
+            or not signup_otp.auth_allowed(db,user)
             or (getattr(user, "employer_id", None) is not None and getattr(user, "is_archived", False))
             or user.get_employer_id() != tenant_id
             or (getattr(user, "employer_id", None) is not None and (approval or "approved") != "approved")

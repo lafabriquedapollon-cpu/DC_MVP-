@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [enrollment, authority, projection, email-otp]
+        scope: [enrollment, authority, projection, email-otp, email-otp-auth]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -295,6 +295,7 @@ jobs:
             authority) timeout --kill-after=10s 180s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_external_lab_authority ;;
             projection) timeout --kill-after=10s 180s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_external_lab_projection ;;
             email-otp) timeout --kill-after=10s 180s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_signup_email_otp ;;
+            email-otp-auth) timeout --kill-after=10s 180s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_signup_email_otp_auth ;;
             *) exit 1 ;;
           esac
           echo LOT01_STOCK_R0_PASS

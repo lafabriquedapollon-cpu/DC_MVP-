@@ -19,6 +19,7 @@ from backend.schemas.superadmin import (
     UpdateClientNotes,
 )
 from backend.services.license_service import LicenseService
+from backend.services import signup_email_otp_rehearsal as signup_otp
 from backend.services.notification_service import notification_service
 from backend.services.subscription_policy import (
     count_reserved_team_usage,
@@ -110,6 +111,13 @@ def validate_client(
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+
+    if signup_otp.approval_required(db,user):
+        signup_otp.stage_approval(db,user)
+        add_license_history(db,user_id,admin.id,"COMPTE_VALIDE_ESSAI_30J",30)
+        db.commit()
+        invalidate_license_cache(user.email)
+        return {"status":"success","message":"Compte verifie et approuve en LAB."}
 
     user.is_active = True
     now = datetime.utcnow()
@@ -214,6 +222,8 @@ def grant_license(
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
 
+    if signup_otp.approval_required(db,user) and not signup_otp.auth_allowed(db,user):
+        raise HTTPException(409,"Verification et approbation requises.")
     now = datetime.utcnow()
     current_expiry = user.license_expires_at if user.license_expires_at and user.license_expires_at > now else now
 

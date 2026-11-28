@@ -24,6 +24,7 @@ from backend.security import (
 from backend.schemas import TokenData, SupabaseSyncRequest
 from backend.utils.rate_limit import check_rate_limit
 from backend.config import settings
+from backend.services import signup_email_otp_rehearsal as signup_otp
 import httpx
 from urllib.parse import urlencode
 
@@ -108,7 +109,7 @@ async def get_current_user(
     except (JWTError, ValueError, KeyError, TypeError):
         raise credentials_exception
 
-    if user is None or not user.is_active or is_archived_team_member(user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
@@ -277,7 +278,7 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not user.is_active or is_archived_team_member(user):
+    if not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         audit_service.log(
             db=db,
             user_id=user.id,
@@ -386,7 +387,7 @@ async def refresh_access_token(
         raise credentials_exception
 
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None or not user.is_active or is_archived_team_member(user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
@@ -481,6 +482,9 @@ async def signup_client(
             status_code=400,
             detail="Vous devez accepter les CGU et la politique de confidentialite pour creer un compte.",
         )
+
+    if signup_otp.enabled():
+        return signup_otp.signup(db,req)
 
     existing = db.query(models.User).filter(models.User.email == req.email).first()
     if existing:
@@ -688,7 +692,7 @@ async def google_callback(
         _google_clear_state_cookie(redirect)
         return redirect
 
-    if not user.is_active or is_archived_team_member(user):
+    if not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         redirect = RedirectResponse(url=f"{frontend_url}/login?error=account_inactive")
         _google_clear_state_cookie(redirect)
         return redirect
