@@ -35,6 +35,24 @@ byId('create-key').addEventListener('click',()=>run(async generation=>{
  const fp=hex(await crypto.subtle.digest('SHA-256',Uint8Array.from(p.match(/../g),x=>parseInt(x,16))));
  if(generation===epoch)text('key-fingerprint',fp);
 }));
+byId('preview-invitation').addEventListener('click',()=>{clear();byId('confirm-invitation').checked=false;text('invitation-preview','');return run(async generation=>{
+ const raw=byId('received-invitation').value;
+ if(raw.length>4096)throw Error('invitation');
+ const m=JSON.parse(raw),a=parse(m);
+ const uuid=x=>typeof x==='string'&&/^[0-9a-f-]{36}$/.test(x);
+ const pub=value('public-key'),cabinet=idValue('cabinet-id'),lab=idValue('lab-id');
+ if(Object.keys(m).sort().join(',')!=='device_id,message_hex,nonce,organization_id,principal_id'||
+ !Array.isArray(a)||a.length!==9||a[0]!=='dc/external-lab-enrollment/v1'||
+ a[1]!==m.nonce||a[2]!==cabinet||a[3]!==lab||a[4]!==pub||
+ a[5]!==m.principal_id||a[6]!==m.organization_id||a[7]!==m.device_id||
+ !uuid(m.device_id)||!uuid(m.principal_id)||!uuid(m.organization_id)||
+ !Number.isFinite(Date.parse(a[8]+'Z'))||Date.parse(a[8]+'Z')<=Date.now()||
+ await getDevicePublicKey(value('key-id'))!==pub)throw Error('binding');
+ if(generation!==epoch)return;
+ byId('device-id').value=m.device_id;byId('principal-id').value=m.principal_id;
+ text('invitation-preview','Cabinet '+cabinet+' · Laboratoire '+lab+' · clé correspondante. Vérifier le propriétaire par un canal de confiance.');
+ text('state','Invitation prête à confirmer');
+});});
 byId('accept-invitation').addEventListener('click',()=>{clear();return run(async generation=>{
  const b=binding();
  if(!byId('confirm-invitation').checked||await getDevicePublicKey(b.key)!==b.pub)throw Error('confirmation');
@@ -50,7 +68,7 @@ byId('accept-invitation').addEventListener('click',()=>{clear();return run(async
  const r=await post('/enrollment/complete',{nonce:m.nonce,signature_hex:sig});
  if(generation!==epoch)return;
  if(r.device_id!==b.device||r.principal_id!==b.principal)throw Error('binding');
- byId('received-invitation').value='';byId('confirm-invitation').checked=false;
+ byId('received-invitation').value='';byId('confirm-invitation').checked=false;text('invitation-preview','');
  text('state','Invitation acceptée · aucune commande attribuée automatiquement');
 });});
 byId('connect').addEventListener('click',()=>{clear();return run(async generation=>{
@@ -82,6 +100,7 @@ byId('lock').addEventListener('click',()=>{clear();byId('received-invitation').v
 byId('forget-key').addEventListener('click',()=>{clear();return run(async generation=>{
  const id=value('key-id');await deleteDeviceKey(id);if(generation===epoch)text('state','Clé locale supprimée. Révocation Desktop requise.');
 });});
-for(const input of document.querySelectorAll('input[data-binding]'))input.addEventListener('input',()=>{clear();byId('confirm-invitation').checked=false;});
+for(const input of document.querySelectorAll('input[data-binding]'))input.addEventListener('input',()=>{clear();byId('confirm-invitation').checked=false;text('invitation-preview','');});
+byId('received-invitation').addEventListener('input',()=>{clear();byId('confirm-invitation').checked=false;text('invitation-preview','');});
 window.addEventListener('pagehide',()=>{clear();byId('received-invitation').value='';byId('confirm-invitation').checked=false;});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clear();byId('received-invitation').value='';byId('confirm-invitation').checked=false;}});
