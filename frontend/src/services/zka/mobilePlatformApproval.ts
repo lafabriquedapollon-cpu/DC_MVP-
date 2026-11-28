@@ -12,9 +12,13 @@ function platformOrigin(ctx: PlatformVaultContext): string {
 }
 
 export class PocketPlatformError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string) {
     super('Accès plateforme indisponible.');
     this.name = 'PocketPlatformError';
+    this.status = status;
+    this.code = code;
   }
 }
 async function platformResponse(response: Response): Promise<unknown> {
