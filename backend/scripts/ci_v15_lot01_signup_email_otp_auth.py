@@ -13,6 +13,9 @@ assert_lab()
 assert os.environ["DC_TEST_SCOPE"]=="email-otp-auth"
 rows=[];mailbox={}
 password=os.environ["DC_SYNTH_PASSWORD"]
+rotation_secret=secrets.token_hex(32)
+next_rotation_secret=secrets.token_hex(32)
+new_password=secrets.token_hex(24)
 email="ci-otp-signup@example.com"
 unknown="ci-otp-unknown@example.com"
 base="http://127.0.0.1:8008"
@@ -34,7 +37,7 @@ with database.SessionLocal() as db:
         principal=db.query(models.User).filter_by(email=settings.SUPERADMIN_EMAIL).one()
         principal_id=principal.id
         assert not is_superadmin_user(principal)
-        otp.stage_bind_superadmin(db,user_id=principal_id)
+        otp.stage_bind_superadmin(db,user_id=principal_id,rotation_secret=rotation_secret)
 
 def check(label,value):
     row={"label":label,"pass":bool(value)};rows.append(row);print(json.dumps(row),flush=True);assert row["pass"],label
@@ -68,7 +71,7 @@ async def run():
         db.rollback()
     with database.SessionLocal() as db:
         try:
-            db.execute(insert(otp.superadmin_identity).values(singleton=2,user_id=999999,email="ci-second@example.com",credential_binding="0"*64))
+            db.execute(insert(otp.superadmin_identity).values(singleton=2,user_id=999999,email="ci-second@example.com",credential_binding="0"*64,generation="1"*64,rotation_digest=None))
             db.commit()
         except IntegrityError:
             db.rollback();check("database rejects a second singleton slot",True)
@@ -90,7 +93,7 @@ async def run():
     async with httpx.AsyncClient(transport=transport,base_url=base,follow_redirects=False) as applicant, httpx.AsyncClient(transport=transport,base_url=base,follow_redirects=False) as admin:
         r=await admin.post("/api/auth/login",data={"username":"ci-platform-admin@example.com","password":password})
         check("existing platform admin authenticates",r.status_code==200)
-        token=r.json()["access_token"];headers={"Authorization":"Bearer "+token}
+        token=r.json()["access_token"];old_admin_refresh=r.json()["refresh_token"];headers={"Authorization":"Bearer "+token}
         r=await admin.get("/api/workstation/state",headers=headers)
         check("existing platform admin workstation bootstraps",r.status_code==200)
         reserved=await applicant.post("/api/auth/signup",json=signup(settings.SUPERADMIN_EMAIL.upper()))
@@ -183,7 +186,84 @@ async def run():
             db.rollback()
         r=await applicant.post("/api/auth/refresh",json={"refresh_token":refresh})
         check("verified approved refresh succeeds",r.status_code==200)
-    assert len(rows)==44 and len({r["label"] for r in rows})==44
+        # Local-only credential rotation: preserve the singleton and revoke the prior sessions.
+        import uuid
+        from backend.routers.mobile import _create_mobile_jwt,_create_mobile_refresh_jwt
+        from backend.security import verify_password,SECRET_KEY,ALGORITHM,create_access_token
+        from jose import jwt
+        device_id=str(uuid.uuid4())
+        mobile_access=_create_mobile_jwt(principal_id,"ADMIN",principal_id,device_id)
+        mobile_refresh=_create_mobile_refresh_jwt(principal_id,"ADMIN",principal_id,device_id)
+        jti=jwt.decode(mobile_refresh,SECRET_KEY,algorithms=[ALGORITHM])["jti"]
+        with database.SessionLocal() as db:
+            with db.begin():
+                db.add(models.MobilePairedDevice(device_id=device_id,user_id=principal_id,employer_id=principal_id,client_public_key_hex="04"+"00"*64,refresh_jti=jti))
+                pair=models.ZKAPairingToken(token=str(uuid.uuid4()),user_id=principal_id,employer_id=principal_id,public_id="SYNTHETIC",master_key=secrets.token_hex(32),role="ADMIN",expires_at=datetime.utcnow()+timedelta(minutes=5))
+                db.add(pair);db.flush();pair_id=pair.id
+                ordinary_id=db.query(models.User).filter_by(email="ci-owner@example.com").one().id
+                other_device_id=str(uuid.uuid4())
+                db.add(models.MobilePairedDevice(device_id=other_device_id,user_id=ordinary_id,employer_id=ordinary_id,client_public_key_hex="04"+"00"*64,refresh_jti=str(uuid.uuid4())))
+        from backend.routers.mobile_legacy import _decode_mobile_identity
+        from fastapi import HTTPException
+        with database.SessionLocal() as db:
+            check("old paired mobile token works before rotation",_decode_mobile_identity("Bearer "+mobile_access,db)[0].id==principal_id)
+            before=dict(otp._identity(db))
+        def rotate(**overrides):
+            args=dict(user_id=principal_id,current_password=password,new_password=new_password,rotation_secret=rotation_secret,next_rotation_secret=next_rotation_secret,confirm=True)
+            args.update(overrides)
+            with database.SessionLocal() as db:
+                with db.begin():otp.stage_rotate_superadmin(db,**args)
+        def denied(**overrides):
+            try:rotate(**overrides)
+            except EmailVerificationRefused:return True
+            return False
+        check("rotation rejects missing explicit confirmation",denied(confirm=False))
+        check("rotation rejects wrong current password",denied(current_password="wrong-synthetic-password"))
+        check("rotation rejects wrong independent secret",denied(rotation_secret=secrets.token_hex(32)))
+        check("rotation rejects reuse of independent secret",denied(next_rotation_secret=rotation_secret))
+        check("rotation rejects ordinary user identity",denied(user_id=ordinary_id))
+        check("rotation rejects unchanged password",denied(new_password=password))
+        with database.SessionLocal() as db:
+            check("denied rotations leave identity unchanged",dict(otp._identity(db))==before)
+        try:
+            with database.SessionLocal() as db:
+                with db.begin():
+                    otp.stage_rotate_superadmin(db,user_id=principal_id,current_password=password,new_password=new_password,rotation_secret=rotation_secret,next_rotation_secret=next_rotation_secret,confirm=True)
+                    raise RuntimeError("synthetic rollback")
+        except RuntimeError:
+            pass
+        with database.SessionLocal() as db:
+            check("rotation rollback preserves credential binding and mobile device",dict(otp._identity(db))==before and verify_password(password,db.get(models.User,principal_id).hashed_password) and db.get(models.MobilePairedDevice,device_id).revoked_at is None and db.get(models.ZKAPairingToken,pair_id) is not None)
+        # Old email-only signed token must be rejected even before rotation.
+        async with httpx.AsyncClient(transport=transport,base_url=base) as isolated:
+            legacy=create_access_token({"sub":settings.SUPERADMIN_EMAIL})
+            r=await isolated.get("/api/auth/me",headers={"Authorization":"Bearer "+legacy})
+            check("legacy email-only SuperAdmin JWT denied",r.status_code==401)
+        rotate()
+        with database.SessionLocal() as db:
+            after=dict(otp._identity(db));u=db.get(models.User,principal_id)
+            check("rotation preserves singleton principal and email",after["user_id"]==before["user_id"] and after["email"]==before["email"] and is_superadmin_user(u))
+            check("rotation replaces generation credential and independent secret",all(after[k]!=before[k] for k in ("generation","credential_binding","rotation_digest")) and verify_password(new_password,u.hashed_password) and not verify_password(password,u.hashed_password))
+            check("rotation revokes only targeted mobile device and pending pairing",db.get(models.MobilePairedDevice,device_id).revoked_at is not None and db.get(models.ZKAPairingToken,pair_id) is None and db.get(models.MobilePairedDevice,other_device_id).revoked_at is None)
+            try:_decode_mobile_identity("Bearer "+mobile_access,db)
+            except HTTPException as exc:check("old mobile access refused after rotation",exc.status_code==401)
+            else:check("old mobile access refused after rotation",False)
+            check("rotation audit atomic and unique",db.query(models.AuditLog).filter_by(user_id=principal_id,action="SUPERADMIN_CREDENTIAL_ROTATED").count()==1)
+        check("consumed rotation secret cannot replay with new password",denied(current_password=new_password,new_password=secrets.token_hex(24),next_rotation_secret=secrets.token_hex(32)))
+        r=await admin.get("/api/auth/me",headers=headers)
+        check("old desktop access denied after rotation",r.status_code==401)
+        r=await admin.post("/api/auth/refresh",json={"refresh_token":old_admin_refresh})
+        check("old desktop refresh denied after rotation",r.status_code==401)
+        async with httpx.AsyncClient(transport=transport,base_url=base) as fresh:
+            r=await fresh.post("/api/mobile/refresh-token",json={"refresh_token":mobile_refresh})
+            check("old mobile refresh denied after rotation",r.status_code==401)
+            r=await fresh.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":password})
+            check("old password denied after rotation",r.status_code==401)
+            r=await fresh.post("/api/auth/login",data={"username":settings.SUPERADMIN_EMAIL,"password":new_password})
+            check("new password authenticates same singleton",r.status_code==200)
+            r=await fresh.get("/api/auth/me")
+            check("new desktop session retains exact SuperAdmin identity",r.status_code==200 and r.json()["is_superadmin"] is True and r.json()["id"]==principal_id)
+    assert len(rows)==66 and len({r["label"] for r in rows})==66
 try:
     asyncio.run(run())
 finally:
