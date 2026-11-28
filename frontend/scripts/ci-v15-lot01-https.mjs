@@ -375,6 +375,107 @@ try{
   await p.evaluate(async()=>{const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');await MobileStorage.clearAll()});
   await cdp.send('WebAuthn.removeVirtualAuthenticator',{authenticatorId});await pocket.close();await desktop.close();
   mark('synthetic browser vault and virtual authenticator removed');
+
+  // Cross-axis FUE: actual owner settings, two isolated tenant sessions and
+  // two real paired Pocket runtimes. No direct DOM/storage theme injection.
+  stage='theme-owner-sessions';
+  const ownerContexts=[];
+  const readProfile=async page=>page.evaluate(async()=>{
+    const r=await fetch('/api/clinics/me',{credentials:'include',cache:'no-store'});
+    if(!r.ok)throw Error('theme profile read refused');
+    const x=await r.json();
+    return {selected_theme:x.selected_theme,primary_color:x.primary_color,secondary_color:x.secondary_color,accent_color:x.accent_color};
+  });
+  const themeOwner=async email=>{
+    const c=await context();ownerContexts.push(c);const page=await c.newPage();
+    await page.goto(origin+'/login');
+    await page.locator('input[type=email]').fill(email);
+    await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+    await response(page,'/api/auth/login','POST',200,()=>page.locator('button[type=submit]').first().click());
+    await page.waitForURL(u=>u.pathname==='/dashboard',{timeout:60000});
+    const initial=await readProfile(page);
+    return {page,initial};
+  };
+  const ownerA=await themeOwner('ci-owner@example.com'),ownerB=await themeOwner('ci-other@example.com');
+  mark('theme FUE two actual isolated owner sessions');
+  const themePocket=async owner=>{
+    const token=await owner.page.evaluate(async()=>{
+      const me=await fetch('/api/auth/me',{credentials:'include'});if(!me.ok)throw Error('theme identity');
+      const u=await me.json();
+      const r=await fetch('/api/mobile/bridge-pairing',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'include',body:JSON.stringify({target_user_id:u.id,destination:'agenda'})});
+      if(!r.ok)throw Error('theme pairing');return (await r.json()).token_code;
+    });
+    const c=await context(pocketBrowser);ownerContexts.push(c);const page=await c.newPage();
+    await page.setViewportSize({width:390,height:900});
+    await page.goto(origin+'/mobile/onboarding');
+    const paired=await page.evaluate(async token=>{
+      const {generateClientKeyPair,deriveMasterKey}=await import('/src/services/zka/ecdhPairing.ts');
+      const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');
+      const {privateKey,publicKeyHex}=await generateClientKeyPair();
+      const r=await fetch('/api/mobile/claim-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,client_public_key_hex:publicKeyHex}),credentials:'omit'});
+      if(!r.ok)return false;const data=await r.json();
+      const masterKey=await deriveMasterKey(privateKey,data.server_public_key_hex,data.encrypted_master_key_hex);
+      await MobileStorage.saveCredentials({publicId:data.publicId,masterKey,access_token:data.access_token,refresh_token:data.refresh_token,device_id:data.device_id,api_base_url:location.origin});
+      return MobileStorage.isPaired();
+    },token);assert(paired,'actual theme Pocket pairing');
+    return page;
+  };
+  const waitTheme=async(page,profile)=>page.waitForFunction(profile=>{
+    const root=document.documentElement;
+    const expected=profile.selected_theme&&profile.selected_theme!=='elite'?profile.selected_theme:'';
+    return root.dataset.theme===expected&&root.style.getPropertyValue('--primary').toLowerCase()===(profile.primary_color||'').toLowerCase();
+  },profile,{timeout:30000});
+  const syncTheme=async(page,profile)=>{
+    const r=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/clinics/mobile-theme'&&r.request().method()==='GET',{timeout:30000});
+    await page.goto(origin+'/mobile/dashboard');
+    const rr=await r;assert.equal(rr.status(),200);
+    assert.deepEqual(Object.keys(await rr.json()),['payload'],'encrypted theme response');
+    await waitTheme(page,profile);
+  };
+  stage='theme-pair-and-before';
+  const pa=await themePocket(ownerA),pb=await themePocket(ownerB);
+  await syncTheme(pa,ownerA.initial);await syncTheme(pb,ownerB.initial);
+  mark('theme FUE both paired Pocket routes consume encrypted server themes');
+  await ownerA.page.goto(origin+'/settings');
+  await ownerA.page.getByRole('button',{name:'Design & Ambiance',exact:true}).click();
+  await ownerA.page.getByRole('button',{name:/Ambiance active/i}).waitFor();
+  await shot(ownerA.page,'theme-before-desktop-1280');
+  await shot(pa,'theme-before-pocket-390');
+  stage='theme-real-settings-save';
+  const nextTheme=ownerA.initial.selected_theme==='graphite'?'elite':'graphite';
+  await ownerA.page.getByRole('button',{name:/Ambiance active/i}).click();
+  await ownerA.page.getByRole('button',{name:nextTheme==='graphite'?/Swiss Clinic/:/Royal Elite/}).click();
+  await ownerA.page.getByRole('button',{name:/Appliquer l'ambiance/}).click();
+  await response(ownerA.page,'/api/clinics/me','PUT',200,()=>ownerA.page.getByRole('button',{name:'Enregistrer la configuration'}).click());
+  const saved=await readProfile(ownerA.page);
+  assert.equal(saved.selected_theme,nextTheme);
+  assert.notEqual(saved.selected_theme,ownerA.initial.selected_theme);
+  assert.deepEqual(await readProfile(ownerB.page),ownerB.initial);
+  await waitTheme(ownerA.page,saved);
+  mark('theme FUE actual settings save persisted A and left B unchanged');
+  stage='theme-pocket-reload';
+  await syncTheme(pa,saved);await syncTheme(pb,ownerB.initial);
+  mark('theme FUE A Pocket receives changed palette while B retains original palette');
+  await shot(ownerA.page,'theme-after-desktop-1280');
+  await shot(pa,'theme-after-pocket-390');
+  stage='theme-device-revocation';
+  const revoked=await pa.evaluate(async()=>{
+    const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');
+    const c=await MobileStorage.getCredentials();
+    if(!c)throw Error('missing synthetic credentials');
+    const headers={Authorization:'Bearer '+c.access_token};
+    const revoke=await fetch('/api/mobile/revoke-device',{method:'POST',headers,credentials:'omit'});
+    const denied=await fetch('/api/clinics/mobile-theme',{headers,credentials:'omit',cache:'no-store'});
+    return {revoke:revoke.status,denied:denied.status};
+  });
+  assert.deepEqual(revoked,{revoke:200,denied:401});
+  await syncTheme(pb,ownerB.initial);
+  mark('theme FUE revoked A device denied while B actual Pocket remains authorized');
+  stage='theme-cleanup';
+  for(const page of [pa,pb])await page.evaluate(async()=>{const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');await MobileStorage.clearAll()});
+  for(const c of ownerContexts)await c.close();
+  mark('theme FUE synthetic contexts and paired local storage removed');
+
 }catch(err){
   const pocketState=p&&!p.isClosed()?await p.evaluate(()=>({state:document.querySelector('[data-r5-pocket-platform]')?.getAttribute('data-r5-platform-state')||'absent',online:navigator.onLine,hidden:document.hidden,secure:window.isSecureContext})).catch(()=>null):null;
   console.log('LOT01_HTTPS_DIAGNOSTIC '+JSON.stringify({stage,type:err?.name==='TimeoutError'?'TimeoutError':'Other',pocketState,observed:observed.slice(-40)}));
@@ -386,5 +487,5 @@ finally{
   proxy.closeAllConnections();await new Promise(resolve=>proxy.close(resolve));
   fs.writeFileSync(path.join(evidence,'https-status.json'),JSON.stringify(rows));
 }
-assert.equal(rows.length,38);
+assert.equal(rows.length,48);
 assert(rows.every(r=>r.pass===true),'accessibility gate failed; see explicit focus and reflow diagnostics');
