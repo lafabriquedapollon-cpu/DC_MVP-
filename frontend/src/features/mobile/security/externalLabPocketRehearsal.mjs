@@ -33,8 +33,7 @@ byId('create-key').addEventListener('click',()=>run(async generation=>{
  byId('public-key').value=p;
  text('state','Clé créée. Faire vérifier son empreinte par le propriétaire.');
 }));
-byId('connect').addEventListener('click',()=>run(async generation=>{
- clear();generation=epoch;
+byId('connect').addEventListener('click',()=>{clear();return run(async generation=>{
  const b=binding();
  if(await getDevicePublicKey(b.key)!==b.pub)throw Error('key');
  const m=await post('/session/challenge',{device_id:b.device,cabinet_id:b.cabinet});
@@ -43,7 +42,7 @@ byId('connect').addEventListener('click',()=>run(async generation=>{
  const r=await post('/session/issue',{nonce:m.nonce,signature_hex:sig});
  if(generation!==epoch)return;
  token={raw:r.token,b};text('state','Session active');
-}));
+});});
 byId('read-order').addEventListener('click',()=>run(async generation=>{
  if(!token)throw Error('locked');
  const {raw,b}=token,order=idValue('order-id');
@@ -60,9 +59,9 @@ byId('read-order').addEventListener('click',()=>run(async generation=>{
  text('state','Lecture autorisée');
 }));
 byId('lock').addEventListener('click',clear);
-byId('forget-key').addEventListener('click',()=>run(async()=>{
- const id=value('key-id');clear();await deleteDeviceKey(id);text('state','Clé locale supprimée. Révocation Desktop requise.');
-}));
+byId('forget-key').addEventListener('click',()=>{clear();return run(async generation=>{
+ const id=value('key-id');await deleteDeviceKey(id);if(generation===epoch)text('state','Clé locale supprimée. Révocation Desktop requise.');
+});});
 for(const input of document.querySelectorAll('input[data-binding]'))input.addEventListener('input',clear);
 window.addEventListener('pagehide',clear);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();});
