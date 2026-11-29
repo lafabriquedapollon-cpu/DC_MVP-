@@ -551,6 +551,36 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await shot(pocket,'pocket-today-agenda-after-scrolled');
   await checkAppointmentTarget('Pocket Today C accessible name and target geometry',todayC,c,44);
   await checkAppointmentTarget('Pocket Today D accessible name and target geometry',todayD,extraPatient,44);
+  const verifyScaledIdentity=async(label,locators,shotName)=>{
+   const elements=[];
+   try {
+    for(const locator of locators){
+     await locator.waitFor({state:'visible',timeout:15000});
+     const handle=await locator.elementHandle();
+     assert(handle);
+     const previous=await handle.evaluate(el=>({style:el.getAttribute('style'),font:parseFloat(getComputedStyle(el).fontSize)}));
+     elements.push({handle,previous});
+     await handle.evaluate((el,font)=>{el.style.fontSize=(font*2)+'px';el.style.lineHeight='1.25';},previous.font);
+    }
+    for(const {handle,previous} of elements){
+     const ok=await handle.evaluate((el,font)=>{
+      const box=el.getBoundingClientRect(),parent=el.parentElement.getBoundingClientRect();
+      return Math.abs(parseFloat(getComputedStyle(el).fontSize)-font*2)<0.1
+       && el.textContent.trim().length>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1
+       && box.left>=parent.left-1&&box.right<=parent.right+1&&box.bottom<=parent.bottom+1;
+     },previous.font);
+     check(label+' full identity at 200% text',ok);
+    }
+    check(label+' 200% identity text no document horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+    await locators[locators.length-1].scrollIntoViewIfNeeded();
+    await shot(pocket,shotName);
+   } finally {
+    for(const {handle,previous} of elements){
+     await handle.evaluate((el,style)=>{if(style===null)el.removeAttribute('style');else el.setAttribute('style',style);},previous.style);
+     await handle.dispose();
+    }
+   }
+  };
   stage='pocket-responsive-320';
   await pocket.setViewportSize({width:320,height:844});
   await pocket.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready'&&!!document.querySelector('[data-dc-pocket-compact-agenda]'),{},{timeout:20000});
@@ -560,7 +590,11 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await checkAppointmentTarget('Pocket 320 Today C accessible target',todayC,c,44);
   await checkAppointmentTarget('Pocket 320 Today D accessible target',todayD,extraPatient,44);
   check('Pocket 320 document no horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  const nextIdentity=pocket.locator('[data-pocket-next-patient-name]');
+  await nextIdentity.waitFor({timeout:15000});
+  check('Pocket 320 first patient full identity visible',await nextIdentity.evaluate(el=>el.textContent.toLowerCase().includes('fixturec')&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1&&getComputedStyle(el).whiteSpace==='normal'&&getComputedStyle(el).textOverflow!=='ellipsis'));
   await shot(pocket,'pocket-today-agenda-320');
+  await verifyScaledIdentity('Pocket Today 320',[nextIdentity,todayC.locator('[data-pocket-appointment-name]'),todayD.locator('[data-pocket-appointment-name]')],'pocket-today-320-identity-text200');
   await pocket.setViewportSize({width:390,height:844});
   stage='pocket-responsive-agenda-320';
   await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
@@ -572,6 +606,7 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await checkAppointmentTarget('Pocket 320 Agenda D full identity and target',cardD,extraPatient,44);
   check('Pocket 320 Agenda document no horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
   await shot(pocket,'pocket-agenda-320');
+  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');
   await pocket.setViewportSize({width:390,height:844});
  }catch(error){
   if(pocket){try{
