@@ -54,6 +54,7 @@ const verdict=(label,pass,extra={})=>{const row={label,pass,...extra};evidence.p
 try{
  const A=await register((await login('ci-owner@example.com')).access_token);
  const patient=await makePatient(A,'AuthoritySynthetic','0600000001');
+ const visitor=await makePatient(A,'AssistanceSynthetic','0600000002');assert(visitor.id!==patient.id);
  const runPython=(code,data)=>execFileSync(process.env.DC_PYTHON,['-c',code],{input:JSON.stringify(data),encoding:'utf8',timeout:30000}).trim().split('\n').at(-1);
  const ids=JSON.parse(runPython(`import os,json,sys
 from datetime import datetime
@@ -64,7 +65,7 @@ with database.SessionLocal() as db:
     patient=db.query(models.Patient).filter_by(id=p['patient'],employer_id=p['owner']).one()
     assert patient.nom=='CI-SYNTHETIC'
     db.query(models.CabinetConfig).filter_by(owner_id=p['owner']).one().wall_display_identity_mode='number_only'
-    for i in range(6):
+    for i in range(8):
         ap=models.Appointment(patient_id=patient.id,employer_id=patient.employer_id,praticien_id=patient.employer_id,datetime_start=datetime.now().replace(hour=9,minute=0,second=0,microsecond=0),duration_minutes=30,status=models.AppointmentStatus.EN_SALLE_ATTENTE,ticket_number=None)
         db.add(ap);db.flush();out.append(ap.id)
     db.commit()
@@ -93,18 +94,50 @@ print(json.dumps(out))
  await probe('unregistered staff cannot trigger Wall',permitted,3,423);
  await probe('registered cabinet staff without agenda cannot trigger Wall',{...restricted,Cookie:A.Cookie},4,403);
  await probe('registered cabinet staff with agenda can trigger Wall',{...permitted,Cookie:A.Cookie},5,200);
+ // Patient-facing assistance remains available; its staff list/ack are protected.
+ await config('owner authorizes synthetic fallback',A,pin,'phone_dob',200);
+ const session=await create(H,'patient assistance session');
+ await fallback('patient identification for assistance',H,session,{birthDate,phone:'0600000002'},200);
+ const help=await post('Station patient can request assistance',S+'/'+session.sessionId+'/staff-assistance',H,undefined,200);
+ const alert=help.body.alertId;assert(Number.isInteger(alert));
+ const staffPath=W+'/staff-assistance';
+ const ack=staffPath+'/'+alert+'/acknowledge';
+ for(const [label,headers,expected] of [['locked owner',H,423],['locked staff',{...permitted,Cookie:H.Cookie},423],['unenrolled staff',permitted,423],['no agenda',{...restricted,Cookie:A.Cookie},403]]){
+   await get(label+' cannot list staff assistance',staffPath,headers,expected);
+   await post(label+' cannot acknowledge staff assistance',ack,headers,undefined,expected);
+ }
+ const staffCabinet={...permitted,Cookie:A.Cookie};
+ const alerts=await get('registered staff sees pending assistance',staffPath,staffCabinet,200);cache(alerts);assert(alerts.body.alerts.some(x=>x.alertId===alert));
+ await post('registered staff acknowledges assistance',ack,staffCabinet,undefined,200);
+ await post('repeated acknowledgement remains idempotent',ack,staffCabinet,undefined,200);
+ assert(!(await get('acknowledged assistance no longer pending',staffPath,staffCabinet,200)).body.alerts.some(x=>x.alertId===alert));
+ await purge('purge assistance identity',H,session,204);
+ // The canonical owner-PIN escape remains valid only for its originating authenticated session.
+ const escape=await post('owner explicitly unlocks Station',W+'/station/escape',H,{ownerPin:pin},200);
+ const escapeCookie=escape.cookies.find(c=>c.startsWith('dc_station_escape='));assert(escapeCookie);
+ const E={...H,Cookie:H.Cookie+'; '+escapeCookie.split(';')[0]};
+ await probe('authorized owner escape can trigger Wall',E,6,200);
+ const another=bearer((await login('ci-owner@example.com')).access_token);
+ await probe('copied escape from different session refused',{...another,Cookie:E.Cookie},7,423);
  const persisted=JSON.parse(runPython(`import os,json,sys
 from backend import database,models
 assert os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true' and database.engine.dialect.driver=='pysqlcipher'
-ids=json.load(sys.stdin);out=[]
+p=json.load(sys.stdin);ids=p['ids'];out=[]
 with database.SessionLocal() as db:
     for i,id in enumerate(ids):
         ap=db.query(models.Appointment).filter_by(id=id).one()
         audits=db.query(models.AuditLog).filter_by(action='STATION_WALL_PATIENT_CALLED',resource_id=str(id)).count()
         out.append({'ticketUnchanged':ap.ticket_number is None,'auditCount':audits,'expectedTicketAssigned':ap.ticket_number==501+i})
+    acks=db.query(models.AuditLog).filter_by(action='STATION_STAFF_ASSISTANCE_ACKNOWLEDGED',resource_id=str(p['alert'])).count()
+    assert acks==1
+    row=db.query(models.WorkstationPatientSession).filter_by(id=p['session']).one()
+    assert row.patient_id is None and row.patient_access_id is None and row.purged_at is not None
 print(json.dumps(out))
-`,ids));
+`,{ids,alert,session:session.sessionId}));
+ mark('independent SQLCipher single assistance acknowledgement and purge');
  for(let i=0;i<5;i++)verdict('negative case '+i+' leaves ticket and audit untouched',persisted[i].ticketUnchanged&&persisted[i].auditCount===0,persisted[i]);
  verdict('authorized case persists exactly one ticket and audit',persisted[5].expectedTicketAssigned&&persisted[5].auditCount===1,persisted[5]);
+ verdict('authorized escape persists exactly one ticket and audit',persisted[6].expectedTicketAssigned&&persisted[6].auditCount===1,persisted[6]);
+ verdict('copied escape leaves ticket and audit untouched',persisted[7].ticketUnchanged&&persisted[7].auditCount===0,persisted[7]);
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/lot03-wall-authority-results.json',JSON.stringify(evidence,null,2))}
 assert(evidence.length>0&&evidence.every(x=>x.pass),'Wall staff authority boundary violated');

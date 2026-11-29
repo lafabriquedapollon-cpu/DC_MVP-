@@ -26,6 +26,7 @@ from backend.routers.patient_companion_common import (
 )
 from backend.routers.workstation_mode import (
     WORKSTATION_COOKIE, _find_workstation, _require_pin, _token_hash,
+    _access_session_jti, enforce_authenticated_workstation_access,
 )
 from backend.services.qr_service import qr_service
 from backend.services.station_document_eligibility import (
@@ -595,12 +596,24 @@ def request_station_staff_assistance(
     return {"status": "STAFF_NOTIFIED", "alertId": existing.id}
 
 
+def _require_staff_workstation(request: Request, db: Session, user: models.User) -> None:
+    # Staff endpoints share the canonical desktop boundary even though the
+    # workstation router also hosts intentionally public Station actions.
+    if _find_workstation(request, db, int(user.get_employer_id())) is None:
+        raise HTTPException(status_code=423, detail="WORKSTATION_IDENTITY_REQUIRED")
+    enforce_authenticated_workstation_access(
+        request, db, user, session_jti=_access_session_jti(request),
+    )
+
+
 @router.get("/staff-assistance")
 def list_station_staff_assistance(
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_permission("agenda")),
 ):
+    _require_staff_workstation(request, db, current_user)
     employer_id = int(current_user.get_employer_id())
     requests = db.query(models.AuditLog).filter(
         models.AuditLog.employer_id == employer_id,
@@ -635,6 +648,7 @@ def acknowledge_station_staff_assistance(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_permission("agenda")),
 ):
+    _require_staff_workstation(request, db, current_user)
     employer_id = int(current_user.get_employer_id())
     sqlite = db.get_bind().dialect.name == "sqlite"
     if sqlite:
@@ -712,6 +726,7 @@ def call_patient_on_station_wall(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(require_permission("agenda")),
 ):
+    _require_staff_workstation(request, db, current_user)
     employer_id = int(current_user.get_employer_id())
     now = datetime.now()
     start, end = cabinet_local_day_bounds(now)
