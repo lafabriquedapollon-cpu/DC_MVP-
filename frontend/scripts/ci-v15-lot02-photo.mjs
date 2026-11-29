@@ -429,6 +429,35 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
    await upload('restore C after Pocket UI campaign',C,c,fixture('blue'),200);
    assert((await read('C restored after Pocket UI exact bytes',C,c,200)).equals(other));
   }
+  stage='pocket-agenda-baseline';
+  await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
+  const agenda=pocket.locator('[data-dc-pocket-agenda]');await agenda.waitFor({timeout:30000});
+  const snapshotResponse=pocket.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/mobile/snapshot'&&u.searchParams.get('target_date')===dateKey&&r.status()===200},{timeout:30000});
+  await pocket.getByLabel('Choisir la date du planning').fill(dateKey);
+  await snapshotResponse;
+  const cardC=agenda.getByRole('button',{name:/Ouvrir le dossier de .*Fixturec/i});
+  const cardD=agenda.getByRole('button',{name:/Ouvrir le dossier de .*FixtureD/i});
+  await cardC.waitFor({timeout:30000});await cardD.waitFor({timeout:30000});
+  mark('Pocket authorized agenda has both synthetic appointment identities');
+  await shot(pocket,'pocket-agenda-before');
+  for(const [card,patient,channel] of [[cardC,c,2],[cardD,extraPatient,1]]){
+   const av=card.locator('[data-patient-avatar][data-patient-id="'+patient.id+'"]');
+   check('Pocket agenda avatar for '+patient.id,await av.count()===1);
+   if(await av.count()===1)await expectColor('Pocket agenda correct photo '+patient.id,av,channel);
+  }
+  stage='pocket-today-agenda-baseline';
+  await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
+  const todayView=pocket.locator('[data-dc-pocket-today]');await todayView.waitFor({timeout:30000});
+  const todayC=todayView.getByRole('button',{name:/^Ouvrir .*Fixturec/i});
+  const todayD=todayView.getByRole('button',{name:/^Ouvrir .*FixtureD/i});
+  await todayC.waitFor({timeout:30000});await todayD.waitFor({timeout:30000});
+  mark('Pocket authorized Today compact agenda has both patient identities');
+  await shot(pocket,'pocket-today-agenda-before');
+  for(const [card,patient,channel] of [[todayC,c,2],[todayD,extraPatient,1]]){
+   const av=card.locator('[data-patient-avatar][data-patient-id="'+patient.id+'"]');
+   check('Pocket Today compact agenda avatar for '+patient.id,await av.count()===1);
+   if(await av.count()===1)await expectColor('Pocket Today correct photo '+patient.id,av,channel);
+  }
  }catch(error){
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
@@ -467,6 +496,15 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   assert.equal(sensitiveRequests.length,0);
   mark('Pocket restricted direct patients route denies UI and photo requests');
   await shot(deniedPage,'pocket-restricted-patients');
+  stage='pocket-restricted-agenda';
+  await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
+  const restrictedAgenda=deniedPage.locator('[data-dc-pocket-agenda]');await restrictedAgenda.waitFor({timeout:30000});
+  const snapshotResponse=deniedPage.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/mobile/snapshot'&&u.searchParams.get('target_date')===dateKey&&r.status()===200},{timeout:30000});
+  await deniedPage.getByLabel('Choisir la date du planning').fill(dateKey);await snapshotResponse;
+  await restrictedAgenda.getByText(/2 rendez-vous/).waitFor({timeout:30000});
+  assert.equal(await restrictedAgenda.locator('[data-patient-avatar]').count(),0);
+  assert.equal(sensitiveRequests.length,0);mark('Pocket restricted agenda has appointments without photo requests');
+  await shot(deniedPage,'pocket-restricted-agenda');
  }finally{await deniedContext.close()}
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
