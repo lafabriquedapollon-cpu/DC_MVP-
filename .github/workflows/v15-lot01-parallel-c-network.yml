@@ -1,7 +1,7 @@
 name: V1.5 LOT01 parallel C - network contract LAB
 on:
   push:
-    branches: [ci/v15-lot01-parallel-c-network-20261128, ci/v15-lot01-parallel-convergence-20261128, ci/v15-lot01-b-runtime-20261128]
+    branches: [ci/v15-lot01-postmerge-20261129]
 permissions:
   contents: read
 jobs:
@@ -12,6 +12,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: 2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74
+      - name: Verify exact merged checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
