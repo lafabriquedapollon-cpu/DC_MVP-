@@ -1,6 +1,7 @@
 import { CalendarDays, ChevronRight, Clock3, WifiOff } from 'lucide-react';
 import type { Appointment, Snapshot } from '../types';
 import { STATUS_META } from '../types';
+import { PocketPatientAvatar } from '../components/PocketPatientAvatar';
 
 /**
  * Pocket's day agenda is deliberately read-only and uses the paired-device
@@ -13,12 +14,14 @@ export function PocketAgendaDay({
   isOnline,
   onOpenPatient,
   canOpenPatient = true,
+  showPatientPhotos = false,
 }: {
   snapshot: Snapshot | null;
   selectedDate: string;
   isOnline: boolean;
   onOpenPatient: (id: number) => void;
   canOpenPatient?: boolean;
+  showPatientPhotos?: boolean;
 }) {
   const appointments = (snapshot?.appointments ?? [])
     .filter(item => !item.date || item.date === selectedDate)
@@ -66,8 +69,11 @@ export function PocketAgendaDay({
                 <div className="grid h-12 w-14 shrink-0 place-items-center rounded-[14px] bg-primary/10 text-[13px] font-bold text-primary">
                   {appointment.time}
                 </div>
+                {showPatientPhotos && canOpenPatient && isOnline && appointment.patient_id ? (
+                  <PocketPatientAvatar key={appointment.patient_id} patientId={appointment.patient_id} name={appointment.patient_name} enabled className="h-10 w-10 rounded-[14px] text-sm" />
+                ) : null}
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
+                  <p data-pocket-appointment-name className="break-words whitespace-normal text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
                   <p className="mt-0.5 truncate text-[12px] font-medium text-text-muted">{appointment.motif || 'Rendez-vous'}</p>
                   {meta && (
                     <span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.className}`}>

@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom';
 import { Camera, ImagePlus, Loader2, Trash2, X, Check, ZoomIn } from 'lucide-react';
 import { api } from '../../../services/api';
 import { usePatientStore } from '../../../stores/usePatientStore';
+import { useAuthStore } from '../../../stores/useAuthStore';
+import { patientPhotoScope, invalidatePatientPhoto } from './patientPhotoInvalidation';
 
 type PatientPhotoEditorProps = {
   patientId: string | number;
@@ -105,6 +107,7 @@ export function PatientPhotoEditor({
   const previewUrlRef = useRef<string | null>(null);
 
   const [hasPhoto, setHasPhoto] = useState(initialHasPhoto);
+  const [photoRevision, setPhotoRevision] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [crop, setCrop] = useState<CropState | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -194,7 +197,7 @@ export function PatientPhotoEditor({
       });
 
     return () => { cancelled = true; };
-  }, [hasPhoto, patientId]);
+  }, [hasPhoto, patientId, photoRevision]);
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -311,14 +314,19 @@ export function PatientPhotoEditor({
     if (!crop || busy) return;
     setBusy(true);
     setError('');
+    const mutationScope = patientPhotoScope(useAuthStore.getState().user);
     try {
       const jpeg = await cropToJpeg(crop.src, zoom, offsetX, offsetY);
       const data = new FormData();
       data.append('file', new File([jpeg], 'patient-profile.jpg', { type: 'image/jpeg' }));
       const response = await api.post(`/patients/${patientId}/photo`, data);
-      syncCachedPhotoBinding(response.data?.photo_url || `/api/patients/${patientId}/photo`);
+      if (mutationScope && patientPhotoScope(useAuthStore.getState().user) === mutationScope) {
+        syncCachedPhotoBinding(response.data?.photo_url || `/api/patients/${patientId}/photo`);
+        invalidatePatientPhoto(mutationScope, Number(patientId));
+      }
       closeCrop();
       setHasPhoto(true);
+      setPhotoRevision(revision => revision + 1);
       returnFocus();
     } catch {
       setError('La photo n’a pas pu être enregistrée. Réessayez.');
@@ -331,9 +339,13 @@ export function PatientPhotoEditor({
     if (!hasPhoto || busy) return;
     setBusy(true);
     setError('');
+    const mutationScope = patientPhotoScope(useAuthStore.getState().user);
     try {
       await api.delete(`/patients/${patientId}/photo`);
-      syncCachedPhotoBinding(null);
+      if (mutationScope && patientPhotoScope(useAuthStore.getState().user) === mutationScope) {
+        syncCachedPhotoBinding(null);
+        invalidatePatientPhoto(mutationScope, Number(patientId));
+      }
       setHasPhoto(false);
       setPhotoLoadError('');
       revokeObjectUrl(previewUrlRef.current);

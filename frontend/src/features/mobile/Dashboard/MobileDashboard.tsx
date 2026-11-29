@@ -149,13 +149,14 @@ export const MobileDashboard = () => {
                 selectedDate={state.selectedDate}
                 onOpenPatient={openPatientCockpit}
                 canOpenPatient={readAccess.patients}
+                showPatientPhotos={readStatus === 'ready' && readAccess.patients && state.isOnline}
                 onOpenWaitingRoom={() => selectNavTab('waiting-room')}
                 onOpenFrontdesk={() => selectNavTab('frontdesk')}
                 onOpenAlerts={() => selectNavTab('notifications')}
               />
             )}
             {state.activeTab === 'agenda' && (
-              <PocketAgendaDay snapshot={state.snapshot} selectedDate={state.selectedDate} isOnline={state.isOnline} onOpenPatient={openPatientCockpit} canOpenPatient={readAccess.patients} />
+              <PocketAgendaDay snapshot={state.snapshot} selectedDate={state.selectedDate} isOnline={state.isOnline} onOpenPatient={openPatientCockpit} canOpenPatient={readAccess.patients} showPatientPhotos={readStatus === 'ready' && readAccess.patients && state.isOnline} />
             )}
             {state.activeTab === 'waiting-room' && (
               <WaitingRoomView

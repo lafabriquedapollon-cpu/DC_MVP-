@@ -5,6 +5,7 @@ import { useAuthStore } from '../../../stores/useAuthStore';
 import type { Patient } from '../../../types';
 import { cn } from '../../../utils/cn';
 import { hasAccess } from '../../../utils/accessControl';
+import { patientPhotoScope, subscribePatientPhoto } from './patientPhotoInvalidation';
 
 type PatientAvatarProps = {
   patientId: number | string;
@@ -90,6 +91,16 @@ export function PatientAvatar({
   );
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+  const photoScope = patientPhotoScope(user);
+  const [refresh, setRefresh] = useState<{ scope: string; id: number; revision: number } | null>(null);
+  useEffect(() => {
+    if (!photoScope || !canReadPatientMedia || (!resolveFromDirectory && photoUrl === undefined)) return;
+    return subscribePatientPhoto(photoScope, id => {
+      if (id !== Number(patientId) || patientPhotoScope(useAuthStore.getState().user) !== photoScope) return;
+      setRefresh(previous => ({ scope: photoScope, id, revision: (previous?.revision ?? 0) + 1 }));
+    });
+  }, [photoScope, canReadPatientMedia, patientId, resolveFromDirectory, photoUrl]);
+  const refreshRevision = refresh?.scope === photoScope && refresh.id === Number(patientId) ? refresh.revision : 0;
 
   const initials = useMemo(() => {
     if (fullName?.trim()) {
@@ -155,7 +166,7 @@ export function PatientAvatar({
     };
 
     revokeCurrent();
-    if (!canReadPatientMedia || !resolvedPhotoUrl || !isCanonicalPhotoUrl(patientId, resolvedPhotoUrl)) {
+    if (!canReadPatientMedia || (!refreshRevision && (!resolvedPhotoUrl || !isCanonicalPhotoUrl(patientId, resolvedPhotoUrl)))) {
       return () => {
         cancelled = true;
         controller.abort();
@@ -172,7 +183,7 @@ export function PatientAvatar({
     })
       .then(response => {
         const next = URL.createObjectURL(response.data);
-        if (cancelled) {
+        if (cancelled || patientDirectoryScopeKey(useAuthStore.getState().user) !== directoryOwnerKey) {
           URL.revokeObjectURL(next);
           return;
         }
@@ -190,7 +201,7 @@ export function PatientAvatar({
       if (blobUrlRef.current?.startsWith('blob:')) URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = null;
     };
-  }, [canReadPatientMedia, patientId, resolvedPhotoUrl]);
+  }, [canReadPatientMedia, directoryOwnerKey, patientId, resolvedPhotoUrl, refreshRevision]);
 
   return (
     <span
