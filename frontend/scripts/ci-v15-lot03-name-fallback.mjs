@@ -51,7 +51,13 @@ try{
  const B=await register((await login('ci-other@example.com')).access_token);
  const unique=await makePatient(A,'Élodie','0600000001');
  const dup1=await makePatient(A,'Homonyme','0600000002');
- const dup2=await makePatient(A,'Homonyme','0600000003');
+ // Verify ordinary duplicate prevention before explicitly confirming a synthetic homonym in the isolated LAB.
+ const duplicate={nom:'CI-SYNTHETIC',prenom:'Homonyme',date_naissance:birthDate,sexe:'M',telephone:'0600000003'};
+ const denied=await post('ordinary creation rejects duplicate identity','/api/patients/',A,duplicate,409);
+ assert.equal(denied.body.detail.existing_patient.id,dup1.id);
+ assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal');
+ const confirmed=await post('explicitly confirmed synthetic homonym','/api/patients/?force_create=true',A,duplicate,200);
+ const dup2=confirmed.body;assert(Number.isInteger(dup2.id)&&dup2.id!==dup1.id);
  const foreign=await makePatient(B,'Élodie','0600000004');
  assert(unique.employer_id===dup1.employer_id&&dup1.id!==dup2.id&&foreign.employer_id!==unique.employer_id);
  await post('configure owner PIN',W+'/owner-pin',A,{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:pin},200);
