@@ -151,11 +151,38 @@ try {
  await d.goto(detail);const dossier=d.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]').first();await dossier.waitFor({timeout:30000});await expectColor('A dossier shows blue replacement',dossier,2);await shot(d,'dossier');
  await d.goto(origin+'/patients');const aList=d.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]:visible').first(),bList=d.locator('[data-patient-avatar][data-patient-id="'+b.id+'"]:visible').first();
  await aList.waitFor({timeout:30000});await expectColor('A list shows blue',aList,2);await expectColor('B list remains green',bList,1);await shot(d,'list');
+ stage='agenda-fixtures';
+ const today=new Date();today.setHours(0,0,0,0);
+ const dayOffset=(8-today.getDay())%7||7;
+ const monday=new Date(today);monday.setDate(today.getDate()+dayOffset);
+ const dateKey=[monday.getFullYear(),String(monday.getMonth()+1).padStart(2,'0'),String(monday.getDate()).padStart(2,'0')].join('-');
+ for(const [patient,time] of [[a,'10:00:00'],[b,'10:30:00']]){
+  const r=await httpCall('agenda synthetic appointment '+patient.id,'/api/appointments/',{method:'POST',headers:jsonHeaders(A),body:jsonBody({patient_id:patient.id,patient_name:patient.prenom+' '+patient.nom,datetime_start:dateKey+'T'+time,duration_minutes:30,motif:'CI-SYNTHETIC',status:'PRÉVU',scheduling_type:'EXACT_TIME'}),status:200});const x=await r.json();assert.equal(x.patient_id,patient.id);
+ }
+ const agendaCheck=async(removed)=>{
+  const phase=removed?'after-delete':'after-replace';
+  stage='agenda-'+phase;
+  await d.goto(origin+'/agenda');
+  await d.getByRole('button',{name:'Jour',exact:true}).click({timeout:30000});
+  const heading=d.getByRole('heading',{name:'Agenda',exact:true});
+  const next=heading.locator('..').locator('button').last();
+  for(let i=0;i<dayOffset;i++)await next.click();
+  for(const [button,view] of [['Jour','day'],['Semaine','week'],['Mois','month']]){
+   await d.getByRole('button',{name:button,exact:true}).click();
+   const root=d.getByTestId('agenda-'+view+'-view');
+   const aa=root.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]:visible').first(),bb=root.locator('[data-patient-avatar][data-patient-id="'+b.id+'"]:visible').first();
+   await aa.waitFor({timeout:30000});await bb.waitFor({timeout:30000});
+   if(removed)await expectInitials('agenda '+view+' A fallback after deletion',aa);else await expectColor('agenda '+view+' A blue replacement',aa,2);
+   await expectColor('agenda '+view+' B green independent '+phase,bb,1);await shot(d,'agenda-'+view+'-'+phase);
+  }
+ };
+ await agendaCheck(false);
  stage='ui-delete';await d.goto(edit);await editor.waitFor({timeout:30000});await expectColor('A reopened editor shows persisted blue',editor,2);
  const del=d.waitForResponse(r=>new URL(r.url()).pathname===photo(a)&&r.request().method()==='DELETE',{timeout:30000});await editor.getByRole('button',{name:'Supprimer'}).click();assert.equal((await del).status(),204);await expectInitials('A editor fallback after deletion',editor);await read('A deleted API 404',A,a,404);
  await d.goto(detail);await dossier.waitFor({timeout:30000});await expectInitials('A dossier fallback after deletion',dossier);
  await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
  assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
+ await agendaCheck(true);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});
  if(d){try{const u=new URL(d.url()); const state=await d.evaluate(()=>({main:!!document.querySelector('main'),editor:!!document.querySelector('[data-patient-photo-editor]'),login:!!document.querySelector('input[type=password]'),heading:[...document.querySelectorAll('h1,h2')].slice(0,5).map(x=>x.innerText.slice(0,100))}));fs.writeFileSync(path.join(evidence,'lot02-ui-diagnostic.json'),JSON.stringify({stage,path:u.pathname,state,responses:uiResponses.slice(-100)},null,2));await shot(d,'failure-ui');}catch{}}
 }
