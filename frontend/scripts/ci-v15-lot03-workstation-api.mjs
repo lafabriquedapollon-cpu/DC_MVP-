@@ -83,7 +83,8 @@ try{
  const oth=await request('other tenant registry isolated',W+'/registry',{headers:B,status:200});assert(!oth.body.some(x=>x.workstationId===id));
  // Station boundary: use real cookies issued by the isolated backend; never print them.
  const wrong=pin==='100000'?'100001':'100000';
- const F2=bearer((await login('ci-owner@example.com')).access_token);
+ // Reuse the independent real login from the pairing replay; preserve the five-login IP limit.
+ const F2=bearer(duplicate.access_token);
  const samePostOtherSession={...F2,Cookie:H.Cookie};
  const restricted=await staff('ci-restricted@example.com',H.Cookie);
  await request('owner workstation protected patient read before station','/api/patients/',{headers:H,status:200});
