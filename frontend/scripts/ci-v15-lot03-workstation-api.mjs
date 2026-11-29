@@ -107,6 +107,21 @@ try{
  await request('station remains locked without escape cookie','/api/patients/',{headers:H,status:423});
  const relock=await request('owner reapplies station mode revoking old escape',W+'/mode',{method:'POST',headers:E,body:{mode:'station',ownerPin:pin},status:200});assert.equal(relock.body.stationLocked,true);assert.equal(relock.body.stationEscapeAuthorized,false);
  const stale=await request('old escape invalid after revision change','/api/patients/',{headers:E,status:423});assert.equal(stale.body.detail,'WORKSTATION_STATION_LOCKED');
+ // Real elapsed-time expiry, no clock manipulation, no token minting, no reduced TTL.
+ const renewed=await request('second genuine escape issued',W+'/station/escape',{method:'POST',headers:H,body:{ownerPin:pin},status:200});
+ assert.equal(renewed.body.expiresInSeconds,300);assert(Number.isInteger(renewed.body.expiresAt));
+ const rc=renewed.cookies.find(c=>c.startsWith('dc_station_escape=')&&/httponly/i.test(c)&&/samesite=strict/i.test(c));assert(rc);
+ const T={...H,Cookie:H.Cookie+'; '+rc.split(';')[0]};
+ await request('fresh escape permits read before expiry','/api/patients/',{headers:T,status:200});
+ const start=performance.now();
+ const waitMs=305000;
+ console.log('LOT03_REAL_EXPIRY_WAIT_BEGIN seconds=305');
+ await new Promise(resolve=>setTimeout(resolve,waitMs));
+ const elapsed=performance.now()-start;assert(elapsed>=300000);assert(Date.now()/1000>renewed.body.expiresAt);
+ const expired=await request('genuine expired escape replay rejected','/api/patients/',{headers:T,status:423});assert.equal(expired.body.detail,'WORKSTATION_STATION_LOCKED');
+ const afterExpiry=await request('station locked after real expiry',W+'/state',{headers:T,status:200});assert.equal(afterExpiry.body.stationLocked,true);assert.equal(afterExpiry.body.stationEscapeAuthorized,false);
+ await request('independent owner remains operational after expiry','/api/patients/',{headers:A,status:200});
+ console.log('LOT03_REAL_EXPIRY_PASS elapsedSeconds='+Math.floor(elapsed/1000));
  await request('annex revoke',W+'/'+id+'/revoke',{method:'POST',headers:A,body:{ownerPin:pin},status:200});
  const after=await request('revocation persisted in registry',W+'/registry',{headers:A,status:200});assert(after.body.some(x=>x.workstationId===id&&x.revoked===true));
  await request('other tenant remains operational','/api/auth/me',{headers:B,status:200});

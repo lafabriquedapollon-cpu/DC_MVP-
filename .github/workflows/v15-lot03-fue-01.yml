@@ -1,4 +1,4 @@
-name: V1.5 LOT03 FUE-02 - Station lock and escape
+name: V1.5 LOT03 FUE-03 - Real Station escape expiry
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
@@ -293,7 +293,7 @@ jobs:
           if [ "$DC_TEST_SCOPE" = platform-uv ]; then
             timeout --kill-after=10s 480s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_platform_uv
           else
-            timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot03-workstation-api.mjs
+            timeout --kill-after=10s 600s node frontend/scripts/ci-v15-lot03-workstation-api.mjs
           fi
           echo LOT01_STOCK_R0_PASS
           # Stop first process and restart with the exact same encrypted LAB DB and keys.
@@ -326,7 +326,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v15-lot03-fue-02-${{ matrix.scope }}-synthetic
+          name: v15-lot03-fue-03-${{ matrix.scope }}-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
