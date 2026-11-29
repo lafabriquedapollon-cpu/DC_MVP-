@@ -130,6 +130,35 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  assert((await read('valid B unchanged after format and resolution rejection',A,b,200)).equals(webp));mark('format rejection preserves prior photo bytes');
  await upload('B restore green for independent patient',A,b,fixture('green'),200);
  const bFinal=await read('B restored JPEG',A,b,200);assert(bFinal.equals(old));mark('restored B matches original content');
+ stage='photo-concurrency';
+ // Independent authenticated sessions, real HTTP requests, no timing-based winner assumption.
+ const A2=await login('ci-owner@example.com');
+ const readConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{headers:h,signal:AbortSignal.timeout(20000)});return {status:r.status,bytes:Buffer.from(await r.arrayBuffer())}};
+ const postConcurrent=async(h,x,buf)=>{const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');const r=await fetch(api+photo(x),{method:'POST',headers:h,body:f,signal:AbortSignal.timeout(20000)});return r.status};
+ const delConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{method:'DELETE',headers:h,signal:AbortSignal.timeout(20000)});return r.status};
+ try{
+  const pair=await Promise.all([postConcurrent(A,b,fixture('red')),postConcurrent(A2,b,fixture('green'))]);
+  check('concurrent same-patient replacements both accepted',pair.every(x=>x===200),{statuses:pair});
+  const both=await Promise.all([readConcurrent(A,b),readConcurrent(A2,b)]);
+  check('independent sessions agree on one complete committed JPEG',both.every(x=>x.status===200&&(x.bytes.equals(old)||x.bytes.equals(latest)))&&both[0].bytes.equals(both[1].bytes));
+  const race=await Promise.all([delConcurrent(A,b),postConcurrent(A2,b,fixture('red'))]);
+  check('concurrent delete and replace complete',race[0]===204&&race[1]===200,{statuses:race});
+  const final=await Promise.all([readConcurrent(A,b),readConcurrent(A2,b)]);
+  check('delete/replace converges to absent or exact complete JPEG',final[0].status===final[1].status&&(final[0].status===404||(final[0].status===200&&final.every(x=>x.bytes.equals(latest)))));
+  const iso=await Promise.all([postConcurrent(A,b,fixture('red')),postConcurrent(C,c,fixture('blue')),postConcurrent(A,c,fixture('green'))]);
+  check('parallel cross-cabinet writes remain isolated',iso[0]===200&&iso[1]===200&&iso[2]===403,{statuses:iso});
+  check('parallel cabinet B exact bytes',(await read('B after parallel writes',A,b,200)).equals(latest));
+  check('parallel cabinet C exact bytes',(await read('C after parallel writes',C,c,200)).equals(other));
+  await upload('invalid concurrent candidate baseline',A,b,fixture('red'),200);
+  const invalid=await Promise.all([postConcurrent(A,b,Buffer.from('not-an-image')),readConcurrent(A2,b)]);
+  check('invalid replacement cannot expose partial bytes to second session',invalid[0]===422&&invalid[1].status===200&&invalid[1].bytes.equals(latest));
+  check('invalid concurrent replacement preserves committed bytes',(await read('B after invalid concurrent mutation',A2,b,200)).equals(latest));
+ }finally{
+  await upload('restore B green after concurrency campaign',A,b,fixture('green'),200);
+  assert((await read('restored B exact bytes after concurrency',A,b,200)).equals(old));
+  assert((await read('C unchanged after concurrency campaign',C,c,200)).equals(other));
+ }
+ assert(rows.every(x=>x.pass),'concurrency assertions failed');
  stage='browser-start';
  let ready=false;
  for(let i=0;i<45;i++){try{if((await fetch('http://127.0.0.1:5173',{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}assert(ready);
@@ -472,6 +501,8 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
    if(await av.count()===1)await expectColor('Pocket Today correct photo '+patient.id,av,channel);
   }
   await shot(pocket,'pocket-today-agenda-after');
+  await todayD.scrollIntoViewIfNeeded();
+  await shot(pocket,'pocket-today-agenda-after-scrolled');
  }catch(error){
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
