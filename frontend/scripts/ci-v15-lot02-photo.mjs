@@ -130,44 +130,6 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  assert((await read('valid B unchanged after format and resolution rejection',A,b,200)).equals(webp));mark('format rejection preserves prior photo bytes');
  await upload('B restore green for independent patient',A,b,fixture('green'),200);
  const bFinal=await read('B restored JPEG',A,b,200);assert(bFinal.equals(old));mark('restored B matches original content');
- stage='photo-concurrency';
- // Independent authenticated sessions, real HTTP requests, no timing-based winner assumption.
- // Second authentication on the SAME legitimately registered synthetic workstation.
- const secondAuth=await login('ci-owner@example.com',false);
- await httpCall('second login on unregistered workstation correctly denied','/api/workstation/state',{headers:secondAuth,status:423});
- const A2={...secondAuth,Cookie:A.Cookie};
- assert.notEqual(A.Authorization,A2.Authorization,'distinct server-issued access tokens');
- mark('second independent authentication token');
- const firstState=await (await httpCall('first authenticated workstation state','/api/workstation/state',{headers:A,status:200})).json();
- const secondState=await (await httpCall('second authentication on registered workstation','/api/workstation/state',{headers:A2,status:200})).json();
- assert(firstState.workstationId&&firstState.workstationId===secondState.workstationId&&!firstState.stationLocked&&!secondState.stationLocked);
- mark('both authentications use same authorized unlocked workstation');
- const readConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{headers:h,signal:AbortSignal.timeout(20000)});return {status:r.status,bytes:Buffer.from(await r.arrayBuffer())}};
- const postConcurrent=async(h,x,buf)=>{const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');const r=await fetch(api+photo(x),{method:'POST',headers:h,body:f,signal:AbortSignal.timeout(20000)});return r.status};
- const delConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{method:'DELETE',headers:h,signal:AbortSignal.timeout(20000)});return r.status};
- try{
-  const pair=await Promise.all([postConcurrent(A,b,fixture('red')),postConcurrent(A2,b,fixture('green'))]);
-  check('concurrent same-patient replacements both accepted',pair.every(x=>x===200),{statuses:pair});
-  const both=await Promise.all([readConcurrent(A,b),readConcurrent(A2,b)]);
-  check('independent sessions agree on one complete committed JPEG',both.every(x=>x.status===200&&(x.bytes.equals(old)||x.bytes.equals(latest)))&&both[0].bytes.equals(both[1].bytes));
-  const race=await Promise.all([delConcurrent(A,b),postConcurrent(A2,b,fixture('red'))]);
-  check('concurrent delete and replace complete',race[0]===204&&race[1]===200,{statuses:race});
-  const final=await Promise.all([readConcurrent(A,b),readConcurrent(A2,b)]);
-  check('delete/replace converges to absent or exact complete JPEG',final[0].status===final[1].status&&(final[0].status===404||(final[0].status===200&&final.every(x=>x.bytes.equals(latest)))));
-  const iso=await Promise.all([postConcurrent(A,b,fixture('red')),postConcurrent(C,c,fixture('blue')),postConcurrent(A,c,fixture('green'))]);
-  check('parallel cross-cabinet writes remain isolated',iso[0]===200&&iso[1]===200&&iso[2]===403,{statuses:iso});
-  check('parallel cabinet B exact bytes',(await read('B after parallel writes',A,b,200)).equals(latest));
-  check('parallel cabinet C exact bytes',(await read('C after parallel writes',C,c,200)).equals(other));
-  await upload('invalid concurrent candidate baseline',A,b,fixture('red'),200);
-  const invalid=await Promise.all([postConcurrent(A,b,Buffer.from('not-an-image')),readConcurrent(A2,b)]);
-  check('invalid replacement cannot expose partial bytes to second session',invalid[0]===422&&invalid[1].status===200&&invalid[1].bytes.equals(latest));
-  check('invalid concurrent replacement preserves committed bytes',(await read('B after invalid concurrent mutation',A2,b,200)).equals(latest));
- }finally{
-  await upload('restore B green after concurrency campaign',A,b,fixture('green'),200);
-  assert((await read('restored B exact bytes after concurrency',A,b,200)).equals(old));
-  assert((await read('C unchanged after concurrency campaign',C,c,200)).equals(other));
- }
- assert(rows.every(x=>x.pass),'concurrency assertions failed');
  stage='browser-start';
  let ready=false;
  for(let i=0;i<45;i++){try{if((await fetch('http://127.0.0.1:5173',{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}assert(ready);
@@ -193,6 +155,49 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  assert.equal((await enrollmentResponse).status(),200);await enroll.waitFor({state:'hidden',timeout:30000});mark('canonical owner browser enrollment 200');
  const cookie=(await desktop.cookies(origin)).find(c=>c.name==='dc_workstation');assert(cookie&&cookie.httpOnly&&cookie.value);mark('server-issued HttpOnly workstation cookie');
  const post=await authority();assert.equal(post.bootstrap,200);assert(post.authenticated&&!post.required&&post.registered&&!post.locked);assert.equal(post.clinic,200);mark('registered browser clinical authority 200');
+ stage='photo-concurrency';
+ // Reuse the two already required real authentications, on distinct enrolled posts.
+ // Browser requests use its own HttpOnly cookies through the genuine HTTPS origin.
+ const firstState=await (await httpCall('first authenticated workstation state','/api/workstation/state',{headers:A,status:200})).json();
+ const browserState=await d.evaluate(async()=>{const r=await fetch('/api/workstation/state',{credentials:'include',cache:'no-store'});const x=await r.json();return {status:r.status,id:x.workstationId,locked:x.stationLocked};});
+ check('distinct enrolled workstations both authorized and unlocked',firstState.workstationId&&browserState.status===200&&browserState.id&&firstState.workstationId!==browserState.id&&!firstState.stationLocked&&!browserState.locked);
+ assert(rows.every(x=>x.pass),'concurrency authorization failed');
+ const browserPhoto=async(x,method,buf)=>{
+  const r=await d.evaluate(async({id,method,bytes})=>{
+   const opts={method,credentials:'include',cache:'no-store'};
+   if(method==='POST'){const body=new FormData();body.append('file',new Blob([new Uint8Array(bytes)],{type:'image/png'}),'synthetic.png');opts.body=body;}
+   const r=await fetch('/api/patients/'+id+'/photo',opts);
+   return {status:r.status,bytes:method==='GET'?Array.from(new Uint8Array(await r.arrayBuffer())):[]};
+  },{id:x.id,method,bytes:buf?Array.from(buf):[]});
+  return {status:r.status,bytes:Buffer.from(r.bytes)};
+ };
+ const readConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{headers:h,signal:AbortSignal.timeout(20000)});return {status:r.status,bytes:Buffer.from(await r.arrayBuffer())}};
+ const postConcurrent=async(h,x,buf)=>{const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');const r=await fetch(api+photo(x),{method:'POST',headers:h,body:f,signal:AbortSignal.timeout(20000)});return r.status};
+ const delConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{method:'DELETE',headers:h,signal:AbortSignal.timeout(20000)});return r.status};
+ try{
+  const pair=await Promise.all([postConcurrent(A,b,fixture('red')),browserPhoto(b,'POST',fixture('green')).then(x=>x.status)]);
+  check('concurrent same-patient replacements both accepted',pair.every(x=>x===200),{statuses:pair});
+  const both=await Promise.all([readConcurrent(A,b),browserPhoto(b,'GET')]);
+  check('independent sessions agree on one complete committed JPEG',both.every(x=>x.status===200&&(x.bytes.equals(old)||x.bytes.equals(latest)))&&both[0].bytes.equals(both[1].bytes));
+  const race=await Promise.all([delConcurrent(A,b),browserPhoto(b,'POST',fixture('red')).then(x=>x.status)]);
+  check('concurrent delete and replace complete',race[0]===204&&race[1]===200,{statuses:race});
+  const final=await Promise.all([readConcurrent(A,b),browserPhoto(b,'GET')]);
+  check('delete/replace converges to absent or exact complete JPEG',final[0].status===final[1].status&&(final[0].status===404||(final[0].status===200&&final.every(x=>x.bytes.equals(latest)))));
+  const iso=await Promise.all([postConcurrent(A,b,fixture('red')),postConcurrent(C,c,fixture('blue')),postConcurrent(A,c,fixture('green'))]);
+  check('parallel cross-cabinet writes remain isolated',iso[0]===200&&iso[1]===200&&iso[2]===403,{statuses:iso});
+  check('parallel cabinet B exact bytes',(await read('B after parallel writes',A,b,200)).equals(latest));
+  check('parallel cabinet C exact bytes',(await read('C after parallel writes',C,c,200)).equals(other));
+  await upload('invalid concurrent candidate baseline',A,b,fixture('red'),200);
+  const invalid=await Promise.all([postConcurrent(A,b,Buffer.from('not-an-image')),browserPhoto(b,'GET')]);
+  check('invalid replacement cannot expose partial bytes to second session',invalid[0]===422&&invalid[1].status===200&&invalid[1].bytes.equals(latest));
+  const preserved=await browserPhoto(b,'GET');
+  check('invalid concurrent replacement preserves committed bytes',preserved.status===200&&preserved.bytes.equals(latest));
+ }finally{
+  await upload('restore B green after concurrency campaign',A,b,fixture('green'),200);
+  assert((await read('restored B exact bytes after concurrency',A,b,200)).equals(old));
+  assert((await read('C unchanged after concurrency campaign',C,c,200)).equals(other));
+ }
+ assert(rows.every(x=>x.pass),'concurrency assertions failed');
  const edit=origin+'/patients/'+a.id+'/edit',detail=origin+'/patients/'+a.id;
  stage='editor-navigation';await d.goto(edit);stage='editor-mounted';const editor=d.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});await expectInitials('A editor initial fallback',editor);await shot(d,'before-editor');
  stage='photo-editor-keyboard';
