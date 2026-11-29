@@ -132,7 +132,16 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  const bFinal=await read('B restored JPEG',A,b,200);assert(bFinal.equals(old));mark('restored B matches original content');
  stage='photo-concurrency';
  // Independent authenticated sessions, real HTTP requests, no timing-based winner assumption.
- const A2=await login('ci-owner@example.com');
+ // Second authentication on the SAME legitimately registered synthetic workstation.
+ const secondAuth=await login('ci-owner@example.com',false);
+ await httpCall('second login on unregistered workstation correctly denied','/api/workstation/state',{headers:secondAuth,status:423});
+ const A2={...secondAuth,Cookie:A.Cookie};
+ assert.notEqual(A.Authorization,A2.Authorization,'distinct server-issued access tokens');
+ mark('second independent authentication token');
+ const firstState=await (await httpCall('first authenticated workstation state','/api/workstation/state',{headers:A,status:200})).json();
+ const secondState=await (await httpCall('second authentication on registered workstation','/api/workstation/state',{headers:A2,status:200})).json();
+ assert(firstState.workstationId&&firstState.workstationId===secondState.workstationId&&!firstState.stationLocked&&!secondState.stationLocked);
+ mark('both authentications use same authorized unlocked workstation');
  const readConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{headers:h,signal:AbortSignal.timeout(20000)});return {status:r.status,bytes:Buffer.from(await r.arrayBuffer())}};
  const postConcurrent=async(h,x,buf)=>{const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');const r=await fetch(api+photo(x),{method:'POST',headers:h,body:f,signal:AbortSignal.timeout(20000)});return r.status};
  const delConcurrent=async(h,x)=>{const r=await fetch(api+photo(x),{method:'DELETE',headers:h,signal:AbortSignal.timeout(20000)});return r.status};
