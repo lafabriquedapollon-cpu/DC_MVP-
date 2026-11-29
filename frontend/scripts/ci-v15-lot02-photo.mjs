@@ -246,6 +246,87 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
  assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
  await agendaCheck(true);
+ // Positive multi-practitioner fixture lives in the second synthetic cabinet.
+ stage='agenda-multi-premium-api';
+ const dayQuery='?start_date='+dateKey+'T00:00:00&end_date='+dateKey+'T23:59:59';
+ const multiGet=async(label)=>await (await httpCall(label,multiPath+dayQuery,{headers:C,status:200})).json();
+ const lanes=await multiGet('PREMIUM owner multi-practitioner API allowed');
+ assert.equal(lanes.plan,'PREMIUM');assert.equal(lanes.dentists.length,2);
+ const second=lanes.dentists.find(x=>x.dentist_id!==c.employer_id);
+ assert(second&&lanes.dentists.some(x=>x.dentist_id===c.employer_id));
+ assert.equal(second.dentist_name,'CI Synthetic Second Dentist');mark('PREMIUM contains two distinct assignable practitioners');
+ const extraPatient=await (await httpCall('create independent multi-practitioner patient','/api/patients/',{method:'POST',headers:jsonHeaders(C),body:jsonBody({nom:'CI-SYNTHETIC-MULTI',prenom:'FixtureD',date_naissance:'2000-01-01',sexe:'M'}),status:200})).json();
+ assert.equal(extraPatient.employer_id,c.employer_id);assert.notEqual(extraPatient.id,c.id);
+ await upload('multi-practitioner neighbor green',C,extraPatient,fixture('green'),200);
+ const neighbor=await read('multi-practitioner neighbor baseline',C,extraPatient,200);
+ for(const [patient,practitioner,time] of [[c,c.employer_id,'10:00:00'],[extraPatient,second.dentist_id,'10:30:00']]){
+  const x=await (await httpCall('explicit multi-practitioner appointment '+patient.id,'/api/appointments/',{method:'POST',headers:jsonHeaders(C),body:jsonBody({patient_id:patient.id,patient_name:patient.prenom+' '+patient.nom,praticien_id:practitioner,datetime_start:dateKey+'T'+time,duration_minutes:30,motif:'CI-SYNTHETIC-MULTI',status:'PRÉVU',scheduling_type:'EXACT_TIME'}),status:200})).json();
+  assert.equal(x.patient_id,patient.id);assert.equal(x.praticien_id,practitioner);mark('explicit appointment practitioner '+patient.id);
+ }
+ const verifyLanes=async(label)=>{
+  const x=await multiGet(label);
+  assert.equal(x.plan,'PREMIUM');assert.equal(x.dentists.length,2);
+  const bindings=x.dentists.flatMap(lane=>lane.appointments.map(appt=>[lane.dentist_id,appt.praticien_id,appt.patient_id]));
+  assert.deepEqual(bindings.sort((x,y)=>x[2]-y[2]),[[c.employer_id,c.employer_id,c.id],[second.dentist_id,second.dentist_id,extraPatient.id]].sort((x,y)=>x[2]-y[2]));
+  assert.equal(x.legacy_unassigned.length,0);mark(label+' exact lane bindings');
+ };
+ await verifyLanes('PREMIUM initial lane mapping');
+ await read('GOLD tenant cannot read PREMIUM neighbor',A,extraPatient,403);
+ stage='agenda-multi-premium-ui';
+ const premiumContext=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
+ let multiPage;
+ try{
+  await premiumContext.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  multiPage=await premiumContext.newPage();
+  await multiPage.goto(origin+'/login');
+  await multiPage.locator('input[type=email]').fill('ci-other@example.com');
+  await multiPage.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+  const loginMulti=multiPage.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:30000});
+  await multiPage.locator('button[type=submit]').first().click();assert.equal((await loginMulti).status(),200);
+  await multiPage.goto(origin+'/hub?enroll=1');
+  const en=multiPage.locator('[data-workstation-enrollment]');await en.waitFor({timeout:45000});
+  await en.getByText('Récupération propriétaire sans code',{exact:true}).click();
+  await en.getByLabel('Mot de passe du compte propriétaire').fill(process.env.DC_SYNTH_PASSWORD);
+  const er=multiPage.waitForResponse(r=>new URL(r.url()).pathname==='/api/workstation/enroll'&&r.request().method()==='POST',{timeout:30000});
+  await en.getByRole('button',{name:'Réenregistrer le poste',exact:true}).click();assert.equal((await er).status(),200);
+  await en.waitFor({state:'hidden',timeout:30000});mark('PREMIUM owner browser login and enrollment');
+  await multiPage.goto(origin+'/agenda');
+  await multiPage.getByRole('button',{name:'Jour',exact:true}).click({timeout:30000});
+  const mh=multiPage.getByRole('heading',{name:'Agenda',exact:true});
+  for(let i=0;i<dayOffset;i++)await mh.locator('..').locator('button').last().click();
+  const mr=multiPage.waitForResponse(r=>new URL(r.url()).pathname===multiPath&&r.request().method()==='GET',{timeout:30000});
+  await multiPage.getByRole('button',{name:'Multi',exact:true}).click();assert.equal((await mr).status(),200);
+  const root=multiPage.getByTestId('multi-practitioner-scroll');await root.waitFor({timeout:30000});
+  await root.getByText('CI Synthetic Other',{exact:true}).waitFor({timeout:30000});
+  await root.getByText('CI Synthetic Second Dentist',{exact:true}).waitFor({timeout:30000});
+  const cc=root.locator('[data-patient-avatar][data-patient-id="'+c.id+'"]:visible').first();
+  const dd=root.locator('[data-patient-avatar][data-patient-id="'+extraPatient.id+'"]:visible').first();
+  await cc.waitFor({timeout:30000});await dd.waitFor({timeout:30000});
+  await expectColor('PREMIUM multi lane C blue baseline',cc,2);await expectColor('PREMIUM multi lane D green baseline',dd,1);await shot(multiPage,'agenda-multi-premium-before');
+  // Keep the actual agenda mounted while a second tab performs a real editor mutation.
+  const editorTab=await premiumContext.newPage();
+  await editorTab.goto(origin+'/patients/'+c.id+'/edit');
+  const ce=editorTab.locator('[data-patient-photo-editor]');await ce.waitFor({timeout:30000});
+  await ce.getByLabel('Importer une photo du patient').setInputFiles(path.join(lab,'red.png'));
+  const crop=editorTab.getByRole('dialog',{name:'Recadrer la photo'});await crop.waitFor({timeout:15000});
+  const changed=editorTab.waitForResponse(r=>new URL(r.url()).pathname===photo(c)&&r.request().method()==='POST',{timeout:30000});
+  await crop.getByRole('button',{name:'Enregistrer la photo'}).click();assert.equal((await changed).status(),200);await crop.waitFor({state:'hidden'});
+  await expectColor('PREMIUM editor C red replacement',ce,0);
+  await expectColor('PREMIUM mounted multi lane C red without reload',cc,0);await expectColor('PREMIUM mounted multi lane D unchanged after replacement',dd,1);await shot(multiPage,'agenda-multi-premium-replace');
+  const removed=editorTab.waitForResponse(r=>new URL(r.url()).pathname===photo(c)&&r.request().method()==='DELETE',{timeout:30000});
+  await ce.getByRole('button',{name:'Supprimer'}).click();assert.equal((await removed).status(),204);
+  await read('PREMIUM C removed API',C,c,404);
+  await expectInitials('PREMIUM mounted multi lane C fallback without reload',cc);
+  await expectColor('PREMIUM mounted multi lane D unchanged after removal',dd,1);await shot(multiPage,'agenda-multi-premium-delete');
+  await verifyLanes('PREMIUM post-mutation lane mapping');
+  assert((await read('PREMIUM D bytes after C mutations',C,extraPatient,200)).equals(neighbor));mark('PREMIUM neighbor bytes unchanged');
+  await editorTab.close();
+ }catch(e){if(multiPage)await shot(multiPage,'agenda-multi-premium-failure').catch(()=>{});throw e}
+ finally{
+  await premiumContext.close();
+  await upload('restore C original blue for existing restart oracle',C,c,fixture('blue'),200);
+  assert((await read('C restored exact original JPEG',C,c,200)).equals(other));mark('C original bytes restored');
+ }
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
  mark('synthetic occupied waiting board arranged');
