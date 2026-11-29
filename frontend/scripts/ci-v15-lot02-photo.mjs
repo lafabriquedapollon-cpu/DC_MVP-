@@ -439,6 +439,35 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   }catch{}}
   throw error;
  }finally{await pocketContext.close()}
+ stage='pocket-ui-negative-rbac';
+ const deniedContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,serviceWorkers:'block',userAgent:'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
+ let deniedPage;
+ try {
+  await deniedContext.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  deniedPage=await deniedContext.newPage();
+  const sensitiveRequests=[];
+  deniedPage.on('request',r=>{const u=new URL(r.url());if(u.origin===origin&&/^\/api\/mobile\/(?:patients\/\d+\/photo|patient-cockpit(?:\/|$))/.test(u.pathname))sensitiveRequests.push(u.pathname);});
+  const issued=await (await httpCall('Pocket UI restricted bridge issued','/api/mobile/bridge-pairing',{method:'POST',headers:jsonHeaders(C),body:jsonBody({target_user_id:restricted.id,destination:'agenda'}),status:200})).json();
+  assert.equal(issued.contains_patient_data,false);
+  await deniedPage.goto(origin+'/mobile/onboarding');
+  const code=deniedPage.getByLabel("Code d'appairage à 6 chiffres");
+  await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  const claim=deniedPage.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
+  await deniedPage.getByRole('button',{name:"Valider le code d'appairage"}).click();assert.equal((await claim).status(),200);
+  mark('Pocket restricted real browser ECDH claim');
+  const shell=deniedPage.locator('[data-dc-mobile-shell]');await shell.waitFor({timeout:45000});
+  await deniedPage.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:20000});
+  const nav=shell.locator('[data-mobile-nav-item="patients"]');
+  assert(await nav.isDisabled());mark('Pocket restricted patient navigation disabled');
+  await deniedPage.goto(origin+'/mobile/dashboard?tab=patients');
+  await shell.waitFor({timeout:45000});
+  await deniedPage.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:20000});
+  assert(await nav.isDisabled());
+  assert.equal(await deniedPage.locator('[data-mobile-patient-search],[data-mobile-patient-cockpit],[data-patient-avatar]').count(),0);
+  assert.equal(sensitiveRequests.length,0);
+  mark('Pocket restricted direct patients route denies UI and photo requests');
+  await shot(deniedPage,'pocket-restricted-patients');
+ }finally{await deniedContext.close()}
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
  mark('synthetic occupied waiting board arranged');
