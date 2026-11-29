@@ -122,10 +122,19 @@ try {
  await d.goto(origin+'/login');
  await d.locator('input[type=email]').fill('ci-owner@example.com');await d.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
  const loginResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:30000});await d.locator('button[type=submit]').first().click();assert.equal((await loginResponse).status(),200);
- await d.waitForURL(u=>u.pathname==='/dashboard',{timeout:60000});
  mark('actual owner Desktop HTTPS login');
- stage='dashboard-authority';
- await d.waitForFunction(()=>{const h=document.querySelector('main');return !!h&&h.innerText.trim().length>0;},{},{timeout:45000});
+ stage='workstation-enrollment';
+ await d.goto(origin+'/hub?enroll=1');
+ const enroll=d.locator('[data-workstation-enrollment]');await enroll.waitFor({timeout:45000});
+ const authority=()=>d.evaluate(async()=>{const b=await fetch('/api/workstation/bootstrap',{credentials:'include',cache:'no-store'});const x=await b.json();const c=await fetch('/api/clinics/me',{credentials:'include',cache:'no-store'});return {bootstrap:b.status,authenticated:x.authenticated===true,required:x.enrollmentRequired===true,registered:!!x.workstationId,clinic:c.status,locked:x.stationLocked===true};});
+ const pre=await authority();assert.equal(pre.bootstrap,200);assert(pre.authenticated&&pre.required&&!pre.registered);assert.equal(pre.clinic,423);mark('unregistered browser clinic denied 423');
+ await enroll.getByText('Récupération propriétaire sans code',{exact:true}).click();
+ await enroll.getByLabel('Mot de passe du compte propriétaire').fill(process.env.DC_SYNTH_PASSWORD);
+ const enrollmentResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/workstation/enroll'&&r.request().method()==='POST',{timeout:30000});
+ await enroll.getByRole('button',{name:'Réenregistrer le poste',exact:true}).click();
+ assert.equal((await enrollmentResponse).status(),200);await enroll.waitFor({state:'hidden',timeout:30000});mark('canonical owner browser enrollment 200');
+ const cookie=(await desktop.cookies(origin)).find(c=>c.name==='dc_workstation');assert(cookie&&cookie.httpOnly&&cookie.value);mark('server-issued HttpOnly workstation cookie');
+ const post=await authority();assert.equal(post.bootstrap,200);assert(post.authenticated&&!post.required&&post.registered&&!post.locked);assert.equal(post.clinic,200);mark('registered browser clinical authority 200');
  const edit=origin+'/patients/'+a.id+'/edit',detail=origin+'/patients/'+a.id;
  stage='editor-navigation';await d.goto(edit);stage='editor-mounted';const editor=d.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});await expectInitials('A editor initial fallback',editor);await shot(d,'before-editor');
  const putUI=async(name)=>{
