@@ -375,10 +375,11 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  stage='pocket-photo-ui-baseline';
  // Real Pocket browser enrollment, no fabricated credentials or bypass of route guards.
  const pocketContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,serviceWorkers:'block',userAgent:'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
- let pocket;
+ let pocket;const pocketResponses=[];
  try{
   await pocketContext.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   pocket=await pocketContext.newPage();
+  pocket.on('response',r=>{const u=new URL(r.url());if(u.origin===origin&&/^\/api\/mobile\/(?:claim-token|bridge-destination|resource-bridge\/resolve|passkey\/status|capabilities|snapshot|patient-cockpit\/search|patient-cockpit\/\d+(?:\/resources)?|refresh-token)$/.test(u.pathname))pocketResponses.push({path:u.pathname,status:r.status(),method:r.request().method()});});
   const issued=await (await httpCall('Pocket UI bridge issued','/api/mobile/bridge-pairing',{method:'POST',headers:jsonHeaders(C),body:jsonBody({target_user_id:c.employer_id,destination:'agenda'}),status:200})).json();
   assert.equal(issued.contains_patient_data,false);
   await pocket.goto(origin+'/mobile/onboarding');
@@ -387,15 +388,22 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   const claimed=pocket.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
   await pocket.getByRole('button',{name:"Valider le code d'appairage"}).click();assert.equal((await claimed).status(),200);
   mark('Pocket real browser ECDH claim');
-  const shell=pocket.locator('[data-dc-mobile-shell]');await shell.waitFor({timeout:45000});
+  stage='pocket-ui-shell';
+  const shell=pocket.locator('[data-dc-mobile-shell]');await shell.waitFor({timeout:45000});mark('Pocket shell mounted after actual pairing');
+  stage='pocket-ui-rights';
+  await pocket.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:20000});mark('Pocket encrypted rights resolved');
   const nav=shell.locator('[data-mobile-nav-item="patients"]');
-  await nav.click({timeout:30000});
-  const search=pocket.locator('[data-mobile-patient-search]');await search.waitFor({timeout:30000});
+  stage='pocket-ui-patients-nav';
+  await nav.click({timeout:30000});mark('Pocket patients navigation clicked');
+  stage='pocket-ui-search-mounted';
+  const search=pocket.locator('[data-mobile-patient-search]');await search.waitFor({timeout:30000});mark('Pocket search mounted');
+  stage='pocket-ui-search-results';
   await search.getByPlaceholder('Nom, téléphone ou n° dossier').fill('Fixturec');
   const result=search.getByRole('button').filter({hasText:/Fixturec/i}).first();
   await result.waitFor({timeout:30000});
   mark('Pocket authorized patient result visible');
   await shot(pocket,'pocket-photo-before-search');
+  stage='pocket-ui-cockpit';
   await result.click();
   const cockpit=pocket.locator('[data-mobile-patient-cockpit]');
   await cockpit.getByRole('heading',{name:/Fixturec/i}).waitFor({timeout:30000});
@@ -404,6 +412,15 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   const avatar=cockpit.locator('[data-patient-avatar][data-patient-id="'+c.id+'"]');
   check('Pocket authorized cockpit renders patient photo avatar',await avatar.count()===1);
   if(await avatar.count()===1)await expectColor('Pocket authorized cockpit C blue',avatar,2);
+ }catch(error){
+  if(pocket){try{
+   const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
+   const pathname=new URL(pocket.url()).pathname;
+   const diagnostic={stage,path:pathname==='/mobile/dashboard'||pathname==='/mobile/onboarding'?pathname:'other',state,responses:pocketResponses.slice(-50)};
+   fs.writeFileSync(path.join(evidence,'lot02-pocket-ui-diagnostic.json'),JSON.stringify(diagnostic,null,2));console.log('LOT02_POCKET_UI_DIAGNOSTIC '+JSON.stringify(diagnostic));
+   if(state.shell&&pathname==='/mobile/dashboard')await shot(pocket,'pocket-ui-failure');
+  }catch{}}
+  throw error;
  }finally{await pocketContext.close()}
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
