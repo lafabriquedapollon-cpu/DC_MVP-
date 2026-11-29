@@ -13,7 +13,7 @@ const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
 const {chromium}=req('playwright-core');
 const origin='https://digitalcrown.local:8005',api='http://127.0.0.1:8008';
-const rows=[];let stage='startup',browser,desktop,d;
+const rows=[];const uiResponses=[];let stage='startup',browser,desktop,d;
 const mark=label=>{rows.push({label,pass:true});console.log('LOT02_PHOTO_CASE '+JSON.stringify(rows.at(-1)))};
 const allowedPaths=new Set(['/api/auth/login','/api/auth/me','/api/mobile/bridge-pairing','/api/mobile/claim-token','/api/mobile/passkey/status','/api/mobile/passkey/registration/options','/api/mobile/passkey/registration/verify','/api/mobile/passkey/authentication/options','/api/mobile/passkey/authentication/verify','/api/mobile/passkey/enable','/api/mobile/passkey/platform-devices','/api/mobile/passkey/platform-approval','/api/mobile/passkey/platform-approval/claim','/api/mobile/passkey/platform-eligibility','/api/mobile/superadmin/clients','/api/mobile/superadmin/trial-codes','/api/mobile/superadmin/marketplace/overview']);
 const observed=[];
@@ -117,13 +117,17 @@ try {
  browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+process.env.DC_TLS_SPKI]});
  desktop=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
  await desktop.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
- d=await desktop.newPage();await d.goto(origin+'/login');
+ d=await desktop.newPage();
+ d.on('response',r=>{const u=new URL(r.url());if(u.origin===origin&&u.pathname.startsWith('/api/'))uiResponses.push({path:u.pathname,method:r.request().method(),status:r.status()});});
+ await d.goto(origin+'/login');
  await d.locator('input[type=email]').fill('ci-owner@example.com');await d.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
  const loginResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:30000});await d.locator('button[type=submit]').first().click();assert.equal((await loginResponse).status(),200);
  await d.waitForURL(u=>u.pathname==='/dashboard',{timeout:60000});
  mark('actual owner Desktop HTTPS login');
+ stage='dashboard-authority';
+ await d.waitForFunction(()=>{const h=document.querySelector('main');return !!h&&h.innerText.trim().length>0;},{},{timeout:45000});
  const edit=origin+'/patients/'+a.id+'/edit',detail=origin+'/patients/'+a.id;
- await d.goto(edit);const editor=d.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});await expectInitials('A editor initial fallback',editor);await shot(d,'before-editor');
+ stage='editor-navigation';await d.goto(edit);stage='editor-mounted';const editor=d.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});await expectInitials('A editor initial fallback',editor);await shot(d,'before-editor');
  const putUI=async(name)=>{
   await editor.getByLabel('Importer une photo du patient').setInputFiles(path.join(lab,name+'.png'));
   const dialog=d.getByRole('dialog',{name:'Recadrer la photo'});await dialog.waitFor({timeout:15000});
@@ -143,7 +147,9 @@ try {
  await d.goto(detail);await dossier.waitFor({timeout:30000});await expectInitials('A dossier fallback after deletion',dossier);
  await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
  assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
-} catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});}
+} catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});
+ if(d){try{const u=new URL(d.url()); const state=await d.evaluate(()=>({main:!!document.querySelector('main'),editor:!!document.querySelector('[data-patient-photo-editor]'),login:!!document.querySelector('input[type=password]'),heading:[...document.querySelectorAll('h1,h2')].slice(0,5).map(x=>x.innerText.slice(0,100))}));fs.writeFileSync(path.join(evidence,'lot02-ui-diagnostic.json'),JSON.stringify({stage,path:u.pathname,state,responses:uiResponses.slice(-100)},null,2));await shot(d,'failure-ui');}catch{}}
+}
 finally {
  if(desktop)await desktop.close().catch(()=>{});
  if(browser)await browser.close().catch(()=>{});
