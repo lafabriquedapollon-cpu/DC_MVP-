@@ -327,6 +327,49 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await upload('restore C original blue for existing restart oracle',C,c,fixture('blue'),200);
   assert((await read('C restored exact original JPEG',C,c,200)).equals(other));mark('C original bytes restored');
  }
+ stage='pocket-photo-api';
+ // Actual pairing via canonical authorized bridge and ECDH claim. Never log credentials.
+ const paired=async(label,owner,target)=>{
+  const bridge=await (await httpCall(label+' issue bridge','/api/mobile/bridge-pairing',{method:'POST',headers:jsonHeaders(owner),body:jsonBody({target_user_id:target,destination:'agenda'}),status:200})).json();
+  assert.equal(bridge.target_user_id,target);assert.equal(bridge.contains_patient_data,false);
+  assert.equal(typeof bridge.token_code,'string');assert.equal(bridge.token_code.length,6);
+  const pub=execFileSync(process.env.DC_PYTHON,['-c','from cryptography.hazmat.primitives.asymmetric import ec\nfrom cryptography.hazmat.primitives import serialization\nprint(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint).hex())'],{encoding:'utf8',timeout:10000}).trim();
+  const claim=await (await httpCall(label+' claim real ECDH','/api/mobile/claim-token',{method:'POST',headers:{'Content-Type':'application/json'},body:jsonBody({token:bridge.token_code,client_public_key_hex:pub}),status:200})).json();
+  assert.equal(claim.user_id,target);assert(claim.access_token&&claim.device_id&&claim.server_public_key_hex&&claim.encrypted_master_key_hex);
+  mark(label+' canonical paired identity');
+  return {Authorization:'Bearer '+claim.access_token};
+ };
+ const mobilePhoto=async(label,h,patient,status)=>{
+  const r=await httpCall(label,'/api/mobile/patients/'+patient.id+'/photo',{headers:h,status});
+  if(status!==200)return null;
+  assert.equal(r.headers.get('content-type'),'image/jpeg');assert((r.headers.get('cache-control')||'').includes('no-store'));assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+  return Buffer.from(await r.arrayBuffer());
+ };
+ const mobileC=await paired('Pocket PREMIUM owner',C,c.employer_id);
+ const options=await (await httpCall('Pocket GOLD bridge options','/api/mobile/bridge-options',{headers:A,status:200})).json();
+ const restricted=options.targets.find(x=>x.role==='SECRETAIRE'&&x.name==='CI Synthetic Restricted');
+ assert(restricted&&restricted.destinations.some(x=>x.id==='agenda'));
+ const mobileR=await paired('Pocket restricted staff',A,restricted.id);
+ try{
+  assert((await mobilePhoto('Pocket authorized C JPEG',mobileC,c,200)).equals(other));mark('Pocket C exact canonical JPEG bytes');
+  await mobilePhoto('Pocket cross-cabinet B denied',mobileC,b,403);
+  await mobilePhoto('Pocket restricted own-cabinet B denied',mobileR,b,403);
+  const beforeD=await read('Pocket neighbor D desktop baseline',C,extraPatient,200);
+  assert((await mobilePhoto('Pocket neighbor D baseline',mobileC,extraPatient,200)).equals(beforeD));
+  await upload('Pocket C desktop replacement',C,c,fixture('red'),200);
+  const changed=await read('Pocket C desktop replacement bytes',C,c,200);
+  assert(!changed.equals(other));assert((await mobilePhoto('Pocket C replacement reads current bytes',mobileC,c,200)).equals(changed));mark('Pocket replacement exact bytes');
+  await httpCall('Pocket C desktop deletion',photo(c),{method:'DELETE',headers:C,status:204});
+  await mobilePhoto('Pocket C deleted returns 404',mobileC,c,404);
+  assert((await mobilePhoto('Pocket D unchanged after C removal',mobileC,extraPatient,200)).equals(beforeD));mark('Pocket neighbor byte isolation');
+ }finally{
+  await upload('restore C after Pocket campaign',C,c,fixture('blue'),200);
+  assert((await read('C restored after Pocket exact bytes',C,c,200)).equals(other));
+  await httpCall('Pocket authorized device revoke','/api/mobile/revoke-device',{method:'POST',headers:mobileC,status:200});
+  await httpCall('Pocket restricted device revoke','/api/mobile/revoke-device',{method:'POST',headers:mobileR,status:200});
+ }
+ await mobilePhoto('Pocket revoked authorized device denied',mobileC,c,401);
+ await mobilePhoto('Pocket revoked restricted device denied',mobileR,b,401);
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
  mark('synthetic occupied waiting board arranged');
