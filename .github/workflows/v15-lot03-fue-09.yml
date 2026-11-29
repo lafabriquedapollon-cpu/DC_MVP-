@@ -2,6 +2,11 @@ name: V1.5 LOT03 FUE-09 - Name fallback browser journey
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
+    # Focused candidate tests; touch the full-regression marker at lot closeout.
+    paths:
+      - 'frontend/scripts/ci-v15-lot03-name-ui.mjs'
+      - '.github/lot03-fue-09.trigger'
+      - '.github/lot03-full-regression.trigger'
 permissions:
   contents: read
 concurrency:

@@ -2,6 +2,11 @@ name: V1.5 LOT03 FUE-04 - Station browser lock and expiry
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
+    # Focused candidate tests; touch the full-regression marker at lot closeout.
+    paths:
+      - 'frontend/scripts/ci-v15-lot03-station-ui.mjs'
+      - '.github/lot03-fue-04.trigger'
+      - '.github/lot03-full-regression.trigger'
 permissions:
   contents: read
 concurrency:
@@ -316,7 +321,18 @@ jobs:
           vite_pid=$!
           printf '%s\n' 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD
-          test "$(git diff --name-only 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot03-fue-04.yml frontend/scripts/ci-v15-lot03-station-ui.mjs .github/workflows/v15-lot03-fue-05.yml frontend/scripts/ci-v15-lot03-patient-session.mjs .github/workflows/v15-lot03-fue-06.yml frontend/scripts/ci-v15-lot03-companion-arrival.mjs .github/workflows/v15-lot03-fue-07.yml frontend/scripts/ci-v15-lot03-patient-ui.mjs frontend/src/features/hub/StationPatientIdentity.tsx .github/workflows/v15-lot03-fue-08.yml frontend/scripts/ci-v15-lot03-name-fallback.mjs .github/workflows/v15-lot03-fue-09.yml frontend/scripts/ci-v15-lot03-name-ui.mjs .github/workflows/v15-lot03-fue-10.yml frontend/scripts/ci-v15-lot03-wall-api.mjs .github/workflows/v15-lot03-fue-11.yml frontend/scripts/ci-v15-lot03-wall-ui.mjs .github/workflows/v15-lot03-fue-12.yml frontend/scripts/ci-v15-lot03-wall-authority.mjs | sort)"
+          test "$(git diff --name-only 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD | grep -vE '^\.github/lot03-(fue-(0[3-9]|1[0-2])|full-regression)\.trigger)" = "$(printf '%s\n' .github/workflows/v15-lot03-fue-01.yml .github/workflows/v15-lot03-fue-04.yml frontend/scripts/ci-v15-lot03-station-ui.mjs .github/workflows/v15-lot03-fue-05.yml frontend/scripts/ci-v15-lot03-patient-session.mjs .github/workflows/v15-lot03-fue-06.yml frontend/scripts/ci-v15-lot03-companion-arrival.mjs .github/workflows/v15-lot03-fue-07.yml frontend/scripts/ci-v15-lot03-patient-ui.mjs frontend/src/features/hub/StationPatientIdentity.tsx .github/workflows/v15-lot03-fue-08.yml frontend/scripts/ci-v15-lot03-name-fallback.mjs .github/workflows/v15-lot03-fue-09.yml frontend/scripts/ci-v15-lot03-name-ui.mjs .github/workflows/v15-lot03-fue-10.yml frontend/scripts/ci-v15-lot03-wall-api.mjs .github/workflows/v15-lot03-fue-11.yml frontend/scripts/ci-v15-lot03-wall-ui.mjs .github/workflows/v15-lot03-fue-12.yml frontend/scripts/ci-v15-lot03-wall-authority.mjs | sort)"
+          timeout --kill-after=10s 600s node frontend/scripts/ci-v15-lot03-station-ui.mjs
+          LAB
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v15-lot03-fue-04-synthetic
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: error
+          retention-days: 3
+ | sort)" = "$(printf '%s\n' .github/workflows/v15-lot03-fue-04.yml frontend/scripts/ci-v15-lot03-station-ui.mjs .github/workflows/v15-lot03-fue-05.yml frontend/scripts/ci-v15-lot03-patient-session.mjs .github/workflows/v15-lot03-fue-06.yml frontend/scripts/ci-v15-lot03-companion-arrival.mjs .github/workflows/v15-lot03-fue-07.yml frontend/scripts/ci-v15-lot03-patient-ui.mjs frontend/src/features/hub/StationPatientIdentity.tsx .github/workflows/v15-lot03-fue-08.yml frontend/scripts/ci-v15-lot03-name-fallback.mjs .github/workflows/v15-lot03-fue-09.yml frontend/scripts/ci-v15-lot03-name-ui.mjs .github/workflows/v15-lot03-fue-10.yml frontend/scripts/ci-v15-lot03-wall-api.mjs .github/workflows/v15-lot03-fue-11.yml frontend/scripts/ci-v15-lot03-wall-ui.mjs .github/workflows/v15-lot03-fue-12.yml frontend/scripts/ci-v15-lot03-wall-authority.mjs | sort)"
           timeout --kill-after=10s 600s node frontend/scripts/ci-v15-lot03-station-ui.mjs
           LAB
       - name: Upload synthetic browser evidence

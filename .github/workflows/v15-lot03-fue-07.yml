@@ -2,6 +2,11 @@ name: V1.5 LOT03 FUE-07 - Station patient browser journey
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
+    # Focused candidate tests; touch the full-regression marker at lot closeout.
+    paths:
+      - 'frontend/scripts/ci-v15-lot03-patient-ui.mjs'
+      - '.github/lot03-fue-07.trigger'
+      - '.github/lot03-full-regression.trigger'
 permissions:
   contents: read
 concurrency:

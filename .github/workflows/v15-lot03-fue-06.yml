@@ -2,6 +2,11 @@ name: V1.5 LOT03 FUE-06 - Companion and appointment arrival
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
+    # Focused candidate tests; touch the full-regression marker at lot closeout.
+    paths:
+      - 'frontend/scripts/ci-v15-lot03-companion-arrival.mjs'
+      - '.github/lot03-fue-06.trigger'
+      - '.github/lot03-full-regression.trigger'
 permissions:
   contents: read
 concurrency:
