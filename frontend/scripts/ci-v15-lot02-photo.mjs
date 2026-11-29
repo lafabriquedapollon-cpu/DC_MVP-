@@ -372,6 +372,39 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  }
  await mobilePhoto('Pocket revoked authorized device denied',mobileC,c,401);
  await mobilePhoto('Pocket revoked restricted device denied',mobileR,c,401);
+ stage='pocket-photo-ui-baseline';
+ // Real Pocket browser enrollment, no fabricated credentials or bypass of route guards.
+ const pocketContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,serviceWorkers:'block',userAgent:'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
+ let pocket;
+ try{
+  await pocketContext.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  pocket=await pocketContext.newPage();
+  const issued=await (await httpCall('Pocket UI bridge issued','/api/mobile/bridge-pairing',{method:'POST',headers:jsonHeaders(C),body:jsonBody({target_user_id:c.employer_id,destination:'agenda'}),status:200})).json();
+  assert.equal(issued.contains_patient_data,false);
+  await pocket.goto(origin+'/mobile/onboarding');
+  const code=pocket.getByLabel("Code d'appairage à 6 chiffres");
+  await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  const claimed=pocket.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
+  await pocket.getByRole('button',{name:"Valider le code d'appairage"}).click();assert.equal((await claimed).status(),200);
+  mark('Pocket real browser ECDH claim');
+  const shell=pocket.locator('[data-dc-mobile-shell]');await shell.waitFor({timeout:45000});
+  const nav=shell.locator('[data-mobile-nav-item="patients"]');
+  await nav.click({timeout:30000});
+  const search=pocket.locator('[data-mobile-patient-search]');await search.waitFor({timeout:30000});
+  await search.getByPlaceholder('Nom, téléphone ou n° dossier').fill('Fixturec');
+  const result=search.getByRole('button').filter({hasText:/Fixturec/i}).first();
+  await result.waitFor({timeout:30000});
+  mark('Pocket authorized patient result visible');
+  await shot(pocket,'pocket-photo-before-search');
+  await result.click();
+  const cockpit=pocket.locator('[data-mobile-patient-cockpit]');
+  await cockpit.getByRole('heading',{name:/Fixturec/i}).waitFor({timeout:30000});
+  mark('Pocket real authorized cockpit visible');
+  await shot(pocket,'pocket-photo-before-cockpit');
+  const avatar=cockpit.locator('[data-patient-avatar][data-patient-id="'+c.id+'"]');
+  check('Pocket authorized cockpit renders patient photo avatar',await avatar.count()===1);
+  if(await avatar.count()===1)await expectColor('Pocket authorized cockpit C blue',avatar,2);
+ }finally{await pocketContext.close()}
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
  mark('synthetic occupied waiting board arranged');
