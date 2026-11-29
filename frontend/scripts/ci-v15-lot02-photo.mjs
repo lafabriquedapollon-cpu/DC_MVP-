@@ -347,13 +347,15 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  };
  const mobileC=await paired('Pocket PREMIUM owner',C,c.employer_id);
  const options=await (await httpCall('Pocket GOLD bridge options','/api/mobile/bridge-options',{headers:A,status:200})).json();
- const restricted=options.targets.find(x=>x.role==='SECRETAIRE'&&x.name==='CI Synthetic Restricted');
- assert(restricted&&restricted.destinations.some(x=>x.id==='agenda'));
- const mobileR=await paired('Pocket restricted staff',A,restricted.id);
+ assert(!options.targets.some(x=>x.name==='CI Synthetic Restricted'));mark('Pocket excludes staff without agenda permission');
+ const premiumOptions=await (await httpCall('Pocket PREMIUM bridge options','/api/mobile/bridge-options',{headers:C,status:200})).json();
+ const restricted=premiumOptions.targets.find(x=>x.role==='SECRETAIRE'&&x.name==='CI Synthetic Pocket Agenda Only');
+ assert(restricted&&restricted.destinations.some(x=>x.id==='agenda'));mark('Pocket agenda-only staff eligible for pairing');
+ const mobileR=await paired('Pocket restricted staff',C,restricted.id);
  try{
   assert((await mobilePhoto('Pocket authorized C JPEG',mobileC,c,200)).equals(other));mark('Pocket C exact canonical JPEG bytes');
   await mobilePhoto('Pocket cross-cabinet B denied',mobileC,b,403);
-  await mobilePhoto('Pocket restricted own-cabinet B denied',mobileR,b,403);
+  await mobilePhoto('Pocket restricted own-cabinet C denied',mobileR,c,403);
   const beforeD=await read('Pocket neighbor D desktop baseline',C,extraPatient,200);
   assert((await mobilePhoto('Pocket neighbor D baseline',mobileC,extraPatient,200)).equals(beforeD));
   await upload('Pocket C desktop replacement',C,c,fixture('red'),200);
@@ -369,7 +371,7 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await httpCall('Pocket restricted device revoke','/api/mobile/revoke-device',{method:'POST',headers:mobileR,status:200});
  }
  await mobilePhoto('Pocket revoked authorized device denied',mobileC,c,401);
- await mobilePhoto('Pocket revoked restricted device denied',mobileR,b,401);
+ await mobilePhoto('Pocket revoked restricted device denied',mobileR,c,401);
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
  mark('synthetic occupied waiting board arranged');

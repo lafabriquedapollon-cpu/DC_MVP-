@@ -19,6 +19,11 @@ with database.SessionLocal() as db:
         role=models.UserRole.DENTISTE, employer_id=premium.id, is_active=True,
         approval_status=models.ApprovalStatus.APPROVED.value,
         nom_complet='CI Synthetic Second Dentist', permissions={'agenda':True,'patients':True}))
+    db.add(models.User(email='ci-pocket-agenda-only@example.com',
+        hashed_password=database.pwd_context.hash(os.environ['DC_SYNTH_PASSWORD']),
+        role=models.UserRole.SECRETAIRE, employer_id=premium.id, is_active=True,
+        approval_status=models.ApprovalStatus.APPROVED.value,
+        nom_complet='CI Synthetic Pocket Agenda Only', permissions={'agenda':True,'patients':False}))
     db.commit()
     assert gold.subscription_plan=='GOLD' and premium.subscription_plan=='PREMIUM'
 print('LOT02_PREMIUM_SYNTHETIC_FIXTURE_READY')
