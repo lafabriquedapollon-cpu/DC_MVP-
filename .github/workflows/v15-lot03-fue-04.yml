@@ -316,7 +316,7 @@ jobs:
           vite_pid=$!
           printf '%s\n' 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD
-          test "$(git diff --name-only 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot03-fue-04.yml frontend/scripts/ci-v15-lot03-station-ui.mjs .github/workflows/v15-lot03-fue-05.yml frontend/scripts/ci-v15-lot03-patient-session.mjs .github/workflows/v15-lot03-fue-06.yml frontend/scripts/ci-v15-lot03-companion-arrival.mjs .github/workflows/v15-lot03-fue-07.yml frontend/scripts/ci-v15-lot03-patient-ui.mjs frontend/src/features/hub/StationPatientIdentity.tsx .github/workflows/v15-lot03-fue-08.yml frontend/scripts/ci-v15-lot03-name-fallback.mjs | sort)"
+          test "$(git diff --name-only 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot03-fue-04.yml frontend/scripts/ci-v15-lot03-station-ui.mjs .github/workflows/v15-lot03-fue-05.yml frontend/scripts/ci-v15-lot03-patient-session.mjs .github/workflows/v15-lot03-fue-06.yml frontend/scripts/ci-v15-lot03-companion-arrival.mjs .github/workflows/v15-lot03-fue-07.yml frontend/scripts/ci-v15-lot03-patient-ui.mjs frontend/src/features/hub/StationPatientIdentity.tsx .github/workflows/v15-lot03-fue-08.yml frontend/scripts/ci-v15-lot03-name-fallback.mjs .github/workflows/v15-lot03-fue-09.yml frontend/scripts/ci-v15-lot03-name-ui.mjs | sort)"
           timeout --kill-after=10s 600s node frontend/scripts/ci-v15-lot03-station-ui.mjs
           LAB
       - name: Upload synthetic browser evidence
