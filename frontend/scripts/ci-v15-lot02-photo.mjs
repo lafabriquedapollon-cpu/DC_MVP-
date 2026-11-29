@@ -1,0 +1,153 @@
+// Real Chromium/WebAuthn PRF and actual FastAPI through a loopback-only TLS proxy.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import http from 'node:http';
+import {createRequire} from 'node:module';
+import {setTimeout as sleep} from 'node:timers/promises';
+assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_TEST_SCOPE==='ui-before'&&process.env.DC_UI_TARGET==='https'&&process.env.ENVIRONMENT==='e2e_install_rehearsal');
+const lab=process.env.DC_LAB_ROOT,evidence=process.env.DC_EVIDENCE;
+assert(lab&&evidence&&process.env.DC_TLS_SPKI&&process.env.DC_CHROME&&process.env.DC_SYNTH_PASSWORD);
+const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+assert.equal(req('playwright-core/package.json').version,'1.61.0');
+const {chromium}=req('playwright-core');
+const origin='https://digitalcrown.local:8005',api='http://127.0.0.1:8008';
+const rows=[];let stage='startup',browser,desktop,d;
+const mark=label=>{rows.push({label,pass:true});console.log('LOT02_PHOTO_CASE '+JSON.stringify(rows.at(-1)))};
+const allowedPaths=new Set(['/api/auth/login','/api/auth/me','/api/mobile/bridge-pairing','/api/mobile/claim-token','/api/mobile/passkey/status','/api/mobile/passkey/registration/options','/api/mobile/passkey/registration/verify','/api/mobile/passkey/authentication/options','/api/mobile/passkey/authentication/verify','/api/mobile/passkey/enable','/api/mobile/passkey/platform-devices','/api/mobile/passkey/platform-approval','/api/mobile/passkey/platform-approval/claim','/api/mobile/passkey/platform-eligibility','/api/mobile/superadmin/clients','/api/mobile/superadmin/trial-codes','/api/mobile/superadmin/marketplace/overview']);
+const observed=[];
+const proxy=https.createServer({key:fs.readFileSync(path.join(lab,'tls.key')),cert:fs.readFileSync(path.join(lab,'tls.crt'))},(incoming,out)=>{
+  if(incoming.headers.host!=='digitalcrown.local:8005'||!incoming.url?.startsWith('/')||incoming.url.startsWith('//')){out.writeHead(400).end();return;}
+  const pathname=new URL(incoming.url,origin).pathname;
+  const backend=pathname.startsWith('/api/')||pathname==='/health'||pathname.startsWith('/media/');
+  const upstream=http.request({hostname:'127.0.0.1',port:backend?8008:5173,path:incoming.url,method:incoming.method,headers:{...incoming.headers,'x-forwarded-proto':'https','x-forwarded-host':'digitalcrown.local:8005'}},res=>{
+    if(allowedPaths.has(pathname)||/^\/api\/mobile\/superadmin\/(?:trial-codes\/\d+\/(?:revocation-request|revocation-status|revocation-cancel|revoke)|revocation-requests(?:\/[0-9a-f-]+\/approve)?)$/.test(pathname))observed.push({method:incoming.method,path:pathname,status:res.statusCode,cacheNoStore:String(res.headers['cache-control']||'').includes('no-store'),originPresent:typeof incoming.headers.origin==='string',originMatches:incoming.headers.origin===origin});
+    out.writeHead(res.statusCode,res.headers);res.pipe(out);
+  });
+  upstream.on('error',()=>{if(!out.headersSent)out.writeHead(502);out.end();});
+  incoming.on('aborted',()=>upstream.destroy());incoming.pipe(upstream);
+});
+
+const check=(label,pass,extra={})=>{rows.push({label,pass:Boolean(pass),...extra});console.log('LOT02_PHOTO_CASE '+JSON.stringify(rows.at(-1)));return pass};
+const httpCall=async(label,p,{method='GET',headers={},body,status}={})=>{
+ const r=await fetch(api+p,{method,headers,body,signal:AbortSignal.timeout(20000)});
+ check(label,r.status===status,{status:r.status,expected:status});
+ assert.equal(r.status,status,label);
+ return r;
+};
+const jsonBody=x=>JSON.stringify(x);
+const jsonHeaders=h=>({...h,'Content-Type':'application/json'});
+const login=async(email,register=true)=>{
+ const r=await httpCall('synthetic login '+email.split('@')[0],'/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),status:200});
+ const b=await r.json();assert(b.access_token);
+ const h={Authorization:'Bearer '+b.access_token};
+ if(!register)return h;
+ const s=await httpCall('workstation registration '+email.split('@')[0],'/api/workstation/state',{headers:h,status:200});
+ const c=s.headers.getSetCookie().find(x=>x.startsWith('dc_workstation=')&&/httponly/i.test(x));assert(c);
+ return {...h,Cookie:c.split(';')[0]};
+};
+const create=async(h,name)=>{
+ const r=await httpCall('create '+name,'/api/patients/',{method:'POST',headers:jsonHeaders(h),body:jsonBody({nom:'CI-SYNTHETIC',prenom:name,date_naissance:'2000-01-01',sexe:'M'}),status:200});
+ const x=await r.json();assert(Number.isInteger(x.id));return x;
+};
+const photo=x=>'/api/patients/'+x.id+'/photo';
+const fixture=name=>fs.readFileSync(path.join(lab,name+'.png'));
+const upload=async(label,h,x,buf,status)=>{
+ const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');
+ return httpCall(label,photo(x),{method:'POST',headers:h,body:f,status});
+};
+const read=async(label,h,x,status)=>{
+ const r=await httpCall(label,photo(x),{headers:h,status});
+ if(status!==200)return null;
+ assert.equal(r.headers.get('content-type'),'image/jpeg');
+ assert((r.headers.get('cache-control')||'').includes('no-store'));
+ assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+ const bytes=Buffer.from(await r.arrayBuffer());assert(bytes[0]===255&&bytes[1]===216);
+ return bytes;
+};
+const shot=async(page,name)=>{await page.screenshot({path:path.join(evidence,name+'.png'),animations:'disabled',mask:[page.locator('input,textarea')]})};
+const pixel=async(locator)=>locator.evaluate(async el=>{
+ const img=el.tagName==='IMG'?el:el.querySelector('img');
+ if(!img)return null;
+ if(!img.complete||!img.naturalWidth)return null;
+ const c=document.createElement('canvas');c.width=1;c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3)
+});
+const expectColor=async(label,loc,color)=>{
+ let p=null;
+ for(let i=0;i<30;i++){p=await pixel(loc).catch(()=>null);if(p&&p[color]>180&&p.every((v,j)=>j===color||v<75)){check(label,true);return true}await sleep(250)}
+ check(label,false,{observed:p,expectedChannel:color});return false;
+};
+const expectInitials=async(label,loc)=>{
+ let ok=false;for(let i=0;i<30;i++){ok=await loc.locator('img').count()===0&&await loc.isVisible();if(ok)break;await sleep(250)}
+ check(label,ok);
+};
+try {
+ stage='api-baseline';
+ const A=await login('ci-owner@example.com'), C=await login('ci-other@example.com'), R={...await login('ci-restricted@example.com',false),Cookie:A.Cookie};
+ const a=await create(A,'FixtureA'),b=await create(A,'FixtureB'),c=await create(C,'FixtureC');
+ assert.equal(a.employer_id,b.employer_id);assert.notEqual(a.employer_id,c.employer_id);mark('three distinct patient identities across two cabinets');
+ await read('empty profile returns 404',A,a,404);
+ await upload('B add green photo',A,b,fixture('green'),200);
+ await upload('C add blue photo',C,c,fixture('blue'),200);
+ const old=await read('B initial JPEG',A,b,200),other=await read('C initial JPEG',C,c,200);
+ assert(!old.equals(other));mark('independent media bytes B and C');
+ await upload('B replace with red photo',A,b,fixture('red'),200);
+ const latest=await read('B replacement JPEG',A,b,200);assert(!latest.equals(old));mark('replacement changes delivered bytes');
+ await upload('invalid image denied',A,b,Buffer.from('not-an-image'),422);
+ await upload('oversize denied',A,b,Buffer.alloc(12*1024*1024+1),413);
+ assert((await read('B unchanged after invalid uploads',A,b,200)).equals(latest));mark('invalid uploads preserve active photo');
+ await read('anonymous read denied',{},b,401);
+ await read('restricted role read denied',R,b,403);
+ await upload('restricted role upload denied',R,b,fixture('blue'),403);
+ await httpCall('restricted role delete denied',photo(b),{method:'DELETE',headers:R,status:403});
+ await read('cross tenant read denied',A,c,403);
+ await upload('cross tenant upload denied',A,c,fixture('red'),403);
+ await httpCall('cross tenant delete denied',photo(c),{method:'DELETE',headers:A,status:403});
+ assert((await read('C unchanged after denied mutations',C,c,200)).equals(other));mark('cross tenant photo unchanged');
+ await httpCall('B remove active photo',photo(b),{method:'DELETE',headers:A,status:204});
+ await read('B removed photo unavailable',A,b,404);
+ await httpCall('B repeated removal',photo(b),{method:'DELETE',headers:A,status:204});
+ await upload('B restore green for independent patient',A,b,fixture('green'),200);
+ const bFinal=await read('B restored JPEG',A,b,200);assert(bFinal.equals(old));mark('restored B matches original content');
+ stage='browser-start';
+ let ready=false;
+ for(let i=0;i<45;i++){try{if((await fetch('http://127.0.0.1:5173',{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}assert(ready);
+ await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(8005,'127.0.0.1',resolve)});
+ browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+process.env.DC_TLS_SPKI]});
+ desktop=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
+ await desktop.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+ d=await desktop.newPage();await d.goto(origin+'/login');
+ await d.locator('input[type=email]').fill('ci-owner@example.com');await d.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+ const loginResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:30000});await d.locator('button[type=submit]').first().click();assert.equal((await loginResponse).status(),200);
+ await d.waitForURL(u=>u.pathname==='/dashboard',{timeout:60000});
+ mark('actual owner Desktop HTTPS login');
+ const edit=origin+'/patients/'+a.id+'/edit',detail=origin+'/patients/'+a.id;
+ await d.goto(edit);const editor=d.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});await expectInitials('A editor initial fallback',editor);await shot(d,'before-editor');
+ const putUI=async(name)=>{
+  await editor.getByLabel('Importer une photo du patient').setInputFiles(path.join(lab,name+'.png'));
+  const dialog=d.getByRole('dialog',{name:'Recadrer la photo'});await dialog.waitFor({timeout:15000});
+  const response=d.waitForResponse(r=>new URL(r.url()).pathname===photo(a)&&r.request().method()==='POST',{timeout:30000});
+  await dialog.getByRole('button',{name:'Enregistrer la photo'}).click();
+  assert.equal((await response).status(),200);await dialog.waitFor({state:'hidden'});mark('UI import and crop saved '+name);
+ };
+ stage='ui-add';await putUI('red');await expectColor('A editor add red',editor,0);await shot(d,'after-add');
+ stage='ui-replace';await putUI('blue');await expectColor('A editor replacement updates without reload',editor,2);await shot(d,'after-replace-no-reload');
+ const apiBlue=await read('A replacement persisted API',A,a,200);assert(!apiBlue.equals(latest));mark('A replacement bytes distinct from B');
+ stage='dossier-list';
+ await d.goto(detail);const dossier=d.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]').first();await dossier.waitFor({timeout:30000});await expectColor('A dossier shows blue replacement',dossier,2);await shot(d,'dossier');
+ await d.goto(origin+'/patients');const aList=d.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]:visible').first(),bList=d.locator('[data-patient-avatar][data-patient-id="'+b.id+'"]:visible').first();
+ await aList.waitFor({timeout:30000});await expectColor('A list shows blue',aList,2);await expectColor('B list remains green',bList,1);await shot(d,'list');
+ stage='ui-delete';await d.goto(edit);await editor.waitFor({timeout:30000});await expectColor('A reopened editor shows persisted blue',editor,2);
+ const del=d.waitForResponse(r=>new URL(r.url()).pathname===photo(a)&&r.request().method()==='DELETE',{timeout:30000});await editor.getByRole('button',{name:'Supprimer'}).click();assert.equal((await del).status(),204);await expectInitials('A editor fallback after deletion',editor);await read('A deleted API 404',A,a,404);
+ await d.goto(detail);await dossier.waitFor({timeout:30000});await expectInitials('A dossier fallback after deletion',dossier);
+ await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
+ assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
+} catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});}
+finally {
+ if(desktop)await desktop.close().catch(()=>{});
+ if(browser)await browser.close().catch(()=>{});
+ await new Promise(resolve=>proxy.close(()=>resolve()));
+ fs.writeFileSync(path.join(evidence,'lot02-photo-results.json'),JSON.stringify(rows,null,2));
+}
+assert(rows.length>=35&&rows.every(x=>x.pass),'LOT02 baseline assertions failed or incomplete');
