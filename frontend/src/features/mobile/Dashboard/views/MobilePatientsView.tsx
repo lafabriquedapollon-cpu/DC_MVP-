@@ -15,12 +15,12 @@ import {
   Search,
   ShieldCheck,
   Stethoscope,
-  UserRound,
 } from 'lucide-react';
 import { MobileStorage } from '../../../../services/zka/MobileStorage';
 import { mobileFetch } from '../../../../services/zka/mobileFetch';
 import { CryptoService } from '../../../../services/zka/CryptoService';
 import { buildTelHref, buildWhatsAppHref } from '../../Context/mobilePatientContact';
+import { PocketPatientAvatar } from '../components/PocketPatientAvatar';
 
 export interface PatientSearchResult {
   id: number;
@@ -345,9 +345,7 @@ export function MobilePatientsView({
           <>
             <div className="rounded-[26px] border border-glass-border bg-card p-5 shadow-elite" style={{ backgroundColor: 'var(--glass-bg)' }}>
               <div className="flex items-start gap-4">
-                <div className="h-14 w-14 shrink-0 rounded-[18px] bg-primary/10 text-primary flex items-center justify-center">
-                  <UserRound size={25} />
-                </div>
+                <PocketPatientAvatar key={patient.id} patientId={patient.id} name={patient.name} enabled={!previewData} className="h-14 w-14 rounded-[18px] text-lg" />
                 <div className="min-w-0 flex-1">
                   <p className="text-[10px] font-black uppercase tracking-[0.18em] text-text-muted">Dossier patient</p>
                   <h2 className="mt-1 text-2xl font-black tracking-tight text-text-main leading-tight">{patient.name}</h2>
@@ -588,9 +586,7 @@ export function MobilePatientsView({
             style={{ backgroundColor: 'var(--glass-bg)' }}
           >
             <div className="flex items-center gap-3">
-              <div className="h-11 w-11 shrink-0 rounded-[14px] bg-primary/10 text-primary flex items-center justify-center">
-                <UserRound size={19} />
-              </div>
+              <PocketPatientAvatar patientId={result.id} name={result.name} enabled={!previewData} className="h-11 w-11 rounded-[14px] text-sm" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <p className="truncate text-sm font-black text-text-main">{result.name}</p>

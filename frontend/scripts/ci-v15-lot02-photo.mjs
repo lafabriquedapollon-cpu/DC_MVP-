@@ -402,16 +402,33 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   const result=search.getByRole('button').filter({hasText:/Fixturec/i}).first();
   await result.waitFor({timeout:30000});
   mark('Pocket authorized patient result visible');
-  await shot(pocket,'pocket-photo-before-search');
+  const listAvatar=result.locator('[data-patient-avatar][data-patient-id="'+c.id+'"]');
+  await expectColor('Pocket search C blue',listAvatar,2);await shot(pocket,'pocket-photo-after-search');
   stage='pocket-ui-cockpit';
   await result.click();
   const cockpit=pocket.locator('[data-mobile-patient-cockpit]');
   await cockpit.getByRole('heading',{name:/Fixturec/i}).waitFor({timeout:30000});
   mark('Pocket real authorized cockpit visible');
-  await shot(pocket,'pocket-photo-before-cockpit');
   const avatar=cockpit.locator('[data-patient-avatar][data-patient-id="'+c.id+'"]');
   check('Pocket authorized cockpit renders patient photo avatar',await avatar.count()===1);
-  if(await avatar.count()===1)await expectColor('Pocket authorized cockpit C blue',avatar,2);
+  await expectColor('Pocket authorized cockpit C blue',avatar,2);await shot(pocket,'pocket-photo-after-cockpit');
+  stage='pocket-ui-photo-mutations';
+  const reopen=async()=>{
+   await cockpit.getByRole('button',{name:'Tous les patients'}).click();
+   await search.getByPlaceholder('Nom, téléphone ou n° dossier').fill('Fixturec');
+   await result.waitFor({timeout:30000});
+   await result.click();
+   await cockpit.getByRole('heading',{name:/Fixturec/i}).waitFor({timeout:30000});
+  };
+  try {
+   await upload('Pocket UI C replacement through desktop API',C,c,fixture('red'),200);
+   await reopen();await expectColor('Pocket cockpit C replacement red on reopen',avatar,0);await shot(pocket,'pocket-photo-after-replace');
+   await httpCall('Pocket UI C removal through desktop API',photo(c),{method:'DELETE',headers:C,status:204});
+   await reopen();await expectInitials('Pocket cockpit C initials after removal on reopen',avatar);await shot(pocket,'pocket-photo-after-delete');
+  } finally {
+   await upload('restore C after Pocket UI campaign',C,c,fixture('blue'),200);
+   assert((await read('C restored after Pocket UI exact bytes',C,c,200)).equals(other));
+  }
  }catch(error){
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});

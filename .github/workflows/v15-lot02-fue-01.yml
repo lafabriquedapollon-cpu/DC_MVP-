@@ -336,7 +336,7 @@ jobs:
           PY
           printf '%s\n' '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD
-          test "$(git diff --name-only '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs frontend/scripts/ci-v15-lot02-premium-seed.py frontend/src/features/patients/components/PatientPhotoEditor.tsx frontend/src/features/patients/components/PatientAvatar.tsx frontend/src/features/patients/components/patientPhotoInvalidation.ts | sort)"
+          test "$(git diff --name-only '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs frontend/scripts/ci-v15-lot02-premium-seed.py frontend/src/features/patients/components/PatientPhotoEditor.tsx frontend/src/features/patients/components/PatientAvatar.tsx frontend/src/features/patients/components/patientPhotoInvalidation.ts frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx frontend/src/features/mobile/Dashboard/components/PocketPatientAvatar.tsx | sort)"
           # Arrange an occupied public waiting board independently of the runner weekday.
           cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
           import os
