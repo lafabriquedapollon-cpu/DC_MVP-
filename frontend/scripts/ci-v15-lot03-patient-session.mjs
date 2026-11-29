@@ -70,7 +70,9 @@ try{
  await fallback('disabled fallback refused',H,s0,credentials,403);
  await post('unauthenticated QR claim denied',S+'/claim',{}, {token:s0.token,accessId:'00000000-0000-4000-8000-000000000000'},401);
  await get('different cabinet cannot read session',S+'/'+s0.sessionId,B,404);
- await purge('different cabinet cannot purge session',B,s0,404);
+ // Purge is intentionally idempotent: an unrelated registered post gets 204 without mutation.
+ await purge('different cabinet purge returns opaque 204',B,s0,204);
+ await status('foreign purge leaves original session pending',H,s0,'pending');
  await get('cabinet post cannot read station session',S+'/'+s0.sessionId,A,423);
  await get('pending session cannot access appointments',S+'/'+s0.sessionId+'/appointments/today',H,409);
  await config('owner enables phone DOB',A,pin,'phone_dob',200);
@@ -81,7 +83,9 @@ try{
  const zero=await get('no appointment case',S+'/'+s0.sessionId+'/appointments/today',H,200);assert.equal(zero.body.status,'none');assert.equal(zero.body.staffActionRequired,true);assert.deepEqual(zero.body.appointments,[]);
  await post('second workstation enters Station same cabinet',W+'/mode',A,{mode:'station',ownerPin:pin},200);
  await get('same cabinet different station cannot read session',S+'/'+s0.sessionId,A,404);
- await purge('same cabinet different station cannot purge session',A,s0,404);
+ await purge('different station purge returns opaque 204',A,s0,204);
+ const afterForeignPurge=await status('different station purge preserves identified session',H,s0,'identified');
+ assert.equal(afterForeignPurge.displayName,st.displayName);assert.equal(afterForeignPurge.claimedAt,st.claimedAt);
  const s1=await create(H,'new session replaces prior identity');
  await status('replaced prior session scrubbed',H,s0,'expired');record(s0,null,'STATION_DOCUMENT_SESSION_PURGED_REPLACED');
  const beta=await fallback('second distinct patient identifies',H,s1,{birthDate,phone:'0600000002'},200);assert.match(beta.body.displayName,/beta/i);assert(!/alpha/i.test(beta.body.displayName));
@@ -116,6 +120,7 @@ with database.SessionLocal() as db:
         assert r.claim_token_hash==item['hash'] and r.patient_id is None and r.patient_access_id is None and r.purged_at is not None
         count=db.query(models.AuditLog).filter_by(resource_id=item['id'],action=item['action']).count()
         assert count==1
+        assert db.query(models.AuditLog).filter(models.AuditLog.resource_id==item['id'],models.AuditLog.action.in_(['STATION_DOCUMENT_SESSION_PURGED_STATION','STATION_DOCUMENT_SESSION_PURGED_REPLACED','STATION_DOCUMENT_SESSION_PURGED_TTL'])).count()==1
     assert db.query(models.WorkstationPatientSession).filter(models.WorkstationPatientSession.patient_id.isnot(None)).count()==0
 print(json.dumps({'verified':len(rows),'pass':True}))
 `],{input:JSON.stringify(expected),encoding:'utf8',timeout:30000});
