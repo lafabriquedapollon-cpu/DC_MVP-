@@ -394,7 +394,19 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await pocket.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:20000});mark('Pocket encrypted rights resolved');
   const nav=shell.locator('[data-mobile-nav-item="patients"]');
   stage='pocket-ui-patients-nav';
-  await nav.click({timeout:30000});mark('Pocket patients navigation clicked');
+  // Exercise actual touch input on the emulated mobile device; observe selection, not just click completion.
+  await pocket.evaluate(()=>{
+   const trace=[];window.__lot02NavTrace=trace;
+   for(const type of ['pointerdown','pointerup','click','focusin']){
+    document.addEventListener(type,event=>{
+     const item=event.target instanceof Element?event.target.closest('[data-mobile-nav-item]'):null;
+     if(item)trace.push({type,tab:item.getAttribute('data-mobile-nav-item'),disabled:item instanceof HTMLButtonElement?item.disabled:null,current:item.getAttribute('aria-current'),rights:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')??null});
+    },true);
+   }
+  });
+  await nav.tap({timeout:30000});
+  await pocket.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.getAttribute('aria-current')==='page',{},{timeout:10000});
+  mark('Pocket patients navigation selected by real touch');
   stage='pocket-ui-search-mounted';
   const search=pocket.locator('[data-mobile-patient-search]');await search.waitFor({timeout:30000});mark('Pocket search mounted');
   stage='pocket-ui-search-results';
@@ -464,7 +476,8 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
    const pathname=new URL(pocket.url()).pathname;
-   const diagnostic={stage,path:pathname==='/mobile/dashboard'||pathname==='/mobile/onboarding'?pathname:'other',state,responses:pocketResponses.slice(-50)};
+   const navTrace=await pocket.evaluate(()=>Array.isArray(window.__lot02NavTrace)?window.__lot02NavTrace.slice(-20):[]);
+   const diagnostic={stage,path:pathname==='/mobile/dashboard'||pathname==='/mobile/onboarding'?pathname:'other',state,navTrace,responses:pocketResponses.slice(-50)};
    fs.writeFileSync(path.join(evidence,'lot02-pocket-ui-diagnostic.json'),JSON.stringify(diagnostic,null,2));console.log('LOT02_POCKET_UI_DIAGNOSTIC '+JSON.stringify(diagnostic));
    if(state.shell&&pathname==='/mobile/dashboard')await shot(pocket,'pocket-ui-failure');
   }catch{}}
