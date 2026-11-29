@@ -518,6 +518,19 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
    check('Pocket agenda avatar for '+patient.id,await av.count()===1);
    if(await av.count()===1)await expectColor('Pocket agenda correct photo '+patient.id,av,channel);
   }
+  const checkAppointmentTarget=async(label,card,patient,minHeight)=>{
+   const target=await card.evaluate((el,id)=>{
+    const av=el.querySelector('[data-patient-avatar][data-patient-id="'+id+'"]');
+    const rect=el.getBoundingClientRect(), ar=av?.getBoundingClientRect();
+    return {label:el.getAttribute('aria-label')||'',text:el.innerText, height:rect.height,width:rect.width,
+      contained:!!ar&&ar.left>=rect.left-1&&ar.right<=rect.right+1&&ar.top>=rect.top-1&&ar.bottom<=rect.bottom+1,
+      avatarLabel:av?.getAttribute('aria-label')||'',imageDecorative:av?.querySelector('img')?.getAttribute('alt')===''&&av?.querySelector('img')?.getAttribute('aria-hidden')==='true'};
+   },patient.id);
+   check(label,target.height>=minHeight&&target.width>=44&&target.contained&&target.imageDecorative&&target.avatarLabel.startsWith('Photo de ')&&target.label.toLowerCase().includes(patient.id===c.id?'fixturec':'fixtured'));
+  };
+  // Use case-insensitive name matching because API normalization varies between fixtures.
+  await checkAppointmentTarget('Pocket Agenda C accessible name and target geometry',cardC,c,44);
+  await checkAppointmentTarget('Pocket Agenda D accessible name and target geometry',cardD,extraPatient,44);
   await shot(pocket,'pocket-agenda-after');
   stage='pocket-today-agenda-baseline';
   await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
@@ -535,6 +548,19 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await shot(pocket,'pocket-today-agenda-after');
   await todayD.scrollIntoViewIfNeeded();
   await shot(pocket,'pocket-today-agenda-after-scrolled');
+  await checkAppointmentTarget('Pocket Today C accessible name and target geometry',todayC,c,44);
+  await checkAppointmentTarget('Pocket Today D accessible name and target geometry',todayD,extraPatient,44);
+  stage='pocket-responsive-320';
+  await pocket.setViewportSize({width:320,height:844});
+  await pocket.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready'&&!!document.querySelector('[data-dc-pocket-compact-agenda]'),{},{timeout:20000});
+  await todayD.scrollIntoViewIfNeeded();
+  await expectColor('Pocket 320 Today C exact photo',todayC.locator('[data-patient-avatar]'),2);
+  await expectColor('Pocket 320 Today D exact photo',todayD.locator('[data-patient-avatar]'),1);
+  await checkAppointmentTarget('Pocket 320 Today C accessible target',todayC,c,44);
+  await checkAppointmentTarget('Pocket 320 Today D accessible target',todayD,extraPatient,44);
+  check('Pocket 320 document no horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  await shot(pocket,'pocket-today-agenda-320');
+  await pocket.setViewportSize({width:390,height:844});
  }catch(error){
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
@@ -582,6 +608,19 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await restrictedAgenda.getByText(/2 rendez-vous/).waitFor({timeout:30000});
   assert.equal(await restrictedAgenda.locator('[data-patient-avatar]').count(),0);
   assert.equal(sensitiveRequests.length,0);mark('Pocket restricted agenda has appointments without photo requests');
+  // Capture the actual restricted agenda, not the transient fail-closed loading screen.
+  await deniedPage.bringToFront();
+  await deniedPage.evaluate(()=>{window.__lot02RestrictedReadySince=0;});
+  await deniedPage.waitForFunction(()=>{
+   const shell=document.querySelector('[data-dc-mobile-shell]');
+   const agenda=document.querySelector('[data-dc-pocket-agenda]');
+   const ready=document.visibilityState==='visible'&&document.hasFocus()&&shell?.getAttribute('data-pocket-read-status')==='ready'&&!!agenda&&agenda.textContent.includes('2 rendez-vous')&&!agenda.querySelector('[data-patient-avatar]');
+   if(!ready){window.__lot02RestrictedReadySince=0;return false;}
+   const now=performance.now();if(!window.__lot02RestrictedReadySince)window.__lot02RestrictedReadySince=now;
+   return now-window.__lot02RestrictedReadySince>=750;
+  },{},{timeout:20000,polling:'raf'});
+  assert.equal(sensitiveRequests.length,0);
+  mark('Pocket restricted Agenda settled with two appointments and no sensitive requests');
   await shot(deniedPage,'pocket-restricted-agenda');
   stage='pocket-restricted-today';
   await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
