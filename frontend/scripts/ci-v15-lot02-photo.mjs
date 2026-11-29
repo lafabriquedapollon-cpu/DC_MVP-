@@ -1,6 +1,7 @@
 // Real Chromium/WebAuthn PRF and actual FastAPI through a loopback-only TLS proxy.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
@@ -183,6 +184,12 @@ try {
  await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
  assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
  await agendaCheck(true);
+ stage='occupied-wall-fixture';
+ execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
+ mark('synthetic occupied waiting board arranged');
+ await d.goto(origin+'/dashboard');
+ const staffAvatar=d.locator('[data-patient-avatar][data-patient-id="'+b.id+'"]:visible').first();
+ await staffAvatar.waitFor({timeout:30000});await expectColor('authorized dashboard waiting room B green',staffAvatar,1);await shot(d,'staff-waiting-room');
  stage='station-owner-mode';
  await d.goto(origin+'/hub');
  const admin=d.locator('[data-workstation-admin]');await admin.waitFor({timeout:30000});
@@ -202,6 +209,7 @@ try {
  await noPhoto('station home contains no patient photo',kiosk);await shot(d,'station-home');
  await kiosk.locator('[data-station-action="appointment"]').click();await noPhoto('station appointment identity contains no patient photo',d.locator('[data-station-patient-session]'));await shot(d,'station-identity');
  await d.goto(origin+'/station/wall');const wall=d.locator('[data-workstation-experience="station-wall"][data-wall-state="waiting"],[data-workstation-experience="station-wall"][data-wall-state="calling"]');await wall.waitFor({timeout:30000});
+ await wall.getByText('731',{exact:true}).waitFor({timeout:30000});mark('occupied public wall renders synthetic ticket 731');
  await noPhoto('station wall contains no patient photo',wall);await shot(d,'station-wall');
  const wallResult=await d.evaluate(async()=>{const r=await fetch('/api/workstation/wall-display',{credentials:'include',cache:'no-store'});const x=await r.json();return {status:r.status,entries:Array.isArray(x.entries),noPhoto:!/"(?:photo_url|photoUrl|patient_id|patientId|imageUrl)"\s*:/i.test(JSON.stringify(x))}});
  assert.equal(wallResult.status,200);check('wall snapshot omits patient identifiers and photo fields',wallResult.entries&&wallResult.noPhoto);
