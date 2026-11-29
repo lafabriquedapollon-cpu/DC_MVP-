@@ -224,6 +224,22 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   }
  };
  await agendaCheck(false);
+ // Negative multi-practitioner contract on the unchanged default GOLD LAB fixture.
+ stage='agenda-multi-gold-denied';
+ const multiPath='/api/appointments/multi-practitioner';
+ const multiDenied=await httpCall('GOLD owner multi-practitioner API denied',multiPath,{headers:A,status:403});
+ const multiError=await multiDenied.json();
+ assert.equal(multiError.detail,'Vue multi-praticien disponible à partir de PREMIUM');
+ mark('GOLD multi-practitioner refusal is plan-specific');
+ const multiResponse=d.waitForResponse(r=>new URL(r.url()).pathname===multiPath&&r.request().method()==='GET',{timeout:30000});
+ await d.getByRole('button',{name:'Multi',exact:true}).click();
+ assert.equal((await multiResponse).status(),403);
+ await d.getByRole('heading',{name:'Vue multi-praticien',exact:true}).waitFor({timeout:30000});
+ assert.equal(await d.getByTestId('multi-practitioner-scroll').count(),0);
+ assert.equal(await d.locator('[data-patient-avatar][data-patient-id="'+a.id+'"]:visible').count(),0);
+ assert.equal(await d.locator('[data-patient-avatar][data-patient-id="'+b.id+'"]:visible').count(),0);
+ mark('GOLD multi-practitioner UI refusal without patient avatars');
+ await shot(d,'agenda-multi-gold-denied');
  stage='ui-delete';await d.goto(edit);await editor.waitFor({timeout:30000});await expectColor('A reopened editor shows persisted blue',editor,2);
  const del=d.waitForResponse(r=>new URL(r.url()).pathname===photo(a)&&r.request().method()==='DELETE',{timeout:30000});await editor.getByRole('button',{name:'Supprimer'}).click();assert.equal((await del).status(),204);await expectInitials('A editor fallback after deletion',editor);await read('A deleted API 404',A,a,404);
  await d.goto(detail);await dossier.waitFor({timeout:30000});await expectInitials('A dossier fallback after deletion',dossier);
