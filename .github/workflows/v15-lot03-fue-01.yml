@@ -1,4 +1,4 @@
-name: V1.5 LOT03 FUE-01 - Workstation pairing baseline
+name: V1.5 LOT03 FUE-02 - Station lock and escape
 on:
   push:
     branches: [ci/v15-lot03-fue-01-20261129]
@@ -30,7 +30,7 @@ jobs:
         working-directory: frontend
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Validate integration driver syntax
-        run: node --check frontend/scripts/ci-v15-lot01-topology-api.mjs
+        run: node --check frontend/scripts/ci-v15-lot03-workstation-api.mjs
       - name: Validate all Python source syntax
         run: |
           python - <<'PY'
@@ -293,7 +293,7 @@ jobs:
           if [ "$DC_TEST_SCOPE" = platform-uv ]; then
             timeout --kill-after=10s 480s "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_platform_uv
           else
-            timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot01-topology-api.mjs
+            timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot03-workstation-api.mjs
           fi
           echo LOT01_STOCK_R0_PASS
           # Stop first process and restart with the exact same encrypted LAB DB and keys.
@@ -318,7 +318,7 @@ jobs:
               raise SystemExit('BACKEND_RESTART_HEALTH_BLOCKED')
           print('BACKEND_RESTART_HEALTH_PASS')
           PY
-          DC_RESTART_PHASE=verify timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot01-topology-api.mjs
+          DC_RESTART_PHASE=verify timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot03-workstation-api.mjs
           test ! -e "$DC_LAB_ROOT/restart-state.json"
           echo LOT01_RESTART_PASS
           LAB
@@ -326,7 +326,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v15-lot03-fue-01-${{ matrix.scope }}-synthetic
+          name: v15-lot03-fue-02-${{ matrix.scope }}-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
