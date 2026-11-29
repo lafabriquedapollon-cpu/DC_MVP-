@@ -317,7 +317,24 @@ jobs:
           vite_pid=$!
           printf '%s\n' 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor 'a06ef90b039f14916796a359f6eb4bf3c21f9f79' HEAD
+          set +e
           timeout --kill-after=10s 600s node frontend/scripts/ci-v15-lot03-patient-ui.mjs
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            # No raw log, exception message, request body, QR or credentials in evidence.
+            "$DC_PYTHON" - <<'PY'
+          import os,re,json
+          from pathlib import Path
+          log=Path(os.environ['DC_LAB_ROOT'],'uvicorn.log').read_text(errors='replace')
+          frames=re.findall(r'File "[^"\n]*/backend/([A-Za-z0-9_/.]+\.py)", line (\d+), in ([A-Za-z0-9_<>.]+)',log)
+          types=re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',log)
+          report={'frames':frames[-25:],'exceptionTypes':types[-10:]}
+          Path(os.environ['DC_EVIDENCE'],'lot03-backend-diagnostic.json').write_text(json.dumps(report))
+          print('LOT03_BACKEND_DIAGNOSTIC '+json.dumps(report))
+          PY
+          fi
+          test "$rc" -eq 0
           LAB
       - name: Upload synthetic browser evidence
         if: always()
