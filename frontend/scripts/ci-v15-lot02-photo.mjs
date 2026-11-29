@@ -209,6 +209,8 @@ try {
  const locked=await d.evaluate(async(id)=>{const r=await fetch('/api/patients/'+id+'/photo',{credentials:'include',cache:'no-store'});return {status:r.status,image:(r.headers.get('content-type')||'').startsWith('image/')}},b.id);
  check('locked station cannot read existing B photo',[401,403,423].includes(locked.status)&&!locked.image,{status:locked.status});
  await d.goto(origin+'/patients/'+b.id);await kiosk.waitFor({timeout:30000});check('station redirects protected patient dossier',new URL(d.url()).pathname==='/station');
+ assert(rows.every(row=>row.pass));
+ fs.writeFileSync(path.join(lab,'photo-restart-sessions.json'),JSON.stringify({A,C}),{mode:0o600,flag:'wx'});
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});
  if(d){try{const u=new URL(d.url()); const state=await d.evaluate(()=>({main:!!document.querySelector('main'),editor:!!document.querySelector('[data-patient-photo-editor]'),login:!!document.querySelector('input[type=password]'),heading:[...document.querySelectorAll('h1,h2')].slice(0,5).map(x=>x.innerText.slice(0,100))}));fs.writeFileSync(path.join(evidence,'lot02-ui-diagnostic.json'),JSON.stringify({stage,path:u.pathname,state,responses:uiResponses.slice(-100)},null,2));await shot(d,'failure-ui');}catch{}}
 }

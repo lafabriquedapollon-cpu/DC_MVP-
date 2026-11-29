@@ -375,20 +375,13 @@ jobs:
                       return r.status, r.headers, r.read()
               except urllib.error.HTTPError as e:
                   return e.code, e.headers, e.read()
-          def authority(email):
-              pwd=os.environ['DC_SYNTH_PASSWORD']
-              status, _, data=call('/api/auth/login','POST',{'Content-Type':'application/x-www-form-urlencoded'},urllib.parse.urlencode({'username':email,'password':pwd}).encode())
-              assert status==200
-              headers={'Authorization':'Bearer '+json.loads(data)['access_token']}
-              status, reply, _=call('/api/workstation/enroll','POST',{**headers,'Content-Type':'application/json'},json.dumps({'accountPassword':pwd}).encode())
-              assert status==200
-              cookie=next(c.split(';',1)[0] for c in reply.get_all('Set-Cookie',[]) if c.startswith('dc_workstation=') and 'httponly' in c.lower())
-              return {**headers,'Cookie':cookie}
           with database.SessionLocal() as db:
               fixtures={p.prenom:p.id for p in db.query(models.Patient).filter(models.Patient.nom=='CI-SYNTHETIC').all()}
           assert set(fixtures)=={'Fixturea','Fixtureb','Fixturec'}
-          a=authority('ci-owner@example.com')
-          c=authority('ci-other@example.com')
+          session_path=Path(os.environ['DC_LAB_ROOT'],'photo-restart-sessions.json')
+          assert session_path.stat().st_mode & 0o077 == 0
+          sessions=json.loads(session_path.read_text())
+          a,c=sessions['A'],sessions['C']
           results=[]
           digests={}
           for label, owner, name, expected in [('A removed',a,'Fixturea',404),('B retained',a,'Fixtureb',200),('C retained',c,'Fixturec',200),('cross tenant C denied',a,'Fixturec',403),('cross tenant B denied',c,'Fixtureb',403)]:
@@ -429,6 +422,7 @@ jobs:
           print('LOT02_BACKEND_RESTART_HEALTH_PASS')
           PY
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
+          rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
       - name: Upload synthetic browser evidence
         if: always()
