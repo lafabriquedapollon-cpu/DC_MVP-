@@ -447,6 +447,24 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
     },true);
    }
   });
+  // Initial snapshot and focus may trigger another fail-closed capability refresh.
+  // Wait for actual foreground + snapshot and continuously enabled navigation before touching.
+  await pocket.bringToFront();
+  const readinessDeadline=Date.now()+20000;
+  while(!pocketResponses.some(r=>r.path==='/api/mobile/snapshot'&&r.status===200)){
+   assert(Date.now()<readinessDeadline,'Pocket initial snapshot did not resolve');
+   await sleep(100);
+  }
+  await pocket.evaluate(()=>{window.__lot02ReadySince=0;});
+  await pocket.waitForFunction(()=>{
+   const shell=document.querySelector('[data-dc-mobile-shell]');
+   const button=document.querySelector('[data-mobile-nav-item="patients"]');
+   const ready=document.visibilityState==='visible'&&document.hasFocus()&&shell?.getAttribute('data-pocket-read-status')==='ready'&&button instanceof HTMLButtonElement&&!button.disabled;
+   if(!ready){window.__lot02ReadySince=0;return false;}
+   const now=performance.now();if(!window.__lot02ReadySince)window.__lot02ReadySince=now;
+   return now-window.__lot02ReadySince>=750;
+  },{},{timeout:20000,polling:'raf'});
+  mark('Pocket foreground snapshot and rights stable before touch');
   await nav.tap({timeout:30000});
   await pocket.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.getAttribute('aria-current')==='page',{},{timeout:10000});
   mark('Pocket patients navigation selected by real touch');
