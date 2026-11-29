@@ -105,6 +105,7 @@ export function PatientPhotoEditor({
   const previewUrlRef = useRef<string | null>(null);
 
   const [hasPhoto, setHasPhoto] = useState(initialHasPhoto);
+  const [photoRevision, setPhotoRevision] = useState(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [crop, setCrop] = useState<CropState | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -194,7 +195,7 @@ export function PatientPhotoEditor({
       });
 
     return () => { cancelled = true; };
-  }, [hasPhoto, patientId]);
+  }, [hasPhoto, patientId, photoRevision]);
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -319,6 +320,7 @@ export function PatientPhotoEditor({
       syncCachedPhotoBinding(response.data?.photo_url || `/api/patients/${patientId}/photo`);
       closeCrop();
       setHasPhoto(true);
+      setPhotoRevision(revision => revision + 1);
       returnFocus();
     } catch {
       setError('La photo n’a pas pu être enregistrée. Réessayez.');

@@ -323,7 +323,7 @@ jobs:
           PY
           printf '%s\n' '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD
-          test "$(git diff --name-only '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs | sort)"
+          test "$(git diff --name-only '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs frontend/src/features/patients/components/PatientPhotoEditor.tsx | sort)"
           set +e
           timeout --kill-after=10s 480s node frontend/scripts/ci-v15-lot02-photo.mjs
           test_rc=$?
@@ -349,6 +349,11 @@ jobs:
                   ok=(p.is_relative_to(root) and asset.storage_format=='AESGCM_V1' and raw!=content and not raw.startswith(b'\xff\xd8') and hashlib.sha256(content).hexdigest()==asset.sha256)
                   rows.append(dict(label='encrypted local asset integrity',pass_=ok))
               by={p.prenom:p for p in patients}
+              rows.append(dict(label='exact fixture names',pass_=set(by)=={'FixtureA','FixtureB','FixtureC'}))
+              rows.append(dict(label='A removed in independent DB',pass_='FixtureA' in by and by['FixtureA'].photo_url is None))
+              for name in ['FixtureB','FixtureC']:
+                  p=by.get(name)
+                  rows.append(dict(label=name+' canonical binding in independent DB',pass_=p is not None and p.photo_url==f'/api/patients/{p.id}/photo'))
               rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'FixtureA','FixtureB','FixtureC'} and by['FixtureA'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['FixtureB','FixtureC'])))
           output=[{'label':r['label'],'pass':r['pass_']} for r in rows]
           Path(os.environ['DC_EVIDENCE'],'lot02-db-results.json').write_text(json.dumps(output))
