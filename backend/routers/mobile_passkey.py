@@ -5,8 +5,8 @@ import json
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,12 +22,20 @@ from backend.services.mobile_biometric import (
     b64url_encode,
     consume_challenge,
     credential_for_device,
+    credential_uv_binding,
+    require_bound_biometric_uv,
     issue_biometric_access_token,
+    issue_platform_transfer,
+    claim_platform_transfer,
     issue_challenge,
     opaque_user_handle,
     payload_has_biometric_uv,
 )
 from backend.services.mobile_mdns import start_mdns_if_secure, stop_mdns
+from backend.security import token_blacklist, verify_password
+from backend.routers.auth import require_superadmin, is_superadmin_user
+from backend.services.audit_service import audit_service
+from backend.utils.rate_limit import check_rate_limit
 
 router = APIRouter(
     tags=["Mobile Passkey"],
@@ -40,6 +48,19 @@ class CeremonyResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     challenge_id: str = Field(min_length=36, max_length=36)
     credential: dict[str, Any]
+
+
+class PlatformApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: str = Field(min_length=36, max_length=36)
+    credential_id: str = Field(min_length=8, max_length=1024)
+    password: SecretStr = Field(min_length=1, max_length=72)
+    confirm: bool
+
+
+class PlatformTransferClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticket: SecretStr = Field(min_length=80, max_length=80)
 
 
 class EnablePasskeyRequest(BaseModel):
@@ -57,11 +78,10 @@ def _identity(authorization: str, db: Session, *, require_uv: bool = False):
     device_id = str(payload.get("device_id") or "")
     if not device_id:
         raise HTTPException(status_code=401, detail="Session mobile non appairée.")
-    if require_uv and not payload_has_biometric_uv(payload):
-        raise HTTPException(
-            status_code=423,
-            detail={"code": "MOBILE_BIOMETRIC_LOCKED", "message": "Vérification biométrique requise."},
-        )
+    if require_uv or payload_has_biometric_uv(payload):
+        credential = credential_for_device(db, user_id=user.id, employer_id=tenant_id, device_id=device_id)
+        # Pending UV grants may only reach the passkey ceremony boundary.
+        require_bound_biometric_uv(payload, credential, active=False)
     return user, int(tenant_id), device_id, payload
 
 
@@ -90,6 +110,97 @@ def install_stable_lan_url_overrides() -> None:
         return
     _legacy.get_lan_base_url = lambda: WEBAUTHN_ORIGIN
     _legacy.get_lan_frontend_url = lambda: WEBAUTHN_ORIGIN
+
+
+@router.get("/passkey/platform-devices", summary="Appareils personnels autorisables par le SuperAdmin Desktop")
+def platform_devices(response: Response, db: Session = Depends(database.get_db),
+                     admin: models.User = Depends(require_superadmin)):
+    tenant_id = admin.get_employer_id()
+    c = MobilePasskeyCredential
+    d = models.MobilePairedDevice
+    rows = db.query(c.device_id, c.credential_id, c.enabled_at, d.last_seen_at).join(
+        d, d.device_id == c.device_id
+    ).filter(
+        c.user_id == admin.id, c.employer_id == tenant_id,
+        d.user_id == admin.id, d.employer_id == tenant_id, d.revoked_at.is_(None),
+        c.enabled_at.is_not(None), c.last_used_at.is_not(None),
+    ).order_by(c.enabled_at.desc(), c.device_id).limit(200).all()
+    response.headers["Cache-Control"] = "no-store"
+    return [dict(row._mapping) for row in rows]
+
+
+@router.get("/passkey/platform-eligibility", summary="Vérifier l'identité plateforme Pocket avant autorisation")
+def platform_eligibility(response: Response, authorization: str = Header(...),
+                         db: Session = Depends(database.get_db)):
+    user, tenant_id, payload = _legacy._decode_mobile_identity(authorization, db)
+    if not is_superadmin_user(user):
+        raise HTTPException(status_code=403, detail="Accès SuperAdmin requis.")
+    credential = credential_for_device(db, user_id=user.id, employer_id=tenant_id,
+                                       device_id=str(payload.get("device_id") or ""))
+    require_bound_biometric_uv(payload, credential, active=True)
+    response.headers["Cache-Control"] = "no-store"
+    return {"eligible": True}
+
+
+@router.post("/passkey/platform-approval", summary="Autorisation Desktop indépendante d'une passkey SuperAdmin")
+def approve_platform_passkey(
+    body: PlatformApprovalRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(database.get_db),
+    admin: models.User = Depends(require_superadmin),
+):
+    # Desktop identity/Station is resolved by the canonical desktop dependency.
+    # Cookie-based mutations must also satisfy the existing control-plane policy.
+    from backend.routers.partner_superadmin_security import _enforce_marketplace_control_plane_request
+    _enforce_marketplace_control_plane_request(request, require_cookie_origin=True)
+    check_rate_limit(request, scope="platform-passkey-approval")
+    if body.confirm is not True:
+        raise HTTPException(status_code=409, detail="Confirmation explicite requise.")
+    try:
+        password_ok = verify_password(body.password.get_secret_value(), admin.hashed_password)
+    except (ValueError, TypeError):
+        password_ok = False
+    if not password_ok:
+        raise HTTPException(status_code=401, detail="Vérification Desktop refusée.")
+    tenant_id = admin.get_employer_id()
+    device = db.query(models.MobilePairedDevice).filter(
+        models.MobilePairedDevice.device_id == body.device_id,
+        models.MobilePairedDevice.user_id == admin.id,
+        models.MobilePairedDevice.employer_id == tenant_id,
+        models.MobilePairedDevice.revoked_at.is_(None),
+    ).first()
+    credential = credential_for_device(db, user_id=admin.id, employer_id=tenant_id, device_id=body.device_id)
+    if device is None or credential is None or credential.credential_id != body.credential_id:
+        raise HTTPException(status_code=404, detail="Appareil ou passkey introuvable.")
+    ticket, expires_in = issue_platform_transfer(db, credential)
+    if audit_service.log(db=db, user_id=admin.id, employer_id=tenant_id,
+                         action="PLATFORM_PASSKEY_APPROVED", resource_type="MobilePairedDevice",
+                         resource_id=device.device_id, severity="CRITICAL",
+                         details="Autorisation Desktop indépendante de la passkey active.") is not True:
+        raise HTTPException(status_code=503, detail="Audit de l'autorisation indisponible.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"ticket": ticket, "expires_in": expires_in}
+
+
+@router.post("/passkey/platform-approval/claim", summary="Échanger le ticket Desktop sur le Pocket vérifié")
+def claim_platform_passkey(body: PlatformTransferClaim, request: Request, response: Response,
+                           authorization: str = Header(...), db: Session = Depends(database.get_db)):
+    assert_stable_webauthn_origin(_origin(request))
+    user, tenant_id, payload = _legacy._decode_mobile_identity(authorization, db)
+    if not is_superadmin_user(user):
+        raise HTTPException(status_code=403, detail="Accès SuperAdmin requis.")
+    device_id = str(payload.get("device_id") or "")
+    credential = credential_for_device(db, user_id=user.id, employer_id=tenant_id, device_id=device_id)
+    require_bound_biometric_uv(payload, credential, active=True)
+    proof, expires_in = claim_platform_transfer(db, credential=credential, ticket=body.ticket.get_secret_value())
+    if audit_service.log(db=db, user_id=user.id, employer_id=tenant_id,
+                         action="PLATFORM_PASSKEY_CLAIMED", resource_type="MobilePairedDevice",
+                         resource_id=device_id, severity="CRITICAL",
+                         details="Ticket Desktop consommé par le Pocket biométrique.") is not True:
+        raise HTTPException(status_code=503, detail="Audit du transfert indisponible.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"approval": proof, "expires_in": expires_in}
 
 
 @router.get("/passkey/status", summary="État du verrou biométrique de l'appareil")
@@ -224,6 +335,7 @@ def registration_verify(
         transports=transports,
         credential_device_type=_enum_value(verification.credential_device_type),
         credential_backed_up=bool(verification.credential_backed_up),
+        created_at=datetime.utcnow(),
         enabled_at=None,
     )
     db.add(row)
@@ -335,10 +447,14 @@ def authentication_verify(
     credential.last_used_at = datetime.utcnow()
     credential.credential_device_type = _enum_value(verification.credential_device_type)
     credential.credential_backed_up = bool(verification.credential_backed_up)
+    # Snapshot the verified record and revocation generation before commit.
+    # A concurrent re-enrollment or new ceremony invalidates this binding.
+    binding = credential_uv_binding(credential)
+    epoch = _payload.get("mobile_epoch") or token_blacklist.current_mobile_epoch(tenant_id, db)
     db.commit()
 
     access_token, expires_in = issue_biometric_access_token(
-        user=user, employer_id=tenant_id, device_id=device_id
+        user=user, employer_id=tenant_id, device_id=device_id, binding=binding, mobile_epoch=epoch
     )
     return {
         "access_token": access_token,

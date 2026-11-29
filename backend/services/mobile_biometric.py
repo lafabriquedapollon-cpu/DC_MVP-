@@ -4,19 +4,21 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
-from jose import jwt
+from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from backend.core.key_material import MOBILE_KEY_VERSION
 from backend import models
 from backend.models_mobile_passkey import MobilePasskeyCredential, MobileWebAuthnChallenge
-from backend.security import ALGORITHM, SECRET_KEY
+from backend.security import ALGORITHM, SECRET_KEY, token_blacklist
 
 WEBAUTHN_RP_ID = os.getenv("DIGITALCROWN_WEBAUTHN_RP_ID", "digitalcrown.local").strip().lower()
 WEBAUTHN_ORIGIN = os.getenv(
@@ -25,6 +27,7 @@ WEBAUTHN_ORIGIN = os.getenv(
 WEBAUTHN_RP_NAME = "Digital Crown"
 CHALLENGE_TTL = timedelta(minutes=3)
 BIOMETRIC_SESSION_TTL = timedelta(minutes=5)
+PLATFORM_APPROVAL_TTL = timedelta(days=30)
 
 
 def b64url_encode(raw: bytes) -> str:
@@ -122,7 +125,156 @@ def consume_challenge(
     return b64url_decode(row.challenge_b64url)
 
 
-def issue_biometric_access_token(*, user: models.User, employer_id: int, device_id: str) -> tuple[str, int]:
+def platform_credential_binding(credential: MobilePasskeyCredential) -> str:
+    # Independent approval survives normal UV ceremonies, never re-enrollment.
+    material = [credential.credential_id, credential.credential_public_key,
+                credential.created_at.isoformat(), credential.enabled_at.isoformat() if credential.enabled_at else ""]
+    return hashlib.sha256(json.dumps(material, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+PLATFORM_TRANSFER_PURPOSE = "platform_transfer"
+
+
+def _transfer_digest(secret: str, credential: MobilePasskeyCredential, epoch: str) -> bytes:
+    material = json.dumps(["platform-transfer-v1", secret, credential.user_id,
+                           credential.employer_id, credential.device_id,
+                           platform_credential_binding(credential), epoch, MOBILE_KEY_VERSION],
+                          separators=(",", ":"))
+    return hmac.new(SECRET_KEY.encode("utf-8"), material.encode("utf-8"), hashlib.sha256).digest()
+
+
+def issue_platform_transfer(db: Session, credential: MobilePasskeyCredential) -> tuple[str, int]:
+    if credential.enabled_at is None or credential.last_used_at is None:
+        raise HTTPException(status_code=409, detail="Passkey active requise.")
+    secret = secrets.token_urlsafe(32)
+    epoch = token_blacklist.current_mobile_epoch(credential.employer_id, db)
+    challenge_id = issue_challenge(db, purpose=PLATFORM_TRANSFER_PURPOSE,
+                                   user_id=credential.user_id, employer_id=credential.employer_id,
+                                   device_id=credential.device_id,
+                                   challenge=_transfer_digest(secret, credential, epoch))
+    return f"{challenge_id}.{secret}", int(CHALLENGE_TTL.total_seconds())
+
+
+def claim_platform_transfer(db: Session, *, credential: MobilePasskeyCredential, ticket: str) -> tuple[str, int]:
+    denied = HTTPException(status_code=403, detail="Ticket de transfert refusé.")
+    try:
+        challenge_id, secret = ticket.split(".", 1)
+        if str(uuid.UUID(challenge_id)) != challenge_id or len(secret) != 43:
+            raise denied
+        if len(b64url_decode(secret)) != 32 or b64url_encode(b64url_decode(secret)) != secret:
+            raise denied
+    except (ValueError, TypeError):
+        raise denied
+    scope = dict(purpose=PLATFORM_TRANSFER_PURPOSE, user_id=credential.user_id,
+                 employer_id=credential.employer_id, device_id=credential.device_id)
+    epoch = token_blacklist.current_mobile_epoch(credential.employer_id, db)
+    digest = _transfer_digest(secret, credential, epoch)
+    now = datetime.utcnow()
+    row = db.query(MobileWebAuthnChallenge).filter(
+        MobileWebAuthnChallenge.id == challenge_id,
+        MobileWebAuthnChallenge.purpose == PLATFORM_TRANSFER_PURPOSE,
+        MobileWebAuthnChallenge.user_id == credential.user_id,
+        MobileWebAuthnChallenge.employer_id == credential.employer_id,
+        MobileWebAuthnChallenge.device_id == credential.device_id,
+        MobileWebAuthnChallenge.used_at.is_(None),
+        MobileWebAuthnChallenge.expires_at > now,
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=410, detail="Ticket expiré ou déjà utilisé.")
+    if not hmac.compare_digest(b64url_decode(row.challenge_b64url), digest):
+        raise denied
+    # The existing SQL CAS makes transfer strictly one-shot, even across workers.
+    consumed = consume_challenge(db, challenge_id=challenge_id, **scope)
+    # Recheck the active generation after the transactional consume.
+    current = credential_for_device(db, user_id=scope["user_id"], employer_id=scope["employer_id"],
+                                    device_id=scope["device_id"])
+    if current is None or current.enabled_at is None or not hmac.compare_digest(
+        consumed, _transfer_digest(secret, current, token_blacklist.current_mobile_epoch(scope["employer_id"], db))
+    ):
+        raise denied
+    return issue_platform_approval(db, current)
+
+
+def issue_platform_approval(db: Session, credential: MobilePasskeyCredential) -> tuple[str, int]:
+    if credential.enabled_at is None or credential.last_used_at is None:
+        raise HTTPException(status_code=409, detail="Passkey active requise.")
+    now = datetime.now(timezone.utc)
+    payload = {
+        "type": "mobile_platform_approval",
+        "sub": str(credential.user_id),
+        "tenant_id": int(credential.employer_id),
+        "device_id": str(credential.device_id),
+        "credential_binding": platform_credential_binding(credential),
+        "mobile_key_version": MOBILE_KEY_VERSION,
+        "mobile_epoch": token_blacklist.current_mobile_epoch(credential.employer_id, db),
+        "jti": uuid.uuid4().hex,
+        "iat": now,
+        "exp": now + PLATFORM_APPROVAL_TTL,
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM), int(PLATFORM_APPROVAL_TTL.total_seconds())
+
+
+def require_platform_approval(db: Session, *, user_id: int, employer_id: int, device_id: str, proof: str) -> None:
+    denied = HTTPException(status_code=403, detail={
+        "code": "PLATFORM_APPROVAL_REQUIRED", "message": "Autorisation indépendante SuperAdmin requise."
+    })
+    if not proof or len(proof) > 4096:
+        raise denied
+    try:
+        claims = jwt.decode(proof, SECRET_KEY, algorithms=[ALGORITHM], options={
+            "require_exp": True, "require_iat": True, "require_sub": True, "require_jti": True,
+        })
+        if (claims.get("type") != "mobile_platform_approval"
+            or claims.get("mobile_key_version") != MOBILE_KEY_VERSION
+            or claims.get("sub") != str(user_id)
+            or claims.get("tenant_id") != employer_id
+            or claims.get("device_id") != device_id
+            or claims["exp"] - claims["iat"] > int(PLATFORM_APPROVAL_TTL.total_seconds())
+            or claims.get("mobile_epoch") != token_blacklist.current_mobile_epoch(employer_id, db)
+            or token_blacklist.is_revoked(claims["jti"], db)):
+            raise denied
+        credential = credential_for_device(db, user_id=user_id, employer_id=employer_id, device_id=device_id)
+        binding = claims.get("credential_binding")
+        if (credential is None or credential.enabled_at is None or not isinstance(binding, str)
+            or not hmac.compare_digest(binding, platform_credential_binding(credential))):
+            raise denied
+    except (JWTError, ValueError, TypeError, KeyError):
+        raise denied
+
+
+def credential_uv_binding(credential: MobilePasskeyCredential) -> str:
+    """Bind a signed UV grant to the verified credential and latest ceremony."""
+    material = (
+        credential.credential_id,
+        credential.credential_public_key,
+        credential.created_at.isoformat(),
+        credential.last_used_at.isoformat() if credential.last_used_at else "",
+        str(credential.sign_count),
+    )
+    return hashlib.sha256("\\0".join(material).encode("utf-8")).hexdigest()
+
+
+def require_bound_biometric_uv(
+    payload: dict[str, Any], credential: MobilePasskeyCredential | None, *, active: bool
+) -> None:
+    binding = payload.get("biometric_binding")
+    if (
+        not payload_has_biometric_uv(payload)
+        or credential is None
+        or credential.last_used_at is None
+        or (active and credential.enabled_at is None)
+        or not isinstance(binding, str)
+        or not hmac.compare_digest(binding, credential_uv_binding(credential))
+    ):
+        raise HTTPException(
+            status_code=423,
+            detail={"code": "MOBILE_BIOMETRIC_LOCKED", "message": "Vérification biométrique récente requise."},
+        )
+
+
+def issue_biometric_access_token(
+    *, user: models.User, employer_id: int, device_id: str, binding: str, mobile_epoch: str
+) -> tuple[str, int]:
     now = datetime.now(timezone.utc)
     role = user.role.value if hasattr(user.role, "value") else str(user.role)
     exp = now + BIOMETRIC_SESSION_TTL
@@ -133,7 +285,9 @@ def issue_biometric_access_token(*, user: models.User, employer_id: int, device_
         "type": "mobile",
         "mobile_key_version": MOBILE_KEY_VERSION,
         "role": role,
-        "jti": f"mobile-uv:{int(employer_id)}:{uuid.uuid4().hex}",
+        "jti": f"mobile:{int(employer_id)}:{int(now.timestamp() * 1_000_000)}:{uuid.uuid4().hex}",
+        "mobile_epoch": mobile_epoch,
+        "biometric_binding": binding,
         "iat": now,
         "exp": exp,
         "biometric_uv": True,
@@ -161,11 +315,8 @@ def install_mobile_biometric_identity_gate(legacy_module) -> None:
             employer_id=int(tenant_id),
             device_id=device_id,
         )
-        if credential is not None and credential.enabled_at is not None and not payload_has_biometric_uv(payload):
-            raise HTTPException(
-                status_code=423,
-                detail={"code": "MOBILE_BIOMETRIC_LOCKED", "message": "Déverrouillage biométrique requis."},
-            )
+        if payload_has_biometric_uv(payload) or (credential is not None and credential.enabled_at is not None):
+            require_bound_biometric_uv(payload, credential, active=True)
         return user, tenant_id, payload
 
     legacy_module._decode_mobile_identity = gated_decoder

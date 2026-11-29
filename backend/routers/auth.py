@@ -24,6 +24,7 @@ from backend.security import (
 from backend.schemas import TokenData, SupabaseSyncRequest
 from backend.utils.rate_limit import check_rate_limit
 from backend.config import settings
+from backend.services import signup_email_otp_rehearsal as signup_otp
 import httpx
 from urllib.parse import urlencode
 
@@ -42,8 +43,7 @@ def is_archived_team_member(user: models.User | None) -> bool:
 def is_superadmin_user(user: models.User | None) -> bool:
     if not user or not getattr(user, "email", None):
         return False
-    superadmin_email = settings.SUPERADMIN_EMAIL.lower().strip()
-    return bool(superadmin_email and user.email.lower().strip() == superadmin_email)
+    return signup_otp.superadmin_allowed(user)
 
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
@@ -108,7 +108,7 @@ async def get_current_user(
     except (JWTError, ValueError, KeyError, TypeError):
         raise credentials_exception
 
-    if user is None or not user.is_active or is_archived_team_member(user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user) or not signup_otp.desktop_token_allowed(db,user,payload):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
@@ -277,7 +277,7 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not user.is_active or is_archived_team_member(user):
+    if not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         audit_service.log(
             db=db,
             user_id=user.id,
@@ -326,8 +326,8 @@ async def login_for_access_token(
             detail="Votre demande d'acces a ete refusee par votre praticien.",
         )
 
-    access_token = create_access_token(data={"sub": user.email})
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    access_token = create_access_token(data=signup_otp.desktop_claims(db,user))
+    refresh_token = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     audit_service.log(
         db=db,
@@ -386,15 +386,15 @@ async def refresh_access_token(
         raise credentials_exception
 
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None or not user.is_active or is_archived_team_member(user):
+    if user is None or not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user) or not signup_otp.desktop_token_allowed(db,user,payload):
         raise credentials_exception
     approval = getattr(user, "approval_status", "approved") or "approved"
     if getattr(user, "employer_id", None) is not None and approval != "approved":
         raise credentials_exception
 
     token_blacklist.revoke(refresh_token_value, db)
-    new_access = create_access_token(data={"sub": user.email})
-    new_refresh = create_refresh_token(data={"sub": user.email})
+    new_access = create_access_token(data=signup_otp.desktop_claims(db,user))
+    new_refresh = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     _set_auth_cookies(response, new_access, new_refresh)
     return {
@@ -454,7 +454,7 @@ async def read_users_me(
         id=current_user.id,
         email=current_user.email,
         role=current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
-        is_superadmin=bool(superadmin_email and current_email == superadmin_email),
+        is_superadmin=is_superadmin_user(current_user),
         nom_complet=current_user.nom_complet,
         is_active=current_user.is_active,
         employer_id=current_user.employer_id,
@@ -481,6 +481,9 @@ async def signup_client(
             status_code=400,
             detail="Vous devez accepter les CGU et la politique de confidentialite pour creer un compte.",
         )
+
+    if signup_otp.enabled():
+        return signup_otp.signup(db,req)
 
     existing = db.query(models.User).filter(models.User.email == req.email).first()
     if existing:
@@ -676,6 +679,12 @@ async def google_callback(
     email = userinfo.get("email")
     nom_complet = userinfo.get("name", "")
 
+    # In the isolated candidate, OAuth must not bypass reserved identity proof.
+    if signup_otp.enabled() and (not isinstance(email,str) or signup_otp.reserved(email) or userinfo.get("verified_email") is not True):
+        redirect = RedirectResponse(url=f"{frontend_url}/login?error=account_inactive")
+        _google_clear_state_cookie(redirect)
+        return redirect
+
     if not email:
         redirect = RedirectResponse(url=f"{frontend_url}/login?error=google_no_email")
         _google_clear_state_cookie(redirect)
@@ -688,7 +697,7 @@ async def google_callback(
         _google_clear_state_cookie(redirect)
         return redirect
 
-    if not user.is_active or is_archived_team_member(user):
+    if not user.is_active or is_archived_team_member(user) or not signup_otp.auth_allowed(db,user):
         redirect = RedirectResponse(url=f"{frontend_url}/login?error=account_inactive")
         _google_clear_state_cookie(redirect)
         return redirect
@@ -699,8 +708,8 @@ async def google_callback(
         _google_clear_state_cookie(redirect)
         return redirect
 
-    access_token = create_access_token(data={"sub": user.email})
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    access_token = create_access_token(data=signup_otp.desktop_claims(db,user))
+    refresh_token = create_refresh_token(data=signup_otp.desktop_claims(db,user))
 
     audit_service.log(
         db=db,

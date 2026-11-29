@@ -10,6 +10,7 @@ import { useAuthStore } from './stores/useAuthStore';
 import { hasAccess } from './utils/accessControl';
 import { isCommandCabinetLabEnabled } from './features/command/command-cabinet-readonly-policy';
 import { canViewMigrationStudio } from './features/admin/migration/MappingStudioPolicy';
+import { ExternalLabDesktopEntry, isExternalLabRehearsalBuild } from './features/mobile/security/ExternalLabDesktopEntry';
 
 // Chargés immédiatement (première interaction utilisateur)
 import { Dashboard } from './pages/Dashboard';
@@ -56,6 +57,7 @@ const StationWallDisplay = lazy(() => import('./features/hub/StationWallDisplay'
 // MOBILE PWA
 const OnboardingScanner = lazy(() => import('./features/mobile/Onboarding/OnboardingScanner').then(m => ({ default: m.OnboardingScanner })));
 const MobileDashboard  = lazy(() => import('./features/mobile/Dashboard/MobileDashboard').then(m => ({ default: m.MobileDashboard })));
+const PocketPlatformPage = lazy(() => import('./features/mobile/superadmin/PocketPlatformPage').then(m => ({ default: m.PocketPlatformPage })));
 const MobileContext    = lazy(() => import('./features/mobile/Context/MobileContext').then(m => ({ default: m.MobileContext })));
 
 import { MobileStorage } from './services/zka/MobileStorage';
@@ -330,7 +332,7 @@ const ProtectedRoutes = () => {
           <Route path="/analytics" element={<Analytics />} />
           <Route
             path="/labo"
-            element={<ComingSoon title="Module Labo" description="Ce module n’est pas disponible dans cette version." />} />
+            element={isExternalLabRehearsalBuild ? <ExternalLabDesktopEntry /> : <ComingSoon title="Module Labo" description="Ce module n’est pas disponible dans cette version." />} />
           <Route path="/stock" element={<StockPage />} />
           <Route path="/approvisionnement" element={<PermissionRoute permission="patients"><PartnerMarketplacePage /></PermissionRoute>} />
           <Route
@@ -466,7 +468,7 @@ function CabinetRouteTree() {
           </MobileProtectedRoute>
         } />
         <Route path="/mobile/dentists" element={<Navigate to="/mobile/dashboard" replace />} />
-        <Route path="/mobile/superadmin" element={<Navigate to="/mobile/dashboard" replace />} />
+        <Route path="/mobile/superadmin" element={<Suspense fallback={<PageLoader />}><PocketPlatformPage /></Suspense>} />
 
         {/* V1.5 workstation Hub: data-free dispatcher remains available even if cabinet backend is down. */}
         <Route path="/hub" element={<Suspense fallback={<PageLoader />}><WorkstationModeGate target="hub"><HubPage /></WorkstationModeGate></Suspense>} />

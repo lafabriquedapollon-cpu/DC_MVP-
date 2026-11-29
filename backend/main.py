@@ -86,7 +86,8 @@ def _effective_user_license_status(db, user):
     """Combine l'état propre du compte avec la licence source-of-truth du cabinet."""
     if not user:
         return (False, "USER_NOT_FOUND")
-    if user.email and user.email.lower() == _SUPERADMIN_EMAIL:
+    from backend.services import signup_email_otp_rehearsal as signup_otp
+    if signup_otp.superadmin_allowed(user):
         return (True, "OK")
     if user.is_suspended:
         return (False, "SUSPENDED")
@@ -563,7 +564,8 @@ async def license_check_middleware(request: Request, call_next):
     else:
         email = subject
         # SuperAdmin : bypass total, jamais bloqué
-        if email.lower() == _SUPERADMIN_EMAIL:
+        from backend.services import signup_email_otp_rehearsal as signup_otp
+        if not signup_otp.enabled() and email.lower() == _SUPERADMIN_EMAIL:
             return await call_next(request)
         is_ok, reason = await get_user_license_status(email)
     if not is_ok:
@@ -671,7 +673,7 @@ app.add_middleware(
     allow_origin_regex=_DEV_LAN_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Platform-Approval"],
     expose_headers=["X-Total-Count", "X-Cephalo-Analysis-Id", "X-Cephalo-Revision", "X-Cephalo-Archive-Replayed", "Content-Disposition"],
 )
 from backend.routers import (

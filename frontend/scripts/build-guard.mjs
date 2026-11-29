@@ -58,6 +58,9 @@ async function main() {
     fail(`mode inconnu "${MODE}" (attendu: safe | rehearsal | real | test)`);
   }
 
+  if (process.env.VITE_DC_EXTERNAL_LAB_REHEARSAL === 'true' && (MODE !== 'rehearsal' || process.env.GITHUB_ACTIONS !== 'true' || process.env.DIGITALCROWN_ISOLATED_RUNTIME !== 'true')) {
+    fail('External laboratory entry is restricted to isolated CI rehearsal builds.');
+  }
   const outDir = OUT_DIRS[MODE];
   // An isolated build never needs to inspect or modify the real cabinet.
   const realCabinetLive = (MODE === 'safe' || MODE === 'real') ? await isPortListening(REAL_CABINET_PORT) : false;

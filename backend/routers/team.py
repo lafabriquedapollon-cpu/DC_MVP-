@@ -163,6 +163,9 @@ def create_team_member(
 ):
     """Cree un sous-compte (statut pending — doit etre approuve par le praticien)."""
     normalized_email = member.email.lower()
+    from backend.services import signup_email_otp_rehearsal as signup_otp
+    if signup_otp.enabled() and signup_otp.reserved(normalized_email):
+        raise HTTPException(status_code=409,detail="Adresse indisponible.")
     existing = db.query(models.User).filter(func.lower(models.User.email) == normalized_email).first()
     if existing:
         if existing.employer_id == current_user.id:
@@ -338,6 +341,9 @@ def update_team_member(
         values["nom_complet"] = updates.nom_complet
     if updates.email is not None:
         normalized_email = updates.email.lower()
+        from backend.services import signup_email_otp_rehearsal as signup_otp
+        if signup_otp.enabled() and signup_otp.reserved(normalized_email):
+            raise HTTPException(status_code=409,detail="Adresse indisponible.")
         conflict = db.query(models.User).filter(
             func.lower(models.User.email) == normalized_email,
             models.User.id != member_id,
