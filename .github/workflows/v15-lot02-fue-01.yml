@@ -349,12 +349,12 @@ jobs:
                   ok=(p.is_relative_to(root) and asset.storage_format=='AESGCM_V1' and raw!=content and not raw.startswith(b'\xff\xd8') and hashlib.sha256(content).hexdigest()==asset.sha256)
                   rows.append(dict(label='encrypted local asset integrity',pass_=ok))
               by={p.prenom:p for p in patients}
-              rows.append(dict(label='exact fixture names',pass_=set(by)=={'FixtureA','FixtureB','FixtureC'}))
-              rows.append(dict(label='A removed in independent DB',pass_='FixtureA' in by and by['FixtureA'].photo_url is None))
-              for name in ['FixtureB','FixtureC']:
+              rows.append(dict(label='exact fixture names',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'}))
+              rows.append(dict(label='A removed in independent DB',pass_='Fixturea' in by and by['Fixturea'].photo_url is None))
+              for name in ['Fixtureb','Fixturec']:
                   p=by.get(name)
                   rows.append(dict(label=name+' canonical binding in independent DB',pass_=p is not None and p.photo_url==f'/api/patients/{p.id}/photo'))
-              rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'FixtureA','FixtureB','FixtureC'} and by['FixtureA'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['FixtureB','FixtureC'])))
+              rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'} and by['Fixturea'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['Fixtureb','Fixturec'])))
           output=[{'label':r['label'],'pass':r['pass_']} for r in rows]
           Path(os.environ['DC_EVIDENCE'],'lot02-db-results.json').write_text(json.dumps(output))
           for row in output: print('LOT02_DB_CASE '+json.dumps(row))
