@@ -183,6 +183,32 @@ try {
  await d.goto(origin+'/patients');await aList.waitFor({timeout:30000});await expectInitials('A list fallback after deletion',aList);await expectColor('B list unchanged after A removal',bList,1);await shot(d,'after-delete-list');
  assert((await read('B unchanged after A removal',A,b,200)).equals(bFinal));mark('B independent after A UI deletion');
  await agendaCheck(true);
+ stage='station-owner-mode';
+ await d.goto(origin+'/hub');
+ const admin=d.locator('[data-workstation-admin]');await admin.waitFor({timeout:30000});
+ const pin=String(100000+Math.floor(Math.random()*900000));
+ await admin.getByText(/^(Configurer|Changer) le PIN propriétaire$/).click();
+ await admin.getByLabel('Mot de passe du compte',{exact:true}).fill(process.env.DC_SYNTH_PASSWORD);
+ await admin.getByLabel('Nouveau PIN',{exact:true}).fill(pin);
+ const pinResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/workstation/owner-pin'&&r.request().method()==='POST',{timeout:30000});
+ await admin.getByRole('button',{name:'Enregistrer le PIN',exact:true}).click();assert.equal((await pinResponse).status(),200);mark('owner PIN configured through real UI');
+ await admin.getByRole('button',{name:"Station d'accueil",exact:true}).click();
+ await admin.getByLabel('PIN propriétaire',{exact:true}).fill(pin);
+ const modeResponse=d.waitForResponse(r=>new URL(r.url()).pathname==='/api/workstation/mode'&&r.request().method()==='POST',{timeout:30000});
+ await admin.getByRole('button',{name:'Appliquer ce mode',exact:true}).click();assert.equal((await modeResponse).status(),200);
+ const kiosk=d.locator('[data-workstation-experience="station"][data-station-screen="home"]');await kiosk.waitFor({timeout:30000});mark('actual station mode entered');
+ const publicStart=uiResponses.length;
+ const noPhoto=async(label,root)=>{await root.waitFor({timeout:30000});check(label,await root.locator('[data-patient-avatar],img[src*="/patients/"],img[src^="blob:"]').count()===0)};
+ await noPhoto('station home contains no patient photo',kiosk);await shot(d,'station-home');
+ await kiosk.locator('[data-station-action="appointment"]').click();await noPhoto('station appointment identity contains no patient photo',d.locator('[data-station-patient-session]'));await shot(d,'station-identity');
+ await d.goto(origin+'/station/wall');const wall=d.locator('[data-workstation-experience="station-wall"][data-wall-state="waiting"],[data-workstation-experience="station-wall"][data-wall-state="calling"]');await wall.waitFor({timeout:30000});
+ await noPhoto('station wall contains no patient photo',wall);await shot(d,'station-wall');
+ const wallResult=await d.evaluate(async()=>{const r=await fetch('/api/workstation/wall-display',{credentials:'include',cache:'no-store'});const x=await r.json();return {status:r.status,entries:Array.isArray(x.entries),noPhoto:!/"(?:photo_url|photoUrl|patient_id|patientId|imageUrl)"\s*:/i.test(JSON.stringify(x))}});
+ assert.equal(wallResult.status,200);check('wall snapshot omits patient identifiers and photo fields',wallResult.entries&&wallResult.noPhoto);
+ check('public kiosk/wall issue no patient photo API requests',!uiResponses.slice(publicStart).some(r=>/^\/api\/patients\/\d+\/photo$/.test(r.path)));
+ const locked=await d.evaluate(async(id)=>{const r=await fetch('/api/patients/'+id+'/photo',{credentials:'include',cache:'no-store'});return {status:r.status,image:(r.headers.get('content-type')||'').startsWith('image/')}},b.id);
+ check('locked station cannot read existing B photo',[401,403,423].includes(locked.status)&&!locked.image,{status:locked.status});
+ await d.goto(origin+'/patients/'+b.id);await kiosk.waitFor({timeout:30000});check('station redirects protected patient dossier',new URL(d.url()).pathname==='/station');
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});
  if(d){try{const u=new URL(d.url()); const state=await d.evaluate(()=>({main:!!document.querySelector('main'),editor:!!document.querySelector('[data-patient-photo-editor]'),login:!!document.querySelector('input[type=password]'),heading:[...document.querySelectorAll('h1,h2')].slice(0,5).map(x=>x.innerText.slice(0,100))}));fs.writeFileSync(path.join(evidence,'lot02-ui-diagnostic.json'),JSON.stringify({stage,path:u.pathname,state,responses:uiResponses.slice(-100)},null,2));await shot(d,'failure-ui');}catch{}}
 }
