@@ -1,5 +1,6 @@
 import { Bell, CalendarDays, CheckCircle2, ChevronRight, Clock3, UsersRound } from 'lucide-react';
 import type { Appointment, Snapshot } from '../types';
+import { PocketPatientAvatar } from './PocketPatientAvatar';
 
 function localDateKey(date = new Date()): string {
   const year = date.getFullYear();
@@ -56,6 +57,7 @@ export function PocketTodayOverview({
   onOpenFrontdesk,
   onOpenAlerts,
   canOpenPatient = true,
+  showPatientPhotos = false,
 }: {
   snapshot: Snapshot | null;
   selectedDate: string;
@@ -64,6 +66,7 @@ export function PocketTodayOverview({
   onOpenFrontdesk: () => void;
   onOpenAlerts: () => void;
   canOpenPatient?: boolean;
+  showPatientPhotos?: boolean;
 }) {
   const appointments = snapshot?.appointments ?? [];
   const role = snapshot?.role ?? 'DENTISTE';
@@ -226,6 +229,9 @@ export function PocketTodayOverview({
               const content = (
                 <>
                   <div className="w-12 shrink-0 text-[12px] font-semibold text-primary">{appointment.time}</div>
+                  {showPatientPhotos && canOpenPatient && appointment.patient_id ? (
+                    <PocketPatientAvatar key={appointment.patient_id} patientId={appointment.patient_id} name={appointment.patient_name} enabled className="h-9 w-9 rounded-[12px] text-xs" />
+                  ) : null}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
                     <p className="mt-0.5 truncate text-[12px] font-medium text-text-muted">

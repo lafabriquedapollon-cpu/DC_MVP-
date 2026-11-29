@@ -439,12 +439,13 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   const cardD=agenda.getByRole('button',{name:/Ouvrir le dossier de .*FixtureD/i});
   await cardC.waitFor({timeout:30000});await cardD.waitFor({timeout:30000});
   mark('Pocket authorized agenda has both synthetic appointment identities');
-  await shot(pocket,'pocket-agenda-before');
+
   for(const [card,patient,channel] of [[cardC,c,2],[cardD,extraPatient,1]]){
    const av=card.locator('[data-patient-avatar][data-patient-id="'+patient.id+'"]');
    check('Pocket agenda avatar for '+patient.id,await av.count()===1);
    if(await av.count()===1)await expectColor('Pocket agenda correct photo '+patient.id,av,channel);
   }
+  await shot(pocket,'pocket-agenda-after');
   stage='pocket-today-agenda-baseline';
   await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
   const todayView=pocket.locator('[data-dc-pocket-today]');await todayView.waitFor({timeout:30000});
@@ -452,12 +453,13 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   const todayD=todayView.getByRole('button',{name:/^Ouvrir .*FixtureD/i});
   await todayC.waitFor({timeout:30000});await todayD.waitFor({timeout:30000});
   mark('Pocket authorized Today compact agenda has both patient identities');
-  await shot(pocket,'pocket-today-agenda-before');
+
   for(const [card,patient,channel] of [[todayC,c,2],[todayD,extraPatient,1]]){
    const av=card.locator('[data-patient-avatar][data-patient-id="'+patient.id+'"]');
    check('Pocket Today compact agenda avatar for '+patient.id,await av.count()===1);
    if(await av.count()===1)await expectColor('Pocket Today correct photo '+patient.id,av,channel);
   }
+  await shot(pocket,'pocket-today-agenda-after');
  }catch(error){
   if(pocket){try{
    const state=await pocket.evaluate(()=>{const shell=document.querySelector('[data-dc-mobile-shell]'),nav=document.querySelector('[data-mobile-nav-item="patients"]');const box=nav?.getBoundingClientRect();const hit=box&&document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {shell:!!shell,rights:shell?.getAttribute('data-pocket-read-status')??null,nav:!!nav,navDisabled:nav instanceof HTMLButtonElement?nav.disabled:null,navHit:!!(hit&&nav?.contains(hit)),navCurrent:nav?.getAttribute('aria-current')??null,search:!!document.querySelector('[data-mobile-patient-search]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),online:navigator.onLine};});
@@ -505,6 +507,13 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   assert.equal(await restrictedAgenda.locator('[data-patient-avatar]').count(),0);
   assert.equal(sensitiveRequests.length,0);mark('Pocket restricted agenda has appointments without photo requests');
   await shot(deniedPage,'pocket-restricted-agenda');
+  stage='pocket-restricted-today';
+  await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
+  const restrictedToday=deniedPage.locator('[data-dc-pocket-compact-agenda]');
+  await restrictedToday.getByText('2 RDV',{exact:true}).waitFor({timeout:30000});
+  assert.equal(await restrictedToday.locator('[data-patient-avatar]').count(),0);
+  assert.equal(sensitiveRequests.length,0);mark('Pocket restricted Today compact agenda has appointments without photo requests');
+  await shot(deniedPage,'pocket-restricted-today');
  }finally{await deniedContext.close()}
  stage='occupied-wall-fixture';
  execFileSync(process.env.DC_PYTHON,[path.join(lab,'wall-fixture.py')],{stdio:['ignore','pipe','pipe'],timeout:30000});
@@ -539,6 +548,7 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
  const locked=await d.evaluate(async(id)=>{const r=await fetch('/api/patients/'+id+'/photo',{credentials:'include',cache:'no-store'});return {status:r.status,image:(r.headers.get('content-type')||'').startsWith('image/')}},b.id);
  check('locked station cannot read existing B photo',[401,403,423].includes(locked.status)&&!locked.image,{status:locked.status});
  await d.goto(origin+'/patients/'+b.id);await kiosk.waitFor({timeout:30000});check('station redirects protected patient dossier',new URL(d.url()).pathname==='/station');
+ stage='aggregate-photo-assertions';
  assert(rows.every(row=>row.pass));
  fs.writeFileSync(path.join(lab,'photo-restart-sessions.json'),JSON.stringify({A,C}),{mode:0o600,flag:'wx'});
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});
