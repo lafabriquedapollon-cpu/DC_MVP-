@@ -1,11 +1,11 @@
-name: V1.5 LOT02 FUE-01 - Photo patient baseline
+name: V1.5 LOT02 - Exact main post-merge qualification
 on:
   push:
-    branches: [ci/v15-lot02-fue-01-20261129]
+    branches: [ci/v15-lot02-postmerge-20261129]
 permissions:
   contents: read
 concurrency:
-  group: v15-lot02-fue-01
+  group: v15-lot02-postmerge
   cancel-in-progress: true
 jobs:
   desktop-integration:
@@ -22,6 +22,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: '6ee0f88088beebc307e685d88ae71e3070791aa7'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -107,6 +108,8 @@ jobs:
           test -z "$(ip -6 route show default)"
           if ip -4 route get 1.1.1.1 >/dev/null 2>&1; then echo LAB_EXTERNAL_ROUTE_BLOCKED; exit 1; fi
           echo LAB_ISOLATED_VETH_NO_EXTERNAL_ROUTE
+          test "$(git rev-parse HEAD)" = "6ee0f88088beebc307e685d88ae71e3070791aa7"
+          test "$(git rev-parse HEAD^{tree})" = "87f2c1a0d322f33aa832d19a6193993f5f181234"
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           echo LAB_TLS_BACKEND_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
