@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -321,8 +322,8 @@ jobs:
               Image.new('RGB',(768,768),rgb).save(Path(os.environ['DC_LAB_ROOT'],name+'.png'))
           PY
           printf '%s\n' '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' > "$DC_EVIDENCE/source-head.txt"
-          test "$(git rev-parse HEAD^)" = '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs | sort)"
+          git merge-base --is-ancestor '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD
+          test "$(git diff --name-only '2c93d6f1402ca6c9229cc7dd52d69edcf9db2c74' HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot02-fue-01.yml frontend/scripts/ci-v15-lot02-photo.mjs | sort)"
           set +e
           timeout --kill-after=10s 480s node frontend/scripts/ci-v15-lot02-photo.mjs
           test_rc=$?
