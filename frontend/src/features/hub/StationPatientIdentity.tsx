@@ -181,8 +181,15 @@ export const StationPatientIdentity = ({
   useEffect(() => {
     mountedRef.current = true;
     const generation = ++generationRef.current;
-    void createSession(generation);
+    // StrictMode replays mount effects synchronously. Do not issue a POST for
+    // a discarded mount: concurrent creates can conflict or replace its successor.
+    const pendingCreation = window.setTimeout(() => {
+      if (mountedRef.current && generation === generationRef.current) {
+        void createSession(generation);
+      }
+    }, 0);
     return () => {
+      window.clearTimeout(pendingCreation);
       mountedRef.current = false;
       ++generationRef.current;
       if (sessionRef.current) requestPurge(sessionRef.current);
