@@ -73,7 +73,7 @@ export function PocketAgendaDay({
                   <PocketPatientAvatar key={appointment.patient_id} patientId={appointment.patient_id} name={appointment.patient_name} enabled className="h-10 w-10 rounded-[14px] text-sm" />
                 ) : null}
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
+                  <p data-pocket-appointment-name className="break-words whitespace-normal text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
                   <p className="mt-0.5 truncate text-[12px] font-medium text-text-muted">{appointment.motif || 'Rendez-vous'}</p>
                   {meta && (
                     <span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.className}`}>

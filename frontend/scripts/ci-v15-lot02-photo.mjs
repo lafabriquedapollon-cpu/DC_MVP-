@@ -524,9 +524,10 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
     const rect=el.getBoundingClientRect(), ar=av?.getBoundingClientRect();
     return {label:el.getAttribute('aria-label')||'',text:el.innerText, height:rect.height,width:rect.width,
       contained:!!ar&&ar.left>=rect.left-1&&ar.right<=rect.right+1&&ar.top>=rect.top-1&&ar.bottom<=rect.bottom+1,
+      nameReadable:[...el.querySelectorAll('[data-pocket-appointment-name]')].length===1&&[...el.querySelectorAll('[data-pocket-appointment-name]')].every(n=>n.textContent.trim().length>0&&n.scrollWidth<=n.clientWidth+1&&n.scrollHeight<=n.clientHeight+1&&getComputedStyle(n).whiteSpace==='normal'&&getComputedStyle(n).textOverflow!=='ellipsis'),
       avatarLabel:av?.getAttribute('aria-label')||'',imageDecorative:av?.querySelector('img')?.getAttribute('alt')===''&&av?.querySelector('img')?.getAttribute('aria-hidden')==='true'};
    },patient.id);
-   check(label,target.height>=minHeight&&target.width>=44&&target.contained&&target.imageDecorative&&target.avatarLabel.startsWith('Photo de ')&&target.label.toLowerCase().includes(patient.id===c.id?'fixturec':'fixtured'));
+   check(label,target.height>=minHeight&&target.width>=44&&target.contained&&target.nameReadable&&target.imageDecorative&&target.avatarLabel.startsWith('Photo de ')&&target.label.toLowerCase().includes(patient.id===c.id?'fixturec':'fixtured'));
   };
   // Use case-insensitive name matching because API normalization varies between fixtures.
   await checkAppointmentTarget('Pocket Agenda C accessible name and target geometry',cardC,c,44);
@@ -560,6 +561,17 @@ with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
   await checkAppointmentTarget('Pocket 320 Today D accessible target',todayD,extraPatient,44);
   check('Pocket 320 document no horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
   await shot(pocket,'pocket-today-agenda-320');
+  await pocket.setViewportSize({width:390,height:844});
+  stage='pocket-responsive-agenda-320';
+  await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
+  await agenda.waitFor({timeout:30000});
+  await pocket.setViewportSize({width:320,height:844});
+  await expectColor('Pocket 320 Agenda C exact photo',cardC.locator('[data-patient-avatar]'),2);
+  await expectColor('Pocket 320 Agenda D exact photo',cardD.locator('[data-patient-avatar]'),1);
+  await checkAppointmentTarget('Pocket 320 Agenda C full identity and target',cardC,c,44);
+  await checkAppointmentTarget('Pocket 320 Agenda D full identity and target',cardD,extraPatient,44);
+  check('Pocket 320 Agenda document no horizontal overflow',await pocket.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  await shot(pocket,'pocket-agenda-320');
   await pocket.setViewportSize({width:390,height:844});
  }catch(error){
   if(pocket){try{

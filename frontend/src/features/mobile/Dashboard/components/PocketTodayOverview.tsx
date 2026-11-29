@@ -233,7 +233,7 @@ export function PocketTodayOverview({
                     <PocketPatientAvatar key={appointment.patient_id} patientId={appointment.patient_id} name={appointment.patient_name} enabled className="h-9 w-9 rounded-[12px] text-xs" />
                   ) : null}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
+                    <p data-pocket-appointment-name className="break-words whitespace-normal text-[14px] font-semibold text-text-main">{appointment.patient_name}</p>
                     <p className="mt-0.5 truncate text-[12px] font-medium text-text-muted">
                       {appointment.motif || 'Rendez-vous'} · {(appointment.status || 'PLANIFIE').replace('_', ' ')}
                     </p>
