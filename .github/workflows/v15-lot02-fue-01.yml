@@ -361,6 +361,74 @@ jobs:
           assert all(r['pass'] for r in output)
           PY
           test "$test_rc" -eq 0
+          # J4: compare authenticated delivered bytes on both sides of a real backend restart.
+          cat > "$DC_LAB_ROOT/photo-restart-check.py" <<'PY'
+          import os, sys, json, hashlib, urllib.request, urllib.parse, urllib.error
+          from pathlib import Path
+          from backend import database, models
+          origin='http://127.0.0.1:8008'
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def call(path, method='GET', headers=None, body=None):
+              request=urllib.request.Request(origin+path, data=body, headers=headers or {}, method=method)
+              try:
+                  with opener.open(request, timeout=20) as r:
+                      return r.status, r.headers, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers, e.read()
+          def authority(email):
+              pwd=os.environ['DC_SYNTH_PASSWORD']
+              status, _, data=call('/api/auth/login','POST',{'Content-Type':'application/x-www-form-urlencoded'},urllib.parse.urlencode({'username':email,'password':pwd}).encode())
+              assert status==200
+              headers={'Authorization':'Bearer '+json.loads(data)['access_token']}
+              status, reply, _=call('/api/workstation/enroll','POST',{**headers,'Content-Type':'application/json'},json.dumps({'accountPassword':pwd}).encode())
+              assert status==200
+              cookie=next(c.split(';',1)[0] for c in reply.get_all('Set-Cookie',[]) if c.startswith('dc_workstation=') and 'httponly' in c.lower())
+              return {**headers,'Cookie':cookie}
+          with database.SessionLocal() as db:
+              fixtures={p.prenom:p.id for p in db.query(models.Patient).filter(models.Patient.nom=='CI-SYNTHETIC').all()}
+          assert set(fixtures)=={'Fixturea','Fixtureb','Fixturec'}
+          a=authority('ci-owner@example.com')
+          c=authority('ci-other@example.com')
+          results=[]
+          digests={}
+          for label, owner, name, expected in [('A removed',a,'Fixturea',404),('B retained',a,'Fixtureb',200),('C retained',c,'Fixturec',200),('cross tenant C denied',a,'Fixturec',403),('cross tenant B denied',c,'Fixtureb',403)]:
+              status, headers, data=call('/api/patients/'+str(fixtures[name])+'/photo',headers=owner)
+              ok=status==expected
+              if expected==200:
+                  ok=ok and headers.get('Content-Type')=='image/jpeg' and 'no-store' in headers.get('Cache-Control','') and data.startswith(bytes([255,216]))
+                  if ok: digests[name]=hashlib.sha256(data).hexdigest()
+              results.append({'label':label,'pass':ok,'status':status})
+          phase=sys.argv[1]
+          baseline=Path(os.environ['DC_LAB_ROOT'],'photo-restart-digests.json')
+          if phase=='before':
+              baseline.write_text(json.dumps(digests))
+          else:
+              results.append({'label':'B/C exact served JPEG bytes after process restart','pass':digests==json.loads(baseline.read_text()) and len(digests)==2})
+          Path(os.environ['DC_EVIDENCE'],'lot02-restart-'+phase+'-results.json').write_text(json.dumps(results))
+          for row in results: print('LOT02_RESTART_CASE '+json.dumps(row))
+          assert all(row['pass'] for row in results)
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" before
+          stop_lab_process BACKEND "$pid"
+          pid=
+          "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
+          pid=$!
+          "$DC_PYTHON" - <<'PY'
+          import json,time,urllib.request
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          for attempt in range(60):
+              try:
+                  with opener.open('http://127.0.0.1:8008/health',timeout=2) as r:
+                      body=json.load(r)
+                      assert r.status==200 and body['status']=='ok' and body['db']=='ok'
+                  break
+              except (OSError,AssertionError,ValueError,KeyError):
+                  time.sleep(1)
+          else:
+              raise SystemExit('RESTART_HEALTH_BLOCKED')
+          print('LOT02_BACKEND_RESTART_HEALTH_PASS')
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           LAB
       - name: Upload synthetic browser evidence
         if: always()
