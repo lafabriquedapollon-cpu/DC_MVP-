@@ -54,8 +54,8 @@ const create=async(h,name)=>{
 };
 const photo=x=>'/api/patients/'+x.id+'/photo';
 const fixture=name=>fs.readFileSync(path.join(lab,name+'.png'));
-const upload=async(label,h,x,buf,status)=>{
- const f=new FormData();f.append('file',new Blob([buf],{type:'image/png'}),'synthetic.png');
+const upload=async(label,h,x,buf,status,mime='image/png')=>{
+ const f=new FormData();f.append('file',new Blob([buf],{type:mime}),'synthetic.png');
  return httpCall(label,photo(x),{method:'POST',headers:h,body:f,status});
 };
 const read=async(label,h,x,status)=>{
@@ -109,6 +109,25 @@ try {
  await httpCall('B remove active photo',photo(b),{method:'DELETE',headers:A,status:204});
  await read('B removed photo unavailable',A,b,404);
  await httpCall('B repeated removal',photo(b),{method:'DELETE',headers:A,status:204});
+ stage='photo-format-normalization';
+ const file=name=>fs.readFileSync(path.join(lab,name));
+ const inspect=bytes=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',`import sys,json,io
+from PIL import Image
+with Image.open(io.BytesIO(sys.stdin.buffer.read())) as im:
+ im.load()
+ print(json.dumps({"format":im.format,"mode":im.mode,"size":im.size,"exif":len(im.getexif()),"top":im.getpixel((im.width//2,im.height//4)),"bottom":im.getpixel((im.width//2,im.height*3//4))}))
+`],{input:bytes,timeout:10000,encoding:'utf8'}));
+ await upload('JPEG EXIF source accepted',A,b,file('oriented.jpg'),200,'image/jpeg');
+ const oriented=inspect(await read('oriented normalized JPEG retrieved',A,b,200));
+ check('EXIF rotation and removal',oriented.format==='JPEG'&&oriented.mode==='RGB'&&oriented.size.join(',')==='48,96'&&oriented.exif===0&&oriented.top[0]>180&&oriented.top[2]<75&&oriented.bottom[2]>180&&oriented.bottom[0]<75);
+ await upload('WebP source accepted',A,b,file('transparent.webp'),200,'image/webp');
+ const webp=await read('WebP normalized JPEG retrieved',A,b,200);
+ const transparent=inspect(webp);
+ check('WebP transparency flattened white',transparent.format==='JPEG'&&transparent.mode==='RGB'&&transparent.size.join(',')==='64,64'&&transparent.exif===0&&transparent.top.every(x=>x>=245)&&transparent.bottom.every(x=>x>=245));
+ await upload('GIF source rejected',A,b,file('unsupported.gif'),422,'image/gif');
+ await upload('empty image rejected',A,b,Buffer.alloc(0),422);
+ await upload('resolution above 50MP rejected',A,b,file('oversize-pixels.png'),413);
+ assert((await read('valid B unchanged after format and resolution rejection',A,b,200)).equals(webp));mark('format rejection preserves prior photo bytes');
  await upload('B restore green for independent patient',A,b,fixture('green'),200);
  const bFinal=await read('B restored JPEG',A,b,200);assert(bFinal.equals(old));mark('restored B matches original content');
  stage='browser-start';
