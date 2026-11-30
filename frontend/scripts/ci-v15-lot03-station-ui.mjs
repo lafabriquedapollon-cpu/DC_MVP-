@@ -107,10 +107,34 @@ try {
      verify('home language/layout '+lang+' '+width,ok);
      verify('language button pressed '+lang+' '+width,await kiosk().getByRole('button',{name:label,exact:true}).getAttribute('aria-pressed')==='true');
      await shot('home-'+lang+'-'+width);
+     const normal=await kiosk().locator('h1').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+     await d.evaluate(()=>{const root=document.documentElement;root.style.fontSize=(2*parseFloat(getComputedStyle(root).fontSize))+'px'});
+     const scaleOK=await kiosk().evaluate((el,normal)=>{
+       const heading=el.querySelector('h1');
+       const actions=[...el.querySelectorAll('[data-station-action]')];
+       return parseFloat(getComputedStyle(heading).fontSize)>=normal*1.99
+         && document.documentElement.scrollWidth<=innerWidth+1
+         && [heading,...actions].every(node=>{const r=node.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1&&node.scrollWidth<=node.clientWidth+1})
+         && actions.length===3;
+     },normal);
+     verify('Station text 200 percent '+lang+' '+width,scaleOK);
+     await shot('home-text200-'+lang+'-'+width);
+     await d.evaluate(()=>document.documentElement.style.removeProperty('font-size'));
    }
  }
  await kiosk().getByRole('button',{name:'Français',exact:true}).click();
  await d.setViewportSize({width:1280,height:900});
+ stage='keyboard navigation';
+ await kiosk().getByRole('button',{name:'Digital Crown',exact:true}).focus();
+ for(const name of ['Français','العربية','English']){
+   await d.keyboard.press('Tab');
+   verify('keyboard language focus '+name,await kiosk().getByRole('button',{name,exact:true}).evaluate(el=>document.activeElement===el&&el.matches(':focus-visible')));
+ }
+ for(const action of ['appointment','documents','help']){
+   await d.keyboard.press('Tab');
+   verify('keyboard action focus '+action,await kiosk().locator('[data-station-action="'+action+'"]').evaluate(el=>document.activeElement===el&&el.matches(':focus-visible')));
+ }
+ await shot('station-keyboard-focus-1280');
  stage='escape-ui';
  await d.keyboard.press('Control+Alt+h');
  const gate=d.locator('[data-station-admin]');await gate.waitFor({timeout:10000});
@@ -124,9 +148,16 @@ try {
  await gate.getByRole('button',{name:'Autoriser l’accès au Hub'}).click();const response=await good;verify('correct PIN UI accepted',response.status()===200);const escape=await response.json();assert(escape.expiresInSeconds===300);
  await d.waitForURL(u=>u.pathname==='/hub',{timeout:30000});
  verify('authorized browser protected read',await requestStatus('/api/patients/')===200);
+ const start=performance.now();
+ const hub=d.locator('[data-v15-hub][data-hub-server-state="ready"]');
+ await hub.waitFor({timeout:30000});
+ verify('authorized Hub real server ready and three experience cards',await hub.locator('[data-hub-experience]').count()===3&&await hub.locator('[data-hub-offline]').count()===0);
  await shot('escape-authorized-1280');
+ await sleep(15000);
+ verify('Hub remains stable after escape without premature redirect',new URL(d.url()).pathname==='/hub'&&await hub.isVisible()&&await requestStatus('/api/patients/')===200);
+ await shot('escape-hub-stable-1280');
  stage='real-ui-expiry';
- const start=performance.now();await kiosk().waitFor({timeout:330000});
+ await kiosk().waitFor({timeout:330000});
  verify('expiry returns browser to station',new URL(d.url()).pathname==='/station'&&Date.now()/1000>=escape.expiresAt&&performance.now()-start>=280000);
  verify('expired browser protected read denied',await requestStatus('/api/patients/')===423);
  await shot('expiry-station-1280');
