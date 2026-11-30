@@ -59,7 +59,8 @@ assert os.environ['ENVIRONMENT']=='e2e_install_rehearsal' and os.environ['DIGITA
 p=json.load(sys.stdin);out=[]
 with database.SessionLocal() as db:
     cfg=db.query(models.CabinetConfig).filter_by(owner_id=p['owner']).one()
-    cfg.wall_display_identity_mode='number_only'
+    assert models.CabinetConfig.__table__.c.wall_display_identity_mode.default.arg=='number_only'
+    cfg.wall_display_identity_mode='full_name'
     for i in range(10):
         ap=models.Appointment(patient_id=p['patient'],employer_id=p['owner'],praticien_id=p['owner'],datetime_start=datetime.now().replace(hour=9,minute=0,second=0,microsecond=0),duration_minutes=30,motif='PRIVATE-MOTIF',notes='PRIVATE-NOTES',status=models.AppointmentStatus.EN_SALLE_ATTENTE,ticket_number=101+i)
         db.add(ap);db.flush();out.append(ap.id)
@@ -110,6 +111,8 @@ print(json.dumps(out))
  stage='wall display';
  await d.goto(origin+'/station/wall');const wall=()=>d.locator('[data-workstation-experience="station-wall"]');
  await d.locator('[data-wall-state="waiting"]').waitFor({timeout:30000});
+ const snapshot=await d.evaluate(async()=>{const r=await fetch('/api/workstation/wall-display',{credentials:'include',cache:'no-store'});return {status:r.status,body:await r.json()}});
+ verify('legacy full_name setting cannot disclose identity in public API',snapshot.status===200&&snapshot.body.identityMode==='number_only'&&snapshot.body.entries.length===8&&snapshot.body.entries.every(e=>e.identityLabel===null));
  const privateFree=async()=>!/(PrivateSentinel|CI-SYNTHETIC|PRIVATE-MOTIF|PRIVATE-NOTES|0600000001)/i.test(await wall().innerText());
  for(const [width,height] of [[390,844],[430,900],[768,900],[1280,900]]){
    await d.setViewportSize({width,height});
@@ -120,7 +123,8 @@ print(json.dumps(out))
  const endpoint='/api/workstation/wall-display/appointments/'+ids[0]+'/call';
  await httpCall('staff without agenda permission denied',endpoint,{method:'POST',headers:{...deniedStaff,'Content-Type':'application/json'},body:JSON.stringify({}),status:403});
  verify('denied staff causes no displayed call',await wall().getAttribute('data-wall-state')==='waiting');
- await httpCall('staff with agenda permission can call',endpoint,{method:'POST',headers:{...allowedStaff,'Content-Type':'application/json'},body:JSON.stringify({}),status:200});
+ const called=await httpCall('staff with agenda permission can call',endpoint,{method:'POST',headers:{...allowedStaff,'Content-Type':'application/json'},body:JSON.stringify({}),status:200});
+ const callBody=await called.json();verify('call response never discloses identity under full_name legacy setting',callBody.ticketNumber===101&&callBody.identityLabel===null);
  await d.locator('[data-wall-state="calling"]').waitFor({timeout:10000});
  verify('call accessible and no identity leakage',await wall().locator('[aria-live="assertive"]').count()===1&&await wall().getByText('N° 101',{exact:true}).isVisible()&&await privateFree());
  await shot('wall-call-1280');await d.setViewportSize({width:390,height:844});await shot('wall-call-390');
