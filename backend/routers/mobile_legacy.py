@@ -836,6 +836,9 @@ def get_mobile_patient_documents(
     _mobile_user: models.User = Depends(require_mobile_permission("patients")),
     db: Session = Depends(database.get_db),
 ):
+    from backend.routers.documents import require_document_permission
+
+    require_document_permission("devis", _mobile_user)
     pt = db.query(models.Patient).filter(
         models.Patient.id == patient_id,
         models.Patient.employer_id == employer_id
@@ -926,6 +929,9 @@ def sign_mobile_document(
     _mobile_user: models.User = Depends(require_mobile_permission("patients")),
     db: Session = Depends(database.get_db),
 ):
+    from backend.routers.documents import require_document_permission
+
+    require_document_permission("devis", _mobile_user)
     doc = db.query(models.DocumentArchive).filter(
         models.DocumentArchive.id == document_id,
         models.DocumentArchive.status == models.DocumentStatus.ACTIF,

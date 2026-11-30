@@ -1,0 +1,275 @@
+// Isolated CI-only, real FastAPI/SQLCipher, real desktop sessions and ECDH pairing.
+// Synthetic patients only; no token minting, credentials in evidence, or mocked authorization.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {execFileSync,spawn} from 'node:child_process';
+const isolatedPython=(code,input)=>new Promise((resolve,reject)=>{const child=spawn(process.env.DC_PYTHON,['-c',code],{stdio:['pipe','pipe','ignore']});let output='';const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('SQLCipher oracle timeout'));},30000);child.stdout.setEncoding('utf8');child.stdout.on('data',v=>{output+=v;if(output.length>65536)child.kill('SIGKILL')});child.on('error',e=>{clearTimeout(timer);reject(e)});child.on('close',rc=>{clearTimeout(timer);rc===0?resolve(output):reject(new Error('SQLCipher oracle nonzero exit'))});child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(input))});
+import {createHash,randomInt} from 'node:crypto';
+const base='http://127.0.0.1:8008';
+assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_SYNTH_PASSWORD&&process.env.DC_EVIDENCE);
+const evidence=[];
+const scope=process.env.DC_TEST_SCOPE;assert(['stock-session','platform-desktop'].includes(scope),'explicit isolated test scope required');
+const request=async(label,path,{method='GET',headers={},body,status}={})=>{
+ const r=await fetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
+ const row={label,method,status:r.status,expected:status,pass:r.status===status};evidence.push(row);console.log('LOT04_J2_CASE '+JSON.stringify(row));
+ assert.equal(r.status,status,label);
+ return {body:await r.json().catch(()=>null),cookies:r.headers.getSetCookie(),retryAfter:r.headers.get('Retry-After'),cache:r.headers.get('Cache-Control')};
+};
+const bearer=t=>({Authorization:'Bearer '+t});
+const login=async email=>{
+ const r=await fetch(base+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD})});
+ assert.equal(r.status,200,'synthetic login');const b=await r.json();assert(b.access_token&&b.refresh_token);return b;
+};
+const register=async t=>{
+ const state=await request('desktop workstation registration','/api/workstation/state',{headers:bearer(t),status:200});
+ const c=state.cookies.find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));assert(c);
+ return {...bearer(t),Cookie:c.split(';')[0]};
+};
+
+
+assert(process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true'&&process.env.DC_LAB_ROOT&&process.env.DC_PYTHON);
+const post=(label,path,headers,body,status)=>request(label,path,{method:'POST',headers,body,status});
+const get=(label,path,headers,status)=>request(label,path,{headers,status});
+const put=(label,path,headers,body,status)=>request(label,path,{method:'PUT',headers,body,status});
+const mark=(label,pass)=>{evidence.push({label,pass});console.log('LOT04_J2_CASE '+JSON.stringify({label,pass}));assert(pass,label)};
+const observations=[];
+const deferred=[];
+const deferredMark=(label,pass)=>{evidence.push({label,pass});console.log('LOT04_J2_CASE '+JSON.stringify({label,pass}));if(!pass)deferred.push(label)};
+const observe=(label,status,details={})=>{const row={label,status,...details};observations.push(row);console.log('LOT04_J2_OBSERVATION '+JSON.stringify(row));fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-observations.json',JSON.stringify(observations,null,2))};
+const oracle=async(code,input)=>JSON.parse((await isolatedPython(code,input)).trim().split('\n').at(-1));
+const W='/api/workstation', D='/api/documents', M='/api/mobile';
+const data={ordonnance:{medications:[{nom:'CI-SYNTHETIC',dosage:'TEST',posologie:'TEST'}]},certificat:{reason:'CI-SYNTHETIC',content:'CI-SYNTHETIC'},devis:{items:[{acte:'CI-SYNTHETIC',dent:'11',prix_unitaire:100}]},honoraires:{payments:[{acte:'CI-SYNTHETIC',montant:100}]},libre:{title:'CI-SYNTHETIC',content:'CI-SYNTHETIC'}};
+const generate=(label,h,p,type,status,archive=false)=>post(label,D+'/generate?archive='+archive+'&preview='+!archive,h,{patient_id:p.id,type,data:data[type]||{},is_accounted:false,payment_status:'EN_ATTENTE'},status);
+const guardPython="import os,json,sys\nfrom backend import database,models\nassert os.environ['GITHUB_ACTIONS']=='true' and os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true' and os.environ['ENVIRONMENT']=='e2e_install_rehearsal' and database.engine.dialect.driver=='pysqlcipher'\n";
+try{
+ const users=await oracle(guardPython+`
+with database.SessionLocal() as db:
+ b=db.query(models.User).filter_by(email='ci-other@example.com').one()
+ assert b.employer_id is None and db.query(models.Patient).count()==0
+ result={}
+ for name,role in [('legacy-secretary','SECRETAIRE'),('legacy-dentist','DENTISTE')]:
+  email='ci-j2-'+name+'@example.com'
+  u=models.User(email=email,hashed_password=database.pwd_context.hash(os.environ['DC_SYNTH_PASSWORD']),role=getattr(models.UserRole,role),employer_id=b.id,is_active=True,is_licensed=True,approval_status='approved',nom_complet='CI Synthetic '+name,permissions={})
+  db.add(u);db.flush();result[name]=u.id
+ db.commit()
+ result['restricted']=db.query(models.User).filter_by(email='ci-pocket-agenda-only@example.com').one().id
+print(json.dumps(result))
+`,null);
+ const ownerAToken=(await login('ci-owner@example.com')).access_token;
+ const ownerBToken=(await login('ci-other@example.com')).access_token;
+ const A=await register(ownerAToken),B=await register(ownerBToken);
+ const sameWorkstation=token=>({...bearer(token),Cookie:B.Cookie});
+ const S=sameWorkstation((await login('ci-j2-legacy-secretary@example.com')).access_token);
+ const T=sameWorkstation((await login('ci-j2-legacy-dentist@example.com')).access_token);
+ const R=sameWorkstation((await login('ci-pocket-agenda-only@example.com')).access_token);
+ const patient=async(h,prenom,tel)=>(await post('create synthetic patient','/api/patients/',h,{nom:'CI-SYNTHETIC',prenom,date_naissance:'2001-04-05',sexe:'M',telephone:tel},200)).body;
+ const pa=await patient(A,'CabinetA','0600000011'),pb=await patient(B,'CabinetB','0600000012'),pc=await patient(B,'CabinetBSecond','0600000013');
+ // Real archives only as fixtures; no lifecycle qualification.
+ for(const type of Object.keys(data)) await generate('owner fixture archive '+type,B,pb,type,200,true);
+ await generate('foreign fixture archive',A,pa,'devis',200,true);
+ const docs=await oracle(guardPython+`
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ out={}
+ for name,pid in p.items():
+  rows=db.query(models.DocumentArchive).filter_by(patient_id=pid).all()
+  out[name]={d.document_type.value.lower():d.id for d in rows}
+print(json.dumps(out))
+`,{a:pa.id,b:pb.id,c:pc.id});
+ mark('five distinct archive types own cabinet, one foreign, second patient empty',Object.keys(docs.b).length===5&&Object.keys(docs.a).length===1&&Object.keys(docs.c).length===0);
+ const ownIds=Object.values(docs.b),foreignId=docs.a.devis;
+ const download=id=>D+'/'+id+'/download';
+ const list=p=>D+'/?patient_id='+p.id+'&page_size=100';
+ const ownerList=await get('owner sees own patient archives',list(pb),B,200);
+ mark('owner list exactly five',ownerList.body.total===5&&ownerList.body.documents.every(d=>ownIds.includes(d.id)));
+ const empty=await get('second same cabinet patient empty',list(pc),B,200);mark('no archive leaks to second patient',empty.body.total===0&&empty.body.documents.length===0);
+ await get('anonymous list denied',list(pb),{},401);
+ await get('foreign owner list denied',list(pb),A,403);
+ await get('foreign owner download denied',download(foreignId),B,403);
+ await get('missing archive denied',download(2147483647),B,404);
+ for(const type of Object.keys(data)) await generate('foreign patient generation denied '+type,A,pb,type,403);
+ const before=await oracle(guardPython+`
+with database.SessionLocal() as db:
+ print(json.dumps({'archives':db.query(models.DocumentArchive).count(),'signed':sum(bool((d.clinical_data or {}).get('signed')) for d in db.query(models.DocumentArchive).all())}))
+`,null);
+ const matrix=[
+ ['legacy secretary',S,{ordonnance:403,certificat:422,devis:403,honoraires:403,libre:403}],
+ ['legacy dentist',T,{ordonnance:200,certificat:200,devis:403,honoraires:403,libre:403}],
+ ['agenda only',R,{ordonnance:403,certificat:403,devis:403,honoraires:403,libre:403}]
+ ];
+ for(const [name,h,expected] of matrix) for(const [type,status] of Object.entries(expected)){
+  const outcome=await generate(name+' historical preview '+type,h,pb,type,status);
+  if(name==='legacy secretary'&&type==='certificat'){
+   const reason='Auteur praticien requis pour générer ce document';
+   const direct=await oracle(guardPython+`
+from backend.services.certificate_signer_policy import resolve_certificate_signer_name
+from backend.services.certificate_payload_policy import normalize_and_validate_certificate_data
+from backend import schemas
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ u=db.query(models.User).filter_by(id=p['secretary']).one()
+ dentist=db.query(models.User).filter_by(id=p['dentist']).one()
+ assert u.role==models.UserRole.SECRETAIRE and dentist.role==models.UserRole.DENTISTE
+ payload=normalize_and_validate_certificate_data(schemas.CertificatData(**p['data']))
+ try:
+  resolve_certificate_signer_name(u)
+  denied=False
+ except ValueError as e:
+  denied=str(e)=='Seul un médecin-dentiste autorisé peut émettre un certificat.'
+ print(json.dumps({'payloadValid':bool(payload.content),'secretaryExactRefusal':denied,'dentistAllowed':bool(resolve_certificate_signer_name(dentist))}))
+`,{secretary:users['legacy-secretary'],dentist:users['legacy-dentist'],data:data.certificat});
+   const detail=outcome.body?.detail;
+   const norm=s=>s.normalize('NFKC').trim().replace(/\s+/g,' ');
+   const knownReasons=[reason,'Praticien signataire introuvable.','Le nom du praticien signataire est requis.','La nature du certificat doit être choisie explicitement par le praticien.','Nature de certificat absente ou non reconnue.','Le contenu du certificat médical est requis.'];
+   const knownReason=typeof detail==='string'?knownReasons.find(s=>norm(detail)===norm(s))??null:null;
+   const diag={httpStatus:422,bodyType:outcome.body===null?'null':Array.isArray(outcome.body)?'array':typeof outcome.body,detailType:Array.isArray(detail)?'array':typeof detail,knownReason,detailLength:typeof detail==='string'?detail.length:null,detailSha256:typeof detail==='string'?createHash('sha256').update(detail).digest('hex'):null,validationErrors:Array.isArray(detail)?detail.slice(0,8).map(e=>({type:typeof e?.type==='string'&&/^[a-z_]{1,48}$/.test(e.type)?e.type:'unknown',loc:Array.isArray(e?.loc)?e.loc.filter(v=>['body','query','path','reason','content','type','patient_id','data','days','doc_date','start_date','observations'].includes(v)):[]})):[],...direct};
+   observe('certificate HTTP refusal classification and independent signer oracle',422,diag);
+   deferredMark('certificate independent signer policy and valid payload',direct.payloadValid&&direct.secretaryExactRefusal&&direct.dentistAllowed);
+   deferredMark('certificate HTTP refusal attributed to P3 missing explicit author',knownReason===reason&&diag.detailSha256==='f2e15dcfb6fbde6468fad36b4b5a4017640a0e40feb1d6b21898308dec28ca7e');
+  }
+ }
+ const blockedArchive=await generate('nonclinical certificate archive without author denied',S,pb,'certificat',422,true);
+ mark('archive refusal exact missing author',blockedArchive.body?.detail==='Auteur praticien requis pour générer ce document');
+ const withAuthor=(label,h,p,author,status)=>post(label,D+'/generate?archive=false&preview=true',h,{patient_id:p.id,type:'certificat',data:data.certificat,is_accounted:false,payment_status:'EN_ATTENTE',author_practitioner_id:author},status);
+ await withAuthor('secretary cannot designate foreign author',S,pb,pa.employer_id,403);
+ await withAuthor('secretary cannot designate herself as practitioner',S,pb,users['legacy-secretary'],403);
+ const delegated=await withAuthor('historical explicit same cabinet practitioner preview',S,pb,pb.employer_id,200);
+ mark('delegated preview returned PDF locator only',typeof delegated.body?.pdf_url==='string');
+ observe('P3 explicit author preview is historical behavior not clinical validation',200,{policyReview:true});
+ const routeProof=await oracle(guardPython+`
+from backend.main import app
+from backend.routers.document_provenance_p3 import generate_document_with_provenance
+routes=[r for r in app.routes if getattr(r,'path',None)=='/api/documents/generate' and 'POST' in (getattr(r,'methods',None) or set())]
+print(json.dumps({'unique':len(routes)==1,'canonical':len(routes)==1 and routes[0].endpoint is generate_document_with_provenance}))
+`,null);
+ mark('actual FastAPI route resolves uniquely to P3 facade',routeProof.unique&&routeProof.canonical);
+ const sl=await get('legacy secretary filtered list',list(pb),S,200);
+ const tl=await get('legacy dentist filtered list',list(pb),T,200);
+ mark('financial and clinical archive metadata excluded from secretary',sl.body.total===1&&sl.body.documents.every(d=>String(d.document_type).toLowerCase()==='certificat'));
+ mark('legacy dentist list exact permissions',tl.body.total===2&&tl.body.documents.every(d=>['certificat','ordonnance'].includes(String(d.document_type).toLowerCase())));
+ await get('agenda only list denied',list(pb),R,403);
+ for(const [kind,id] of Object.entries(docs.b)){
+  const expected=['certificat'].includes(kind)?200:403;
+  await get('legacy secretary download '+kind,download(id),S,expected);
+  await get('agenda-only download '+kind,download(id),R,403);
+ }
+ await post('restricted trash denied',D+'/'+docs.b.devis+'/trash',R,undefined,403);
+ await post('foreign trash denied',D+'/'+foreignId+'/trash',B,undefined,403);
+ await put('restricted self escalation denied','/api/team/'+users.restricted,R,{permissions:{patients:true,accounting:true,prescriptions:true,clinical:true}},403);
+ await put('foreign team permission change denied','/api/team/'+users.restricted,A,{permissions:{patients:true}},404);
+ const pin=String(randomInt(100000,1000000));
+ await post('nonowner pin setup denied',W+'/owner-pin',S,{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:pin},403);
+ await post('owner pin setup and audit',W+'/owner-pin',B,{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:pin},200);
+ const options=await get('owner bridge options',M+'/bridge-options',B,200);
+ mark('owner bridge scoped own cabinet',options.body.targets.some(x=>x.id===users.restricted)&&!options.body.targets.some(x=>x.id===pa.employer_id));
+ await post('staff bridge escalation denied',M+'/bridge-pairing',S,{target_user_id:pb.employer_id,destination:'agenda'},403);
+ await post('cross cabinet pairing denied',M+'/bridge-pairing',B,{target_user_id:pa.employer_id,destination:'agenda'},404);
+ const pair=async(target,label)=>{
+  const x=await post(label+' bridge',M+'/bridge-pairing',B,{target_user_id:target,destination:'agenda'},200);
+  const pub=execFileSync(process.env.DC_PYTHON,['-c','from cryptography.hazmat.primitives.asymmetric import ec\nfrom cryptography.hazmat.primitives import serialization\nprint(ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(serialization.Encoding.X962,serialization.PublicFormat.UncompressedPoint).hex())'],{encoding:'utf8',timeout:10000}).trim();
+  const y=await post(label+' ECDH claim',M+'/claim-token',{}, {token:x.body.token_code,client_public_key_hex:pub},200);assert(y.body.access_token&&y.body.user_id===target);return bearer(y.body.access_token);
+ };
+ const mobileOwner=await pair(pb.employer_id,'Pocket owner'),mobileRestricted=await pair(users.restricted,'Pocket agenda only'),mobileSecretary=await pair(users['legacy-secretary'],'Pocket legacy secretary');
+ await get('Pocket owner capabilities',M+'/capabilities',mobileOwner,200);
+ await get('Pocket agenda only capabilities',M+'/capabilities',mobileRestricted,200);
+ for(const type of Object.keys(data)){
+  await generate('Pocket owner generic audience denied '+type,mobileOwner,pb,type,401);
+  await generate('Pocket restricted generic audience denied '+type,mobileRestricted,pb,type,401);
+ }
+ const decodeQuoteList=async response=>{
+  assert.equal(typeof response.body?.payload,'string');
+  const summary=await oracle(guardPython+`
+import base64
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from backend.core.key_material import mobile_pairing_key_hex
+p=json.load(sys.stdin)
+raw=base64.b64decode(p['payload'],validate=True)
+assert len(raw)>28
+body=json.loads(AESGCM(bytes.fromhex(mobile_pairing_key_hex())).decrypt(raw[:12],raw[12:],None))
+with database.SessionLocal() as db:
+ expected=db.query(models.DocumentArchive).filter_by(patient_id=p['patient'],document_type=models.DocumentType.DEVIS,status=models.DocumentStatus.ACTIF).all()
+ expected=[d.id for d in expected if not (d.clinical_data or {}).get('signed',False)]
+ rows=body['data']
+ assert isinstance(rows,list)
+ print(json.dumps({'exact':sorted(d['id'] for d in rows)==sorted(expected) and len(rows)==1 and all(str(d['document_type']).lower()=='devis' and d['signed'] is False for d in rows)}))
+`,{payload:response.body.payload,patient:pb.id});
+  return summary.exact===true;
+ };
+ const ownerQuotes=await get('Pocket owner dedicated document list',M+'/patients/'+pb.id+'/documents',mobileOwner,200);
+ mark('Pocket owner decrypted list matches independent DB oracle',await decodeQuoteList(ownerQuotes));
+ await get('Pocket foreign patient document list denied',M+'/patients/'+pa.id+'/documents',mobileOwner,404);
+ await get('Pocket agenda only document list denied',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ const mlist=await get('legacy secretary Pocket quote list patients-only denied',M+'/patients/'+pb.id+'/documents',mobileSecretary,403);
+ mark('denied list returns no encrypted payload',!mlist.body?.payload);
+ await post('legacy secretary Pocket quote sign patients-only denied',M+'/documents/'+docs.b.devis+'/sign',mobileSecretary,{signature_base64:'CI-INVALID'},403);
+ await post('Pocket foreign sign denied before signature processing',M+'/documents/'+foreignId+'/sign',mobileOwner,{signature_base64:'CI-INVALID'},403);
+ await post('Pocket restricted sign denied before signature processing',M+'/documents/'+docs.b.devis+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},403);
+ await post('Pocket owner revoke own device',M+'/revoke-device',mobileOwner,undefined,200);
+ await get('revoked device document list refused',M+'/patients/'+pb.id+'/documents',mobileOwner,401);
+ await get('revoked device capabilities refused',M+'/capabilities',mobileOwner,401);
+ await get('other device remains active',M+'/capabilities',mobileSecretary,200);
+ // Authorized setting mutation using actual owner endpoint, then recheck existing sessions.
+ const changed=await put('owner changes explicit restricted staff permission','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:true}},200);
+ mark('owner update applied without unrequested privileges',changed.body.permissions.patients===true&&changed.body.permissions.accounting===false&&changed.body.permissions.prescriptions===false);
+ await get('existing staff token now reads only permitted archive types',list(pb),R,200);
+ await generate('staff cannot gain accounting by patients grant',R,pb,'devis',403);
+ await get('existing Pocket patients-only grant still denied',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ await post('Pocket patients-only quote sign denied',M+'/documents/'+docs.b.devis+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},403);
+ await put('owner adds payments without accounting','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:true,payments:true}},200);
+ await get('Pocket patients and payments without accounting denied',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ await post('Pocket patients and payments sign denied',M+'/documents/'+docs.b.devis+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},403);
+ await put('owner explicitly grants accounting and patients','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:true,accounting:true}},200);
+ const grantedQuotes=await get('existing Pocket device with accounting and patients admitted',M+'/patients/'+pb.id+'/documents',mobileRestricted,200);
+ mark('Pocket delegated decrypted list matches independent DB oracle',await decodeQuoteList(grantedQuotes));
+ await get('Pocket delegated foreign patient still denied',M+'/patients/'+pa.id+'/documents',mobileRestricted,404);
+ await post('Pocket delegated foreign quote sign still denied',M+'/documents/'+foreignId+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},403);
+ await post('Pocket delegated quote reaches signature validation only',M+'/documents/'+docs.b.devis+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},422);
+ await put('owner removes patients but retains accounting','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:false,accounting:true}},200);
+ await get('Pocket accounting without patients denied',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ await post('Pocket accounting without patients sign denied',M+'/documents/'+docs.b.devis+'/sign',mobileRestricted,{signature_base64:'CI-INVALID'},403);
+ await put('owner removes patient permission again','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:false}},200);
+ await get('existing desktop token sees immediate removal',list(pb),R,403);
+ await get('existing Pocket token sees immediate removal',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ const trigger=async install=>oracle(guardPython+`
+from sqlalchemy import text
+import re
+from pathlib import Path
+assert os.environ['DATABASE_URL']=='sqlite:///'+str(Path(os.environ['DC_LAB_ROOT'],'fresh-rehearsal.db'))
+p=json.load(sys.stdin)
+table=models.AuditLog.__table__.name
+assert re.fullmatch(r'[a-z_]+',table)
+with database.engine.begin() as c:
+ if p:
+  c.execute(text("CREATE TRIGGER j2_lab_deny_permission_audit BEFORE INSERT ON "+table+" WHEN NEW.action = 'TEAM_PERMISSIONS_UPDATED' BEGIN SELECT RAISE(ABORT, 'J2_LAB_AUDIT_FAILURE'); END"))
+ else:
+  c.execute(text("DROP TRIGGER j2_lab_deny_permission_audit"))
+print(json.dumps({'ok':True}))
+`,install);
+ mark('LAB audit fault installed',(await trigger(true)).ok===true);
+ try{
+  const failure=await put('owner permission change fails closed if audit insert fails','/api/team/'+users.restricted,B,{permissions:{agenda:true,patients:true,accounting:true}},500);
+  mark('audit commit failure explicit',failure.body?.detail==='TEAM_PERMISSION_AUDIT_COMMIT_FAILED');
+  await get('failed grant leaves existing desktop token denied',list(pb),R,403);
+  await get('failed grant leaves existing Pocket token denied',M+'/patients/'+pb.id+'/documents',mobileRestricted,403);
+ }finally{mark('LAB audit fault removed',(await trigger(false)).ok===true)}
+ const result=await oracle(guardPython+`
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ rows=db.query(models.DocumentArchive).all()
+ u=db.query(models.User).filter_by(id=p['staff']).one()
+ assert u.permissions.get('patients') is False and not u.permissions.get('accounting') and not u.permissions.get('prescriptions')
+ actions=db.query(models.AuditLog).filter_by(employer_id=p['tenant']).all()
+ pin=sum(a.action=='WORKSTATION_OWNER_PIN_CONFIGURED' and a.user_id==p['tenant'] for a in actions)
+ team_rows=sorted([a for a in actions if a.resource_id==str(p['staff']) and a.user_id==p['tenant'] and a.action=='TEAM_PERMISSIONS_UPDATED' and a.resource_type=='User'],key=lambda a:a.id)
+ applied=[json.loads(a.details)['applied_permissions'] for a in team_rows]
+ team=len(team_rows)
+ exact=team==5 and [(g.get('patients'),g.get('accounting'),g.get('payments')) for g in applied]==[(True,False,False),(True,False,True),(True,True,False),(False,True,False),(False,False,False)] and all(g.get('agenda') is True and g.get('prescriptions') is False for g in applied)
+ devices=db.query(models.MobilePairedDevice).filter_by(employer_id=p['tenant']).all()
+ print(json.dumps({'archives':len(rows),'signed':sum(bool((d.clinical_data or {}).get('signed')) for d in rows),'pinAudit':pin,'teamAudit':team,'teamAuditExact':exact,'activeDevices':sum(d.revoked_at is None for d in devices),'revokedDevices':sum(d.revoked_at is not None for d in devices)}))
+`,{staff:users.restricted,tenant:pb.employer_id});
+ mark('independent SQLCipher no new archive or signature from preview/denials',before.archives===result.archives&&before.signed===result.signed);
+ mark('owner pin exactly one audit and one device revoked',result.pinAudit===1&&result.revokedDevices===1&&result.activeDevices===2);
+ mark('atomic owner permission audit exactly five applied grant sets and failed change rolled back',result.teamAudit===5&&result.teamAuditExact===true);
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-db.json',JSON.stringify(result));
+ assert.equal(deferred.length,0,'unresolved deferred authority proofs');
+}finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
