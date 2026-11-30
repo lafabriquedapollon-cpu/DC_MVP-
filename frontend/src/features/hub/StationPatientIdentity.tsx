@@ -224,21 +224,27 @@ export const StationPatientIdentity = ({
   }, []);
 
   useEffect(() => {
-    // Once documents have been identified, continue observing server revocation:
-    // a phone-side purge must clear the shared Station without waiting for TTL.
-    if (!session || (status !== 'pending' && !(purpose === 'documents' && status === 'identified'))) return undefined;
+    // Both arrival and document sessions must observe server loss/revocation.
+    if (!session || (status !== 'pending' && status !== 'identified')) return undefined;
     let cancelled = false;
+    let inFlight = false;
     const generation = generationRef.current;
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      let deadline: number | undefined;
       try {
-        const next = await stationPatientSessionService.status(session.sessionId);
+        const next = await Promise.race([
+          stationPatientSessionService.status(session.sessionId),
+          new Promise<never>((_, reject) => {
+            deadline = window.setTimeout(() => reject(new Error('Station status deadline')), 4000);
+          }),
+        ]);
         if (cancelled || generation !== generationRef.current) return;
         // An already-expired server response must never resurrect patient data
         // on a shared kiosk, even when a stale status reply says "identified".
-        if (purpose === 'documents' && (
-          !Number.isFinite(new Date(session.expiresAt).getTime())
-          || Date.now() >= new Date(session.expiresAt).getTime()
-        )) {
+        if (!Number.isFinite(new Date(session.expiresAt).getTime())
+          || Date.now() >= new Date(session.expiresAt).getTime()) {
           setDisplayName('');
           setCompanionPaired(false);
           setAvailableDocuments([]);
@@ -253,6 +259,10 @@ export const StationPatientIdentity = ({
           setStatus('identified');
           return;
         }
+        if (next.status === 'pending' && status === 'identified') {
+          disconnect();
+          return;
+        }
         if (next.status === 'expired') {
           setDisplayName('');
           setCompanionPaired(false);
@@ -262,6 +272,9 @@ export const StationPatientIdentity = ({
         }
       } catch {
         if (!cancelled && generation === generationRef.current) disconnect();
+      } finally {
+        if (deadline !== undefined) window.clearTimeout(deadline);
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void poll(), 1500);
@@ -287,7 +300,7 @@ export const StationPatientIdentity = ({
   // Do not leave a patient's identity or document choices visible on an unattended kiosk.
   // The backend enforces expiry; the Station also clears the screen at that deadline.
   useEffect(() => {
-    if (purpose !== 'documents' || status !== 'identified' || !session) return undefined;
+    if (status !== 'identified' || !session) return undefined;
     const closeExpired = () => {
       setDisplayName('');
       setCompanionPaired(false);
