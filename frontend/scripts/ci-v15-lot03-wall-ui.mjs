@@ -120,6 +120,19 @@ print(json.dumps(out))
    await shot('wall-waiting-'+width);
  }
  verify('sound defaults off',await wall().getByRole('button',{name:'Activer le son'}).getAttribute('aria-pressed')==='false');
+ stage='wall keyboard and text scale';
+ await d.keyboard.press('Tab');
+ verify('Wall sound button reachable with keyboard and visible focus',await wall().getByRole('button',{name:'Activer le son'}).evaluate(el=>document.activeElement===el&&el.matches(':focus-visible')));
+ for(const [width,height] of [[390,844],[1280,900]]){
+   await d.setViewportSize({width,height});
+   const normal=await wall().locator('h1').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+   await d.evaluate(()=>{const root=document.documentElement;root.style.fontSize=(2*parseFloat(getComputedStyle(root).fontSize))+'px'});
+   const doubled=await wall().locator('h1').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+   verify('Wall text scaling 200 percent '+width,doubled>=normal*1.99&&await d.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)&&await wall().getByRole('button',{name:'Activer le son'}).isVisible()&&await wall().locator('text=N° de file').count()===8);
+   await shot('wall-text-200-'+width);
+   await d.evaluate(()=>{document.documentElement.style.removeProperty('font-size')});
+ }
+ stage='wall call';
  const endpoint='/api/workstation/wall-display/appointments/'+ids[0]+'/call';
  await httpCall('staff without agenda permission denied',endpoint,{method:'POST',headers:{...deniedStaff,'Content-Type':'application/json'},body:JSON.stringify({}),status:403});
  verify('denied staff causes no displayed call',await wall().getAttribute('data-wall-state')==='waiting');
@@ -131,6 +144,23 @@ print(json.dumps(out))
  await d.locator('[data-wall-state="waiting"]').waitFor({timeout:28000});
  verify('call disappears at real deadline',await wall().getByText('N° 101',{exact:true}).count()===0&&await privateFree());
  await shot('wall-expired-390');
+ stage='wall network interruption';
+ const second=await httpCall('staff triggers second call for outage test','/api/workstation/wall-display/appointments/'+ids[1]+'/call',{method:'POST',headers:{...allowedStaff,'Content-Type':'application/json'},body:JSON.stringify({}),status:200});
+ const secondBody=await second.json();assert.equal(secondBody.ticketNumber,102);assert.equal(secondBody.identityLabel,null);
+ await d.locator('[data-wall-state="calling"]').waitFor({timeout:10000});
+ verify('second call active before actual network interruption',await wall().getByText('N° 102',{exact:true}).isVisible());
+ await shot('wall-before-offline-390');
+ await desktop.setOffline(true);
+ await d.locator('[data-wall-state="unavailable"]').waitFor({timeout:15000});
+ verify('offline Wall shows unavailable, not stale call or waiting tickets',await wall().getByRole('status').getByText('Affichage momentanément indisponible').isVisible()&&await wall().locator('[aria-live="assertive"]').count()===0&&await wall().locator('text=N° de file').count()===0&&await privateFree());
+ await shot('wall-offline-390');
+ const expiry=Date.parse(secondBody.expiresAt);assert(Number.isFinite(expiry));
+ await sleep(Math.max(0,expiry-Date.now())+1000);
+ verify('expired call remains absent while disconnected',await wall().getAttribute('data-wall-state')==='unavailable'&&await wall().getByText('N° 102',{exact:true}).count()===0);
+ await desktop.setOffline(false);
+ await d.locator('[data-wall-state="waiting"]').waitFor({timeout:20000});
+ verify('network recovery restores fresh waiting state without expired call',await wall().getByText('N° 102',{exact:true}).count()===0&&await wall().locator('text=N° de file').count()===8&&await privateFree());
+ await shot('wall-reconnected-390');
  stage='wall persisted audit';
  const db=execFileSync(process.env.DC_PYTHON,['-c',`import os,json,sys
 from backend import database,models
@@ -138,11 +168,12 @@ assert os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true' and database.engine.d
 p=json.load(sys.stdin)
 with database.SessionLocal() as db:
     events=db.query(models.AuditLog).filter_by(action='STATION_WALL_PATIENT_CALLED').all()
-    assert len(events)==1 and events[0].resource_id==str(p['id'])
-    user=db.query(models.User).filter_by(id=events[0].user_id).one()
-    assert user.email=='ci-stock-reader@example.com'
+    assert len(events)==2 and {e.resource_id for e in events}=={str(p['id']),str(p['second'])}
+    for event in events:
+        user=db.query(models.User).filter_by(id=event.user_id).one()
+        assert user.email=='ci-stock-reader@example.com'
 print('PASS')
-`],{input:JSON.stringify({id:ids[0]}),encoding:'utf8',timeout:30000});verify('SQLCipher single permitted staff call audit',db.trim().split('\n').at(-1)==='PASS');
+`],{input:JSON.stringify({id:ids[0],second:ids[1]}),encoding:'utf8',timeout:30000});verify('SQLCipher exactly two permitted staff call audits, no replay',db.trim().split('\n').at(-1)==='PASS');
  stage='complete';
 }catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});if(d){try{await shot('failure-ui')}catch{}}}
 finally{if(desktop)await desktop.close().catch(()=>{});if(browser)await browser.close().catch(()=>{});await new Promise(resolve=>proxy.close(()=>resolve()));fs.writeFileSync(path.join(evidence,'lot03-wall-ui-results.json'),JSON.stringify(rows,null,2))}
