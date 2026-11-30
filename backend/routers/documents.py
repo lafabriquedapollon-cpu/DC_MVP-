@@ -15,6 +15,7 @@ from backend import models, schemas, database
 from backend.routers.auth import get_current_user, has_permission, is_superadmin_user
 from backend.utils.access_control import assert_patient_access
 from backend.services.document_factory import DocumentFactory
+from backend.services.certificate_signer_policy import is_authorized_certificate_signer
 from backend.services.archive_service import get_archive_service, ReferencedArchiveDeletionDenied
 from backend.services.far_ordonnance_archive_service import archive_far_ordonnance_from_source
 from backend.services.far_ordonnance_bridge import patient_requires_far_ordonnance
@@ -202,6 +203,9 @@ def view_historic_bilan_page(
 async def generate_document(req: schemas.DocumentRequest, archive: bool = False, preview: bool = False, force: bool = False, db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
     require_document_permission(req.type, current_user)
     assert_patient_access(req.patient_id, current_user, db)
+    # Enforce the existing certificate signer policy before rendering any PDF.
+    if req.type == "certificat" and not is_authorized_certificate_signer(current_user):
+        raise HTTPException(status_code=403, detail="CERTIFICATE_SIGNER_REQUIRED")
     patient_id = req.patient_id
     user_id = current_user.id
 
