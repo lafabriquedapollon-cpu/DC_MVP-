@@ -2,7 +2,7 @@
 // Synthetic patients only; no token minting, credentials in evidence, or mocked authorization.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {createHash,randomInt} from 'node:crypto';
 const base='http://127.0.0.1:8008';
 assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_SYNTH_PASSWORD&&process.env.DC_EVIDENCE);
@@ -103,7 +103,9 @@ try{
  // No HTTP access to this session between successful fallback and persisted TTL audit.
  const sweep=await create(H,'periodic TTL session');
  await fallback('identify before autonomous periodic purge',H,sweep,credentials,200);
- const swept=execFileSync(process.env.DC_PYTHON,['-c',`import asyncio,json,os,sys,time
+ // Keep the Node event loop alive so undici can retire closed idle sockets during the real TTL.
+ const swept=await new Promise((resolve,reject)=>{
+ const child=spawn(process.env.DC_PYTHON,['-c',`import asyncio,json,os,sys,time
 from datetime import datetime
 from backend import database,models
 from backend.main import _periodic_station_session_cleanup
@@ -143,7 +145,19 @@ async def main():
         try: await task
         except asyncio.CancelledError: pass
 asyncio.run(main())
-`],{input:JSON.stringify({id:sweep.sessionId,patient:p1.id}),encoding:'utf8',timeout:180000});
+ `],{stdio:['pipe','pipe','pipe'],timeout:180000});
+ let stdout='',stderr='';
+ child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+ child.stdout.on('data',chunk=>{stdout+=chunk});
+ child.stderr.on('data',chunk=>{stderr+=chunk});
+ child.on('error',reject);
+ child.stdin.on('error',reject);
+ child.on('close',(code,signal)=>{
+   if(code!==0){console.error(stderr);reject(new Error('periodic worker exited '+code+' signal '+signal));return}
+   resolve(stdout);
+ });
+ child.stdin.end(JSON.stringify({id:sweep.sessionId,patient:p1.id}));
+ });
  const sweepResult=JSON.parse(swept.trim().split('\n').at(-1));assert(sweepResult.pass&&sweepResult.auditCount===1);
  mark('real periodic coroutine scrubs expired identity without HTTP read; before TTL preserved; bounded interval; ttl_sweep audit');
  fs.writeFileSync(process.env.DC_EVIDENCE+'/lot03-periodic-sweep-results.json',JSON.stringify(sweepResult,null,2));
