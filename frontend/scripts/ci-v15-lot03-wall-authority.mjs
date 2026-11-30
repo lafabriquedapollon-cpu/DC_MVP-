@@ -64,7 +64,7 @@ p=json.load(sys.stdin);out=[]
 with database.SessionLocal() as db:
     patient=db.query(models.Patient).filter_by(id=p['patient'],employer_id=p['owner']).one()
     assert patient.nom=='CI-SYNTHETIC'
-    db.query(models.CabinetConfig).filter_by(owner_id=p['owner']).one().wall_display_identity_mode='number_only'
+    db.query(models.CabinetConfig).filter_by(owner_id=p['owner']).one().wall_display_identity_mode='initials'
     for i in range(8):
         ap=models.Appointment(patient_id=patient.id,employer_id=patient.employer_id,praticien_id=patient.employer_id,datetime_start=datetime.now().replace(hour=9,minute=0,second=0,microsecond=0),duration_minutes=30,status=models.AppointmentStatus.EN_SALLE_ATTENTE,ticket_number=None)
         db.add(ap);db.flush();out.append(ap.id)
@@ -81,7 +81,7 @@ print(json.dumps(out))
  const permitted=bearer((await login('ci-stock-reader@example.com')).access_token);
  const restricted=bearer((await login('ci-restricted@example.com')).access_token);
  await get('locked owner clinical route denied','/api/patients/',H,423);
- const read=await get('locked wall snapshot permitted',wall,H,200);cache(read);
+ const read=await get('locked wall snapshot permitted',wall,H,200);cache(read);assert.equal(read.body.identityMode,'number_only');
  // Collect all real negative results before assertion, retaining only HTTP status and persisted booleans.
  const probe=async(label,headers,index,expected)=>{
    const res=await fetch(base+wall+'/appointments/'+ids[index]+'/call',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({ticketNumber:501+index}),signal:AbortSignal.timeout(15000)});
@@ -94,6 +94,7 @@ print(json.dumps(out))
  await probe('unregistered staff cannot trigger Wall',permitted,3,423);
  await probe('registered cabinet staff without agenda cannot trigger Wall',{...restricted,Cookie:A.Cookie},4,403);
  await probe('registered cabinet staff with agenda can trigger Wall',{...permitted,Cookie:A.Cookie},5,200);
+ const afterCall=await get('legacy initials setting cannot disclose identity',wall,H,200);cache(afterCall);assert.equal(afterCall.body.identityMode,'number_only');assert(afterCall.body.entries.length>0);assert(afterCall.body.entries.every(e=>e.identityLabel===null));assert.equal(afterCall.body.currentCall?.identityLabel,null);
  // Patient-facing assistance remains available; its staff list/ack are protected.
  await config('owner authorizes synthetic fallback',A,pin,'phone_dob',200);
  const session=await create(H,'patient assistance session');
