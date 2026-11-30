@@ -105,10 +105,12 @@ try{
  await fallback('identify before autonomous periodic purge',H,sweep,credentials,200);
  // Keep the Node event loop alive so undici can retire closed idle sockets during the real TTL.
  const swept=await new Promise((resolve,reject)=>{
- const child=spawn(process.env.DC_PYTHON,['-c',`import asyncio,json,os,sys,time
+ const child=spawn(process.env.DC_PYTHON,['-c',`import asyncio,ast,inspect,json,os,sys,time,textwrap
 from datetime import datetime
-from backend import database,models
+from types import SimpleNamespace
+from backend import database,models,main as app_main
 from backend.main import _periodic_station_session_cleanup
+from backend.core.runtime_safety import MIGRATION_ONLY, REHEARSAL_MIGRATION_ONLY
 from backend.services.station_session_cleanup import TTL_PURGE_ACTION,STATION_SESSION_SWEEP_INTERVAL_SECONDS
 assert os.environ['ENVIRONMENT']=='e2e_install_rehearsal' and os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true'
 assert database.engine.dialect.driver=='pysqlcipher'
@@ -122,7 +124,35 @@ def read():
 async def main():
     initial=await asyncio.to_thread(read)
     assert initial[0]==p['patient'] and initial[2] is None and not initial[4] and initial[3]>datetime.utcnow()
-    task=asyncio.create_task(_periodic_station_session_cleanup())
+    # Execute the exact scheduling and cancellation AST from lifespan, not a copy.
+    # Only policy inputs are synthetic; actual process remains isolated rehearsal.
+    tree=ast.parse(textwrap.dedent(inspect.getsource(app_main.lifespan.__wrapped__)))
+    assignments=[n for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='station_ttl_cleanup_task' for t in n.targets) and isinstance(n.value,ast.IfExp)]
+    assert len(assignments)==1
+    schedule=compile(ast.Module(body=assignments,type_ignores=[]),'<lifespan-station-schedule>','exec')
+    stops=[n for n in ast.walk(tree) if isinstance(n,ast.If) and isinstance(n.test,ast.Compare) and isinstance(n.test.left,ast.Name) and n.test.left.id=='station_ttl_cleanup_task']
+    assert len(stops)==1 and len(stops[0].body)==1 and ast.unparse(stops[0].body[0])=='station_ttl_cleanup_task.cancel()'
+    stop=compile(ast.Module(body=stops,type_ignores=[]),'<lifespan-station-stop>','exec')
+    def context(env,policy):
+        return {'_cfg':SimpleNamespace(ENVIRONMENT=env),'boot_policy':policy,'REHEARSAL_MIGRATION_ONLY':REHEARSAL_MIGRATION_ONLY,'asyncio':asyncio,'_periodic_station_session_cleanup':_periodic_station_session_cleanup}
+    cases=0
+    for env in ('cabinet','production','test','development','local','e2e_install_rehearsal'):
+        for policy in (MIGRATION_ONLY,REHEARSAL_MIGRATION_ONLY):
+            ctx=context(env,policy);exec(schedule,ctx)
+            candidate=ctx['station_ttl_cleanup_task']
+            enabled=env in ('cabinet','production') and policy!=REHEARSAL_MIGRATION_ONLY
+            assert (candidate is not None)==enabled
+            if candidate is not None:
+                assert candidate.get_coro().__qualname__==_periodic_station_session_cleanup.__qualname__
+                exec(stop,ctx)
+                try: await candidate
+                except asyncio.CancelledError: pass
+                assert candidate.cancelled()
+            else: exec(stop,ctx)
+            cases+=1
+    ctx=context('cabinet',MIGRATION_ONLY);exec(schedule,ctx)
+    task=ctx['station_ttl_cleanup_task']
+    assert isinstance(task,asyncio.Task)
     start=time.monotonic()
     try:
         await asyncio.sleep(2)
@@ -134,16 +164,17 @@ async def main():
                 assert state[0] is None and state[1] is None and state[2]>=state[3]
                 assert (state[2]-state[3]).total_seconds()<=STATION_SESSION_SWEEP_INTERVAL_SECONDS+10
                 assert state[4]==['patient_binding_cleared=true;actor=ttl_sweep']
-                print(json.dumps({'pass':True,'realInterval':STATION_SESSION_SWEEP_INTERVAL_SECONDS,'auditCount':len(state[4]),'delaySeconds':round((state[2]-state[3]).total_seconds(),3)}))
+                print(json.dumps({'pass':True,'realInterval':STATION_SESSION_SWEEP_INTERVAL_SECONDS,'auditCount':len(state[4]),'delaySeconds':round((state[2]-state[3]).total_seconds(),3),'lifespanPolicyCases':cases}))
                 return
             if datetime.utcnow()<state[3]:
                 assert state[0]==p['patient'] and not state[4]
             await asyncio.sleep(2)
         raise AssertionError('periodic cleanup did not scrub within bounded window')
     finally:
-        task.cancel()
+        exec(stop,ctx)
         try: await task
         except asyncio.CancelledError: pass
+        assert task.cancelled()
 asyncio.run(main())
  `],{stdio:['pipe','pipe','pipe'],timeout:180000});
  let stdout='',stderr='';
@@ -158,7 +189,8 @@ asyncio.run(main())
  });
  child.stdin.end(JSON.stringify({id:sweep.sessionId,patient:p1.id}));
  });
- const sweepResult=JSON.parse(swept.trim().split('\n').at(-1));assert(sweepResult.pass&&sweepResult.auditCount===1);
+ const sweepResult=JSON.parse(swept.trim().split('\n').at(-1));assert(sweepResult.pass&&sweepResult.auditCount===1&&sweepResult.lifespanPolicyCases===12);
+ mark('exact lifespan schedule and cancellation policy matrix, actual task in isolated rehearsal');
  mark('real periodic coroutine scrubs expired identity without HTTP read; before TTL preserved; bounded interval; ttl_sweep audit');
  fs.writeFileSync(process.env.DC_EVIDENCE+'/lot03-periodic-sweep-results.json',JSON.stringify(sweepResult,null,2));
  await status('API remains expired after autonomous sweep',H,sweep,'expired');
