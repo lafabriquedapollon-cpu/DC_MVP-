@@ -176,11 +176,22 @@ print(json.dumps(out))
  await unarrived.click();
  verify('offline test targets remaining scheduled appointment',await unarrived.getAttribute('aria-pressed')==='true');
  await shot('station-before-offline-390');
- await desktop.setOffline(true);
+ // First deny the arrival transport without changing navigator.onLine.
+ const failedArrival='**/api/workstation/patient-session/*/appointments/*/arrive';
+ await d.route(failedArrival,route=>route.abort('internetdisconnected'));
  await bridge().getByRole('button',{name:'Confirmer mon arrivée'}).click();
  await bridge().getByRole('alert').getByText('Arrivée non confirmée. Prévenez l’équipe d’accueil.',{exact:true}).waitFor({timeout:30000});
- verify('offline arrival never produces false confirmation',await confirmed().count()===0);
+ verify('failed arrival transport never produces false confirmation',await confirmed().count()===0);
+ await d.unroute(failedArrival);
+ // Real Chromium offline event must erase private state without a return-home click.
+ await desktop.setOffline(true);
+ await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:10000});
+ verify('offline immediately removes identity and appointment actions',await bridge().count()===0&&await confirmed().count()===0&&await d.locator('[data-station-appointment-id]').count()===0&&await root().locator('img,input').count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
  await shot('station-offline-arrival-390');
+ await desktop.setOffline(false);
+ await sleep(2000);
+ verify('reconnection alone cannot restore old identity',await root().getByRole('alert').isVisible()&&await bridge().count()===0&&await confirmed().count()===0);
+ await desktop.setOffline(true);
  await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();
  await kiosk().waitFor({timeout:30000});
  verify('offline return home removes previous identity and appointment UI',!(await kiosk().innerText()).includes('Many')&&await bridge().count()===0&&await confirmed().count()===0);
