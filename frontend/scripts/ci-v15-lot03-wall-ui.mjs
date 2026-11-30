@@ -66,7 +66,7 @@ with database.SessionLocal() as db:
     db.commit()
 print(json.dumps(out))
 `],{input:JSON.stringify({owner:patient.employer_id,patient:patient.id}),encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
- const staff=async(email)=>{const r=await httpCall('synthetic staff login','/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),status:200});return {Authorization:'Bearer '+(await r.json()).access_token}};
+ const staff=async(email)=>{const r=await httpCall('synthetic staff login','/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),status:200});return {Authorization:'Bearer '+(await r.json()).access_token,Cookie:A.Cookie}};
  const deniedStaff=await staff('ci-restricted@example.com'),allowedStaff=await staff('ci-stock-reader@example.com');
  stage='browser-login';
  let ready=false;
