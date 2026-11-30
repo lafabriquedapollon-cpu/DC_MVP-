@@ -18,12 +18,36 @@ const rows=[];const uiResponses=[];let stage='startup',browser,desktop,d;
 const mark=label=>{rows.push({label,pass:true});console.log('LOT03_PATIENT_UI_CASE '+JSON.stringify(rows.at(-1)))};
 const allowedPaths=new Set(['/api/auth/login','/api/auth/me','/api/mobile/bridge-pairing','/api/mobile/claim-token','/api/mobile/passkey/status','/api/mobile/passkey/registration/options','/api/mobile/passkey/registration/verify','/api/mobile/passkey/authentication/options','/api/mobile/passkey/authentication/verify','/api/mobile/passkey/enable','/api/mobile/passkey/platform-devices','/api/mobile/passkey/platform-approval','/api/mobile/passkey/platform-approval/claim','/api/mobile/passkey/platform-eligibility','/api/mobile/superadmin/clients','/api/mobile/superadmin/trial-codes','/api/mobile/superadmin/marketplace/overview']);
 const observed=[];
+let delayedIdentity=null;
 const proxy=https.createServer({key:fs.readFileSync(path.join(lab,'tls.key')),cert:fs.readFileSync(path.join(lab,'tls.crt'))},(incoming,out)=>{
   if(incoming.headers.host!=='digitalcrown.local:8005'||!incoming.url?.startsWith('/')||incoming.url.startsWith('//')){out.writeHead(400).end();return;}
   const pathname=new URL(incoming.url,origin).pathname;
   const backend=pathname.startsWith('/api/')||pathname==='/health'||pathname.startsWith('/media/');
   const upstream=http.request({hostname:'127.0.0.1',port:backend?8008:5173,path:incoming.url,method:incoming.method,headers:{...incoming.headers,'x-forwarded-proto':'https','x-forwarded-host':'digitalcrown.local:8005'}},res=>{
     if(allowedPaths.has(pathname)||/^\/api\/mobile\/superadmin\/(?:trial-codes\/\d+\/(?:revocation-request|revocation-status|revocation-cancel|revoke)|revocation-requests(?:\/[0-9a-f-]+\/approve)?)$/.test(pathname))observed.push({method:incoming.method,path:pathname,status:res.statusCode,cacheNoStore:String(res.headers['cache-control']||'').includes('no-store'),originPresent:typeof incoming.headers.origin==='string',originMatches:incoming.headers.origin===origin});
+    // Delay the actual upstream response on the existing pinned TLS browser path.
+    const delay=delayedIdentity;
+    if(delay&&incoming.method==='GET'&&pathname===delay.pathname&&!delay.started){
+      delay.started=true;
+      const chunks=[];
+      res.on('data',chunk=>chunks.push(chunk));
+      res.on('end',()=>{
+        const body=Buffer.concat(chunks);
+        delay.status=res.statusCode;
+        try{
+          const payload=JSON.parse(body.toString('utf8'));
+          delay.captured=res.statusCode===200&&payload.status==='identified'&&payload.sessionId===delay.sessionId&&payload.displayName.includes('Many');
+        }catch{delay.captured=false}
+        void delay.release.then(()=>{
+          if(out.destroyed){delay.settle(false);return}
+          out.once('finish',()=>delay.settle(true));
+          out.once('close',()=>delay.settle(out.writableFinished));
+          out.writeHead(res.statusCode,res.headers);out.end(body);
+        });
+      });
+      res.on('error',()=>{delay.settle(false);out.destroy()});
+      return;
+    }
     out.writeHead(res.statusCode,res.headers);res.pipe(out);
   });
   upstream.on('error',()=>{if(!out.headersSent)out.writeHead(502);out.end();});
@@ -210,38 +234,29 @@ print(json.dumps(out))
  const silent=await waitSession();
  await fallback('0600000003','silent outage fixture identity established');
  await bridge().locator('[data-station-appointment-id]').first().waitFor({timeout:30000});
- const silentPattern='**/api/workstation/patient-session/'+silent.sessionId;
- let held=false, delivered=false;
+ const silentPath=sessionPath+'/'+silent.sessionId;
  let release,settleDelivery;
  const heldUntil=new Promise(resolve=>{release=resolve});
  const delivery=new Promise(resolve=>{settleDelivery=resolve});
- await d.route(silentPattern,async route=>{
-   if(route.request().method()!=='GET'){await route.continue();return}
-   try{
-     // Capture the genuine server response while the identity is still valid.
-     // Hold its delivery, not the request; no fabricated identity or API body.
-     const genuine=await route.fetch({timeout:3000,maxRetries:0});
-     const payload=await genuine.json();
-     held=genuine.status()===200&&payload.status==='identified'&&payload.sessionId===silent.sessionId&&payload.displayName.includes('Many');
-     await heldUntil;
-     await route.fulfill({response:genuine});
-     delivered=true;
-   }catch{await route.abort().catch(()=>{})}
-   finally{settleDelivery()}
- });
+ const delay={pathname:silentPath,sessionId:silent.sessionId,started:false,captured:false,status:null,release:heldUntil,settle:settleDelivery};
+ delayedIdentity=delay;
  try{
-   await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:9000});
-   verify('silent status outage detected while browser stays online',held&&await d.evaluate(()=>navigator.onLine));
+   await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:10000});
+   verify('silent status outage detected while browser stays online',delay.captured&&await d.evaluate(()=>navigator.onLine));
    verify('silent status timeout clears identity and actions',await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
    await shot('station-silent-timeout-390');
- }finally{
+   const browserReply=d.waitForResponse(r=>new URL(r.url()).pathname===silentPath&&r.request().method()==='GET',{timeout:8000});
    release();
-   await Promise.race([delivery,sleep(4000)]);
-   await d.unroute(silentPattern);
+   const delivered=await Promise.race([delivery,sleep(4000).then(()=>false)]);
+   const reply=await browserReply;
+   const stale=await reply.json();
+   verify('genuine identified response captured before discard and delivered after deadline',delay.captured&&delivered&&reply.status()===200&&stale.status==='identified'&&stale.sessionId===silent.sessionId&&stale.displayName.includes('Many'));
+   await sleep(2000);
+   verify('late identified response cannot restore discarded identity',await root().getByRole('alert').isVisible()&&await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
+ }finally{
+   release();delayedIdentity=null;
+   console.log('LOT03_DELAY_DIAGNOSTIC '+JSON.stringify({started:delay.started,captured:delay.captured,status:delay.status}));
  }
- verify('genuine identified response captured before discard and delivered after deadline',held&&delivered);
- await sleep(2000);
- verify('late identified response cannot restore discarded identity',await root().getByRole('alert').isVisible()&&await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
  await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();
  await kiosk().waitFor({timeout:30000});
  stage='document identity offline';
