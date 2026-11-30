@@ -99,6 +99,56 @@ try{
  assert(performance.now()-start>=110000&&Date.now()>s2.deadline);
  await status('actual deadline expires and scrubs on read',H,s2,'expired');
  record(s2,null,'STATION_DOCUMENT_SESSION_PURGED_TTL');
+ // Exercise the real periodic coroutine independently: LAB lifespan intentionally disables it.
+ // No HTTP access to this session between successful fallback and persisted TTL audit.
+ const sweep=await create(H,'periodic TTL session');
+ await fallback('identify before autonomous periodic purge',H,sweep,credentials,200);
+ const swept=execFileSync(process.env.DC_PYTHON,['-c',`import asyncio,json,os,sys,time
+from datetime import datetime
+from backend import database,models
+from backend.main import _periodic_station_session_cleanup
+from backend.services.station_session_cleanup import TTL_PURGE_ACTION,STATION_SESSION_SWEEP_INTERVAL_SECONDS
+assert os.environ['ENVIRONMENT']=='e2e_install_rehearsal' and os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true'
+assert database.engine.dialect.driver=='pysqlcipher'
+assert STATION_SESSION_SWEEP_INTERVAL_SECONDS==30
+p=json.load(sys.stdin)
+def read():
+    with database.SessionLocal() as db:
+        row=db.query(models.WorkstationPatientSession).filter_by(id=p['id']).one()
+        audits=db.query(models.AuditLog).filter_by(resource_id=p['id'],action=TTL_PURGE_ACTION).all()
+        return row.patient_id,row.patient_access_id,row.purged_at,row.expires_at,[a.details for a in audits]
+async def main():
+    initial=await asyncio.to_thread(read)
+    assert initial[0]==p['patient'] and initial[2] is None and not initial[4] and initial[3]>datetime.utcnow()
+    task=asyncio.create_task(_periodic_station_session_cleanup())
+    start=time.monotonic()
+    try:
+        await asyncio.sleep(2)
+        before=await asyncio.to_thread(read)
+        assert before[0]==p['patient'] and before[2] is None and not before[4]
+        while time.monotonic()-start<165:
+            state=await asyncio.to_thread(read)
+            if state[2] is not None:
+                assert state[0] is None and state[1] is None and state[2]>=state[3]
+                assert (state[2]-state[3]).total_seconds()<=STATION_SESSION_SWEEP_INTERVAL_SECONDS+10
+                assert state[4]==['patient_binding_cleared=true;actor=ttl_sweep']
+                print(json.dumps({'pass':True,'realInterval':STATION_SESSION_SWEEP_INTERVAL_SECONDS,'auditCount':len(state[4]),'delaySeconds':round((state[2]-state[3]).total_seconds(),3)}))
+                return
+            if datetime.utcnow()<state[3]:
+                assert state[0]==p['patient'] and not state[4]
+            await asyncio.sleep(2)
+        raise AssertionError('periodic cleanup did not scrub within bounded window')
+    finally:
+        task.cancel()
+        try: await task
+        except asyncio.CancelledError: pass
+asyncio.run(main())
+`],{input:JSON.stringify({id:sweep.sessionId,patient:p1.id}),encoding:'utf8',timeout:180000});
+ const sweepResult=JSON.parse(swept.trim().split('\n').at(-1));assert(sweepResult.pass&&sweepResult.auditCount===1);
+ mark('real periodic coroutine scrubs expired identity without HTTP read; before TTL preserved; bounded interval; ttl_sweep audit');
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/lot03-periodic-sweep-results.json',JSON.stringify(sweepResult,null,2));
+ await status('API remains expired after autonomous sweep',H,sweep,'expired');
+ record(sweep,null,'STATION_DOCUMENT_SESSION_PURGED_TTL');
  // Separate Station A has no previous failures. Five incorrect credentials cannot be reset by replacing the session.
  const bad1=await create(A,'rate limit station session 1');
  for(let i=0;i<3;i++)await fallback('invalid fallback attempt '+(i+1),A,bad1,invalid,403);
