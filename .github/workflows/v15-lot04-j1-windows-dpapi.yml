@@ -1,0 +1,243 @@
+name: V1.5 LOT04 J1 Windows DPAPI Companion LAB
+on:
+  push:
+    branches: [ci/v15-lot04-j1-care-sheet-r7-20261130]
+permissions:
+  contents: read
+jobs:
+  frontend-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact frontend on case-sensitive filesystem
+        shell: bash
+        working-directory: frontend
+        env:
+          VITE_API_URL: https://digitalcrown.local:8005
+          VITE_ENABLE_HTTPS: 'false'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          for f in .env .env.local .env.production .env.production.local; do test ! -e "$f"; done
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:rehearsal
+          node scripts/ci-pwa-assets.mjs
+          node --check scripts/ci-v15-lot04-j1-windows-dpapi.mjs
+          python - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          root=pathlib.Path('dist-rehearsal')
+          assert json.loads((root/'build-manifest.json').read_text())['commit']==os.environ['GITHUB_SHA']
+          dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'dc-frontend-transfer'
+          dest.mkdir()
+          files=sorted(root.rglob('*'))
+          assert not any(p.is_symlink() for p in files)
+          with zipfile.ZipFile(dest/'frontend.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p in files:
+                  if p.is_file():
+                      rel=p.relative_to(root).as_posix()
+                      assert not any(x.startswith('.') or x.lower() in ('firebase_creds.json','credentials.json') for x in rel.split('/'))
+                      assert p.suffix.lower() not in ('.db','.sqlite','.pem','.key','.pfx','.env','.map')
+                      z.write(p,rel)
+          digest=hashlib.sha256((dest/'frontend.zip').read_bytes()).hexdigest()
+          (dest/'manifest.json').write_text(json.dumps({'head':os.environ['GITHUB_SHA'],'sha256':digest}))
+          print('FRONTEND_TRANSFER_SHA256 '+digest)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j1-frontend-transfer
+          path: ${{ runner.temp }}/dc-frontend-transfer/*
+          if-no-files-found: error
+          retention-days: 1
+  full-runtime-dependencies:
+    needs: frontend-build
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source and test-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j1-windows-dpapi.yml frontend/scripts/ci-v15-lot04-j1-windows-dpapi.mjs scripts/ci_v15_lot04_j1_windows_dpapi.py | sort)"
+          python -m py_compile scripts/ci_v15_lot04_j1_windows_dpapi.py
+          node --check frontend/scripts/ci-v15-lot04-j1-windows-dpapi.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: lot04-j1-frontend-transfer
+          path: ${{ runner.temp }}\dc-frontend-transfer
+      - name: Verify and extract exact same-run compiled frontend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import hashlib,json,os,pathlib,stat,zipfile
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'dc-frontend-transfer'
+          manifest=json.loads((root/'manifest.json').read_text())
+          assert manifest['head']==os.environ['GITHUB_SHA']
+          archive=root/'frontend.zip'
+          assert hashlib.sha256(archive.read_bytes()).hexdigest()==manifest['sha256']
+          target=pathlib.Path('frontend/dist-rehearsal')
+          assert not target.exists()
+          target.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              assert z.testzip() is None
+              seen=set()
+              for i in z.infolist():
+                  p=pathlib.PurePosixPath(i.filename)
+                  assert not p.is_absolute() and '..' not in p.parts and '\\' not in i.filename and ':' not in i.filename
+                  assert not any(x.startswith('.') for x in p.parts) and not stat.S_ISLNK(i.external_attr>>16)
+                  assert i.filename.casefold() not in seen
+                  seen.add(i.filename.casefold())
+                  z.extract(i,target)
+          assert json.loads((target/'build-manifest.json').read_text())['commit']==os.environ['GITHUB_SHA']
+          print('FRONTEND_TRANSFER_VERIFIED '+manifest['sha256'])
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_TRANSFER_REJECTED' }
+      - name: Install isolated Playwright Chromium test tooling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP ("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          '{"private":true,"name":"dc-browser-ci","version":"0.0.0"}' | Set-Content -LiteralPath (Join-Path $tools 'package.json') -Encoding ascii
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_TOOL_INSTALL_FAILED' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $tools 'browsers'
+          node (Join-Path $tools 'node_modules\playwright-core\cli.js') install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_CHROMIUM_INSTALL_FAILED' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("DC_BROWSER_TOOLS=" + $tools) -Encoding utf8
+          node --check frontend/scripts/ci-r02-windows-browser.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'PIPE_CONTROLLER_SYNTAX_FAILED' }
+          Write-Host 'R02_DESKTOP_PLAYWRIGHT_TOOLING_PASS'
+      - name: Provision native MinGW64 libraries on disposable GitHub runner
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw 'MSYS2_RUNNER_MISSING' }
+          $env:MSYSTEM = 'MINGW64'
+          $env:CHERE_INVOKING = '1'
+          # Do not disable package signatures or use Git's MSYS runtime DLLs.
+          & $bash -lc 'set -e; pacman-conf SigLevel; pacman -Syu --noconfirm'
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2_UPDATE_FAILED' }
+          & $bash -lc 'set -e; pacman -Syu --noconfirm; pacman -S --needed --noconfirm mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Q mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Qo /mingw64/bin/libmagic-1.dll /mingw64/bin/libpango-1.0-0.dll /mingw64/bin/libgobject-2.0-0.dll /mingw64/bin/libpangoft2-1.0-0.dll /mingw64/share/misc/magic.mgc'
+          if ($LASTEXITCODE -ne 0) { throw 'MINGW_NATIVE_PROVISION_FAILED' }
+          foreach ($dll in @('libmagic-1.dll','libpango-1.0-0.dll','libgobject-2.0-0.dll','libpangoft2-1.0-0.dll')) {
+            $file = Join-Path 'C:\msys64\mingw64\bin' $dll
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "NATIVE_DLL_MISSING $dll" }
+            Write-Host ('R02_NATIVE_DLL_SHA256 ' + $dll + '=' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())
+          }
+          Write-Host 'R02_MINGW_NATIVE_PROVISION_PASS'
+      - name: Qualify Windows dependencies and isolated synthetic backend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $lab
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $lab 'Scripts\python.exe'
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_WHEEL_INSTALL_FAILED' }
+            # Build only explicitly reviewed, hash-pinned source-only distributions.
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'setuptools==82.0.0' 'wheel==0.46.3'
+            if ($LASTEXITCODE -ne 0) { throw 'PINNED_WHEEL_BUILDER_INSTALL_FAILED' }
+            $wheelhouse = Join-Path $lab 'verified-wheelhouse'
+            New-Item -ItemType Directory -Path $wheelhouse | Out-Null
+            $approved = @(
+              @{ project='svglib'; version='1.5.1'; file='svglib-1.5.1.tar.gz'; sha='3ae765d3a9409ee60c0fb4d24c2deb6a80617aa927054f5bcd7fc98f0695e587'; wheelPattern='^svglib-1\.5\.1-py3-none-any\.whl$' },
+              @{ project='http-ece'; version='1.2.1'; file='http_ece-1.2.1.tar.gz'; sha='8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff'; wheelPattern='^http_ece-1\.2\.1-(py3|py2\.py3)-none-any\.whl$' }
+            )
+            $constraints = Join-Path $lab 'reviewed-source-constraints.txt'
+            foreach ($entry in $approved) {
+              $sdist = Join-Path $lab $entry.file
+              $release = Invoke-RestMethod -Uri ("https://pypi.org/pypi/{0}/{1}/json" -f $entry.project,$entry.version)
+              $source = @($release.urls | Where-Object { $_.filename -ceq $entry.file -and $_.packagetype -ceq 'sdist' })
+              if ($source.Count -ne 1 -or $source[0].digests.sha256 -cne $entry.sha -or $source[0].yanked) { throw ("SOURCE_IDENTITY_MISMATCH " + $entry.project) }
+              $uri = [uri]$source[0].url
+              if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'files.pythonhosted.org' -or $uri.UserInfo) { throw 'SOURCE_ORIGIN_REFUSED' }
+              Invoke-WebRequest -Uri $uri -OutFile $sdist
+              if ((Get-FileHash -LiteralPath $sdist -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha) { throw ("SOURCE_HASH_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_SOURCE_SHA256_PASS " + $entry.project)
+              & $py -m pip --isolated wheel --disable-pip-version-check --no-cache-dir --no-index --no-deps --no-build-isolation --wheel-dir $wheelhouse $sdist
+              if ($LASTEXITCODE -ne 0) { throw ("LOCAL_WHEEL_BUILD_FAILED " + $entry.project) }
+              $wheels = @(Get-ChildItem -LiteralPath $wheelhouse -File | Where-Object { $_.Name -cmatch $entry.wheelPattern })
+              if ($wheels.Count -ne 1) { throw ("WHEEL_IDENTITY_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_LOCAL_WHEEL_SHA256 " + $entry.project + "=" + (Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant())
+              Add-Content -LiteralPath $constraints -Value ($entry.project + '==' + $entry.version) -Encoding ascii
+            }
+            if (@(Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne $approved.Count) { throw 'UNEXPECTED_WHEELHOUSE_CONTENT' }
+            # Resolve the entire dependency graph before mutating the full environment.
+            # No generic source fallback, including transitive packages.
+            $report = Join-Path $lab 'wheel-resolution.json'
+            $requirements = Join-Path $env:GITHUB_WORKSPACE 'backend\requirements-windows-build.txt'
+            $resolver = @('--disable-pip-version-check','--no-cache-dir','--only-binary=:all:','--index-url','https://pypi.org/simple','--find-links',$wheelhouse,'-c',$constraints,'-r',$requirements)
+            & $py -m pip --isolated install @resolver --dry-run --report $report
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_FAILED' }
+            $plan = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            foreach ($item in $plan.install) {
+              $url = [uri]$item.download_info.url
+              if (-not $url.AbsolutePath.EndsWith('.whl',[StringComparison]::OrdinalIgnoreCase)) { throw 'NON_WHEEL_IN_RESOLUTION' }
+              if ($url.Scheme -eq 'file') {
+                if ((Split-Path -Parent $url.LocalPath) -ne $wheelhouse) { throw 'UNAPPROVED_LOCAL_WHEEL' }
+              } elseif ($url.Scheme -cne 'https' -or $url.Host -cne 'files.pythonhosted.org') {
+                throw 'UNAPPROVED_RESOLVER_ORIGIN'
+              }
+              # Constrain resolved versions so actual installation cannot silently re-resolve.
+              if ($item.metadata.name -notmatch '^[A-Za-z0-9_.-]+$' -or $item.metadata.version -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_RESOLVER_METADATA' }
+              Add-Content -LiteralPath $constraints -Value ($item.metadata.name + '==' + $item.metadata.version) -Encoding ascii
+            }
+            Write-Host ("R02_FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_PASS count=" + @($plan.install).Count)
+            & $py -m pip --isolated install @resolver
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_WHEEL_INSTALL_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            $env:DC_NATIVE_MINGW_BIN = 'C:\msys64\mingw64\bin'
+            & $py -B -m scripts.ci_v15_lot04_j1_windows_dpapi
+            if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_DPAPI_COMPANION_LAB_FAILED' }
+          } finally {
+            if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+          }
+          if (Test-Path -LiteralPath $lab) { throw 'FULL_WINDOWS_LAB_CLEANUP_FAILED' }
+          Write-Host 'R02_FULL_WINDOWS_DEPENDENCY_REHEARSAL_CLEANUP_PASS'
+      - name: Upload allowlisted synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j1-windows-dpapi-evidence
+          path: |
+            ${{ runner.temp }}\dc-lot04-windows-evidence\*.json
+            ${{ runner.temp }}\dc-lot04-windows-evidence\*.png
+            ${{ runner.temp }}\dc-lot04-windows-evidence\head.txt
+            ${{ runner.temp }}\dc-lot04-windows-evidence\baseline-main.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove isolated browser tooling
+        if: always()
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP ("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
+          if (Test-Path -LiteralPath $tools) { throw 'BROWSER_TOOL_CLEANUP_FAILED' }
