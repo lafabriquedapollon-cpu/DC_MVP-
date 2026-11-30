@@ -13,6 +13,7 @@ Workflow :
 
 Pending + approved comptent dans le quota (evite le gaming).
 """
+import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -231,7 +232,9 @@ def create_team_member(
     return new_user
 
 
-def _write_unarchived_member(db: Session, member: models.User, values: dict, *, action: str, expected_approval=None):
+def _write_unarchived_member(db: Session, member: models.User, values: dict, *, action: str, expected_approval=None, permission_actor: Optional[models.User] = None):
+    if "permissions" in values and (permission_actor is None or permission_actor.id != member.employer_id):
+        raise HTTPException(status_code=403, detail="Autorité de modification des permissions requise.")
     # Check archive state at the actual SQL write, not only at the earlier read.
     stmt = update(models.User).where(
         models.User.id == member.id,
@@ -246,7 +249,24 @@ def _write_unarchived_member(db: Session, member: models.User, values: dict, *, 
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="Compte archive ou modifie concurremment.")
-    db.commit()
+    try:
+        if "permissions" in values:
+            # Record the applied grant set, not a possibly stale prior snapshot.
+            # The update and its audit entry share one database transaction.
+            db.add(models.AuditLog(
+                employer_id=member.employer_id,
+                user_id=permission_actor.id,
+                action="TEAM_PERMISSIONS_UPDATED",
+                resource_type="User",
+                resource_id=str(member.id),
+                details=json.dumps({"applied_permissions": values["permissions"]}, sort_keys=True, separators=(",", ":")),
+            ))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        if "permissions" in values:
+            raise HTTPException(status_code=500, detail="TEAM_PERMISSION_AUDIT_COMMIT_FAILED") from exc
+        raise
     db.refresh(member)
     return member
 
@@ -374,6 +394,7 @@ def update_team_member(
     return _write_unarchived_member(
         db, member, values, action="update",
         expected_approval=member.approval_status if updates.is_active is True else None,
+        permission_actor=current_user,
     )
 
 
