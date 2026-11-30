@@ -211,21 +211,37 @@ print(json.dumps(out))
  await fallback('0600000003','silent outage fixture identity established');
  await bridge().locator('[data-station-appointment-id]').first().waitFor({timeout:30000});
  const silentPattern='**/api/workstation/patient-session/'+silent.sessionId;
- let held=false, released=false;
- let release; const heldUntil=new Promise(resolve=>{release=resolve});
+ let held=false, delivered=false;
+ let release,settleDelivery;
+ const heldUntil=new Promise(resolve=>{release=resolve});
+ const delivery=new Promise(resolve=>{settleDelivery=resolve});
  await d.route(silentPattern,async route=>{
    if(route.request().method()!=='GET'){await route.continue();return}
-   held=true; await heldUntil;
-   await route.continue().catch(()=>{});
+   try{
+     // Capture the genuine server response while the identity is still valid.
+     // Hold its delivery, not the request; no fabricated identity or API body.
+     const genuine=await route.fetch({timeout:3000,maxRetries:0});
+     const payload=await genuine.json();
+     held=genuine.status()===200&&payload.status==='identified'&&payload.sessionId===silent.sessionId&&payload.displayName.includes('Many');
+     await heldUntil;
+     await route.fulfill({response:genuine});
+     delivered=true;
+   }catch{await route.abort().catch(()=>{})}
+   finally{settleDelivery()}
  });
  try{
    await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:9000});
    verify('silent status outage detected while browser stays online',held&&await d.evaluate(()=>navigator.onLine));
    verify('silent status timeout clears identity and actions',await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
    await shot('station-silent-timeout-390');
- }finally{released=true;release();await d.unroute(silentPattern)}
+ }finally{
+   release();
+   await Promise.race([delivery,sleep(4000)]);
+   await d.unroute(silentPattern);
+ }
+ verify('genuine identified response captured before discard and delivered after deadline',held&&delivered);
  await sleep(2000);
- verify('late status completion cannot restore discarded identity',released&&await root().getByRole('alert').isVisible()&&await bridge().count()===0);
+ verify('late identified response cannot restore discarded identity',await root().getByRole('alert').isVisible()&&await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
  await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();
  await kiosk().waitFor({timeout:30000});
  stage='document identity offline';
