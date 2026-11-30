@@ -33,18 +33,13 @@ def public_initials(appointment: models.Appointment) -> str:
 
 
 def wall_identity_mode(db: Session, employer_id: int) -> str:
-    config = db.query(models.CabinetConfig).filter(models.CabinetConfig.owner_id == employer_id).first()
-    value = str(getattr(config, "wall_display_identity_mode", "initials") or "initials") if config else "initials"
-    return value if value in WALL_IDENTITY_MODES else "initials"
+    # Public Wall policy: legacy settings cannot opt into identity disclosure.
+    return "number_only"
 
 
 def public_identity_label(appointment: models.Appointment, mode: str) -> str | None:
-    if mode == "number_only":
-        return None
-    if mode == "full_name":
-        value = public_full_name(appointment)
-        return value or public_initials(appointment)
-    return public_initials(appointment)
+    # Fail closed even if a caller passes an old or unrecognized mode.
+    return None
 
 
 def waiting_appointments(
@@ -76,7 +71,7 @@ def serialize_public_waiting(appointment: models.Appointment, mode: str) -> dict
 
 
 
-def bounded_public_waiting_entries(waiting: list[models.Appointment], *, mode: str = "initials") -> list[dict]:
+def bounded_public_waiting_entries(waiting: list[models.Appointment], *, mode: str = "number_only") -> list[dict]:
     result: list[dict] = []
     for appointment in waiting:
         try:
@@ -102,7 +97,7 @@ def latest_active_wall_call(
     db: Session,
     *,
     employer_id: int,
-    mode: str = "initials",
+    mode: str = "number_only",
     now: datetime | None = None,
 ) -> dict | None:
     current = now or datetime.utcnow()
