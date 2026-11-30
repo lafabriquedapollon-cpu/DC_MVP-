@@ -141,6 +141,33 @@ export const StationPatientIdentity = ({
     void purgeSessionBestEffort(sessionId);
   }, []);
 
+  // A shared kiosk must fail closed on loss of browser connectivity.
+  // Invalidate outstanding responses before removing all private UI state.
+  const disconnect = useCallback(() => {
+    ++generationRef.current;
+    if (sessionRef.current) requestPurge(sessionRef.current);
+    sessionRef.current = null;
+    setSession(null);
+    setDisplayName('');
+    setCompanionPaired(false);
+    setAvailableDocuments([]);
+    setDocumentsBusy(false);
+    setDocumentsError('');
+    setFallbackOpen(false);
+    setFallbackBusy(false);
+    setBirthDate('');
+    setPhone('');
+    setFirstName('');
+    setLastName('');
+    setStatus('error');
+    setError(copy.disconnected);
+  }, [copy.disconnected, requestPurge]);
+
+  useEffect(() => {
+    window.addEventListener('offline', disconnect);
+    return () => window.removeEventListener('offline', disconnect);
+  }, [disconnect]);
+
   const createSession = async (generation: number) => {
     try {
       const created = await stationPatientSessionService.create();
@@ -181,8 +208,15 @@ export const StationPatientIdentity = ({
   useEffect(() => {
     mountedRef.current = true;
     const generation = ++generationRef.current;
-    void createSession(generation);
+    // StrictMode replays mount effects synchronously. Do not issue a POST for
+    // a discarded mount: concurrent creates can conflict or replace its successor.
+    const pendingCreation = window.setTimeout(() => {
+      if (mountedRef.current && generation === generationRef.current) {
+        void createSession(generation);
+      }
+    }, 0);
     return () => {
+      window.clearTimeout(pendingCreation);
       mountedRef.current = false;
       ++generationRef.current;
       if (sessionRef.current) requestPurge(sessionRef.current);
@@ -190,20 +224,27 @@ export const StationPatientIdentity = ({
   }, []);
 
   useEffect(() => {
-    // Once documents have been identified, continue observing server revocation:
-    // a phone-side purge must clear the shared Station without waiting for TTL.
-    if (!session || (status !== 'pending' && !(purpose === 'documents' && status === 'identified'))) return undefined;
+    // Both arrival and document sessions must observe server loss/revocation.
+    if (!session || (status !== 'pending' && status !== 'identified')) return undefined;
     let cancelled = false;
+    let inFlight = false;
+    const generation = generationRef.current;
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      let deadline: number | undefined;
       try {
-        const next = await stationPatientSessionService.status(session.sessionId);
-        if (cancelled) return;
+        const next = await Promise.race([
+          stationPatientSessionService.status(session.sessionId),
+          new Promise<never>((_, reject) => {
+            deadline = window.setTimeout(() => reject(new Error('Station status deadline')), 4000);
+          }),
+        ]);
+        if (cancelled || generation !== generationRef.current) return;
         // An already-expired server response must never resurrect patient data
         // on a shared kiosk, even when a stale status reply says "identified".
-        if (purpose === 'documents' && (
-          !Number.isFinite(new Date(session.expiresAt).getTime())
-          || Date.now() >= new Date(session.expiresAt).getTime()
-        )) {
+        if (!Number.isFinite(new Date(session.expiresAt).getTime())
+          || Date.now() >= new Date(session.expiresAt).getTime()) {
           setDisplayName('');
           setCompanionPaired(false);
           setAvailableDocuments([]);
@@ -218,6 +259,10 @@ export const StationPatientIdentity = ({
           setStatus('identified');
           return;
         }
+        if (next.status === 'pending' && status === 'identified') {
+          disconnect();
+          return;
+        }
         if (next.status === 'expired') {
           setDisplayName('');
           setCompanionPaired(false);
@@ -226,10 +271,10 @@ export const StationPatientIdentity = ({
           setStatus('expired');
         }
       } catch {
-        if (!cancelled) {
-          setStatus('error');
-          setError(copy.disconnected);
-        }
+        if (!cancelled && generation === generationRef.current) disconnect();
+      } finally {
+        if (deadline !== undefined) window.clearTimeout(deadline);
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void poll(), 1500);
@@ -238,7 +283,7 @@ export const StationPatientIdentity = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session, status, purpose]);
+  }, [session, status, purpose, disconnect]);
 
   useEffect(() => {
     if (status !== 'identified' || purpose !== 'documents' || !session) return undefined;
@@ -255,7 +300,7 @@ export const StationPatientIdentity = ({
   // Do not leave a patient's identity or document choices visible on an unattended kiosk.
   // The backend enforces expiry; the Station also clears the screen at that deadline.
   useEffect(() => {
-    if (purpose !== 'documents' || status !== 'identified' || !session) return undefined;
+    if (status !== 'identified' || !session) return undefined;
     const closeExpired = () => {
       setDisplayName('');
       setCompanionPaired(false);
@@ -283,6 +328,7 @@ export const StationPatientIdentity = ({
       setError(copy.notConfirmed);
       return;
     }
+    const generation = generationRef.current;
     setFallbackBusy(true);
     setError('');
     try {
@@ -292,14 +338,15 @@ export const StationPatientIdentity = ({
           ? { birthDate, phone }
           : { birthDate, firstName, lastName },
       );
+      if (!mountedRef.current || generation !== generationRef.current) return;
       setDisplayName(result.displayName);
       setCompanionPaired(false);
       setStatus('identified');
       setFallbackOpen(false);
     } catch (fallbackError) {
-      setError(apiErrorDetail(fallbackError, language));
+      if (mountedRef.current && generation === generationRef.current) setError(apiErrorDetail(fallbackError, language));
     } finally {
-      setFallbackBusy(false);
+      if (mountedRef.current && generation === generationRef.current) setFallbackBusy(false);
     }
   };
 
