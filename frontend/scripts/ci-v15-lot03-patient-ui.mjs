@@ -126,10 +126,10 @@ print(json.dumps(out))
  d.on('response',r=>{if(new URL(r.url()).pathname===sessionPath&&r.request().method()==='POST'){const entry={status:r.status(),code:null};creationDiagnostics.push(entry);void safeCreateResult(r).then(x=>{Object.assign(entry,x);console.log('LOT03_CREATE_DIAGNOSTIC '+JSON.stringify(x));fs.writeFileSync(path.join(evidence,'lot03-creation-diagnostic.json'),JSON.stringify(creationDiagnostics,null,2))}).catch(()=>{});}});
  const creationRequests=[];
  d.on('request',r=>{if(new URL(r.url()).pathname===sessionPath&&r.method()==='POST')creationRequests.push(1)});
- const waitSession=async()=>{
+ const waitSession=async(action='appointment')=>{
    const before=creationRequests.length;
    const created=d.waitForResponse(r=>new URL(r.url()).pathname===sessionPath&&r.request().method()==='POST',{timeout:30000});
-   await kiosk().locator('[data-station-action="appointment"]').click();
+   await kiosk().locator('[data-station-action="'+action+'"]').click();
    const r=await created;const meta=await safeCreateResult(r);
    check('first browser session creation HTTP',meta.status===201,{status:meta.status,expected:201,code:meta.code});
    if(meta.status!==201){await sleep(1800);const state=await d.evaluate(async()=>{const r=await fetch('/api/workstation/bootstrap',{credentials:'include',cache:'no-store'});const x=await r.json().catch(()=>({}));return {status:r.status,authenticated:x.authenticated===true,registered:!!x.workstationId,stationLocked:x.stationLocked===true}});console.log('LOT03_AUTHORITY_DIAGNOSTIC '+JSON.stringify(state));fs.writeFileSync(path.join(evidence,'lot03-authority-diagnostic.json'),JSON.stringify(state));}
@@ -142,7 +142,7 @@ print(json.dumps(out))
    verify('displayed QR remains pending without prior identity',pending.status===200&&pending.pending&&!pending.hasIdentity);
    return data;
  };
- const fallback=async(phone,label)=>{await root().locator('[data-station-fallback-toggle]').click();const form=root().locator('[data-station-fallback-form]');await form.getByLabel('Téléphone',{exact:true}).fill(phone);await form.getByLabel('Date de naissance',{exact:true}).fill('2001-04-05');const result=d.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/fallback')&&r.request().method()==='POST',{timeout:30000});await form.getByRole('button',{name:'Confirmer mon identité'}).click();verify(label,(await result).status()===200);await bridge().waitFor({timeout:30000})};
+ const fallback=async(phone,label,target=bridge())=>{await root().locator('[data-station-fallback-toggle]').click();const form=root().locator('[data-station-fallback-form]');await form.getByLabel('Téléphone',{exact:true}).fill(phone);await form.getByLabel('Date de naissance',{exact:true}).fill('2001-04-05');const result=d.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/fallback')&&r.request().method()==='POST',{timeout:30000});await form.getByRole('button',{name:'Confirmer mon identité'}).click();verify(label,(await result).status()===200);await target.waitFor({timeout:30000})};
  const returnHome=async(s,prior)=>{const purged=d.waitForResponse(r=>new URL(r.url()).pathname===sessionPath+'/'+s.sessionId+'/purge'&&r.request().method()==='POST',{timeout:30000});await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();await kiosk().waitFor({timeout:30000});verify('return home purges prior identity',(await purged).status()===204);verify('previous identity absent from home',!(await kiosk().innerText()).includes(prior));const r=await d.evaluate(async p=>{const x=await fetch(p,{credentials:'include',cache:'no-store'});return {code:x.status,data:await x.json()}},sessionPath+'/'+s.sessionId);verify('server confirms prior session expired',r.code===200&&r.data.status==='expired'&&!('displayName' in r.data))};
  stage='zero appointment';
  await d.setViewportSize({width:390,height:844});
@@ -206,6 +206,42 @@ print(json.dumps(out))
  verify('recovery displays new patient only',(await bridge().innerText()).includes('Zero')&&!(await bridge().innerText()).includes('Many'));
  await shot('station-reconnected-new-identity-390');
  await returnHome(replacement,'Zero');
+ stage='silent server loss';
+ const silent=await waitSession();
+ await fallback('0600000003','silent outage fixture identity established');
+ await bridge().locator('[data-station-appointment-id]').first().waitFor({timeout:30000});
+ const silentPattern='**/api/workstation/patient-session/'+silent.sessionId;
+ let held=false, released=false;
+ let release; const heldUntil=new Promise(resolve=>{release=resolve});
+ await d.route(silentPattern,async route=>{
+   if(route.request().method()!=='GET'){await route.continue();return}
+   held=true; await heldUntil;
+   await route.continue().catch(()=>{});
+ });
+ try{
+   await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:9000});
+   verify('silent status outage detected while browser stays online',held&&await d.evaluate(()=>navigator.onLine));
+   verify('silent status timeout clears identity and actions',await bridge().count()===0&&await confirmed().count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Many'));
+   await shot('station-silent-timeout-390');
+ }finally{released=true;release();await d.unroute(silentPattern)}
+ await sleep(2000);
+ verify('late status completion cannot restore discarded identity',released&&await root().getByRole('alert').isVisible()&&await bridge().count()===0);
+ await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();
+ await kiosk().waitFor({timeout:30000});
+ stage='document identity offline';
+ const doc=await waitSession('documents');
+ const docPanel=d.locator('[data-station-documents-identity-confirmed]');
+ await fallback('0600000001','document identity established',docPanel);
+ verify('document patient identity visible before outage',(await docPanel.innerText()).includes('Zero'));
+ await shot('station-doc-before-offline-390');
+ await desktop.setOffline(true);
+ await root().getByRole('alert').getByText('Connexion à la session interrompue.',{exact:true}).waitFor({timeout:10000});
+ verify('document identity and options cleared on offline',await docPanel.count()===0&&await root().locator('img,input').count()===0&&!(await d.locator('[data-workstation-experience="station"]').innerText()).includes('Zero'));
+ await shot('station-doc-offline-390');
+ await desktop.setOffline(false);
+ await sleep(1800);
+ verify('document identity does not return on reconnect',await docPanel.count()===0&&await root().getByRole('alert').isVisible());
+ await d.getByRole('button',{name:'Retour à l’accueil',exact:true}).click();await kiosk().waitFor({timeout:30000});
  stage='idle return';
  await d.setViewportSize({width:1280,height:900});const idle=await waitSession();await fallback('0600000001','idle identity confirmed');await bridge().locator('[data-station-staff-notified]').waitFor({timeout:30000});
  const start=performance.now();await kiosk().waitFor({timeout:75000});verify('real idle timeout returns home',performance.now()-start>=45000&&!(await kiosk().innerText()).includes('Zero'));await shot('idle-home-1280');
