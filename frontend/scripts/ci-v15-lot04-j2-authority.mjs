@@ -94,7 +94,39 @@ with database.SessionLocal() as db:
  const a13Unchanged=JSON.stringify(a13After)===JSON.stringify(a13Before);
  const a13Proof={status:a13Resp.status,unchanged:a13Unchanged,changedBytes:a13Before.bytesHash!==a13After.bytesHash,retainedSignature:a13After.signed&&a13Before.signer===a13After.signer&&a13Before.signedAt===a13After.signedAt,validAfter:a13After.valid};
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-archive-boundary.json',JSON.stringify(a13Proof));
- mark('A13 signed archive cannot be replaced by nonclinical ADMIN',([403,409].includes(a13Resp.status))&&a13Unchanged);
+ mark('A13 signed archive cannot be replaced by nonclinical ADMIN',a13Resp.status===409&&a13Unchanged);
+ const ownerForm=new FormData();
+ ownerForm.append('file',new Blob([Buffer.from(a13Fixture.replacement,'base64')],{type:'application/pdf'}),a13Fixture.filename);
+ const ownerResp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'CERTIFICAT',on_conflict:'OVERWRITE'}),{method:'POST',headers:B,body:ownerForm,signal:AbortSignal.timeout(15000)});
+ await ownerResp.arrayBuffer();
+ mark('A13 signed archive immutable even for owner',ownerResp.status===409&&JSON.stringify(await oracle(a13StateCode,{doc:a13Fixture.id}))===JSON.stringify(a13Before));
+ const directProof=await oracle(guardPython+`
+from backend.models_document_provenance_p3 import install_document_provenance_p3
+install_document_provenance_p3()
+from backend.services.archive_service import ArchiveService,SignedArchiveReplacementDenied
+from backend.services.document_signature_p3 import resolve_document_storage_path
+from hashlib import sha256
+import base64
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ d=db.get(models.DocumentArchive,p['doc'])
+ try:
+  ArchiveService(db).archive_document(patient_id=d.patient_id,file_content=base64.b64decode(p['replacement']),filename=d.original_filename,doc_type=d.document_type,uploaded_by_id=p['owner'],clinical_data={'_replace_archive_id':d.id},is_accounted=False)
+ except SignedArchiveReplacementDenied:
+  db.rollback()
+  print(json.dumps({'denied':True,'unchanged':sha256(resolve_document_storage_path(d).read_bytes()).hexdigest()==d.file_hash}))
+ else:
+  print(json.dumps({'denied':False,'unchanged':False}))
+`,{doc:a13Fixture.id,replacement:a13Fixture.replacement,owner:ownerId});
+ mark('A13 explicit replacement service refuses signed archive before write',directProof.denied&&directProof.unchanged&&JSON.stringify(await oracle(a13StateCode,{doc:a13Fixture.id}))===JSON.stringify(a13Before));
+ const importForm=new FormData();
+ importForm.append('file',new Blob([Buffer.from(a13Fixture.replacement,'base64')],{type:'application/pdf'}),'CI_UNSIGNED_IMPORT.pdf');
+ const importResp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'AUTRE',on_conflict:'CREATE_VERSION'}),{method:'POST',headers:adminHeaders,body:importForm,signal:AbortSignal.timeout(15000)});
+ await importResp.arrayBuffer();
+ mark('A13 delegated ADMIN retains ordinary unsigned PDF import',importResp.status===200);
+ const finalState=await oracle(a13StateCode,{doc:a13Fixture.id});
+ mark('A13 original signed archive unchanged after ordinary import',JSON.stringify({...finalState,count:a13Before.count})===JSON.stringify(a13Before)&&finalState.count===a13Before.count+1);
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-final.json',JSON.stringify({ownerStatus:ownerResp.status,directProof,ordinaryImportStatus:importResp.status,originalPreserved:true}));
 
 };
 if(scope==='archive-boundary'){

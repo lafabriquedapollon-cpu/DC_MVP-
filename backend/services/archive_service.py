@@ -56,6 +56,16 @@ class ReferencedArchiveDeletionDenied(ValueError):
     """A retained clinical or financial reference requires archive preservation."""
 
 
+class SignedArchiveReplacementDenied(ValueError):
+    """An archive with any recorded signature evidence must retain its bytes."""
+
+
+def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
+    # Partial signature metadata is also fail-closed; never repair it by overwrite.
+    if getattr(doc, 'signed_by_practitioner_id', None) is not None or getattr(doc, 'signed_at', None) is not None:
+        raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
+
+
 class ArchiveService:
     """
     Service de gestion documentaire avec :
@@ -174,6 +184,7 @@ class ArchiveService:
         if doc.status != DocumentStatus.ACTIF:
             raise ValueError("Un document placé à la corbeille ne peut pas être modifié")
 
+        _require_unsigned_replacement(doc)
         storage_path = self._resolve_archive_storage_path(doc)
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         with open(storage_path, "wb") as f:
@@ -350,6 +361,7 @@ class ArchiveService:
                 if old_doc:
                     if old_doc.document_type == DocumentType.RAPPORT_CEPHALO:
                         raise ValueError("Archive céphalométrique officielle immuable")
+                    _require_unsigned_replacement(old_doc)
                     if old_doc.file_path.startswith("static/archives/"):
                         storage_path = MEDIA_DIR / old_doc.file_path.replace("static/", "", 1)
                     else:

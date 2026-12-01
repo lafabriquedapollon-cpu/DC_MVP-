@@ -15,7 +15,7 @@ from backend import models, schemas, database
 from backend.routers.auth import get_current_user, has_permission, is_superadmin_user
 from backend.utils.access_control import assert_patient_access
 from backend.services.document_factory import DocumentFactory
-from backend.services.archive_service import get_archive_service, ReferencedArchiveDeletionDenied
+from backend.services.archive_service import get_archive_service, ReferencedArchiveDeletionDenied, SignedArchiveReplacementDenied
 from backend.services.far_ordonnance_archive_service import archive_far_ordonnance_from_source
 from backend.services.far_ordonnance_bridge import patient_requires_far_ordonnance
 from backend.services.generators.report_gen import ReportGenerator
@@ -530,6 +530,8 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
         db.rollback()
         _restore_financial_edit_files()
         msg = str(e)
+        if isinstance(e, SignedArchiveReplacementDenied):
+            raise HTTPException(status_code=409, detail=msg) from e
         if msg.startswith("DOUBLE_DETECTED:"):
             raise HTTPException(status_code=409, detail={"code": "DOUBLE_DETECTED", "message": msg[len("DOUBLE_DETECTED:"):].strip()})
         logger.error(f"Erreur Génération (ValueError) : {e}")
@@ -627,7 +629,7 @@ async def archive_document(patient_id: int, doc_type: schemas.DocumentType, file
         # safe, explicit HTTP refusals, not unhandled internal server errors.
         detail = str(exc)
         raise HTTPException(
-            status_code=409 if "céphalométrique officielle" in detail else 400,
+            status_code=409 if isinstance(exc, SignedArchiveReplacementDenied) or "céphalométrique officielle" in detail else 400,
             detail=detail,
         ) from exc
     doc_dict = {c.key: getattr(doc, c.key) for c in doc.__table__.columns}
