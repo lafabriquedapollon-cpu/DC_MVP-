@@ -70,6 +70,15 @@ try{
   },{api,path,method,payload});
   const readDraft=async()=>{const r=await call(endpoint);assert.equal(r.status,200);return r.body.draft};
   const getStatus=async(text)=>{await page.waitForFunction(({kind,text})=>document.querySelector('[data-testid="'+kind+'-draft-status"]')?.textContent?.includes(text),{kind,text},{timeout:30000});};
+  // A previous success message can still be displayed while the next PUT is in flight.
+  // Synchronize against the exact real request AND its acknowledged editor state.
+  const saveConfirmed=async(target=endpoint)=>{
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname===target&&r.request().method()==='PUT',{timeout:15000});
+    await save.click();
+    assert.equal((await response).status(),200,'draft PUT must succeed');
+    await getStatus('Brouillon enregistré');
+    await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-controls-v15"] button')?.disabled===true,kind,{timeout:10000});
+  };
   await getStatus('Aucun brouillon enregistré');
   for(const width of [1440,1280,768,390]){
    await page.setViewportSize({width,height:900});
@@ -120,7 +129,7 @@ try{
   };
   if(kind==='devis'){
     stage='devis-empty-save';
-    await save.click();await getStatus('Brouillon enregistré');
+    await saveConfirmed();
     const empty=await readDraft();
     mark('quote empty editor saved without financial flags',empty.revision===1&&empty.payload.data.editor_schema==='devis-v1'&&empty.payload.data.items.length===0&&Object.keys(empty.payload).length===1);
     // Synthetic fixture inserted through the real draft endpoint only, not the catalogue or ledger.
@@ -139,7 +148,7 @@ try{
     mark('quote visible line order and restored total',JSON.stringify(await inputs.evaluateAll(nodes=>nodes.map(n=>n.value)))===JSON.stringify(fixture.items.map(i=>i.description))&&await page.getByText('375.5 MAD',{exact:true}).count()>0&&await save.isDisabled());
     const manual=page.getByPlaceholder('--').nth(2);
     await manual.fill('25');
-    await save.click();await getStatus('Brouillon enregistré');
+    await saveConfirmed();
     const revised=await readDraft();
     const canon=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
     const expected={...fixture,items:fixture.items.map(i=>i.id===903?{...i,dent:'25'}:i)};
@@ -194,7 +203,7 @@ try{
     const quoteRead=async()=>{const r=await call(otherEndpoint);assert.equal(r.status,200);return r.body.draft;};
     await price.fill('-1');await save.click();await getStatus('Saisie incompatible');
     mark('quote negative price rejected without creating draft',(await quoteRead())===null);
-    await price.fill('455.25');await save.click();await getStatus('Brouillon enregistré');
+    await price.fill('455.25');await saveConfirmed(otherEndpoint);
     const actual=await quoteRead(), line=actual.payload.data.items[0];
     mark('quote actual group catalogue identity and edited price persisted',actual.revision===1&&actual.payload.data.items.length===1&&line.description===actName&&line.catalogActId===created.body.id&&line.price===455.25&&line.toothNumbers.length===16&&line.dent===line.toothNumbers.join(', '));
     mark('quote real editor generated numeric identity preserved',typeof line.id==='number'&&line.id>0&&Number.isFinite(line.id));
@@ -283,7 +292,7 @@ try{
     const provenance=await option.locator('[data-catalog-provenance]').textContent();
     mark('catalog synthetic provenance visible',await option.getAttribute('data-presentation-id')===p.presentation_id&&await option.getAttribute('data-catalog-source-id')===p.source.id&&provenance.includes('CI SYNTHETIC ONLY')&&provenance.includes('non certifié'));
     await option.click();
-    await save.click();await getStatus('Brouillon enregistré');
+    await saveConfirmed();
     const withCatalog=await readDraft();
     const expected={catalogPresentationId:p.presentation_id,catalogDci:p.dci,catalogSourceId:p.source.id,catalogSourceLabel:p.source.label,catalogSnapshotDate:p.source.snapshot_date,catalogMarketingStatusVerified:false};
     const exact=(line)=>!!line&&Object.entries(expected).every(([k,v])=>line[k]===v);
@@ -292,13 +301,15 @@ try{
     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
     mark('catalog restored presentation visible',await cards.count()===3&&await catalogName.inputValue()===p.nom&&await save.isDisabled());
     await indication.fill('CI-SYNTHETIC RX RESAVED');
-    await save.click();await getStatus('Brouillon enregistré');
+    await saveConfirmed();
     const restoredCatalog=await readDraft();
     mark('catalog metadata exact after restore and resave',restoredCatalog.revision===4&&exact(restoredCatalog.payload.data.drugs[2]));
     await catalogName.fill('CI-SYNTHETIC CHANGED IDENTITY');
-    await save.click();await getStatus('Brouillon enregistré');
+    await saveConfirmed();
     const invalidated=await readDraft();
-    mark('catalog identity change clears all provenance',invalidated.revision===5&&invalidated.payload.data.drugs[2].name==='CI-SYNTHETIC CHANGED IDENTITY'&&Object.keys(expected).every(k=>!Object.hasOwn(invalidated.payload.data.drugs[2],k)));
+    const changedLine=invalidated.payload.data.drugs[2];
+    const identityProof={revision:invalidated.revision,expectedRevision:5,nameMatches:changedLine?.name==='CI-SYNTHETIC CHANGED IDENTITY',remainingProvenance:Object.keys(expected).filter(k=>Object.hasOwn(changedLine||{},k))};
+    mark('catalog identity change clears all provenance',identityProof.revision===5&&identityProof.nameMatches&&identityProof.remainingProvenance.length===0,identityProof);
     const archive=await call('/api/documents/?patient_id='+patient.id);
     mark('prescription no issued document',archive.status===200&&archive.body.total===0&&Array.isArray(archive.body.documents)&&archive.body.documents.length===0);
     mark('prescription text absent from web storage',await page.evaluate(()=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes('CI-SYNTHETIC MEDICATION')||v.includes('CI-SYNTHETIC SERVER RX'))));
@@ -405,8 +416,7 @@ try{
   await getStatus('Brouillon repris');
   mark('restore latest server revision',await title.inputValue()==='CI-SYNTHETIC SERVER V2');
   await title.fill('CI-SYNTHETIC V3');
-  await save.click();
-  await getStatus('Brouillon enregistré');
+  await saveConfirmed();
   mark('new revision persisted',(await readDraft()).revision===3&&(await readDraft()).payload.data.title==='CI-SYNTHETIC V3');
   stage='libre-no-side-effects';
   mark('no draft content in web storage',await page.evaluate(()=>!Object.values(localStorage).some(v=>v.includes('CI-SYNTHETIC V3')||v.includes('CI-SYNTHETIC content v1'))&&!Object.values(sessionStorage).some(v=>v.includes('CI-SYNTHETIC V3')||v.includes('CI-SYNTHETIC content v1'))));
