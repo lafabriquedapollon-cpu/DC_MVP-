@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import List, Optional, Tuple, BinaryIO
 
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, or_, desc, func, select
+from sqlalchemy import and_, or_, desc, func, select, text
+from sqlalchemy.exc import OperationalError, InvalidRequestError
+from sqlalchemy.orm.exc import ObjectDeletedError
 import shutil
 
 from backend import models
@@ -56,8 +58,35 @@ class ReferencedArchiveDeletionDenied(ValueError):
     """A retained clinical or financial reference requires archive preservation."""
 
 
-class SignedArchiveReplacementDenied(ValueError):
+class ArchiveMutationConflict(ValueError):
+    """A document mutation cannot safely proceed against the current state."""
+
+
+class SignedArchiveReplacementDenied(ArchiveMutationConflict):
     """An archive with any recorded signature evidence must retain its bytes."""
+
+
+def lock_archive_mutation(db: Session, doc: models.DocumentArchive) -> None:
+    """Serialize signature and replacement across sessions; refresh only after lock."""
+    identity = (doc.id, doc.patient_id, doc.document_type)
+    try:
+        with db.no_autoflush:
+            dialect = db.get_bind().dialect.name
+            if dialect == 'sqlite':
+                # SQLCipher has one writer. This statement changes no rows.
+                db.execute(text('UPDATE document_archives SET id = id WHERE 1 = 0'))
+            elif dialect == 'postgresql':
+                locked = db.execute(select(models.DocumentArchive.id).where(models.DocumentArchive.id == identity[0]).with_for_update()).scalar_one_or_none()
+                if locked is None:
+                    raise ArchiveMutationConflict('Archive introuvable ou modifiée')
+            else:
+                raise ArchiveMutationConflict('Verrou transactionnel archive indisponible')
+            db.refresh(doc)
+            if (doc.id, doc.patient_id, doc.document_type) != identity:
+                raise ArchiveMutationConflict('Identité archive modifiée')
+    except (OperationalError, InvalidRequestError, ObjectDeletedError) as exc:
+        db.rollback()
+        raise ArchiveMutationConflict('Archive occupée ou modifiée : recommencez après synchronisation') from exc
 
 
 def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
@@ -184,6 +213,9 @@ class ArchiveService:
         if doc.status != DocumentStatus.ACTIF:
             raise ValueError("Un document placé à la corbeille ne peut pas être modifié")
 
+        lock_archive_mutation(self.db, doc)
+        if doc.status != DocumentStatus.ACTIF:
+            raise ArchiveMutationConflict('Archive non active')
         _require_unsigned_replacement(doc)
         storage_path = self._resolve_archive_storage_path(doc)
         storage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,6 +393,9 @@ class ArchiveService:
                 if old_doc:
                     if old_doc.document_type == DocumentType.RAPPORT_CEPHALO:
                         raise ValueError("Archive céphalométrique officielle immuable")
+                    lock_archive_mutation(self.db, old_doc)
+                    if old_doc.status != DocumentStatus.ACTIF:
+                        raise ArchiveMutationConflict('Archive non active')
                     _require_unsigned_replacement(old_doc)
                     if old_doc.file_path.startswith("static/archives/"):
                         storage_path = MEDIA_DIR / old_doc.file_path.replace("static/", "", 1)

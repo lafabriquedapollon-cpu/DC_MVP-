@@ -127,6 +127,64 @@ with database.SessionLocal() as db:
  const finalState=await oracle(a13StateCode,{doc:a13Fixture.id});
  mark('A13 original signed archive unchanged after ordinary import',JSON.stringify({...finalState,count:a13Before.count})===JSON.stringify(a13Before)&&finalState.count===a13Before.count+1);
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-final.json',JSON.stringify({ownerStatus:ownerResp.status,directProof,ordinaryImportStatus:importResp.status,originalPreserved:true}));
+ // A13-R4: separate sessions, stale state, partial signature and unsigned import provenance.
+ const racePatient=await patient(B,'ConcurrentArchiveBoundary','0600000094');
+ await generate('A13-R4 owner creates unsigned race fixture',B,racePatient,'certificat',200,true);
+ const raceProof=await oracle(guardPython+`
+from backend.models_document_provenance_p3 import install_document_provenance_p3
+install_document_provenance_p3()
+from backend.services.archive_service import ArchiveService,ArchiveMutationConflict,lock_archive_mutation
+from backend.services.document_signature_p3 import sign_document,resolve_document_storage_path
+from fastapi import HTTPException
+from hashlib import sha256
+from datetime import datetime
+import base64
+p=json.load(sys.stdin)
+replacement=base64.b64decode(p['replacement'])
+with database.SessionLocal() as first, database.SessionLocal() as second:
+ d=first.query(models.DocumentArchive).filter_by(patient_id=p['patient'],document_type=models.DocumentType.CERTIFICAT).one()
+ assert d.author_practitioner_id==p['owner'] and d.signed_at is None
+ stale=second.get(models.DocumentArchive,d.id)
+ assert stale.signed_at is None
+ before=d.file_hash
+ actor=first.get(models.User,p['owner'])
+ sign_document(first,d,actor)
+ try:
+  ArchiveService(second).archive_document(patient_id=stale.patient_id,file_content=replacement,filename=stale.original_filename,doc_type=stale.document_type,uploaded_by_id=p['owner'],clinical_data={'_replace_archive_id':stale.id},is_accounted=False)
+ except ArchiveMutationConflict:
+  second.rollback()
+  staleDenied=True
+ else:
+  staleDenied=False
+ first.refresh(d)
+ stalePreserved=d.file_hash==before and sha256(resolve_document_storage_path(d).read_bytes()).hexdigest()==before and d.signed_at is not None
+ # Two individually incomplete signature states must be rejected.
+ partial=[]
+ for signer,timestamp in [(p['owner'],None),(None,datetime.utcnow())]:
+  d.signed_by_practitioner_id=signer;d.signed_at=timestamp;first.commit()
+  try:
+   ArchiveService(first).archive_document(patient_id=d.patient_id,file_content=replacement,filename=d.original_filename,doc_type=d.document_type,uploaded_by_id=p['owner'],clinical_data={'_replace_archive_id':d.id},is_accounted=False)
+  except ArchiveMutationConflict:
+   first.rollback();partial.append(d.file_hash==before and sha256(resolve_document_storage_path(d).read_bytes()).hexdigest()==before)
+  else:
+   partial.append(False)
+ # Reset only the deliberately manufactured LAB fixture to unsigned.
+ d.signed_by_practitioner_id=None;d.signed_at=None;first.commit()
+ first.refresh(d);second.expire_all();stale=second.get(models.DocumentArchive,d.id)
+ oldHash=stale.file_hash
+ ArchiveService(first).archive_document(patient_id=d.patient_id,file_content=replacement,filename=d.original_filename,doc_type=d.document_type,uploaded_by_id=p['owner'],clinical_data={'_replace_archive_id':d.id},is_accounted=False)
+ first.refresh(d)
+ authorCleared=d.author_practitioner_id is None and d.file_hash!=oldHash and d.signed_at is None
+ try:
+  sign_document(second,stale,second.get(models.User,p['owner']))
+ except HTTPException as e:
+  second.rollback();staleSignDenied=e.status_code==409
+ else:
+  staleSignDenied=False
+ print(json.dumps({'staleReplacementDenied':staleDenied,'staleReplacementPreserved':stalePreserved,'partialSignerDenied':partial[0],'partialTimestampDenied':partial[1],'unsignedReplacementClearsAuthor':authorCleared,'staleSignatureDenied':staleSignDenied}))
+`,{patient:racePatient.id,owner:ownerId,replacement:a13Fixture.replacement});
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-r4.json',JSON.stringify(raceProof));
+ for(const [name,pass] of Object.entries(raceProof))mark('A13-R4 '+name,pass===true);
 
 };
 if(scope==='archive-boundary'){
