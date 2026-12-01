@@ -338,6 +338,84 @@ with database.SessionLocal() as db:
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-retention-stress.json',JSON.stringify(proof.retentionStress));
   for(const row of proof.retentionStress.reads)deferredMark('J3 post-purge concurrent read '+row.index,row.ok);
   deferredMark('J3 retention preserves every live PDF',proof.retentionStress.reads.every(r=>r.ok));
+  // Real retention service, actual SQLCipher reference, actual scheduler first pass.
+  const retentionEdges=await oracle(guardPython+`
+import asyncio,time
+from pathlib import Path
+from hashlib import sha256
+from backend.services.cycle_preview_retention import allocate_preview,complete_preview,MARKER,GRACE_SECONDS
+from backend.services.document_preview_token import PREVIEW_TOKEN_TTL_SECONDS
+from backend.main import _cycle_preview_sweep_once,_periodic_cycle_preview_cleanup
+p=json.load(sys.stdin)
+docs=Path(os.environ['MEDIA_ROOT'])/'documents'
+source=docs/p['live']
+payload=source.read_bytes()
+assert payload.startswith(b'%PDF-')
+now=int(time.time())
+def fixture(issued,register=True):
+ directory=Path(allocate_preview(docs))
+ pdf=directory/'2026'/'12'/'CI-SYNTHETIC.pdf'
+ pdf.parent.mkdir(parents=True)
+ pdf.write_bytes(payload)
+ if register:
+  complete_preview(docs,str(pdf),issued)
+ return directory,pdf
+old=now-PREVIEW_TOKEN_TTL_SECONDS-GRACE_SECONDS-10
+grace_dir,grace=fixture(now-PREVIEW_TOKEN_TTL_SECONDS-GRACE_SECONDS)
+mal_dir,mal=fixture(old)
+(mal_dir/MARKER).write_text('{invalid json')
+bad_dir,bad=fixture(old)
+(bad_dir/MARKER).write_text(json.dumps({'pdf':'../../CI-RETENTION-KEEP.pdf','expires':old}))
+pending_dir,pending=fixture(old,False)
+link_dir,link=fixture(old)
+link.unlink()
+link.symlink_to(source)
+ref_dir,ref=fixture(old)
+ref_path='static/documents/'+ref.relative_to(docs).as_posix()
+checks={}
+ref_id=None
+try:
+ with database.SessionLocal() as db:
+  owner=db.query(models.User).filter_by(email='ci-owner@example.com').one()
+  row=models.DocumentArchive(patient_id=p['patient'],uploaded_by_id=owner.id,document_type=models.DocumentType.AUTRE,filename='CI-SYNTHETIC.pdf',original_filename='CI-SYNTHETIC.pdf',document_group_id='ci-retention-reference',file_hash=sha256(payload).hexdigest(),file_size=len(payload),file_path=ref_path,is_accounted=False)
+  db.add(row)
+  db.flush()
+  ref_id=row.id
+  db.commit()
+ checks['graceBoundaryPreserved']=_cycle_preview_sweep_once(now=now)==0 and grace.read_bytes()==payload
+ checks['graceBoundaryDeletesNextSecond']=_cycle_preview_sweep_once(now=now+1)==1 and not grace.exists()
+ checks['archiveReferencePreserved']=ref.read_bytes()==payload and (ref_dir/MARKER).is_file()
+ checks['malformedMetadataPreserved']=mal.read_bytes()==payload
+ checks['traversalMetadataPreserved']=bad.read_bytes()==payload and (docs/'CI-RETENTION-KEEP.pdf').read_bytes()==b'CI SYNTHETIC LEGACY'
+ checks['incompleteRenderPreserved']=pending.read_bytes()==payload
+ checks['pdfSymlinkPreserved']=link.is_symlink() and source.read_bytes()==payload
+ sched_dir,sched=fixture(old)
+ async def scheduler():
+  task=asyncio.create_task(_periodic_cycle_preview_cleanup())
+  try:
+   deadline=time.monotonic()+10
+   while sched.exists() and time.monotonic()<deadline:
+    await asyncio.sleep(.05)
+   return not sched.exists() and ref.read_bytes()==payload
+  finally:
+   task.cancel()
+   try:
+    await task
+   except asyncio.CancelledError:
+    checks['schedulerCancellationPropagates']=True
+ checks['schedulerRealFirstPass']=asyncio.run(scheduler())
+finally:
+ if ref_id is not None:
+  with database.SessionLocal() as db:
+   row=db.get(models.DocumentArchive,ref_id)
+   assert row is not None and row.file_path==ref_path and row.document_group_id=='ci-retention-reference'
+   db.delete(row)
+   db.commit()
+checks['unreferencedNowPurged']=_cycle_preview_sweep_once(now=now+2)==1 and not ref.exists()
+print(json.dumps(checks))
+`,{live:retained[0][1].split('?')[0].slice('static/documents/'.length),patient:pa.id});
+  proof.retentionEdges=retentionEdges;
+  for(const [key,value] of Object.entries(retentionEdges))deferredMark('J3 retention edge '+key,value);
   const end=await snapshot();
   proof.finalBusinessUnchanged=JSON.stringify(before)===JSON.stringify(end);
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
