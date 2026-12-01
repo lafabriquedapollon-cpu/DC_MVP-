@@ -620,5 +620,113 @@ with database.engine.connect() as conn:
 `,blockedFixtures.snapshot);
  mark('populated registry reads leave exact claims events reviews and config unchanged',Object.values(blockedProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b1-db.json',JSON.stringify(blockedProof));
+
+ // A8b2a: real local Companion identity and presence-receipt authorization.
+ // Appointment is a synthetic waiting-state fixture, never a manufactured presence audit.
+ const CP='/api/patient-companion';
+ const pairCompanion=async(h,p)=>{
+  const inv=await post('owner issues local Companion invitation',CP+'/admin/patients/'+p.id+'/local-invitation',h,{relationship_type:'SELF',expires_in_minutes:15},201);
+  assert(inv.body?.manual_code&&inv.cache?.includes('no-store'));
+  const pair=await post('local Companion pairs using genuine single-use invitation',CP+'/pair',{}, {manual_code:inv.body.manual_code},201);
+  mark('local encrypted Companion with no remote enrollment',Boolean(pair.body?.access_token&&pair.body?.context?.access_id&&pair.body.storage_policy==='local_encrypted_device'&&pair.body.remote_transport?.status==='not_enrolled'&&pair.cache?.includes('no-store')));
+  return {headers:bearer(pair.body.access_token),accessId:pair.body.context.access_id};
+ };
+ const cb=await pairCompanion(B,pb), otherDevice=await pairCompanion(B,pb), secondPatient=await pairCompanion(B,pc), foreignPatient=await pairCompanion(A,pa);
+ mark('distinct real access contexts',[cb,otherDevice,secondPatient,foreignPatient].map(x=>x.accessId).every((x,i,a)=>x.length===36&&a.indexOf(x)===i));
+ const appointmentIds=await oracle(guardPython+`
+from datetime import datetime
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ out={}
+ for key in ['b','c','a']:
+  patient=db.get(models.Patient,p[key])
+  assert patient.nom=='CI-SYNTHETIC'
+  ap=models.Appointment(patient_id=patient.id,employer_id=patient.employer_id,praticien_id=patient.employer_id,datetime_start=datetime.now().replace(hour=9,minute=0,second=0,microsecond=0),duration_minutes=30,motif='CI-SYNTHETIC',status=models.AppointmentStatus.EN_SALLE_ATTENTE)
+  db.add(ap);db.flush();out[key]=ap.id
+ db.commit()
+ print(json.dumps(out))
+`,{a:pa.id,b:pb.id,c:pc.id});
+ const en2=await post('new isolated workstation enrollment',W+'/enroll',bearer(ownerBToken),{accountPassword:process.env.DC_SYNTH_PASSWORD},200);
+ const cookie2=en2.cookies.find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));assert(cookie2&&en2.body.workstationId!==enrolled.body.workstationId);
+ const st2={...bearer(ownerBToken),Cookie:cookie2.split(';')[0]};
+ await post('new Station mode',W+'/mode',st2,{mode:'station',ownerPin:pin},200);
+ const newSession=async()=>{const q=await post('create real local Station QR',W+'/patient-session',st2,undefined,201);const raw=new URL(q.body.handoffUrl).searchParams.get('stationSession');assert(raw&&raw.length>=32);return {id:q.body.sessionId,token:raw}};
+ const ss=await newSession();
+ const claim2=(label,s,c,status)=>post(label,W+'/patient-session/claim',c.headers,{token:s.token,accessId:c.accessId},status);
+ await claim2('foreign paired Companion cannot identify Station',ss,foreignPatient,404);
+ await claim2('correct Companion identifies Station',ss,cb,200);
+ await claim2('QR replay denied',ss,cb,409);
+ const stp=W+'/patient-session/'+ss.id, cpp=CP+'/station-session/'+ss.id;
+ const qaccess=(path,c)=>path+'?accessId='+encodeURIComponent(c.accessId);
+ const cpList=(label,c,status)=>get(label,qaccess(cpp+'/documents',c),c.headers,status);
+ const empty2=x=>x.cache?.includes('no-store')&&Array.isArray(x.body?.documents)&&x.body.documents.length===0;
+ const identified=await get('Station identified status',stp,st2,200);
+ mark('paired Station session is genuine',identified.body?.status==='identified'&&identified.body?.companionPaired===true&&identified.body?.sessionId===ss.id);
+ mark('waiting status alone cannot expose receipt or non-care archives on Station',empty2(await get('Station documents before trusted staff proof',stp+'/documents',st2,200)));
+ mark('waiting status alone cannot expose receipt on personal Companion',empty2(await cpList('Companion document list before proof',cb,200)));
+ await cpList('different patient same cabinet denied',secondPatient,404);
+ await cpList('different device same patient denied',otherDevice,404);
+ await cpList('foreign paired patient denied',foreignPatient,404);
+ await get('anonymous personal document list denied',qaccess(cpp+'/documents',cb),{},401);
+ await get('desktop JWT is not patient audience',qaccess(cpp+'/documents',cb),B,401);
+ await get('different access selector denied',qaccess(cpp+'/documents',otherDevice),cb.headers,404);
+ const ownReceipt=cpp+'/documents/presence-receipt/'+appointmentIds.b;
+ await get('unproven presence receipt refused',qaccess(ownReceipt,cb),cb.headers,409);
+ await get('non-care own archive refused',qaccess(cpp+'/documents/care-sheet/'+docs.b.devis,cb),cb.headers,409);
+ await get('foreign care archive refused',qaccess(cpp+'/documents/care-sheet/'+foreignId,cb),cb.headers,404);
+ const confirmPath='/api/appointments/'+appointmentIds.b+'/presence-confirmation';
+ await post('foreign Cabinet cannot confirm presence',confirmPath,A,undefined,404);
+ await post('Station cannot confirm staff presence',confirmPath,st2,undefined,423);
+ const staffProof=await post('real Cabinet staff presence confirmation',confirmPath,B,undefined,200);
+ const repeatProof=await post('staff confirmation is idempotent',confirmPath,B,undefined,200);
+ mark('one authoritative staff proof',staffProof.body?.status==='CONFIRMED'&&Number.isInteger(staffProof.body?.proofId)&&staffProof.body.proofId===repeatProof.body?.proofId);
+ const onlyReceipt=x=>x.cache?.includes('no-store')&&JSON.stringify(x.body)===JSON.stringify({documents:[{documentId:appointmentIds.b,kind:'presence_receipt'}]});
+ mark('Station gets minimal own receipt metadata only',onlyReceipt(await get('Station documents after proof',stp+'/documents',st2,200)));
+ mark('authorized Companion sees exact own receipt',onlyReceipt(await cpList('personal Companion documents after proof',cb,200)));
+ await get('shared Station receipt PDF always denied',stp+'/documents/presence-receipt/'+appointmentIds.b,st2,423);
+ await get('shared Station care-sheet PDF always denied',stp+'/documents/care-sheet/'+docs.b.devis,st2,423);
+ for(const id of [appointmentIds.a,appointmentIds.c])await get('other patient receipt refused',qaccess(cpp+'/documents/presence-receipt/'+id,cb),cb.headers,404);
+ await get('same patient other device receipt refused',qaccess(ownReceipt,otherDevice),otherDevice.headers,404);
+ const pdf=await fetch(base+qaccess(ownReceipt,cb),{headers:cb.headers,signal:AbortSignal.timeout(15000)});
+ const pdfBytes=Buffer.from(await pdf.arrayBuffer());
+ const code=pdf.headers.get('X-Digital-Crown-Verification');
+ mark('authorized personal receipt actual PDF, safe response headers',pdf.status===200&&pdfBytes.subarray(0,4).toString()==='%PDF'&&pdfBytes.length>1000&&pdf.headers.get('content-type')?.includes('application/pdf')&&pdf.headers.get('cache-control')?.includes('no-store')&&pdf.headers.get('cache-control')?.includes('private')&&pdf.headers.get('x-content-type-options')==='nosniff'&&/^[A-F0-9]{24}$/.test(code??''));
+ const independent=await oracle(guardPython+`
+from backend.services.station_presence_receipt import reliable_presence_proof,verify_presence_receipt_code
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ ap=db.get(models.Appointment,p['appointment'])
+ proof=reliable_presence_proof(db,employer_id=p['owner'],patient_id=p['patient'],appointment=ap)
+ events=db.query(models.AuditLog).filter_by(employer_id=p['owner'],resource_type='Appointment',resource_id=str(ap.id),action='APPOINTMENT_PRESENCE_CONFIRMED_STAFF').all()
+ downloads=db.query(models.AuditLog).filter_by(employer_id=p['owner'],resource_type='Appointment',resource_id=str(ap.id),action='STATION_PRESENCE_RECEIPT_WITHDRAWN_PHONE').all()
+ print(json.dumps({'staffProof':proof is not None and proof.source=='staff' and proof.audit_id==p['proof'],'oneConfirmation':len(events)==1 and events[0].user_id==p['owner'],'onePhoneDownload':len(downloads)==1 and downloads[0].user_id is None and downloads[0].details=='Authenticated Patient Companion;proof='+str(p['proof']),'verificationValid':proof is not None and verify_presence_receipt_code(p['code'],employer_id=p['owner'],patient_id=p['patient'],appointment_id=ap.id,appointment_start=ap.datetime_start,proof=proof)}))
+`,{owner:pb.employer_id,patient:pb.id,appointment:appointmentIds.b,proof:staffProof.body.proofId,code});
+ mark('persisted trusted presence and exactly one legitimate receipt audit',Object.values(independent).every(v=>v===true));
+ await post('other device cannot purge claimed session',qaccess(cpp+'/purge',otherDevice),otherDevice.headers,undefined,404);
+ await post('exact claiming Companion purges session',qaccess(cpp+'/purge',cb),cb.headers,undefined,204);
+ await cpList('purged Companion session denied',cb,404);
+ await get('purged Station list denied',stp+'/documents',st2,404);
+ const ss2=await newSession();
+ await claim2('Companion claims fresh session before access revocation',ss2,cb,200);
+ await post('foreign owner cannot revoke Companion access',CP+'/admin/accesses/'+cb.accessId+'/revoke',A,undefined,404);
+ await post('owner revokes real paired Companion access',CP+'/admin/accesses/'+cb.accessId+'/revoke',B,undefined,200);
+ await get('revoked Companion access cannot read session',qaccess(CP+'/station-session/'+ss2.id+'/documents',cb),cb.headers,401);
+ await post('Cabinet owner revokes third workstation',W+'/'+en2.body.workstationId+'/revoke',B,{ownerPin:pin},200);
+ await get('revoked Station cannot read identified session',W+'/patient-session/'+ss2.id+'/documents',st2,423);
+ const companionProof=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.models_patient_companion import PatientCompanionAccess
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ session=db.get(models.WorkstationPatientSession,p['session'])
+ access=db.query(PatientCompanionAccess).filter_by(public_id=p['access']).one()
+ station=db.get(models.WorkstationMode,p['station'])
+ events=db.query(models.AuditLog).filter_by(employer_id=p['owner'],action='STATION_DOCUMENT_SESSION_PURGED_PHONE',resource_id=p['session']).all()
+ current={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in p['printSnapshot']}
+ print(json.dumps({'purged':session.purged_at is not None and session.patient_id is None and session.patient_access_id is None,'onePurgeAudit':len(events)==1,'accessRevoked':access.revoked_at is not None and access.employer_id==p['owner'],'stationRevoked':station.revoked_at is not None,'printRegistryUnchanged':current==p['printSnapshot']}))
+`,{owner:pb.employer_id,session:ss.id,access:cb.accessId,station:en2.body.workstationId,printSnapshot:blockedFixtures.snapshot});
+ mark('Companion purge revocation durable and print tables unchanged',Object.values(companionProof).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b2a-db.json',JSON.stringify({presence:independent,companion:companionProof}));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
