@@ -44,7 +44,7 @@ try{
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
  mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
- for(const kind of ['libre']){
+ for(const kind of ['libre','certificat']){
   stage='studio-'+kind;
   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
   const tabs=page.locator('[data-tour="document-tabs"]');
@@ -60,6 +60,17 @@ try{
    await preview.getByRole('button',{name:'Fermer',exact:true}).click();
    await preview.waitFor({state:'hidden',timeout:30000});
   }
+  const panel=page.getByTestId(kind+'-draft-controls-v15');
+  const save=panel.getByRole('button',{name:'Enregistrer le brouillon',exact:true});
+  const resume=panel.getByRole('button',{name:'Reprendre le brouillon',exact:true});
+  const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind;
+  const call=async(path,method='GET',payload=null)=>page.evaluate(async({api,path,method,payload})=>{
+    const r=await fetch(api+path,{method,credentials:'include',cache:'no-store',headers:payload===null?{}:{'Content-Type':'application/json'},body:payload===null?undefined:JSON.stringify(payload)});
+    return {status:r.status,body:await r.json()};
+  },{api,path,method,payload});
+  const readDraft=async()=>{const r=await call(endpoint);assert.equal(r.status,200);return r.body.draft};
+  const getStatus=async(text)=>{await page.waitForFunction(({kind,text})=>document.querySelector('[data-testid="'+kind+'-draft-status"]')?.textContent?.includes(text),{kind,text},{timeout:30000});};
+  await getStatus('Aucun brouillon enregistré');
   for(const width of [1440,1280,768,390]){
    await page.setViewportSize({width,height:900});
    await page.evaluate(()=>document.fonts.ready);
@@ -90,23 +101,66 @@ try{
    await page.screenshot({path:path.join(evidence,'after-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
    mark(kind+' visible editor '+width,passed,{width,height:900,active,previewVisible,...visibility});
    mark(kind+' AFTER '+width,true,{width,height:900});
+   await save.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+   await page.waitForTimeout(400);
+   const target=await save.evaluate(el=>{
+     const r=el.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+     return !!hit&&(hit===el||el.contains(hit))&&r.height>=44&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+   });
+   await page.screenshot({path:path.join(evidence,'after-'+kind+'-panel-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+   mark(kind+' save button reachable '+width,target,{width,height:900});
+   await save.click({trial:true,timeout:5000});
   }
   await page.setViewportSize({width:1440,height:900});
-  const panel=page.getByTestId('libre-draft-controls-v15');
-  const save=panel.getByRole('button',{name:'Enregistrer le brouillon',exact:true});
-  const resume=panel.getByRole('button',{name:'Reprendre le brouillon',exact:true});
+  const closePreview=async()=>{
+    const p=page.locator('[data-ordonnance-desktop-preview="inline"]');
+    await p.waitFor({state:'visible',timeout:30000});
+    await p.getByRole('button',{name:'Fermer',exact:true}).click();
+    await p.waitFor({state:'hidden'});
+  };
+  if(kind==='certificat'){
+    stage='certificat-save';
+    const work=page.getByRole('button',{name:'Arrêt de travail',exact:true});
+    const free=page.getByRole('button',{name:'Certificat médical',exact:true});
+    const days=page.locator('#certificate-rest-days'), start=page.locator('#certificate-rest-start'), body=page.locator('#certificate-free-content');
+    await work.click(); await days.fill('3'); await start.fill('2026-12-01');
+    await free.click(); await body.fill('CI-SYNTHETIC CERTIFICATE TEXT');
+    // Retain both visible and hidden editor inputs, not an issued certificate.
+    await work.click();
+    const first=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
+    await save.click();
+    mark('certificate save HTTP 200',(await first).status()===200);
+    await getStatus('Brouillon enregistré');
+    const row=await readDraft();
+    mark('certificate five fields exact',row.revision===1&&row.payload.data.editor_schema==='certificat-v1'&&row.payload.data.certif_type==='Arrêt de travail'&&row.payload.data.days===3&&row.payload.data.start_date==='2026-12-01'&&row.payload.data.custom_content==='CI-SYNTHETIC CERTIFICATE TEXT'&&/^\d{4}-\d{2}-\d{2}$/.test(row.payload.data.doc_date));
+    await page.reload();await panel.waitFor({timeout:60000});await closePreview();
+    await getStatus('Un brouillon existe');
+    mark('certificate restore required',await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
+    await getStatus('Brouillon repris');
+    mark('certificate restored work stop fields',await work.getAttribute('aria-pressed')==='true'&&await days.inputValue()==='3'&&await start.inputValue()==='2026-12-01');
+    await free.click();
+    mark('certificate restored hidden free text',await body.inputValue()==='CI-SYNTHETIC CERTIFICATE TEXT');
+    await body.fill('CI-SYNTHETIC LOCAL CERTIFICATE');
+    const concurrent=await call(endpoint,'PUT',{expected_revision:1,payload:{...row.payload,data:{...row.payload.data,certif_type:'Certificat médical',custom_content:'CI-SYNTHETIC SERVER CERTIFICATE'}}});
+    assert.equal(concurrent.status,200);
+    const conflict=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
+    await save.click();
+    mark('certificate stale save HTTP409',(await conflict).status()===409);
+    await getStatus('Conflit de révision');
+    mark('certificate conflict preserves local text',await body.inputValue()==='CI-SYNTHETIC LOCAL CERTIFICATE'&&(await readDraft()).revision===2&&await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
+    await getStatus('Brouillon repris');
+    mark('certificate latest revision restored',await body.inputValue()==='CI-SYNTHETIC SERVER CERTIFICATE');
+    const archive=await call('/api/documents/?patient_id='+patient.id);
+    mark('certificate no issued document',archive.status===200&&archive.body.total===0&&Array.isArray(archive.body.documents)&&archive.body.documents.length===0);
+    mark('certificate text absent from web storage',await page.evaluate(()=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes('CI-SYNTHETIC CERTIFICATE TEXT')||v.includes('CI-SYNTHETIC SERVER CERTIFICATE'))));
+    continue;
+  }
   const title=page.getByPlaceholder('Ex: ORDONNANCE, LETTRE...');
   const body=page.getByPlaceholder('Rédigez votre document ici... Utilisez la barre d\'outils pour mettre en forme le texte.');
   const target=page.getByPlaceholder('Ex: À qui de droit...');
   const location=page.getByPlaceholder('Ex: Rabat, le 12/05/2026');
-  const endpoint='/api/documents/drafts-v15/'+patient.id+'/libre';
-  // Use the currently authenticated browser client, not the pre-login fixture JWT.
-  const call=async(path,method='GET',payload=null)=>page.evaluate(async({api,path,method,payload})=>{
-    const r=await fetch(api+path,{method,credentials:'include',cache:'no-store',headers:payload===null?{}:{'Content-Type':'application/json'},body:payload===null?undefined:JSON.stringify(payload)});
-    return {status:r.status,body:await r.json()};
-  },{api,path,method,payload});
-  const readDraft=async()=>{const r=await call(endpoint);assert.equal(r.status,200);return r.body.draft};
-  const getStatus=async(text)=>{await page.waitForFunction(text=>document.querySelector('[data-testid="libre-draft-status"]')?.textContent?.includes(text),text,{timeout:30000});};
   stage='libre-save';
   await panel.waitFor({state:'visible'});
   await getStatus('Aucun brouillon enregistré');
@@ -174,4 +228,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,23);
+assert.equal(rows.length,50);

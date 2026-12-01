@@ -4,7 +4,8 @@ import { cn } from '../../utils/cn';
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
-import { LibreDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { LibreDraftControlsV15, CertificateDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { setCertificateDirty } from './DocumentStudio/CertificateDirtyState';
 import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
 import { StudioFooter } from './DocumentStudio/StudioFooter';
 import { DocumentHubPreview } from './DocumentStudio/DocumentHubPreview';
@@ -296,6 +297,15 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
                 setLibreCustomDate(d.custom_date); setDocDate(d.doc_date); setLibreHideHeader(d.hide_patient_header);
                 setLibrePageSize(d.page_size); setLibreAlignment(d.alignment);
                 setLibreDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'certificat' && patientId && user && allowedTabs.includes('certificat') ? (
+            <CertificateDraftControlsV15 key={user.id + ':' + patientId + ':certificat'} patientId={patientId}
+              value={{editor_schema:'certificat-v1',certif_type:certifType,days:certifDays,start_date:certifStartDate,custom_content:certifCustomMotif,doc_date:docDate}}
+              onRestore={d=>{
+                setCertifType(d.certif_type); setCertifDays(d.days); setCertifStartDate(d.start_date);
+                setCertifCustomMotif(d.custom_content); setDocDate(d.doc_date);
+                setCertificateDirty(true); generator.setHasChanges(true);
               }}
             />
           ) : undefined}
