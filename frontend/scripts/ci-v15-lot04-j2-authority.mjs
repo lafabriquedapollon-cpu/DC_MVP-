@@ -8,7 +8,7 @@ import {createHash,randomInt} from 'node:crypto';
 const base='http://127.0.0.1:8008';
 assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_SYNTH_PASSWORD&&process.env.DC_EVIDENCE);
 const evidence=[];
-const scope=process.env.DC_TEST_SCOPE;assert(['stock-session','platform-desktop'].includes(scope),'explicit isolated test scope required');
+const scope=process.env.DC_TEST_SCOPE;assert(['stock-session','platform-desktop','archive-boundary'].includes(scope),'explicit isolated test scope required');
 const request=async(label,path,{method='GET',headers={},body,status}={})=>{
  const r=await fetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
  const row={label,method,status:r.status,expected:status,pass:r.status===status};evidence.push(row);console.log('LOT04_J2_CASE '+JSON.stringify(row));
@@ -54,6 +54,65 @@ const W='/api/workstation', D='/api/documents', M='/api/mobile';
 const data={ordonnance:{medications:[{nom:'CI-SYNTHETIC',dosage:'TEST',posologie:'TEST'}]},certificat:{reason:'CI-SYNTHETIC',content:'CI-SYNTHETIC'},devis:{items:[{acte:'CI-SYNTHETIC',dent:'11',prix_unitaire:100}]},honoraires:{payments:[{acte:'CI-SYNTHETIC',montant:100}]},libre:{title:'CI-SYNTHETIC',content:'CI-SYNTHETIC'}};
 const generate=(label,h,p,type,status,archive=false)=>post(label,D+'/generate?archive='+archive+'&preview='+!archive,h,{patient_id:p.id,type,data:data[type]||{},is_accounted:false,payment_status:'EN_ATTENTE'},status);
 const guardPython="import os,json,sys\nfrom backend import database,models\nassert os.environ['GITHUB_ACTIONS']=='true' and os.environ['DIGITALCROWN_ISOLATED_RUNTIME']=='true' and os.environ['ENVIRONMENT']=='e2e_install_rehearsal' and database.engine.dialect.driver=='pysqlcipher'\n";
+const checkSignedArchiveBoundary=async(B,adminHeaders,ownerId,patient)=>{
+ // A13: reproduce whether a generic archive upload can replace a signed P3 PDF.
+ // Only synthetic generated material, real owner signature, actual delegated ADMIN API.
+ const a13Patient=await patient(B,'SignedArchiveBoundary','0600000093');
+ await generate('A13 owner creates synthetic certificate',B,a13Patient,'certificat',200,true);
+ const a13Fixture=await oracle(guardPython+`
+from backend.models_document_provenance_p3 import install_document_provenance_p3
+install_document_provenance_p3()
+from io import BytesIO
+from reportlab.pdfgen import canvas
+import base64
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.query(models.DocumentArchive).filter_by(patient_id=p['patient'],document_type=models.DocumentType.CERTIFICAT).one()
+ assert doc.author_practitioner_id==p['owner'] and doc.signed_at is None
+ buf=BytesIO();c=canvas.Canvas(buf,invariant=1);c.drawString(20,700,'CI SYNTHETIC ALTERED PDF - NOT A CERTIFICATE');c.showPage();c.save()
+ print(json.dumps({'id':doc.id,'filename':doc.original_filename,'replacement':base64.b64encode(buf.getvalue()).decode()}))
+`,{patient:a13Patient.id,owner:ownerId});
+ await post('A13 owner signs own synthetic certificate',D+'/'+a13Fixture.id+'/sign',B,undefined,200);
+ const a13StateCode=guardPython+`
+from backend.models_document_provenance_p3 import install_document_provenance_p3
+install_document_provenance_p3()
+from backend.services.document_signature_p3 import verification_state_for_document,resolve_document_storage_path
+from hashlib import sha256
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ d=db.get(models.DocumentArchive,p['doc'])
+ st=verification_state_for_document(d)
+ print(json.dumps({'fileHash':d.file_hash,'bytesHash':sha256(resolve_document_storage_path(d).read_bytes()).hexdigest(),'author':d.author_practitioner_id,'signer':d.signed_by_practitioner_id,'signedAt':str(d.signed_at),'valid':st.is_valid,'signed':st.is_signed,'count':db.query(models.DocumentArchive).filter_by(patient_id=d.patient_id).count()}))
+`;
+ const a13Before=await oracle(a13StateCode,{doc:a13Fixture.id});
+ mark('A13 real signed fixture is valid',a13Before.valid&&a13Before.signed&&a13Before.fileHash===a13Before.bytesHash&&a13Before.author===a13Before.signer);
+ const a13Form=new FormData();
+ a13Form.append('file',new Blob([Buffer.from(a13Fixture.replacement,'base64')],{type:'application/pdf'}),a13Fixture.filename);
+ const a13Resp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'CERTIFICAT',on_conflict:'OVERWRITE'}),{method:'POST',headers:adminHeaders,body:a13Form,signal:AbortSignal.timeout(15000)});
+ await a13Resp.arrayBuffer();
+ const a13After=await oracle(a13StateCode,{doc:a13Fixture.id});
+ const a13Unchanged=JSON.stringify(a13After)===JSON.stringify(a13Before);
+ const a13Proof={status:a13Resp.status,unchanged:a13Unchanged,changedBytes:a13Before.bytesHash!==a13After.bytesHash,retainedSignature:a13After.signed&&a13Before.signer===a13After.signer&&a13Before.signedAt===a13After.signedAt,validAfter:a13After.valid};
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-archive-boundary.json',JSON.stringify(a13Proof));
+ mark('A13 signed archive cannot be replaced by nonclinical ADMIN',([403,409].includes(a13Resp.status))&&a13Unchanged);
+
+};
+if(scope==='archive-boundary'){
+ try{
+  const seed=await oracle(guardPython+`
+with database.SessionLocal() as db:
+ b=db.query(models.User).filter_by(email='ci-other@example.com').one()
+ assert b.employer_id is None and b.role==models.UserRole.DENTISTE and db.query(models.Patient).count()==0
+ u=models.User(email='ci-j2-a13-admin@example.com',hashed_password=database.pwd_context.hash(os.environ['DC_SYNTH_PASSWORD']),role=models.UserRole.ADMIN,employer_id=b.id,is_active=True,is_licensed=True,approval_status='approved',nom_complet='CI Synthetic Archive ADMIN',permissions={'patients':True})
+ db.add(u);db.commit()
+ print(json.dumps({'owner':b.id}))
+`,null);
+  const B=await register((await login('ci-other@example.com')).access_token);
+  const adminHeaders={...bearer((await login('ci-j2-a13-admin@example.com')).access_token),Cookie:B.Cookie};
+  const patient=async(h,prenom,tel)=>(await post('create synthetic patient','/api/patients/',h,{nom:'CI-SYNTHETIC',prenom,date_naissance:'2001-04-05',sexe:'M',telephone:tel},200)).body;
+  await checkSignedArchiveBoundary(B,adminHeaders,seed.owner,patient);
+ }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
+}else{
 try{
  const users=await oracle(guardPython+`
 with database.SessionLocal() as db:
@@ -1070,41 +1129,8 @@ with database.SessionLocal() as db:
 `,{legacy:roleProof.legacyId,before:legacyBefore});
  mark('A12 independent DB oracle preserves account, rights, archives, acts and print state',Object.values(legacyAfter).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a12-db.json',JSON.stringify({...legacyAfter,legacyClinicalCredentialsVerified:false,producerRouteQualified:false}));
- // A13: reproduce whether a generic archive upload can replace a signed P3 PDF.
- // Only synthetic generated material, real owner signature, actual delegated ADMIN API.
- const a13Patient=await patient(B,'SignedArchiveBoundary','0600000093');
- await generate('A13 owner creates synthetic certificate',B,a13Patient,'certificat',200,true);
- const a13Fixture=await oracle(guardPython+`
-from io import BytesIO
-from reportlab.pdfgen import canvas
-import base64
-p=json.load(sys.stdin)
-with database.SessionLocal() as db:
- doc=db.query(models.DocumentArchive).filter_by(patient_id=p['patient'],document_type=models.DocumentType.CERTIFICAT).one()
- assert doc.author_practitioner_id==p['owner'] and doc.signed_at is None
- buf=BytesIO();c=canvas.Canvas(buf,invariant=1);c.drawString(20,700,'CI SYNTHETIC ALTERED PDF - NOT A CERTIFICATE');c.showPage();c.save()
- print(json.dumps({'id':doc.id,'filename':doc.original_filename,'replacement':base64.b64encode(buf.getvalue()).decode()}))
-`,{patient:a13Patient.id,owner:pb.employer_id});
- await post('A13 owner signs own synthetic certificate',D+'/'+a13Fixture.id+'/sign',B,undefined,200);
- const a13StateCode=guardPython+`
-from backend.services.document_signature_p3 import verification_state_for_document,resolve_document_storage_path
-from hashlib import sha256
-p=json.load(sys.stdin)
-with database.SessionLocal() as db:
- d=db.get(models.DocumentArchive,p['doc'])
- st=verification_state_for_document(d)
- print(json.dumps({'fileHash':d.file_hash,'bytesHash':sha256(resolve_document_storage_path(d).read_bytes()).hexdigest(),'author':d.author_practitioner_id,'signer':d.signed_by_practitioner_id,'signedAt':str(d.signed_at),'valid':st.is_valid,'signed':st.is_signed,'count':db.query(models.DocumentArchive).filter_by(patient_id=d.patient_id).count()}))
-`;
- const a13Before=await oracle(a13StateCode,{doc:a13Fixture.id});
- mark('A13 real signed fixture is valid',a13Before.valid&&a13Before.signed&&a13Before.fileHash===a13Before.bytesHash&&a13Before.author===a13Before.signer);
- const a13Form=new FormData();
- a13Form.append('file',new Blob([Buffer.from(a13Fixture.replacement,'base64')],{type:'application/pdf'}),a13Fixture.filename);
- const a13Resp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'CERTIFICAT',on_conflict:'OVERWRITE'}),{method:'POST',headers:H['admin-read'],body:a13Form,signal:AbortSignal.timeout(15000)});
- await a13Resp.arrayBuffer();
- const a13After=await oracle(a13StateCode,{doc:a13Fixture.id});
- const a13Unchanged=JSON.stringify(a13After)===JSON.stringify(a13Before);
- const a13Proof={status:a13Resp.status,unchanged:a13Unchanged,changedBytes:a13Before.bytesHash!==a13After.bytesHash,retainedSignature:a13After.signed&&a13Before.signer===a13After.signer&&a13Before.signedAt===a13After.signedAt,validAfter:a13After.valid};
- fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a13-archive-boundary.json',JSON.stringify(a13Proof));
- mark('A13 signed archive cannot be replaced by nonclinical ADMIN',([403,409].includes(a13Resp.status))&&a13Unchanged);
+ await checkSignedArchiveBoundary(B,H['admin-read'],pb.employer_id,patient);
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
+
+}

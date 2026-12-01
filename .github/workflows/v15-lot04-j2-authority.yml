@@ -1,7 +1,14 @@
-name: V1.5 LOT04 J2 A13 R1 signed archive authority boundary FUE-I LAB
+name: V1.5 LOT04 J2 A13 R2 targeted archive authority FUE-I LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Targeted iteration or full J2 qualification'
+        type: choice
+        options: [archive-boundary, stock-session]
+        default: archive-boundary
 permissions:
   contents: read
 concurrency:
@@ -13,9 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [stock-session]
+        scope: ["${{ inputs.scope || 'archive-boundary' }}"]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.scope == 'archive-boundary' && 12 || 40 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +35,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install locked frontend dependencies
+        if: matrix.scope != 'archive-boundary'
         working-directory: frontend
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Validate integration driver syntax
@@ -93,8 +101,8 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = '4cce9b25b7896301d40e93489cd313bb7cbd904f'
-          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '637778339a48457eb57ec5f32f75bdb018069660'
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
           test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
           test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
@@ -299,7 +307,11 @@ jobs:
           PY
           # Allow two bounded real login Retry-After windows plus the full authority campaign.
           # Do not reset rate limits, retry indefinitely, or weaken assertion deadlines.
-          timeout --kill-after=10s 1800s node frontend/scripts/ci-v15-lot04-j2-authority.mjs
+          if [ "$DC_TEST_SCOPE" = archive-boundary ]; then
+            timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot04-j2-authority.mjs
+          else
+            timeout --kill-after=10s 1800s node frontend/scripts/ci-v15-lot04-j2-authority.mjs
+          fi
           LAB
       - name: Upload synthetic browser evidence
         if: always()
