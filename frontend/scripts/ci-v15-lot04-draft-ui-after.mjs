@@ -9,7 +9,7 @@ const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://1
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
 const {chromium}=req('playwright-core');
-const rows=[];let browser,page,stage='fixture';
+const rows=[];let browser,page,stage='fixture',spaFailure=null;
 const mark=(label,pass,meta={})=>{rows.push({label,pass,...meta});console.log('J3_UI_AFTER_CASE '+JSON.stringify(rows.at(-1)));assert(pass,label)};
 try{
  const login=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:'ci-owner@example.com',password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
@@ -232,6 +232,9 @@ try{
     stage='devis-return-api-oracle';
     const otherFees=await call('/api/documents/drafts-v15/'+other.body.id+'/honoraires');
     mark('quote SPA transfer never writes honoraires or changes quote revision',otherFees.status===200&&otherFees.body.draft===null&&canon((await quoteRead()).payload)===canon(actual.payload)&&(await quoteRead()).revision===1&&await save.isDisabled());
+    // A SPA-specific failure must not prevent independent fees tests from running.
+    // Preserve the failure and fail the whole suite afterwards; never waive a gate.
+    try {
     stage='devis-spa-patient-boundary';
     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
     const origin=await page.evaluate(()=>performance.timeOrigin);
@@ -256,12 +259,27 @@ try{
     await matching.click({timeout:15000});
     await page.waitForURL(web+'/patients/'+patient.id);
     stage='devis-spa-document-tab';
-    await page.getByRole('button',{name:'Document',exact:true}).click({timeout:30000});
-    await tabs.locator('[data-tour="tab-devis"]').click();
+    const patientRail=page.locator('[data-tour="patient-tabs"]');
+    const documents=patientRail.getByRole('button',{name:'Document',exact:true});
+    await documents.waitFor({state:'visible',timeout:15000});
+    assert.equal(await documents.count(),1);
+    await documents.click({timeout:15000});
+    await page.waitForURL(u=>u.pathname==='/patients/'+patient.id&&u.searchParams.get('tab')==='admin');
+    await tabs.waitFor({state:'visible',timeout:15000});
+    await tabs.locator('[data-tour="tab-devis"]').click({timeout:15000});
     stage='devis-spa-existing-draft';
     await getStatus('Un brouillon existe');
     mark('quote real SPA patient boundary clears previous editor',await page.evaluate(()=>performance.timeOrigin)===origin&&await quoteInputs.count()===0&&await save.isDisabled());
     mark('quote SPA patient boundary preserves separate server revisions',canon((await readDraft()).payload)===canon({data:server})&&canon((await quoteRead()).payload)===canon(actual.payload));
+    }catch(error){
+      spaFailure={stage,errorType:error?.name==='TimeoutError'?'TimeoutError':error?.name==='AssertionError'?'AssertionError':'Other',strictLocator:/strict mode violation/i.test(String(error?.message||''))};
+      try{
+        spaFailure.ui=await page.evaluate(()=>({patientRoute:/^\/patients\/\d+$/.test(location.pathname),tab:new URL(location.href).searchParams.get('tab'),documentTab:new URL(location.href).searchParams.get('documentTab'),rail:!!document.querySelector('[data-tour="patient-tabs"]'),documentControls:[...document.querySelectorAll('button[aria-label="Document"]')].filter(x=>x.getClientRects().length).length}));
+        await page.screenshot({path:path.join(evidence,'devis-spa-failure.png'),animations:'disabled',mask:[page.locator('input[type=password]')],timeout:5000});
+      }catch{spaFailure.diagnosticCaptureFailed=true;}
+      fs.writeFileSync(path.join(evidence,'j3-spa-diagnostic.json'),JSON.stringify(spaFailure));
+      console.log('J3_SPA_DIAGNOSTIC '+JSON.stringify(spaFailure));
+    }
     continue;
   }
   if(kind==='honoraires'){
@@ -527,6 +545,7 @@ try{
   mark('no archived document for new synthetic patient',archive.status===200&&archive.body.total===0&&Array.isArray(archive.body.documents)&&archive.body.documents.length===0);
  }
  await context.close();
+ if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
 }catch(error){
  const detail={stage,errorType:error?.name==='TimeoutError'?'TimeoutError':'Other'};
  if(page&&!page.isClosed()){
@@ -538,7 +557,7 @@ try{
        const status=document.querySelector('[data-testid="devis-draft-status"]');
        return {urlTab:new URL(location.href).searchParams.get('documentTab'),activeTab:document.querySelector('[data-tour="document-tabs"] button[aria-pressed="true"]')?.getAttribute('data-tour')??null,quotePanel:!!document.querySelector('[data-testid="devis-draft-controls-v15"]'),statusCode:!status?'absent':status.textContent?.includes('Un brouillon existe')?'exists':status.textContent?.includes('Aucun brouillon enregistré')?'empty':status.textContent?.includes('Vérification')?'loading':'other',targetHit:!!(hit&&target&&(target===hit||target.contains(hit))),dialog:!!document.querySelector('[role="dialog"]'),preview:!!document.querySelector('[aria-labelledby="document-studio-live-preview-title"]')};
      });
-     if(stage.startsWith('devis-return'))await page.screenshot({path:path.join(evidence,'devis-return-failure.png'),animations:'disabled',mask:[page.locator('input[type=password]')],timeout:5000});
+     if(stage.startsWith('devis-return')||stage.startsWith('fees-'))await page.screenshot({path:path.join(evidence,stage.startsWith('fees-')?'fees-failure.png':'devis-return-failure.png'),animations:'disabled',mask:[page.locator('input[type=password]')],timeout:5000});
    }catch{detail.diagnosticCaptureFailed=true;}
  }
  fs.writeFileSync(path.join(evidence,'j3-ui-diagnostic.json'),JSON.stringify(detail));
