@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J2 A12 R1 unverified historical ADMIN clinical boundary FUE-I LAB
+name: V1.5 LOT04 J2 A13 signed archive authority boundary FUE-I LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -93,10 +93,10 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = 'fdc54d04e3e4259dba14b55a8eca4e9fe186a7c9'
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '42a7f49bdc5881bd386e91a012398e23c5ce01ae'
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
           test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
