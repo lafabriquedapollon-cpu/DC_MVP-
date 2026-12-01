@@ -521,6 +521,78 @@ print(json.dumps(ok))
 `,{id:p.proof_id,hash:p.preview_sha256});
   mark('D4-A1 persisted confirmation distinct from unconfirmed preview',persisted===true);
   mark('D4-A1 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  // D4-A2: independent real HTTP probes against synthetic-only DB/PDF fixtures.
+  const fresh=(await get('D4-A2 current changed draft',dpath,B,200)).body.draft;
+  const freshOpts={...opts,expected_revision:fresh.revision};
+  const confirmBody=q=>({proof_id:q.proof_id,expected_revision:fresh.revision,preview_sha256:q.preview_sha256,confirm:true});
+  const newProof=async label=>(await post(label,vpath+'/preview',B,freshOpts,200)).body;
+  const expired=await newProof('D4-A2 expiration fixture real preview');
+  const damaged=await newProof('D4-A2 byte alteration fixture real preview');
+  const missing=await newProof('D4-A2 missing PDF fixture real preview');
+  const contextProof=await newProof('D4-A2 identity change fixture real preview');
+  const brandingProof=await newProof('D4-A2 cabinet change fixture real preview');
+  const raceProof=await newProof('D4-A2 concurrency fixture real preview');
+  const invalid=await oracle(guardPython+`
+from pathlib import Path
+import time,sqlalchemy as sa
+p=json.load(sys.stdin)
+root=Path(os.environ["MEDIA_ROOT"]).resolve()/"documents"
+assert root.is_relative_to(Path(os.environ["DC_LAB_ROOT"]).resolve())
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ def getrow(key):
+  r=db.execute(sa.select(t).where(t.c.id==p[key])).mappings().one()
+  assert r["patient_id"]==p["patient"] and r["confirmed_at"] is None
+  return r
+ expired=getrow("expired");db.execute(t.update().where(t.c.id==expired["id"]).values(expires_at=int(time.time())-1))
+ for key in ("damaged","missing"):
+  row=getrow(key);path=(root/row["preview_path"]).resolve()
+  assert path.is_relative_to(root/"cycle-previews-v1") and path.is_file() and path.read_bytes().startswith(b"%PDF-")
+  if key=="damaged":
+   content=path.read_bytes();path.write_bytes(content+b"\\nCI-SYNTHETIC-TAMPER")
+  else:
+   path.unlink()
+ db.commit()
+ print(json.dumps(True))
+`,{patient:pb.id,expired:expired.proof_id,damaged:damaged.proof_id,missing:missing.proof_id});
+  mark('D4-A2 isolated negative fixtures manufactured',invalid===true);
+  await post('D4-A2 expired proof refused',vpath+'/confirm',B,confirmBody(expired),409);
+  await post('D4-A2 altered PDF refused',vpath+'/confirm',B,confirmBody(damaged),409);
+  await post('D4-A2 missing PDF refused',vpath+'/confirm',B,confirmBody(missing),409);
+  const changeContext=async(restore,field)=>oracle(guardPython+`
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ if p["field"]=="patient":
+  obj=db.get(models.Patient,p["patient"]);field="prenom";value="CI-SYNTHETIC-CHANGED"
+ else:
+  obj=db.query(models.CabinetConfig).filter_by(owner_id=p["owner"]).one();field="primary_color";value="#FEDCBA"
+ old=getattr(obj,field)
+ setattr(obj,field,p["restore"] if p["restore"] is not None else value);db.commit()
+ print(json.dumps(old))
+`,{patient:pb.id,owner:pb.employer_id,field,restore});
+  const oldName=await changeContext(null,'patient');
+  try{await post('D4-A2 changed patient context refused',vpath+'/confirm',B,confirmBody(contextProof),409)}
+  finally{await changeContext(oldName,'patient')}
+  const oldColor=await changeContext(null,'branding');
+  try{await post('D4-A2 changed cabinet branding refused',vpath+'/confirm',B,confirmBody(brandingProof),409)}
+  finally{await changeContext(oldColor,'branding')}
+  const raceBody=confirmBody(raceProof);
+  const attempts=await Promise.all([0,1].map(async()=>{
+   const response=await fetch(base+vpath+'/confirm',{method:'POST',headers:{...B,'Content-Type':'application/json'},body:JSON.stringify(raceBody),signal:AbortSignal.timeout(30000)});
+   const body=await response.json();return {status:response.status,nonIssuing:body.issuance_authorized===false};
+  }));
+  mark('D4-A2 concurrent confirmation exactly one success',attempts.map(x=>x.status).sort((a,b)=>a-b).join(',')==='200,409'&&attempts.filter(x=>x.nonIssuing).length===1);
+  const resistance=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows=db.execute(sa.select(t).where(t.c.id.in_(p["ids"]))).mappings().all()
+ print(json.dumps({"rowCount":len(rows),"confirmedCount":sum(r["confirmed_at"] is not None for r in rows),"raceConfirmed":any(r["id"]==p["race"] and r["confirmed_at"] is not None for r in rows)}))
+`,{ids:[expired,damaged,missing,contextProof,brandingProof,raceProof].map(q=>q.proof_id),race:raceProof.proof_id});
+  mark('D4-A2 negative proofs remain unconfirmed',resistance.rowCount===6&&resistance.confirmedCount===1&&resistance.raceConfirmed===true);
+  mark('D4-A2 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-resistance.json',JSON.stringify({attempts,resistance,businessUnchanged:true}));
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{

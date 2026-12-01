@@ -62,8 +62,23 @@ def current(db, actor, patient_id, kind, author_id):
     if not row:
         raise HTTPException(404, "Brouillon introuvable")
     patient = db.get(models.Patient, patient_id)
+    # Bind the database-backed render inputs explicitly. File-backed branding/font
+    # dependencies still need separate qualification before an issuance consumer.
+    config = db.query(models.CabinetConfig).filter_by(owner_id=actor.get_employer_id()).one_or_none()
+    fields = ("nom_cabinet","nom_praticien","nom_praticien_ar","logo_path","letterhead_path",
+        "use_letterhead","header_lines_fr","header_lines_ar","specialty_ids","custom_specialty_fr",
+        "custom_specialty_ar","header_customized","footer_address","footer_phones","ice","if_","inpe",
+        "primary_color","secondary_color","accent_color","font_fr","font_ar","watermark_enabled",
+        "watermark_opacity","margin_top","margin_bottom","selected_template","header_scale",
+        "header_font_scale","header_logo_scale","header_line_height","footer_font_scale","footer_qr_scale",
+        "footer_line_height","header_logo_offset_x","header_logo_offset_y","contacts_json",
+        "qr_code_enabled","qr_code_type","qr_code_value","qr_code_color","qr_code_label","qr_code_style",
+        "qr_code_offset_x","qr_code_offset_y","hide_header","hide_footer")
+    branding = {k:getattr(config,k) for k in fields} if config is not None else None
     context = digest([patient.id, patient.nom, patient.prenom, patient.date_naissance,
-                      actor.id, actor.nom_complet, actor.get_employer_id()])
+                      actor.id, actor.nom_complet, actor.get_employer_id(),
+                      getattr(actor,"telephone_mobile",None),getattr(actor,"adresse_complete",None),
+                      branding])
     return row, libre_request(patient_id,row["payload"]), context
 
 
