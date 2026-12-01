@@ -531,8 +531,6 @@ print(json.dumps(ok))
   const damaged=await newProof('D4-A2 byte alteration fixture real preview');
   const missing=await newProof('D4-A2 missing PDF fixture real preview');
   const contextProof=await newProof('D4-A2 identity change fixture real preview');
-  const brandingProof=await newProof('D4-A2 cabinet change fixture real preview');
-  const raceProof=await newProof('D4-A2 concurrency fixture real preview');
   const invalid=await oracle(guardPython+`
 from pathlib import Path
 import time,sqlalchemy as sa
@@ -574,9 +572,12 @@ with database.SessionLocal() as db:
   const oldName=await changeContext(null,'patient');
   try{await post('D4-A2 changed patient context refused',vpath+'/confirm',B,confirmBody(contextProof),409)}
   finally{await changeContext(oldName,'patient')}
+  // Independent controls need fresh proof after a committed context change.
+  const brandingProof=await newProof('D4-A2 cabinet change fixture real preview');
   const oldColor=await changeContext(null,'branding');
   try{await post('D4-A2 changed cabinet branding refused',vpath+'/confirm',B,confirmBody(brandingProof),409)}
   finally{await changeContext(oldColor,'branding')}
+  const raceProof=await newProof('D4-A2 concurrency fixture real preview');
   const raceBody=confirmBody(raceProof);
   const attempts=await Promise.all([0,1].map(async()=>{
    const response=await fetch(base+vpath+'/confirm',{method:'POST',headers:{...B,'Content-Type':'application/json'},body:JSON.stringify(raceBody),signal:AbortSignal.timeout(30000)});

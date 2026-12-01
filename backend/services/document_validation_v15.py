@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import date
 from hashlib import sha256
 import json
+import os
+import stat
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -52,6 +54,72 @@ def libre_request(patient_id, payload):
         is_accounted=False, payment_status="EN_ATTENTE")
 
 
+EPOCH_TABLE = "document_validation_context_epochs_v15"
+
+
+def context_epochs(db, patient_id, employer_id, actor_id):
+    required = {f"dv15_epoch_{scope}_{event}" for scope in ("patient", "cabinet", "actor")
+                for event in ("insert", "update", "delete")}
+    if not sa.inspect(db.connection()).has_table(EPOCH_TABLE):
+        raise HTTPException(503, "Versions de contexte indisponibles")
+    actual = set(db.execute(sa.text("SELECT name FROM sqlite_master WHERE type='trigger'")).scalars())
+    if not required <= actual:
+        raise HTTPException(503, "Protection de contexte indisponible")
+    keys = (("patient", patient_id), ("cabinet", employer_id),
+            ("actor", actor_id), ("actor", employer_id))
+    return [db.execute(sa.text(f"SELECT generation FROM {EPOCH_TABLE} WHERE scope=:scope AND subject_id=:id"),
+                       {"scope": scope, "id": subject_id}).scalar_one_or_none() or 0
+            for scope, subject_id in keys]
+
+
+def _asset_state(root, relative):
+    # Cover both renderer candidate roots without reading outside them.
+    root = Path(root).resolve()
+    path = (root / relative).resolve(strict=False)
+    if not path.is_relative_to(root):
+        raise HTTPException(409, "Ressource de rendu hors périmètre")
+    try:
+        initial = path.stat()
+    except FileNotFoundError:
+        return ["missing", str(path.relative_to(root))]
+    except OSError:
+        raise HTTPException(409, "Ressource de rendu indisponible")
+    def identity(info):
+        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    try:
+        if not stat.S_ISREG(initial.st_mode) or initial.st_size > 20*1024*1024:
+            raise ValueError()
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if identity(opened) != identity(initial):
+                raise ValueError()
+            data = stream.read(20*1024*1024+1)
+            if len(data) != initial.st_size or identity(os.fstat(stream.fileno())) != identity(initial):
+                raise ValueError()
+        if identity(path.stat()) != identity(initial):
+            raise ValueError()
+    except (OSError, ValueError):
+        raise HTTPException(409, "Ressource de rendu modifiée ou invalide")
+    return ["present", str(path.relative_to(root)), identity(initial), sha256(data).hexdigest()]
+
+
+def branding_assets(config):
+    from backend.core.media_paths import get_media_root
+    base = Path(__file__).resolve().parents[1]
+    roots = (get_media_root(), base / "static" / "uploads")
+    state = {"default_logo": _asset_state(base / "static" / "assets", Path("logo.png"))}
+    for name in ("logo_path", "letterhead_path"):
+        raw = str(getattr(config, name, None) or "").strip()
+        if not raw or raw in {"null", "None"}:
+            state[name] = None
+            continue
+        relative = Path(raw)
+        if relative.is_absolute() or ".." in relative.parts or ":" in raw or chr(92) in raw:
+            raise HTTPException(409, "Chemin de ressource de rendu invalide")
+        state[name] = [_asset_state(root, relative) for root in roots]
+    return state
+
+
 def current(db, actor, patient_id, kind, author_id):
     if kind != "libre":
         raise HTTPException(503, "Validation de ce type non qualifiée")
@@ -62,8 +130,8 @@ def current(db, actor, patient_id, kind, author_id):
     if not row:
         raise HTTPException(404, "Brouillon introuvable")
     patient = db.get(models.Patient, patient_id)
-    # Bind the database-backed render inputs explicitly. File-backed branding/font
-    # dependencies still need separate qualification before an issuance consumer.
+    # Bind durable database epochs and branding bytes; font/cache and
+    # filesystem mutation atomicity remain separate gates before issuance.
     config = db.query(models.CabinetConfig).filter_by(owner_id=actor.get_employer_id()).one_or_none()
     fields = ("nom_cabinet","nom_praticien","nom_praticien_ar","logo_path","letterhead_path",
         "use_letterhead","header_lines_fr","header_lines_ar","specialty_ids","custom_specialty_fr",
@@ -78,7 +146,8 @@ def current(db, actor, patient_id, kind, author_id):
     context = digest([patient.id, patient.nom, patient.prenom, patient.date_naissance,
                       actor.id, actor.nom_complet, actor.get_employer_id(),
                       getattr(actor,"telephone_mobile",None),getattr(actor,"adresse_complete",None),
-                      branding])
+                      branding, context_epochs(db, patient_id, actor.get_employer_id(), actor.id),
+                      branding_assets(config)])
     return row, libre_request(patient_id,row["payload"]), context
 
 
