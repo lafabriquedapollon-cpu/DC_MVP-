@@ -108,10 +108,10 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = 'a3d34fcded8fc9f521717e33f827886b387b94db'
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '9d87a86429dbb52c5377d70774e8d11df07c237d'
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/workflows/v15-lot04-j2-authority.yml | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/workflows/v15-lot04-j2-authority.yml frontend/src/features/admin/DocumentHub.tsx frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx | sort)"
           test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs frontend/scripts/ci-v15-lot04-draft-ui-before.mjs frontend/src/features/admin/DocumentHub.tsx frontend/src/features/admin/DocumentStudio/DocumentHubContent.tsx frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
@@ -367,7 +367,31 @@ jobs:
             test -x "$DC_CHROME"
             (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
             vite_pid=$!
+            cat > "$DC_LAB_ROOT/quote-business-oracle.py" <<'PY'
+          import os, json
+          from pathlib import Path
+          from hashlib import sha256
+          from sqlalchemy import MetaData,Table,select
+          from backend import database
+          assert os.environ.get('DC_TEST_SCOPE')=='cycle-ui-after'
+          assert os.environ.get('DIGITALCROWN_ISOLATED_RUNTIME')=='true'
+          assert os.environ.get('ENVIRONMENT')=='e2e_install_rehearsal'
+          names=['document_archives','actes','payments','installment_plans','installments','appointments','doctor_act_habits','cabinet_catalog_act_preferences']
+          with database.SessionLocal() as db:
+              out={}
+              for name in names:
+                  t=Table(name,MetaData(),autoload_with=db.get_bind())
+                  rows=sorted(json.dumps(dict(row),sort_keys=True,default=str) for row in db.execute(select(t)).mappings())
+                  out[name]={'count':len(rows),'hash':sha256(json.dumps(rows).encode()).hexdigest()}
+              root=Path(os.environ['MEDIA_ROOT'])/'archives'
+              out['archived_media']={str(x.relative_to(root)):sha256(x.read_bytes()).hexdigest() for x in sorted(root.rglob('*')) if x.is_file()}
+              print(json.dumps(out,sort_keys=True))
+          PY
+            "$DC_PYTHON" - < "$DC_LAB_ROOT/quote-business-oracle.py" > "$DC_LAB_ROOT/quote-before.json"
             timeout --kill-after=10s 300s node frontend/scripts/ci-v15-lot04-draft-ui-after.mjs
+            "$DC_PYTHON" - < "$DC_LAB_ROOT/quote-business-oracle.py" > "$DC_LAB_ROOT/quote-after.json"
+            cmp "$DC_LAB_ROOT/quote-before.json" "$DC_LAB_ROOT/quote-after.json"
+            printf '%s\n' '{"business_tables_and_archived_media_unchanged":true}' > "$DC_EVIDENCE/j3-quote-business-proof.json"
           elif [ "$DC_TEST_SCOPE" = cycle-ui-before ]; then
             test -x "$DC_CHROME"
             (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &

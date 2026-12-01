@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../services/api';
 import { CERTIFICATE_TYPES } from './CertificatePolicy';
 import type { DrugItem } from './Forms/prescriptionTypes';
+import type { PriceItem } from '../store/useAccountingStore';
+import { normalizeStructuredAccountingItems } from './AccountingOdontogramSourcePolicy';
 
 export type LibreDraftV15 = {
   editor_schema: 'libre-v1'; title: string; content: string; custom_patient: string;
@@ -64,17 +66,43 @@ function parsePrescription(value:unknown): PrescriptionDraftV15|null {
 function canonical(value:unknown):string {
   return JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 }
-type EditorDraft = LibreDraftV15 | CertificateDraftV15 | PrescriptionDraftV15;
+export type QuoteDraftV15 = {editor_schema:'devis-v1'; items:PriceItem[]; doc_date:string};
+const quoteStrings=['description','dent'];
+const quoteOptionalStrings=['_odontogramKey','category','odontogramNotes','odontogramTreatmentCode'];
+const quoteKeys=new Set(['id','price','toothNumbers','catalogActId','odontogramSurfaces',...quoteStrings,...quoteOptionalStrings]);
+function parseQuote(value:unknown):QuoteDraftV15|null {
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const d=value as Record<string,unknown>;
+  const fields=['editor_schema','items','doc_date'];
+  if(Object.keys(d).length!==fields.length||fields.some(k=>!Object.hasOwn(d,k)))return null;
+  if(d.editor_schema!=='devis-v1'||!Array.isArray(d.items)||typeof d.doc_date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date))return null;
+  const ids=new Set<number>();
+  for(const line of d.items){
+    if(!line||typeof line!=='object'||Array.isArray(line)||Object.keys(line).some(k=>!quoteKeys.has(k)))return null;
+    if(!Number.isSafeInteger(line.id)||line.id<1||ids.has(line.id)||quoteStrings.some(k=>typeof line[k]!=='string'))return null;
+    ids.add(line.id);
+    if(typeof line.price!=='number'||!Number.isFinite(line.price)||line.price<0)return null;
+    if(quoteOptionalStrings.some(k=>line[k]!==undefined&&typeof line[k]!=='string'))return null;
+    if(line.catalogActId!==undefined&&(!Number.isSafeInteger(line.catalogActId)||line.catalogActId<1))return null;
+    if(line.toothNumbers!==undefined&&(!Array.isArray(line.toothNumbers)||line.toothNumbers.some((n:unknown)=>typeof n!=='number'||!Number.isSafeInteger(n)||n<1)))return null;
+    if(line.odontogramSurfaces!==undefined&&(!Array.isArray(line.odontogramSurfaces)||line.odontogramSurfaces.some((s:unknown)=>typeof s!=='string')))return null;
+  }
+  const items=d.items as PriceItem[];
+  if(canonical(normalizeStructuredAccountingItems(items))!==canonical(items))return null;
+  return {editor_schema:'devis-v1',items,doc_date:d.doc_date};
+}
+type EditorDraft = LibreDraftV15 | CertificateDraftV15 | PrescriptionDraftV15 | QuoteDraftV15;
 type DraftRecord = {id: string; revision: number; payload: {data: unknown}; payload_sha256: string};
 function validRecord<T extends EditorDraft>(row: unknown, parse: (value:unknown)=>T|null): row is DraftRecord {
   if (!row || typeof row !== 'object') return false;
   const d = row as DraftRecord;
   return typeof d.id === 'string' && Number.isSafeInteger(d.revision) && d.revision > 0 &&
-    typeof d.payload_sha256 === 'string' && /^[a-f0-9]{64}$/.test(d.payload_sha256) && !!parse(d.payload?.data);
+    typeof d.payload_sha256 === 'string' && /^[a-f0-9]{64}$/.test(d.payload_sha256) && !!parse(d.payload?.data) &&
+    ((d.payload.data as {editor_schema?:string}).editor_schema!=='devis-v1'||(Object.keys(d.payload).length===1&&Object.hasOwn(d.payload,'data')));
 }
 
 function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse, onRestore}: {
-  patientId: string; kind: 'libre'|'certificat'|'ordonnance'; value: T; parse:(value:unknown)=>T|null; onRestore: (value: T) => void;
+  patientId: string; kind: 'libre'|'certificat'|'ordonnance'|'devis'; value: T; parse:(value:unknown)=>T|null; onRestore: (value: T) => void;
 }) {
   const url = '/documents/drafts-v15/' + encodeURIComponent(patientId) + '/' + kind;
   const fingerprint = canonical(value);
@@ -192,4 +220,8 @@ export function CertificateDraftControlsV15(props:{patientId:string;value:Certif
 
 export function PrescriptionDraftControlsV15(props:{patientId:string;value:PrescriptionDraftV15;onRestore:(value:PrescriptionDraftV15)=>void}) {
   return <DraftControlsV15 {...props} kind="ordonnance" parse={parsePrescription}/>;
+}
+
+export function QuoteDraftControlsV15(props:{patientId:string;value:QuoteDraftV15;onRestore:(value:QuoteDraftV15)=>void}) {
+  return <DraftControlsV15 {...props} kind="devis" parse={parseQuote}/>;
 }

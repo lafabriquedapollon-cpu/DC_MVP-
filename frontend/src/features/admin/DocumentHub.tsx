@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useLayoutEffect } from 'react';
 import { cn } from '../../utils/cn';
 
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
-import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15, QuoteDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
 import { setPrescriptionDirty } from './DocumentStudio/PrescriptionDirtyState';
 import { setCertificateDirty } from './DocumentStudio/CertificateDirtyState';
 import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
@@ -118,6 +118,15 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
   const patientDetails = useDocumentHubPatient(patientId);
   const [selectedTeethFromOdontogram, setSelectedTeethFromOdontogram] = useState<SelectedSurfaceData[]>([]);
   const [echeancierPayload, setEcheancierPayload] = useState<any>(null);
+
+  // LAB only: prevent a global accounting editor from surviving a patient/account boundary.
+  // Leave same-patient Devis -> Honoraires navigation and existing archive editing unchanged.
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || import.meta.env.VITE_DOCUMENT_DRAFT_LAB !== 'true' || editData) return;
+    useAccountingStore.getState().reset();
+    setSelectedTeethFromOdontogram([]);
+    return () => { useAccountingStore.getState().reset(); };
+  }, [patientId, user?.id, editData]);
 
   const generatorParams = useMemo(() => ({
     patientId, patientDetails, activeTab, drugs, certifType, certifDays, certifStartDate, certifCustomMotif,
@@ -315,6 +324,15 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
               onRestore={d=>{
                 setDrugs(d.drugs); setPrescriptionIndication(d.indication); setShowLegalAnnotations(d.show_legal_annotations); setDocDate(d.doc_date);
                 setPrescriptionDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'devis' && patientId && user && allowedTabs.includes('devis') ? (
+            <QuoteDraftControlsV15 key={user.id + ':' + patientId + ':devis'} patientId={patientId}
+              value={{editor_schema:'devis-v1',items,doc_date:docDate}}
+              onRestore={d=>{
+                setItems(d.items); setDocDate(d.doc_date);
+                setSelectedTeethFromOdontogram([]);
+                generator.setHasChanges(true);
               }}
             />
           ) : undefined}

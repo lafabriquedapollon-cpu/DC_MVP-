@@ -44,7 +44,7 @@ try{
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
  mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
- for(const kind of ['libre','certificat','ordonnance']){
+ for(const kind of ['libre','certificat','ordonnance','devis']){
   stage='studio-'+kind;
   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
   const tabs=page.locator('[data-tour="document-tabs"]');
@@ -118,6 +118,61 @@ try{
     await p.getByRole('button',{name:'Fermer',exact:true}).click();
     await p.waitFor({state:'hidden'});
   };
+  if(kind==='devis'){
+    stage='devis-empty-save';
+    await save.click();await getStatus('Brouillon enregistré');
+    const empty=await readDraft();
+    mark('quote empty editor saved without financial flags',empty.revision===1&&empty.payload.data.editor_schema==='devis-v1'&&empty.payload.data.items.length===0&&Object.keys(empty.payload).length===1);
+    // Synthetic fixture inserted through the real draft endpoint only, not the catalogue or ledger.
+    const fixture={editor_schema:'devis-v1',doc_date:'2026-11-26',items:[
+      {id:901,description:'--- CI SYNTHETIC PHASE ---',dent:'0',price:0},
+      {id:902,description:'CI-SYNTHETIC QUOTE STRUCTURED',dent:'16',price:125.5,toothNumbers:[16],_odontogramKey:'16::ci-synthetic',category:'CI SYNTHETIC',catalogActId:990001,odontogramSurfaces:['O'],odontogramNotes:'CI-SYNTHETIC QUOTE NOTE',odontogramTreatmentCode:'CI-SYNTHETIC'},
+      {id:903,description:'CI-SYNTHETIC QUOTE MANUAL',dent:'24',price:250}
+    ]};
+    const seeded=await call(endpoint,'PUT',{expected_revision:1,payload:{data:fixture}});
+    mark('quote real API fixture saved',seeded.status===200&&seeded.body.draft.revision===2);
+    await page.reload();await panel.waitFor({timeout:60000});await getStatus('Un brouillon existe');
+    mark('quote restore required',await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
+    const inputs=page.getByPlaceholder('Rechercher un acte du catalogue...');
+    await inputs.nth(2).waitFor({timeout:30000});
+    mark('quote visible line order and restored total',JSON.stringify(await inputs.evaluateAll(nodes=>nodes.map(n=>n.value)))===JSON.stringify(fixture.items.map(i=>i.description))&&await page.getByText('375.5 MAD',{exact:true}).count()>0&&await save.isDisabled());
+    const manual=page.getByPlaceholder('--').nth(2);
+    await manual.fill('25');
+    await save.click();await getStatus('Brouillon enregistré');
+    const revised=await readDraft();
+    const canon=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+    const expected={...fixture,items:fixture.items.map(i=>i.id===903?{...i,dent:'25'}:i)};
+    mark('quote exact full editor payload after save',revised.revision===3&&canon(revised.payload)===canon({data:expected}));
+    await manual.fill('26');
+    const server={...expected,items:expected.items.map(i=>i.id===903?{...i,dent:'27'}:i)};
+    const competitor=await call(endpoint,'PUT',{expected_revision:3,payload:{data:server}});
+    assert.equal(competitor.status,200);
+    const conflict=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
+    await save.click();mark('quote stale save HTTP409',(await conflict).status()===409);
+    await getStatus('Conflit de révision');
+    mark('quote conflict keeps input and exact server state',await manual.inputValue()==='26'&&(await readDraft()).revision===4&&canon((await readDraft()).payload)===canon({data:server})&&await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
+    mark('quote latest revision restored',await manual.inputValue()==='27'&&await save.isDisabled());
+    const fees=await call('/api/documents/drafts-v15/'+patient.id+'/honoraires');
+    mark('quote no honoraires draft',fees.status===200&&fees.body.draft===null);
+    const archive=await call('/api/documents/?patient_id='+patient.id);
+    mark('quote no issued document',archive.status===200&&archive.body.total===0&&archive.body.documents.length===0);
+    mark('quote no restored content in web storage',await page.evaluate(()=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes('CI-SYNTHETIC QUOTE NOTE')||v.includes('CI-SYNTHETIC QUOTE MANUAL')||v.includes('CI-SYNTHETIC QUOTE STRUCTURED'))));
+    // Real second patient in the same synthetic cabinet, browser full navigation.
+    const other=await call('/api/patients/','POST',{nom:'CI-SYNTHETIC',prenom:'QuoteOther',date_naissance:'2001-04-06',sexe:'M',telephone:'0600000096'});
+    assert.equal(other.status,200);assert(Number.isInteger(other.body.id)&&other.body.id!==patient.id);
+    const otherEndpoint='/api/documents/drafts-v15/'+other.body.id+'/devis';
+    const otherBefore=await call(otherEndpoint);
+    mark('quote independent patient draft absent',otherBefore.status===200&&otherBefore.body.draft===null);
+    await page.goto(web+'/patients/'+other.body.id+'?tab=admin&documentTab=devis');
+    await panel.waitFor({timeout:60000});await getStatus('Aucun brouillon enregistré');
+    mark('quote other patient editor contains no previous rows',await page.getByPlaceholder('Rechercher un acte du catalogue...').count()===0);
+    await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab=devis');
+    await panel.waitFor({timeout:60000});await getStatus('Un brouillon existe');
+    mark('quote original patient draft remains exact',await save.isDisabled()&&canon((await readDraft()).payload)===canon({data:server}));
+    continue;
+  }
   if(kind==='ordonnance'){
     stage='ordonnance-save';
     const studio=page.locator('[data-prescription-intelligence-studio="v1"]');
@@ -315,4 +370,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,80);
+assert.equal(rows.length,107);
