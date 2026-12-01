@@ -4,7 +4,7 @@ import { cn } from '../../utils/cn';
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
-import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15, QuoteDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15, QuoteDraftControlsV15, FeesDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
 import { setPrescriptionDirty } from './DocumentStudio/PrescriptionDirtyState';
 import { setCertificateDirty } from './DocumentStudio/CertificateDirtyState';
 import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
@@ -333,6 +333,17 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
               value={{editor_schema:'devis-v1',items,doc_date:docDate}}
               onRestore={d=>{
                 setItems(d.items); setDocDate(d.doc_date);
+                setSelectedTeethFromOdontogram([]);
+                generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'honoraires' && patientId && user && allowedTabs.includes('honoraires') ? (
+            <FeesDraftControlsV15 key={user.id + ':' + patientId + ':honoraires'} patientId={patientId}
+              value={{editor_schema:'honoraires-v1',items,doc_date:docDate,payment_status:paymentStatus,payment_mode:paymentMode,is_accounted:isAccounted,is_global_note:isGlobalNote,installments}}
+              onRestore={d=>{
+                setItems(d.items); setDocDate(d.doc_date);
+                setPaymentStatus(d.payment_status); setPaymentMode(d.payment_mode);
+                setIsAccounted(d.is_accounted); setIsGlobalNote(d.is_global_note); setInstallments(d.installments);
                 setSelectedTeethFromOdontogram([]);
                 generator.setHasChanges(true);
               }}
