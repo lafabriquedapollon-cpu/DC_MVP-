@@ -8,7 +8,7 @@ import {createHash,randomInt} from 'node:crypto';
 const base='http://127.0.0.1:8008';
 assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_SYNTH_PASSWORD&&process.env.DC_EVIDENCE);
 const evidence=[];
-const scope=process.env.DC_TEST_SCOPE;assert(['stock-session','platform-desktop','archive-boundary'].includes(scope),'explicit isolated test scope required');
+const scope=process.env.DC_TEST_SCOPE;assert(['stock-session','platform-desktop','archive-boundary','cycle-preview'].includes(scope),'explicit isolated test scope required');
 const request=async(label,path,{method='GET',headers={},body,status}={})=>{
  const r=await fetch(base+path,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
  const row={label,method,status:r.status,expected:status,pass:r.status===status};evidence.push(row);console.log('LOT04_J2_CASE '+JSON.stringify(row));
@@ -187,7 +187,64 @@ with database.SessionLocal() as first, database.SessionLocal() as second:
  for(const [name,pass] of Object.entries(raceProof))mark('A13-R4 '+name,pass===true);
 
 };
-if(scope==='archive-boundary'){
+
+if(scope==='cycle-preview'){
+ try{
+  const A=await register((await login('ci-owner@example.com')).access_token);
+  const B=await register((await login('ci-other@example.com')).access_token);
+  const patient=async(h,tel)=>(await post('J3 synthetic patient','/api/patients/',h,{nom:'CI-SYNTHETIC',prenom:'PreviewBoundary',date_naissance:'2001-04-05',sexe:'M',telephone:tel},200)).body;
+  const pa=await patient(A,'0600000095'),pb=await patient(B,'0600000096');
+  mark('J3 separate cabinets with matching synthetic patient names',pa.id!==pb.id&&pa.employer_id!==pb.employer_id);
+  const snapshotCode=guardPython+`
+from sqlalchemy import MetaData,Table,select
+from hashlib import sha256
+from pathlib import Path
+p=json.load(sys.stdin)
+names=['document_archives','actes','payments','installment_plans','installments','appointments','doctor_act_habits','cabinet_catalog_act_preferences']
+with database.SessionLocal() as db:
+ out={}
+ for name in names:
+  t=Table(name,MetaData(),autoload_with=db.get_bind())
+  rows=sorted(json.dumps(dict(row),sort_keys=True,default=str) for row in db.execute(select(t)).mappings())
+  out[name]={'count':len(rows),'hash':sha256(json.dumps(rows).encode()).hexdigest()}
+ root=Path(os.environ['MEDIA_ROOT'])/'archives'
+ out['archived_media']={str(x.relative_to(root)):sha256(x.read_bytes()).hexdigest() for x in sorted(root.rglob('*')) if x.is_file()}
+ print(json.dumps(out,sort_keys=True))
+`;
+  const snapshot=()=>oracle(snapshotCode,null);
+  const preview=async(h,p,type,payload=data[type])=>post('J3 '+type+' preview with archive=true',D+'/generate?archive=true&preview=true',h,{patient_id:p.id,type,data:payload,is_accounted:true,payment_status:'PAYE'},200);
+  const readPdf=async(h,url)=>{
+   assert(typeof url==='string'&&url.startsWith('static/documents/')&&url.includes('preview_token='));
+   const res=await fetch(base+'/api/'+url,{headers:h,signal:AbortSignal.timeout(15000)});
+   const bytes=Buffer.from(await res.arrayBuffer());
+   return {status:res.status,pdf:bytes.subarray(0,5).toString()==='%PDF-',hash:createHash('sha256').update(bytes).digest('hex')};
+  };
+  const before=await snapshot(), proof={types:{},collision:[]};
+  for(const type of ['ordonnance','certificat','devis','honoraires','libre']){
+   const x=await preview(A,pa,type),url=x.body?.pdf_url;
+   const own=await readPdf(A,url),foreign=await readPdf(B,url);
+   const noToken=await fetch(base+'/api/'+url.split('?')[0],{headers:A,signal:AbortSignal.timeout(15000)});
+   await noToken.arrayBuffer();
+   const after=await snapshot();
+   const row={validPdf:own.status===200&&own.pdf,foreignDenied:[403,404].includes(foreign.status),missingTokenDenied:[403,404].includes(noToken.status),noBusinessMutation:JSON.stringify(before)===JSON.stringify(after),noAppointmentSuggestion:x.body?.rdv_suggestion==null};
+   proof.types[type]=row;
+   for(const [key,value] of Object.entries(row))deferredMark('J3 '+type+' '+key,value);
+  }
+  for(let i=0;i<3;i++){
+   const [x,y]=await Promise.all([preview(A,pa,'libre',{title:'CI-COLLISION',content:'CI-SYNTHETIC CABINET A'}),preview(B,pb,'libre',{title:'CI-COLLISION',content:'CI-SYNTHETIC CABINET B'})]);
+   const u=x.body?.pdf_url,v=y.body?.pdf_url;
+   const [a,b]=await Promise.all([readPdf(A,u),readPdf(B,v)]);
+   const row={separatePaths:u.split('?')[0]!==v.split('?')[0],differentPdfBytes:a.pdf&&b.pdf&&a.hash!==b.hash,ownReads:a.status===200&&b.status===200};
+   proof.collision.push(row);
+   for(const [key,value] of Object.entries(row))deferredMark('J3 concurrent two-tenant preview '+i+' '+key,value);
+  }
+  const end=await snapshot();
+  proof.finalBusinessUnchanged=JSON.stringify(before)===JSON.stringify(end);
+  deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-preview.json',JSON.stringify(proof));
+  assert.equal(deferred.length,0,'J3 preview contract violations: '+deferred.join('; '));
+ }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
+}else if(scope==='archive-boundary'){
  try{
   const seed=await oracle(guardPython+`
 with database.SessionLocal() as db:
