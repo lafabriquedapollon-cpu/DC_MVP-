@@ -2,6 +2,7 @@
 // Synthetic patients only; no token minting, credentials in evidence, or mocked authorization.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {proveDraftRestart} from './ci-v15-lot04-draft-restart.mjs';
 import {execFileSync,spawn} from 'node:child_process';
 const isolatedPython=(code,input)=>new Promise((resolve,reject)=>{const child=spawn(process.env.DC_PYTHON,['-c',code],{stdio:['pipe','pipe','ignore']});let output='';const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('SQLCipher oracle timeout'));},30000);child.stdout.setEncoding('utf8');child.stdout.on('data',v=>{output+=v;if(output.length>65536)child.kill('SIGKILL')});child.on('error',e=>{clearTimeout(timer);reject(e)});child.on('close',rc=>{clearTimeout(timer);rc===0?resolve(output):reject(new Error('SQLCipher oracle nonzero exit'))});child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(input))});
 import {createHash,randomInt} from 'node:crypto';
@@ -459,6 +460,9 @@ print(json.dumps(run(p['pa'],p['pb'])))
   await put('J3 B2-B internal flag denied',lp,A,{expected_revision:4,payload:{data:{_replace_archive_id:1}}},422);
   mark('J3 B2-B final no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b2-restart-expected.json',JSON.stringify(restartRows));
+  // Keep the pre-restart client cookies solely in this live process.
+  await proveDraftRestart({A,B,expected:restartRows,login});
+  mark('J3 B2-B post-restart no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{
