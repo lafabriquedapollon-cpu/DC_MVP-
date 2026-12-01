@@ -17,11 +17,23 @@ const login=async email=>{
  assert.equal(r.status,200);
  const auth=await r.json();
  const headers={Authorization:'Bearer '+auth.access_token};
+ // A fresh client has no workstation cookie. Preserve the persisted enrollment
+ // boundary, then use the existing owner-authorized enrollment workflow.
  const station=await fetch(base+'/api/workstation/state',{headers,signal:AbortSignal.timeout(15000)});
- assert.equal(station.status,200);
- const cookie=station.headers.getSetCookie().find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));
- assert(cookie);await station.arrayBuffer();
- return {...headers,Cookie:cookie.split(';')[0]};
+ const rejected=await station.json();
+ mark('J3 B2-B restart fresh client enrollment required',station.status===423&&rejected.detail==='WORKSTATION_ENROLLMENT_REQUIRED');
+ const denied=await fetch(base+'/api/documents/drafts-v15/'+expected.find(r=>r.side===(email==='ci-owner@example.com'?'A':'B')).patient+'/libre',{headers,signal:AbortSignal.timeout(15000)});
+ const denial=await denied.json();
+ mark('J3 B2-B restart no workstation access denied',denied.status===423&&denial.detail==='WORKSTATION_IDENTITY_REQUIRED');
+ const enrollment=await fetch(base+'/api/workstation/enroll',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({accountPassword:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
+ const state=await enrollment.json();
+ const cookie=enrollment.headers.getSetCookie().find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));
+ mark('J3 B2-B restart authorized enrollment',enrollment.status===200&&!!cookie&&!!state.workstationId&&state.defaultExperience==='cabinet'&&state.stationLocked===false);
+ const enrolledHeaders={...headers,Cookie:cookie.split(';')[0]};
+ const verified=await fetch(base+'/api/workstation/state',{headers:enrolledHeaders,signal:AbortSignal.timeout(15000)});
+ const verifiedState=await verified.json();
+ mark('J3 B2-B restart enrolled workstation verified',verified.status===200&&verifiedState.workstationId===state.workstationId&&verifiedState.stationLocked===false);
+ return enrolledHeaders;
 };
 try{
  const A=await login('ci-owner@example.com'),B=await login('ci-other@example.com');
