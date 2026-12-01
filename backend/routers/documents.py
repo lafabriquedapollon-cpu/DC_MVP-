@@ -1,7 +1,7 @@
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, StrictInt
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictBool, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, and_, or_
 from typing import List, Optional, Dict
@@ -120,6 +120,56 @@ def put_draft_v15(patient_id: int, kind: str, request: DraftWriteV15,
     _require_draft_lab_schema(db)
     result = save_draft(db, current_user, patient_id, kind, request.expected_revision, request.payload)
     return JSONResponse({"draft": result}, headers={"Cache-Control": "no-store"})
+
+
+class ValidationPreviewV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: StrictInt
+    author_practitioner_id: StrictInt
+
+
+class ValidationConfirmV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proof_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    expected_revision: StrictInt
+    preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirm: StrictBool
+
+
+def _require_validation_lab_schema(db):
+    _require_draft_lab_schema(db)
+    from sqlalchemy import inspect
+    from backend.services.document_validation_v15 import TABLE_NAME
+    if not inspect(db.connection()).has_table(TABLE_NAME):
+        raise HTTPException(503, "Validation indisponible : schéma non qualifié")
+
+
+@router.post("/validation-v15/{patient_id}/{kind}/preview")
+async def validation_preview_v15(patient_id: int, kind: str, request: ValidationPreviewV15,
+                                db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    row, req, context = validation.current(db,current_user,patient_id,kind,request.author_practitioner_id)
+    if row["revision"] != request.expected_revision:
+        raise HTTPException(409,"Révision obsolète")
+    before = (row["id"],row["revision"],row["payload_sha256"],context)
+    # Release read transaction before real PDF generation in its separate session.
+    db.rollback()
+    result = await generate_document(req, archive=False, preview=True, force=False, db=db, current_user=current_user)
+    db.rollback()
+    proof = validation.register_preview(db,current_user,patient_id,kind,request.author_practitioner_id,before,result["pdf_url"],DOCS_DIR)
+    return JSONResponse(proof,headers={"Cache-Control":"no-store"})
+
+
+@router.post("/validation-v15/{patient_id}/{kind}/confirm")
+def validation_confirm_v15(patient_id: int, kind: str, request: ValidationConfirmV15,
+                           db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    if request.confirm is not True:
+        raise HTTPException(422,"Confirmation explicite requise")
+    proof = validation.confirm(db,current_user,patient_id,kind,request.proof_id,request.expected_revision,request.preview_sha256,DOCS_DIR)
+    return JSONResponse(proof,headers={"Cache-Control":"no-store"})
 
 
 def can_read_historic_bilan(patient: models.Patient, actor: models.User) -> bool:

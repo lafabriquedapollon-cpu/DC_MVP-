@@ -463,6 +463,64 @@ print(json.dumps(run(p['pa'],p['pb'])))
   // Keep the pre-restart client cookies solely in this live process.
   await proveDraftRestart({A,B,expected:restartRows,login});
   mark('J3 B2-B post-restart no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  // D4-A1: one real editor codec first, no issuance consumer and no legacy route changes.
+  const vpath=D+'/validation-v15/'+pb.id+'/libre';
+  await post('D4-A1 absent validation schema fails closed',vpath+'/preview',B,{expected_revision:1,author_practitioner_id:pb.employer_id},503);
+  await oracle(guardPython+`
+import importlib.util
+from pathlib import Path
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from backend.core.schema_runtime import assert_database_at_current_head
+spec=importlib.util.spec_from_file_location("validation_candidate",Path("backend/alembic/versions/neo000000035_document_validation_v15.py"))
+migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
+assert_database_at_current_head(database.engine)
+with database.engine.begin() as conn:
+ assert "document_validation_v15" not in sa.inspect(conn).get_table_names()
+ with Operations.context(MigrationContext.configure(conn)):
+  migration.upgrade()
+assert_database_at_current_head(database.engine)
+print(json.dumps(True))
+`,null);
+  const dpath=draftUrl(pb,'libre');
+  const prior=(await get('D4-A1 current private draft',dpath,B,200)).body.draft;
+  await post('D4-A1 generic draft is not validated editor schema',vpath+'/preview',B,{expected_revision:prior.revision,author_practitioner_id:pb.employer_id},422);
+  const editor={editor_schema:'libre-v1',title:'CI SYNTHETIC VALIDATION',content:'CI SYNTHETIC EXACT VERSION',custom_patient:'',custom_date:'',doc_date:'2026-11-26',hide_patient_header:false,page_size:'A5',alignment:'left'};
+  const saved=(await put('D4-A1 save exact editor',dpath,B,{expected_revision:prior.revision,payload:{data:editor}},200)).body.draft;
+  const opts={expected_revision:saved.revision,author_practitioner_id:pb.employer_id};
+  await post('D4-A1 foreign patient denied',vpath+'/preview',A,{...opts,author_practitioner_id:pa.employer_id},404);
+  await post('D4-A1 substituted author denied',vpath+'/preview',B,{...opts,author_practitioner_id:pa.employer_id},403);
+  await post('D4-A1 stale revision denied',vpath+'/preview',B,{...opts,expected_revision:saved.revision-1},409);
+  await post('D4-A1 caller supplied PDF forbidden',vpath+'/preview',B,{...opts,pdf_url:'arbitrary'},422);
+  await post('D4-A1 unsupported kind remains closed',D+'/validation-v15/'+pb.id+'/ordonnance/preview',B,opts,503);
+  const p=(await post('D4-A1 server renders exact saved Libre draft',vpath+'/preview',B,opts,200)).body;
+  const read=await readPdf(B,p.pdf_url,true);
+  mark('D4-A1 actual PDF exact hash and synthetic content',read.status===200&&read.pdf&&read.hash===p.preview_sha256&&read.text.includes('CI SYNTHETIC EXACT VERSION')&&p.draft_sha256===saved.payload_sha256&&p.issuance_authorized===false);
+  const c={proof_id:p.proof_id,expected_revision:saved.revision,preview_sha256:p.preview_sha256,confirm:true};
+  await post('D4-A1 explicit confirmation required',vpath+'/confirm',B,{...c,confirm:false},422);
+  await post('D4-A1 strict confirmation required',vpath+'/confirm',B,{...c,confirm:'true'},422);
+  await post('D4-A1 forged hash denied',vpath+'/confirm',B,{...c,preview_sha256:'0'.repeat(64)},409);
+  await post('D4-A1 foreign confirmation denied',vpath+'/confirm',A,c,404);
+  const confirmed=(await post('D4-A1 explicit confirm exact version',vpath+'/confirm',B,c,200)).body;
+  mark('D4-A1 confirmed evidence never grants issuance',confirmed.proof_id===p.proof_id&&confirmed.preview_sha256===p.preview_sha256&&confirmed.issuance_authorized===false&&Number.isInteger(confirmed.confirmed_at));
+  await post('D4-A1 replay confirmation denied',vpath+'/confirm',B,c,409);
+  const p2=(await post('D4-A1 second independent exact preview',vpath+'/preview',B,opts,200)).body;
+  await put('D4-A1 change invalidates old proof',dpath,B,{expected_revision:saved.revision,payload:{data:{...editor,content:'CI SYNTHETIC CHANGED VERSION'}}},200);
+  await post('D4-A1 changed revision refuses confirmation',vpath+'/confirm',B,{...c,proof_id:p2.proof_id,preview_sha256:p2.preview_sha256},409);
+  const persisted=await oracle(guardPython+`
+import sqlalchemy as sa
+from backend.core.schema_runtime import assert_database_at_current_head
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows=db.execute(sa.select(t)).mappings().all()
+ ok=len(rows)==2 and sum(r["confirmed_at"] is not None for r in rows)==1 and any(r["id"]==p["id"] and r["preview_sha256"]==p["hash"] and r["confirmed_at"] is not None for r in rows)
+assert_database_at_current_head(database.engine)
+print(json.dumps(ok))
+`,{id:p.proof_id,hash:p.preview_sha256});
+  mark('D4-A1 persisted confirmation distinct from unconfirmed preview',persisted===true);
+  mark('D4-A1 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{

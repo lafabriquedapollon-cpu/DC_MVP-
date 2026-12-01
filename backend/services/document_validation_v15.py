@@ -1,0 +1,148 @@
+"""D4-A1 isolated Libre validation evidence only; no issuance consumer.
+
+The server renders the saved editor version, never a caller's arbitrary PDF.
+Proof remains bound to the exact PDF bytes, private draft and current actor.
+No approval for clinical use, financial mutation or legacy route authorization.
+"""
+from __future__ import annotations
+
+from datetime import date
+from hashlib import sha256
+import json
+from pathlib import Path
+import time
+from uuid import uuid4
+import re
+
+import sqlalchemy as sa
+from fastapi import HTTPException
+
+from backend import models, schemas
+from backend.services.document_draft_store_v15 import read_draft, TABLE_NAME as DRAFT_TABLE
+from backend.services.practitioner_policy import is_assignable_practitioner
+from backend.services.document_preview_token import PREVIEW_TOKEN_TTL_SECONDS, verify_document_preview_token
+
+TABLE_NAME = "document_validation_v15"
+FIELDS = {"editor_schema","title","content","custom_patient","custom_date","doc_date","hide_patient_header","page_size","alignment"}
+
+
+def digest(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(",",":"), ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")).hexdigest()
+
+
+def libre_request(patient_id, payload):
+    if type(payload) is not dict or set(payload) != {"data"}:
+        raise HTTPException(422, "Brouillon Libre incompatible")
+    d = payload["data"]
+    if type(d) is not dict or set(d) != FIELDS or d["editor_schema"] != "libre-v1":
+        raise HTTPException(422, "Brouillon Libre incompatible")
+    if any(type(d[k]) is not str for k in FIELDS - {"hide_patient_header"}) or type(d["hide_patient_header"]) is not bool:
+        raise HTTPException(422, "Champs Libre invalides")
+    if (not d["title"].strip() or len(d["title"]) > 200 or not d["content"].strip()
+            or len(d["custom_patient"]) > 500 or len(d["custom_date"]) > 120
+            or d["page_size"] not in {"A4","A5"} or d["alignment"] not in {"left","center","right","justify"}):
+        raise HTTPException(422, "Champs Libre invalides")
+    try:
+        if date.fromisoformat(d["doc_date"]).isoformat() != d["doc_date"]:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422, "Date Libre invalide")
+    return schemas.DocumentRequest(type="libre", patient_id=patient_id,
+        data={k:v for k,v in d.items() if k != "editor_schema"},
+        is_accounted=False, payment_status="EN_ATTENTE")
+
+
+def current(db, actor, patient_id, kind, author_id):
+    if kind != "libre":
+        raise HTTPException(503, "Validation de ce type non qualifiée")
+    db.expire_all()
+    row = read_draft(db, actor, patient_id, kind)
+    if actor.id != author_id or not is_assignable_practitioner(actor, actor.get_employer_id()):
+        raise HTTPException(403, "Validation réservée au praticien auteur actif")
+    if not row:
+        raise HTTPException(404, "Brouillon introuvable")
+    patient = db.get(models.Patient, patient_id)
+    context = digest([patient.id, patient.nom, patient.prenom, patient.date_naissance,
+                      actor.id, actor.nom_complet, actor.get_employer_id()])
+    return row, libre_request(patient_id,row["payload"]), context
+
+
+def lock_draft(db, row):
+    t = sa.Table(DRAFT_TABLE,sa.MetaData(),autoload_with=db.connection())
+    n = db.execute(t.update().where(t.c.id==row["id"], t.c.revision==row["revision"],
+        t.c.payload_sha256==row["payload_sha256"]).values(revision=t.c.revision)).rowcount
+    if n != 1:
+        raise HTTPException(409,"Brouillon modifié")
+
+
+def table(db):
+    return sa.Table(TABLE_NAME,sa.MetaData(),autoload_with=db.connection())
+
+
+def pdf_bytes(documents_dir, relative):
+    if not isinstance(relative,str) or not re.fullmatch(r"cycle-previews-v1/preview-[a-z0-9_]+/[0-9]{4}/(?:0[1-9]|1[0-2])/[^/\\\\:]+[.]pdf",relative):
+        raise HTTPException(409,"Aperçu invalide")
+    root = Path(documents_dir).absolute()
+    path = root / relative
+    try:
+        if path.resolve() != path or any(p.is_symlink() for p in [root,*path.parents,path]):
+            raise ValueError()
+        if not path.is_file() or path.stat().st_size > 20*1024*1024:
+            raise ValueError()
+        content = path.read_bytes()
+        if not content.startswith(b"%PDF-") or len(content)>20*1024*1024:
+            raise ValueError()
+    except (OSError,ValueError):
+        raise HTTPException(409,"Aperçu indisponible ou invalide")
+    return sha256(content).hexdigest(), len(content)
+
+
+def register_preview(db, actor, patient_id, kind, author_id, before, pdf_url, documents_dir):
+    row, req, context = current(db,actor,patient_id,kind,author_id)
+    lock_draft(db,row)
+    row, req, context = current(db,actor,patient_id,kind,author_id)
+    if (row["id"],row["revision"],row["payload_sha256"],context) != before:
+        raise HTTPException(409,"Brouillon ou contexte modifié pendant le rendu")
+    prefix = "static/documents/"
+    if not pdf_url.startswith(prefix) or "?preview_token=" not in pdf_url:
+        raise HTTPException(409,"Aperçu non confirmé")
+    relative, token = pdf_url[len(prefix):].split("?preview_token=",1)
+    if not verify_document_preview_token(token,actor.get_employer_id(),relative):
+        raise HTTPException(409,"Aperçu expiré")
+    pdf_hash,size = pdf_bytes(documents_dir,relative)
+    proof_id = str(uuid4())
+    expiry = min(int(token.split(".",1)[0]),int(time.time())+PREVIEW_TOKEN_TTL_SECONDS)
+    db.execute(table(db).insert().values(id=proof_id,draft_id=row["id"],employer_id=actor.get_employer_id(),
+        actor_id=actor.id,author_id=author_id,patient_id=patient_id,kind=kind,revision=row["revision"],
+        draft_sha256=row["payload_sha256"],request_sha256=digest(req.model_dump(mode="json")),
+        context_sha256=context,preview_path=relative,preview_sha256=pdf_hash,preview_size=size,expires_at=expiry))
+    db.commit()
+    return {"proof_id":proof_id,"revision":row["revision"],"draft_sha256":row["payload_sha256"],
+            "preview_sha256":pdf_hash,"preview_size":size,"pdf_url":pdf_url,"expires_at":expiry,
+            "issuance_authorized":False}
+
+
+def confirm(db, actor, patient_id, kind, proof_id, revision, pdf_hash, documents_dir):
+    t = table(db)
+    row, req, context = current(db,actor,patient_id,kind,actor.id)
+    lock_draft(db,row)
+    row, req, context = current(db,actor,patient_id,kind,actor.id)
+    scope = sa.and_(t.c.id==proof_id,t.c.employer_id==actor.get_employer_id(),t.c.actor_id==actor.id,
+                   t.c.author_id==actor.id,t.c.patient_id==patient_id,t.c.kind==kind)
+    proof = db.execute(sa.select(t).where(scope)).mappings().one_or_none()
+    if proof is None:
+        raise HTTPException(404,"Preuve introuvable")
+    now = int(time.time())
+    if (proof["confirmed_at"] is not None or now >= proof["expires_at"]
+            or revision != row["revision"] or proof["revision"] != revision or proof["draft_id"] != row["id"]
+            or proof["draft_sha256"] != row["payload_sha256"] or proof["context_sha256"] != context
+            or proof["request_sha256"] != digest(req.model_dump(mode="json"))
+            or proof["preview_sha256"] != pdf_hash):
+        raise HTTPException(409,"Preuve obsolète ou incompatible")
+    if pdf_bytes(documents_dir,proof["preview_path"]) != (proof["preview_sha256"],proof["preview_size"]):
+        raise HTTPException(409,"Octets de l’aperçu modifiés")
+    if db.execute(t.update().where(scope,t.c.confirmed_at.is_(None),t.c.expires_at>now).values(confirmed_at=now)).rowcount!=1:
+        raise HTTPException(409,"Confirmation concurrente ou expirée")
+    db.commit()
+    return {"proof_id":proof_id,"revision":revision,"preview_sha256":pdf_hash,"confirmed_at":now,
+            "issuance_authorized":False}
