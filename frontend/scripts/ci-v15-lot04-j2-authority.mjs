@@ -1099,7 +1099,7 @@ with database.SessionLocal() as db:
  mark('A13 real signed fixture is valid',a13Before.valid&&a13Before.signed&&a13Before.fileHash===a13Before.bytesHash&&a13Before.author===a13Before.signer);
  const a13Form=new FormData();
  a13Form.append('file',new Blob([Buffer.from(a13Fixture.replacement,'base64')],{type:'application/pdf'}),a13Fixture.filename);
- const a13Resp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'certificat',on_conflict:'overwrite'}),{method:'POST',headers:H['admin-read'],body:a13Form,signal:AbortSignal.timeout(15000)});
+ const a13Resp=await fetch(base+D+'/archive?'+new URLSearchParams({patient_id:String(a13Patient.id),doc_type:'CERTIFICAT',on_conflict:'OVERWRITE'}),{method:'POST',headers:H['admin-read'],body:a13Form,signal:AbortSignal.timeout(15000)});
  await a13Resp.arrayBuffer();
  const a13After=await oracle(a13StateCode,{doc:a13Fixture.id});
  const a13Unchanged=JSON.stringify(a13After)===JSON.stringify(a13Before);
