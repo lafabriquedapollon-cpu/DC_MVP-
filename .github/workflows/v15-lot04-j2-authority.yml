@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J2 J3 B2 B R3 original workstation restart isolation FAST FUE-I LAB
+name: V1.5 LOT04 J2 J3 B2 C visual BEFORE isolation FAST FUE-I LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -7,8 +7,8 @@ on:
       scope:
         description: 'Targeted iteration or full J2 qualification'
         type: choice
-        options: [cycle-preview, archive-boundary, stock-session]
-        default: cycle-preview
+        options: [cycle-ui-before, cycle-preview, archive-boundary, stock-session]
+        default: cycle-ui-before
 permissions:
   contents: read
 concurrency:
@@ -20,9 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: ["${{ inputs.scope || 'cycle-preview' }}"]
+        scope: ["${{ inputs.scope || 'cycle-ui-before' }}"]
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.scope == 'stock-session' && 40 || 12 }}
+    timeout-minutes: ${{ matrix.scope == 'stock-session' && 40 || matrix.scope == 'cycle-ui-before' && 20 || 12 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,9 +35,15 @@ jobs:
         with:
           node-version: '24'
       - name: Install locked frontend dependencies
-        if: matrix.scope == 'stock-session'
+        if: matrix.scope == 'stock-session' || matrix.scope == 'cycle-ui-before'
         working-directory: frontend
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install isolated browser tooling
+        if: matrix.scope == 'cycle-ui-before'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
       - name: Validate integration driver syntax
         run: node --check frontend/scripts/ci-v15-lot04-j2-authority.mjs
       - name: Validate all Python source syntax
@@ -68,7 +74,7 @@ jobs:
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
           ns="dc-rehearsal-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
           export DC_LAB_ROOT="$lab"
@@ -76,7 +82,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium || true)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -101,11 +107,11 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = '1488820dc49f7edbb60b3f64b0087c192810acfb'
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '6e1aa8d1806ae0892f3dca9af3def81f97dc54ae'
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-restart.mjs frontend/scripts/ci-v15-lot04-j2-authority.mjs .github/workflows/v15-lot04-j2-authority.yml | sort)"
-          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-draft-ui-before.mjs | sort)"
+          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs frontend/scripts/ci-v15-lot04-draft-ui-before.mjs | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
@@ -312,7 +318,12 @@ jobs:
           PY
           # Allow two bounded real login Retry-After windows plus the full authority campaign.
           # Do not reset rate limits, retry indefinitely, or weaken assertion deadlines.
-          if [ "$DC_TEST_SCOPE" = cycle-preview ]; then
+          if [ "$DC_TEST_SCOPE" = cycle-ui-before ]; then
+            test -x "$DC_CHROME"
+            (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
+            vite_pid=$!
+            timeout --kill-after=10s 300s node frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
+          elif [ "$DC_TEST_SCOPE" = cycle-preview ]; then
             test ! -e "$DC_LAB_ROOT/draft-restart-request"
             test ! -e "$DC_LAB_ROOT/draft-restart-ready"
             timeout --kill-after=10s 300s node frontend/scripts/ci-v15-lot04-j2-authority.mjs &
