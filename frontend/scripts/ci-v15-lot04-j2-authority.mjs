@@ -521,6 +521,7 @@ print(json.dumps(ok))
 `,{id:p.proof_id,hash:p.preview_sha256});
   mark('D4-A1 persisted confirmation distinct from unconfirmed preview',persisted===true);
   mark('D4-A1 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  {
   // D4-A2: independent real HTTP probes against synthetic-only DB/PDF fixtures.
   const fresh=(await get('D4-A2 current changed draft',dpath,B,200)).body.draft;
   const freshOpts={...opts,expected_revision:fresh.revision};
@@ -593,6 +594,7 @@ with database.SessionLocal() as db:
   mark('D4-A2 negative proofs remain unconfirmed',resistance.rowCount===6&&resistance.confirmedCount===1&&resistance.raceConfirmed===true);
   mark('D4-A2 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-resistance.json',JSON.stringify({attempts,resistance,businessUnchanged:true}));
+  }
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{
