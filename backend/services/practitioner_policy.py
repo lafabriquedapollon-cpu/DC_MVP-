@@ -29,8 +29,11 @@ def is_assignable_practitioner(user: models.User, employer_id: int) -> bool:
         return False
     if not user.is_active or user.approval_status != models.ApprovalStatus.APPROVED.value:
         return False
+    # Root ADMIN is a cabinet-administration role, not proof of clinical credentials.
+    # Preserve the account and its administrative rights; clinical eligibility stays
+    # denied until separately verified and explicitly authorized. No automatic migration.
     if user.id == employer_id:
-        return user.role in (models.UserRole.DENTISTE, models.UserRole.ADMIN)
+        return user.role == models.UserRole.DENTISTE
     return user.employer_id == employer_id and user.role == models.UserRole.DENTISTE
 
 

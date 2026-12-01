@@ -898,7 +898,7 @@ with database.SessionLocal() as db:
  mark('synthetic fixture exact bytes and three audit transitions, no print mutation',Object.values(sheetProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b2b-db.json',JSON.stringify({...sheetProof,producerRouteQualified:false,ngapDefaultLocked:sheetFixture.ngapDefaultLocked}));
 
- // A9: platform account is not a clinical practitioner; retain historical nonreserved root ADMIN.
+ // A9/A12: neither platform nor unverified historical root ADMIN is a clinical practitioner.
  const roleProof=await oracle(guardPython+`
 from backend.routers.auth import is_superadmin_user,has_permission
 from backend.services.practitioner_policy import is_assignable_practitioner,is_reserved_platform_identity,resolve_document_author
@@ -917,9 +917,9 @@ with database.SessionLocal() as db:
    return False
   except HTTPException as e:
    return e.status_code==code
- print(json.dumps({'platformId':platform.id,'platformIdentity':is_superadmin_user(platform) and is_reserved_platform_identity(platform),'platformNonclinicalPermissionPreserved':has_permission(platform,'patients'),'platformAuthorDenied':not is_assignable_practitioner(platform,platform.id) and denied(platform,None,422) and denied(platform,platform.id,403),'platformCertificateDenied':not is_authorized_certificate_signer(platform),'employeeAdminDenied':not is_assignable_practitioner(employee,p['owner']) and not is_authorized_certificate_signer(employee),'ownerPreserved':is_assignable_practitioner(root,root.id) and is_authorized_certificate_signer(root) and resolve_document_author(db,root,None).id==root.id,'legacyRootCompatibility':not is_reserved_platform_identity(legacy) and is_assignable_practitioner(legacy,legacy.id) and is_authorized_certificate_signer(legacy),'legacyCannotActInOtherCabinet':not is_assignable_practitioner(legacy,root.id),'legacyId':legacy.id}))
+ print(json.dumps({'platformId':platform.id,'platformIdentity':is_superadmin_user(platform) and is_reserved_platform_identity(platform),'platformNonclinicalPermissionPreserved':has_permission(platform,'patients'),'platformAuthorDenied':not is_assignable_practitioner(platform,platform.id) and denied(platform,None,422) and denied(platform,platform.id,403),'platformCertificateDenied':not is_authorized_certificate_signer(platform),'employeeAdminDenied':not is_assignable_practitioner(employee,p['owner']) and not is_authorized_certificate_signer(employee),'ownerPreserved':is_assignable_practitioner(root,root.id) and is_authorized_certificate_signer(root) and resolve_document_author(db,root,None).id==root.id,'legacyRootNonclinicalPreserved':not is_reserved_platform_identity(legacy) and has_permission(legacy,'patients'),'legacyRootClinicalDenied':not is_assignable_practitioner(legacy,legacy.id) and not is_authorized_certificate_signer(legacy) and denied(legacy,None,422) and denied(legacy,legacy.id,403),'legacyCannotActInOtherCabinet':not is_assignable_practitioner(legacy,root.id),'legacyId':legacy.id}))
 `,{owner:pb.employer_id,employee:bilan['admin-read']});
- mark('exact platform role denied clinical attribution, historical cabinet compatibility retained',Object.entries(roleProof).filter(([k])=>!k.endsWith('Id')).every(([,v])=>v===true));
+ mark('platform and unverified historical root ADMIN denied clinical attribution; administrative rights retained',Object.entries(roleProof).filter(([k])=>!k.endsWith('Id')).every(([,v])=>v===true));
  // Use genuine platform desktop login, never mint or mock credentials.
  const platformToken=(await login('ci-platform-admin@example.com')).access_token;
  const platformHeaders=await register(platformToken);
@@ -1029,5 +1029,46 @@ with database.SessionLocal() as db:
 `,{platform:roleProof.platformId,employee:bilan['admin-read'],foreign:pa.employer_id,owner:pb.employer_id,platformDraft:invalidDraft(pp,roleProof.platformId),ownerDraft:invalidDraft(pb,pb.employer_id),before:insBefore});
  mark('A10b independent service denies clinical escalation and preserves archives and audits',Object.values(insuranceProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a10b-db.json',JSON.stringify({...insuranceProof,producerRouteQualified:false,legacyClinicalCredentialsVerified:false}));
+
+ // A12: historical root ADMIN authenticates normally but cannot act as a practitioner.
+ const legacyToken=(await login('ci-j2-legacy-root-admin@example.com')).access_token;
+ const legacyHeaders=await register(legacyToken);
+ const legacyPatient=await patient(legacyHeaders,'LegacyAdminBoundary','0600000092');
+ mark('A12 historical ADMIN retains patient administration in own cabinet',legacyPatient.employer_id===roleProof.legacyId);
+ const legacyBefore=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ u=db.get(models.User,p['legacy'])
+ assert u.role==models.UserRole.ADMIN and u.employer_id is None and u.is_active and u.approval_status=='approved'
+ tables=['document_archives','actes','station_print_held_claims','station_print_claim_events']
+ fingerprints={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in tables}
+ print(json.dumps({'fingerprints':fingerprints,'role':u.role.value,'active':u.is_active,'approval':u.approval_status,'permissions':u.permissions,'tenant':u.employer_id,'audit':db.query(models.AuditLog).filter_by(action='DOCUMENT_SIGNED').count()}))
+`,{legacy:roleProof.legacyId});
+ const legacyPreview=await generate('A12 historical ADMIN certificate preview without practitioner denied',legacyHeaders,legacyPatient,'certificat',422);
+ mark('A12 historical ADMIN exact missing practitioner refusal',legacyPreview.body?.detail==='Auteur praticien requis pour générer ce document');
+ await generate('A12 historical ADMIN prescription archive without practitioner denied',legacyHeaders,legacyPatient,'ordonnance',422,true);
+ await withAuthor('A12 historical ADMIN cannot assign self as clinical author',legacyHeaders,legacyPatient,roleProof.legacyId,403);
+ await withAuthor('A12 historical ADMIN cannot borrow foreign clinical author',legacyHeaders,legacyPatient,pb.employer_id,403);
+ for(const action of ['validate','finalize']){
+  const refusal=await post('A12 historical ADMIN insurance '+action+' denied',INS+'/'+action,legacyHeaders,invalidDraft(legacyPatient,roleProof.legacyId),403);
+  mark('A12 historical ADMIN exact insurance clinical refusal '+action,refusal.body?.detail==='INSURANCE_PRACTITIONER_REQUIRED');
+ }
+ const legacyAfter=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.services.practitioner_policy import is_assignable_practitioner
+from backend.services.certificate_signer_policy import is_authorized_certificate_signer
+from backend.routers.auth import has_permission
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ u=db.get(models.User,p['legacy'])
+ before=p['before']
+ now={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in before['fingerprints']}
+ print(json.dumps({'accountUnchanged':u is not None and u.role.value==before['role'] and u.is_active==before['active'] and u.approval_status==before['approval'] and u.permissions==before['permissions'] and u.employer_id==before['tenant'],'administrativeAccessPreserved':has_permission(u,'patients'),'clinicalEligibilityDenied':not is_assignable_practitioner(u,u.id) and not is_authorized_certificate_signer(u),'noArchiveActePrintMutation':now==before['fingerprints'],'noSignature':db.query(models.AuditLog).filter_by(action='DOCUMENT_SIGNED').count()==before['audit']}))
+`,{legacy:roleProof.legacyId,before:legacyBefore});
+ mark('A12 independent DB oracle preserves account, rights, archives, acts and print state',Object.values(legacyAfter).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a12-db.json',JSON.stringify({...legacyAfter,legacyClinicalCredentialsVerified:false,producerRouteQualified:false}));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
