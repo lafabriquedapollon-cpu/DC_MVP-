@@ -570,5 +570,55 @@ with database.SessionLocal() as db:
 `,{owner:pb.employer_id,station:enrolled.body.workstationId,session:pending.body.sessionId});
  mark('A8a durable revocation purge and no printing mutation',Object.values(a8proof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8a-db.json',JSON.stringify(a8proof));
+
+ // A8b1: synthetic blocked-job review registry, through real durable LAB services.
+ // No physical printer, no claim through an HTTP route, no authorization to dispatch.
+ const blockedFixtures=await oracle(guardPython+`
+from hashlib import sha256
+from backend.services.station_print_held_claims_lab import reserve_held_claim,mark_uncertain
+from backend.services.station_print_attestation_recovery_v15 import record_uncertain_investigation
+from sqlalchemy import text
+p=json.load(sys.stdin)
+engine=database.engine
+def digest(s): return sha256(s.encode()).hexdigest()
+def fixture(tenant,idx,uncertain):
+ claim=reserve_held_claim(engine,tenant_id=tenant,session_id='CI-FIXTURE-SESSION-'+str(idx),document_kind='care_sheet',document_id='CI-FIXTURE-DOC-'+str(idx),document_sha256=digest('CI-FIXTURE-PDF-'+str(idx)),printer_id='CI-FIXTURE-NO-HARDWARE')
+ if uncertain:
+  claim=mark_uncertain(engine,tenant_id=tenant,delivery_key=claim.delivery_key,expected_revision=1)
+ return claim
+for i in range(26):
+ c=fixture(p['b'],i,True)
+ if i==25:
+  record_uncertain_investigation(engine,tenant_id=p['b'],actor_user_id=p['b'],actor_employer_id=None,delivery_key=c.delivery_key,finding='investigating',evidence_sha256=digest('CI-FIXTURE-EVIDENCE'))
+fixture(p['b'],26,False)
+fixture(p['a'],0,True)
+with engine.connect() as conn:
+ def expected(tenant):
+  return [{'reference':r[0][:12],'investigations':r[1]} for r in conn.execute(text("SELECT c.delivery_key,(SELECT count(*) FROM station_print_uncertain_reviews r WHERE r.tenant_id=c.tenant_id AND r.delivery_key=c.delivery_key) FROM station_print_held_claims c WHERE c.tenant_id=:t AND c.state='uncertain' ORDER BY c.updated_at DESC,c.delivery_key ASC LIMIT 25"),{'t':tenant}).all()]
+ def snapshot():
+  tables=['station_print_held_claims','station_print_claim_events','station_print_uncertain_reviews','station_print_device_evidence','station_print_configurations','station_print_config_audit','station_print_config_stations','station_print_config_printers']
+  return {t:digest(json.dumps([list(x) for x in conn.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str)) for t in tables}
+ print(json.dumps({'a':expected(p['a']),'b':expected(p['b']),'snapshot':snapshot()}))
+`,{a:pa.employer_id,b:pb.employer_id});
+ const populated=(response,expected,total)=>response.cache?.includes('no-store')&&response.body?.status==='review_only'&&response.body?.printingAvailable===false&&response.body?.retrySupported===false&&response.body?.total===total&&Object.keys(response.body).sort().join(',')==='jobs,printingAvailable,retrySupported,status,total'&&Array.isArray(response.body.jobs)&&response.body.jobs.length===expected.length&&response.body.jobs.every((j,i)=>Object.keys(j).sort().join(',')==='investigations,reference,status,updatedAt'&&j.reference===expected[i].reference&&/^[a-f0-9]{12}$/.test(j.reference)&&j.investigations===expected[i].investigations&&j.status==='uncertain'&&Number.isFinite(Date.parse(j.updatedAt)));
+ const listB=await get('populated Cabinet B blocked jobs',BJ,B,200);
+ mark('bounded 25 of 26 uncertain jobs with exact independent DB ordering and fields',blockedFixtures.b.length===25&&blockedFixtures.b.some(j=>j.investigations===1)&&populated(listB,blockedFixtures.b,26));
+ const listA=await get('populated Cabinet A blocked jobs',BJ,A,200);
+ mark('foreign tenant sees only its own uncertain claim',blockedFixtures.a.length===1&&populated(listA,blockedFixtures.a,1)&&!blockedFixtures.b.some(j=>j.reference===blockedFixtures.a[0].reference));
+ const injected=await get('untrusted query tenant and limit cannot change scope',BJ+'?tenantId='+pa.employer_id+'&limit=100',B,200);
+ mark('query selectors cannot expand or cross tenant scope',populated(injected,blockedFixtures.b,26));
+ for(const [name,headers,status] of [['anonymous',{},401],['secretary',S,403],['delegated ADMIN',H['admin-read'],403],['Pocket secretary',mobileSecretary,401],['revoked station',station,423]])await get(name+' populated registry denied',BJ,headers,status);
+ mark('review reads stable after forbidden requests',populated(await get('Cabinet B review repeated',BJ,B,200),blockedFixtures.b,26));
+ const blockedProof=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+p=json.load(sys.stdin)
+with database.engine.connect() as conn:
+ current={t:sha256(json.dumps([list(x) for x in conn.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in p}
+ counts={t:conn.execute(text('SELECT count(*) FROM '+t)).scalar_one() for t in p}
+ print(json.dumps({'unchanged':current==p,'claimsExact':counts['station_print_held_claims']==28,'eventsExact':counts['station_print_claim_events']==55,'reviewExact':counts['station_print_uncertain_reviews']==1,'noDeviceOrPrinter':counts['station_print_device_evidence']==0 and counts['station_print_config_printers']==0 and counts['station_print_config_stations']==0,'disabledConfigExact':counts['station_print_configurations']==1 and counts['station_print_config_audit']==2}))
+`,blockedFixtures.snapshot);
+ mark('populated registry reads leave exact claims events reviews and config unchanged',Object.values(blockedProof).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b1-db.json',JSON.stringify(blockedProof));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
