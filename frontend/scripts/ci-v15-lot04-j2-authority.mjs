@@ -769,6 +769,94 @@ print(json.dumps(True))
   mark('D4-A2-D no financial or clinical archive mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-complement.json',JSON.stringify(observationsC,null,2));
   assert.equal(deferred.length,0,'unresolved D4-A2-D authority controls');
+  // D4-A2-E: actual upload routes and same-path ABA on synthetic branding.
+  const png=async(rgb)=>Buffer.from(await oracle(guardPython+`
+from PIL import Image,ImageDraw
+from io import BytesIO
+import base64
+p=json.load(sys.stdin)
+im=Image.new("RGB",(80,100),"white")
+ImageDraw.Draw(im).rectangle((10,10,70,65),fill=tuple(p))
+buf=BytesIO();im.save(buf,format="PNG")
+print(json.dumps(base64.b64encode(buf.getvalue()).decode()))
+`,rgb),'base64');
+  const upload=async(label,h,kind,bytes)=>{
+   const form=new FormData();form.set('file',new Blob([bytes],{type:'image/png'}),'ci-synthetic.png');
+   const r=await fetch(base+clinicRoute+'/'+kind,{method:'POST',headers:h,body:form,signal:AbortSignal.timeout(30000)});
+   const body=await r.json();mark(label,r.status===200&&typeof body[kind+'_url']==='string');return body[kind+'_url'];
+  };
+  const image1=await png([27,91,151]),image2=await png([167,42,71]);
+  const beforeLogo=await newProof('D4-A2-E pre-logo-upload proof');
+  const logo1=await upload('D4-A2-E actual logo upload',B,'logo',image1);
+  await probe('D4-A2-E logo upload invalidates old proof',beforeLogo,409);
+  const afterLogo=await newProof('D4-A2-E valid proof after logo upload');
+  await probe('D4-A2-E new logo proof confirms',afterLogo,200);
+  const beforeLetter=await newProof('D4-A2-E pre-letterhead upload proof');
+  const letter1=await upload('D4-A2-E actual letterhead upload',B,'letterhead',image1);
+  await probe('D4-A2-E actual letterhead upload invalidates old proof',beforeLetter,409);
+  const afterLetter=await newProof('D4-A2-E pre-replacement proof');
+  const letter2=await upload('D4-A2-E actual letterhead replacement',B,'letterhead',image2);
+  mark('D4-A2-E distinct upload paths',letter1!==letter2&&logo1!==letter1);
+  await probe('D4-A2-E actual letterhead replacement invalidates old proof',afterLetter,409);
+  const otherUpload=await newProof('D4-A2-E unrelated upload isolation proof');
+  await upload('D4-A2-E other cabinet logo upload',A,'logo',image2);
+  await probe('D4-A2-E unrelated upload leaves proof valid',otherUpload,200);
+  const fileABA=await newProof('D4-A2-E same-path asset ABA proof');
+  const fileResult=await oracle(guardPython+`
+from pathlib import Path
+from hashlib import sha256
+import time,os
+p=json.load(sys.stdin)
+root=Path(os.environ["MEDIA_ROOT"]).resolve(strict=True)
+assert root.is_relative_to(Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True))
+with database.SessionLocal() as db:
+ cfg=db.query(models.CabinetConfig).filter_by(owner_id=p["owner"]).one()
+ path=(root/cfg.letterhead_path).resolve(strict=True)
+ assert path.is_relative_to(root/"clinics"/cfg.public_id)
+ before=path.read_bytes(); st=path.stat()
+ try:
+  path.write_bytes(before+b"CI-SYNTHETIC-ABA")
+  time.sleep(.02)
+ finally:
+  path.write_bytes(before)
+  os.utime(path,ns=(st.st_atime_ns,st.st_mtime_ns))
+ after=path.stat()
+ print(json.dumps({"bytesRestored":sha256(before).hexdigest()==sha256(path.read_bytes()).hexdigest(),"mtimeRestored":after.st_mtime_ns==st.st_mtime_ns,"ctimeChanged":after.st_ctime_ns!=st.st_ctime_ns}))
+`,{owner:pb.employer_id});
+  mark('D4-A2-E same-path bytes and mtime restored but ctime changed',fileResult.bytesRestored&&fileResult.mtimeRestored&&fileResult.ctimeChanged);
+  await probe('D4-A2-E restored bytes cannot revive old proof',fileABA,409);
+  // Force real font preference through the public settings route, with
+  // explicit native PDF font-resource oracle rather than a UI-only check.
+  await put('D4-A2-E actual font preference and visible header',clinicRoute,B,{use_letterhead:false,font_fr:'serif',hide_header:false,hide_footer:false,header_lines_fr:['CI SYNTHETIC FONT HEADER'],header_lines_ar:['اختبار']},200);
+  const fontProof=await newProof('D4-A2-E actual serif render proof');
+  const fontEvidence=await oracle(guardPython+`
+from pathlib import Path
+from PyPDF2 import PdfReader
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+root=Path(os.environ["MEDIA_ROOT"]).resolve(strict=True)/"documents"
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ row=db.execute(sa.select(t).where(t.c.id==p["id"])).mappings().one()
+ path=(root/row["preview_path"]).resolve(strict=True)
+ assert path.is_relative_to(root/"cycle-previews-v1")
+ fonts=set()
+ for page in PdfReader(str(path)).pages:
+  refs=page["/Resources"].get("/Font")
+  if refs:
+   for ref in refs.get_object().values():
+    fonts.add(str(ref.get_object().get("/BaseFont","")))
+ print(json.dumps({"times":any("Times" in x for x in fonts),"fontCount":len(fonts)}))
+`,{id:fontProof.proof_id});
+  mark('D4-A2-E real PDF serif resource present',fontEvidence.times&&fontEvidence.fontCount>0);
+  await put('D4-A2-E change actual font preference',clinicRoute,B,{font_fr:'mono'},200);
+  await probe('D4-A2-E font preference change invalidates proof',fontProof,409);
+  const mono=await newProof('D4-A2-E fresh mono proof');
+  await probe('D4-A2-E fresh mono confirms',mono,200);
+  mark('D4-A2-E no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-branding.json',JSON.stringify({fileResult,fontEvidence,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-E'))}));
+  assert.equal(deferred.length,0,'unresolved D4-A2-E authority controls');
+
 
 
   }
