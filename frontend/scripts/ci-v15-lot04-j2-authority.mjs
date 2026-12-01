@@ -839,7 +839,46 @@ with database.SessionLocal() as db:
  try{
   const refused=await get('corrupted fixture download refused',qaccess(sheetPath,otherDevice),otherDevice.headers,409);
   mark('exact untrusted file refusal',refused.body?.detail==='STATION_CARE_SHEET_FILE_UNTRUSTED');
+  mark('A10a corrupt archive internal preflight fails closed without verified flag',(await internalGate('ARCHIVE_FILE_UNTRUSTED')).exact);
+  mark('A10a corrupt PDF Cabinet preflight returns same opaque denial',unavailable(await post('corrupted PDF clinical-check',CC,B,checkSheet,200)));
+  mark('A10a corrupt PDF wrong tenant remains indistinguishable',unavailable(await post('foreign corrupted PDF clinical-check',CC,A,checkSheet,200)));
+  mark('A10a corrupt PDF wrong selector remains indistinguishable',unavailable(await post('corrupted PDF wrong hash clinical-check',CC,B,{...checkSheet,archiveSha256:clinical.archiveSha256},200)));
+
  }finally{mark('fixture exact original bytes restored',(await changeFixture(false)).changed)}
+ // A10a: missing-file path in isolated synthetic archive only; always restore.
+ const moveFixture=async(missing)=>oracle(guardPython+`
+from backend.core.media_paths import get_media_root
+from hashlib import sha256
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.get(models.DocumentArchive,p['doc'])
+ assert doc.clinical_data.get('ci_fixture_only') is True and doc.file_path.startswith('static/archives/')
+ root=(get_media_root()/'archives').resolve()
+ target=get_media_root()/doc.file_path.removeprefix('static/')
+ parked=target.with_name(target.name+'.ci-a10a-missing')
+ assert target.resolve().is_relative_to(root) and parked.resolve().is_relative_to(root)
+ assert not target.is_symlink() and not parked.is_symlink()
+ if p['missing']:
+  assert target.is_file() and not parked.exists() and sha256(target.read_bytes()).hexdigest()==doc.file_hash
+  target.rename(parked)
+  ok=not target.exists() and parked.is_file()
+ else:
+  assert not target.exists() and parked.is_file() and sha256(parked.read_bytes()).hexdigest()==doc.file_hash
+  parked.rename(target)
+  ok=not parked.exists() and sha256(target.read_bytes()).hexdigest()==doc.file_hash
+ print(json.dumps({'exact':ok}))
+`,{doc:sheetFixture.id,missing});
+ mark('A10a missing file staged in isolated synthetic fixture',(await moveFixture(true)).exact);
+ try{
+  const refusedMissing=await get('A10a missing file Companion download refused',qaccess(sheetPath,otherDevice),otherDevice.headers,409);
+  mark('A10a missing file exact Companion refusal',refusedMissing.body?.detail==='STATION_CARE_SHEET_FILE_UNTRUSTED');
+  mark('A10a missing file internal gate denies',(await internalGate('ARCHIVE_FILE_UNTRUSTED')).exact);
+  mark('A10a missing file HTTP preflight returns opaque denial',unavailable(await post('missing PDF clinical-check',CC,B,checkSheet,200)));
+ }finally{mark('A10a original file restored exactly',(await moveFixture(false)).exact)}
+ mark('A10a restored fixture again verifies internally without print permission',(await internalGate('TRUSTED_PRINTER_CERTIFICATION_REQUIRED')).exact);
+ mark('A10a restored fixture preflight remains opaque',unavailable(await post('restored PDF clinical-check',CC,B,checkSheet,200)));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a10a-boundary.json',JSON.stringify({corruptDenied:true,missingDenied:true,restoredExact:true,opaqueResponse:true,physicalPrintingQualified:false}));
+
  await post('claiming Companion purges care-sheet session',qaccess(cp3path+'/purge',otherDevice),otherDevice.headers,undefined,204);
  await get('care-sheet retrieval after purge refused',qaccess(sheetPath,otherDevice),otherDevice.headers,404);
  await post('revoke care-sheet Station',W+'/'+en3.body.workstationId+'/revoke',B,{ownerPin:pin},200);
