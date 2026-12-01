@@ -704,6 +704,72 @@ with database.SessionLocal() as db:
   mark('D4-A2-C no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-complement.json',JSON.stringify(observationsC,null,2));
   assert.equal(deferred.length,0,'unresolved D4-A2-C diagnostic controls');
+  // D4-A2-D: committed mutations through real HTTP, cross-cabinet scope,
+  // rollback atomicity, and unobserved A->B->A (no intervening confirmation).
+  const patientRoute='/api/patients/'+pb.id;
+  const clinicRoute='/api/clinics/me';
+  const original=(await get('D4-A2-D read patient B',patientRoute,B,200)).body;
+  const configB=(await get('D4-A2-D read cabinet B',clinicRoute,B,200)).body;
+  const directPatient=await newProof('D4-A2-D patient API ABA proof');
+  await put('D4-A2-D actual patient mutation',patientRoute,B,{prenom:'Synthetic epoch mutation'},200);
+  await put('D4-A2-D actual patient restoration',patientRoute,B,{prenom:original.prenom},200);
+  await probe('D4-A2-D unobserved patient ABA refused',directPatient,409);
+  const directCabinet=await newProof('D4-A2-D cabinet API ABA proof');
+  const color=configB.primary_color==='#123ABC'?'#234BCD':'#123ABC';
+  await put('D4-A2-D actual cabinet mutation',clinicRoute,B,{primary_color:color},200);
+  await put('D4-A2-D actual cabinet restoration',clinicRoute,B,{primary_color:configB.primary_color},200);
+  await probe('D4-A2-D unobserved cabinet ABA refused',directCabinet,409);
+  const isolated=await newProof('D4-A2-D unrelated cabinet isolation proof');
+  const originalA=(await get('D4-A2-D read patient A','/api/patients/'+pa.id,A,200)).body;
+  const configA=(await get('D4-A2-D read cabinet A',clinicRoute,A,200)).body;
+  await put('D4-A2-D other cabinet patient mutation','/api/patients/'+pa.id,A,{prenom:'Unrelated synthetic mutation'},200);
+  await put('D4-A2-D other cabinet config mutation',clinicRoute,A,{primary_color:configA.primary_color==='#345ABC'?'#456BCD':'#345ABC'},200);
+  await probe('D4-A2-D unrelated cabinet does not invalidate B',isolated,200);
+  await put('D4-A2-D other cabinet patient restoration','/api/patients/'+pa.id,A,{prenom:originalA.prenom},200);
+  await put('D4-A2-D other cabinet config restoration',clinicRoute,A,{primary_color:configA.primary_color},200);
+  const rollback=await newProof('D4-A2-D rollback isolation proof');
+  const rolled=await oracle(guardPython+`
+from backend.services.document_validation_v15 import context_epochs
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ def epochs():return context_epochs(db,p["patient"],p["owner"],p["owner"])
+ before=epochs()
+ patient=db.get(models.Patient,p["patient"])
+ cabinet=db.query(models.CabinetConfig).filter_by(owner_id=p["owner"]).one()
+ patient.prenom="CI-SYNTHETIC-ROLLBACK";cabinet.primary_color="#FED123"
+ db.flush()
+ during=epochs()
+ db.rollback()
+ after=epochs()
+ print(json.dumps({"incremented":during[0]>before[0] and during[1]>before[1],"rolledBack":after==before}))
+`,{patient:pb.id,owner:pb.employer_id});
+  mark('D4-A2-D epochs change inside transaction and rollback atomically',rolled.incremented&&rolled.rolledBack);
+  await probe('D4-A2-D rolled back context leaves proof valid',rollback,200);
+  const stale=await newProof('D4-A2-D missing epoch trigger proof');
+  const trigger=await oracle(guardPython+`
+import sqlalchemy as sa
+with database.engine.begin() as conn:
+ name="dv15_epoch_patient_update"
+ ddl=conn.execute(sa.text("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=:n"),{"n":name}).scalar_one()
+ conn.execute(sa.text("DROP TRIGGER "+name))
+ print(json.dumps(ddl))
+`,null);
+  try{await probe('D4-A2-D missing trigger fails closed',stale,503)}
+  finally{await oracle(guardPython+`
+import sqlalchemy as sa
+ddl=json.load(sys.stdin)
+assert ddl.startswith("CREATE TRIGGER dv15_epoch_patient_update ")
+with database.engine.begin() as conn:conn.exec_driver_sql(ddl)
+print(json.dumps(True))
+`,trigger)}
+  // Missing trigger is not permission to consume stale evidence: do not
+  // reuse this proof; a later complete schema/restore gate is still required.
+  const freshAfterSchema=await newProof('D4-A2-D fresh proof after restoring trigger');
+  await probe('D4-A2-D fresh proof confirms with complete schema',freshAfterSchema,200);
+  mark('D4-A2-D no financial or clinical archive mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-complement.json',JSON.stringify(observationsC,null,2));
+  assert.equal(deferred.length,0,'unresolved D4-A2-D authority controls');
+
 
   }
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
