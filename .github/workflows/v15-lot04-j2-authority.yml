@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-A2-C context and restart diagnostic LAB
+name: V1.5 LOT04 J3 D4-A2-C R2 diagnostic LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -108,10 +108,10 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = 'b34e5807f06d21681a6ebc2456cdbda44cb00f68'
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '815d43bf85742dadcf88741f6c68e756b743150e'
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-j2-authority.mjs .github/workflows/v15-lot04-j2-authority.yml | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml | sort)"
           test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs frontend/scripts/ci-v15-lot04-draft-ui-before.mjs frontend/src/features/admin/DocumentHub.tsx frontend/src/features/admin/DocumentStudio/DocumentHubContent.tsx frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs backend/services/document_validation_v15.py backend/alembic/versions/neo000000035_document_validation_v15.py | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
@@ -404,46 +404,31 @@ jobs:
             test ! -e "$DC_LAB_ROOT/draft-restart-ready"
             timeout --kill-after=10s 480s node frontend/scripts/ci-v15-lot04-j2-authority.mjs &
             driver_pid=$!
-            for attempt in $(seq 1 180); do
-              if [ -f "$DC_LAB_ROOT/draft-restart-request" ]; then break; fi
-              kill -0 "$driver_pid" 2>/dev/null || { wait "$driver_pid"; exit 1; }
-              sleep 1
+            for phase in draft validation; do
+              signal="$DC_LAB_ROOT/$phase-restart"
+              for attempt in $(seq 1 180); do
+                if [ -f "$signal-request" ]; then break; fi
+                kill -0 "$driver_pid" 2>/dev/null || { wait "$driver_pid"; exit 1; }
+                sleep 1
+              done
+              test "$(cat "$signal-request")" = READY
+              old_pid="$pid"
+              stop_lab_process BACKEND "$pid"
+              pid=
+              "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
+              pid=$!
+              test "$pid" != "$old_pid"
+              for attempt in $(seq 1 60); do
+                if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null; then break; fi
+                sleep 1
+              done
+              curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null
+              evidence=j3-b2-restart-process.txt
+              if [ "$phase" = validation ]; then evidence=j3-d4-validation-restart-process.txt; fi
+              printf '%s\n' BACKEND_RESTART_DIFFERENT_PID_GRACEFUL_STOP_PASS > "$DC_EVIDENCE/$evidence"
+              printf '%s' READY > "$signal-ready.tmp"
+              mv "$signal-ready.tmp" "$signal-ready"
             done
-            test "$(cat "$DC_LAB_ROOT/draft-restart-request")" = READY
-            old_pid="$pid"
-            stop_lab_process BACKEND "$pid"
-            pid=
-            "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-            pid=$!
-            test "$pid" != "$old_pid"
-            for attempt in $(seq 1 60); do
-              if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null; then break; fi
-              sleep 1
-            done
-            curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null
-            printf '%s\n' 'BACKEND_RESTART_DIFFERENT_PID_GRACEFUL_STOP_PASS' > "$DC_EVIDENCE/j3-b2-restart-process.txt"
-            printf '%s' READY > "$DC_LAB_ROOT/draft-restart-ready.tmp"
-            mv "$DC_LAB_ROOT/draft-restart-ready.tmp" "$DC_LAB_ROOT/draft-restart-ready"
-            for attempt in $(seq 1 180); do
-              if [ -f "$DC_LAB_ROOT/validation-restart-request" ]; then break; fi
-              kill -0 "$driver_pid" 2>/dev/null || { wait "$driver_pid"; exit 1; }
-              sleep 1
-            done
-            test "$(cat "$DC_LAB_ROOT/validation-restart-request")" = READY
-            old_pid="$pid"
-            stop_lab_process BACKEND "$pid"
-            pid=
-            "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-            pid=$!
-            test "$pid" != "$old_pid"
-            for attempt in $(seq 1 60); do
-              if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null; then break; fi
-              sleep 1
-            done
-            curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null
-            printf '%s\n' 'BACKEND_RESTART_DIFFERENT_PID_GRACEFUL_STOP_PASS' > "$DC_EVIDENCE/j3-d4-validation-restart-process.txt"
-            printf '%s' READY > "$DC_LAB_ROOT/validation-restart-ready.tmp"
-            mv "$DC_LAB_ROOT/validation-restart-ready.tmp" "$DC_LAB_ROOT/validation-restart-ready"
             wait "$driver_pid"
             driver_pid=
           elif [ "$DC_TEST_SCOPE" != stock-session ]; then
