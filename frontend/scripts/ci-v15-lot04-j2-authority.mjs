@@ -421,6 +421,8 @@ print(json.dumps(checks))
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-preview.json',JSON.stringify(proof));
   assert.equal(deferred.length,0,'J3 preview contract violations: '+deferred.join('; '));
+  const draftUrl=(p,type)=>D+'/drafts-v15/'+p.id+'/'+type;
+  await get('J3 B2-B absent schema fail closed',draftUrl(pa,'libre'),A,503);
   const draftProof=await oracle(guardPython+`
 from backend.scripts.ci_v15_lot04_draft_store import run
 p=json.load(sys.stdin)
@@ -430,6 +432,33 @@ print(json.dumps(run(p['pa'],p['pb'])))
   for(const [key,value] of Object.entries(draftProof))deferredMark('J3 B2-A '+key,value);
   deferredMark('J3 B2-A no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   assert.equal(deferred.length,0,'J3 draft contract violations: '+deferred.join('; '));
+  const restartRows=[];
+  for(const type of ['ordonnance','certificat','devis','honoraires','libre']){
+   const path=draftUrl(pa,type), otherPath=draftUrl(pb,type);
+   const first=await get('J3 B2-B '+type+' GET',path,A,200);
+   mark('J3 B2-B '+type+' no-store',first.cache==='no-store');
+   const current=first.body.draft;
+   const payload={data:data[type],is_accounted:false,payment_status:'EN_ATTENTE'};
+   const saved=await put('J3 B2-B '+type+' PUT',path,A,{expected_revision:current.revision,payload},200);
+   const row=saved.body.draft;
+   assert.deepEqual(row.payload,payload);
+   mark('J3 B2-B '+type+' exact payload and revision',saved.cache==='no-store'&&row.id===current.id&&row.revision===current.revision+1);
+   await put('J3 B2-B '+type+' stale denied',path,A,{expected_revision:current.revision,payload},409);
+   await get('J3 B2-B '+type+' foreign denied',path,B,404);
+   await put('J3 B2-B '+type+' foreign write denied',path,B,{expected_revision:row.revision,payload},404);
+   const other=await get('J3 B2-B '+type+' other owner read',otherPath,B,200);
+   mark('J3 B2-B '+type+' distinct cabinet draft',other.body.draft.id!==row.id);
+   for(const [side,patient,value] of [['A',pa,row],['B',pb,other.body.draft]]){
+    restartRows.push({side,patient:patient.id,type,id:value.id,revision:value.revision,hash:value.payload_sha256});
+   }
+  }
+  const lp=draftUrl(pa,'libre');
+  await get('J3 B2-B anonymous denied',lp,{},401);
+  await put('J3 B2-B strict revision denied',lp,A,{expected_revision:"4",payload:{data:{}}},422);
+  await put('J3 B2-B extra field denied',lp,A,{expected_revision:4,payload:{data:{}},actor_id:1},422);
+  await put('J3 B2-B internal flag denied',lp,A,{expected_revision:4,payload:{data:{_replace_archive_id:1}}},422);
+  mark('J3 B2-B final no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b2-restart-expected.json',JSON.stringify(restartRows));
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{

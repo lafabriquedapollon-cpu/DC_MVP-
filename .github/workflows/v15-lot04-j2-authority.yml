@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J2 J3 B2 A draft store and B1 regression isolation FAST FUE-I LAB
+name: V1.5 LOT04 J2 J3 B2 B HTTP and restart isolation FAST FUE-I LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -101,11 +101,11 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = '4252ad711ab01b9e40962bc9bdf1baf31da3b1a1'
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '929d26d3ac83defdbf0bf83bd92e2311be55cbdf'
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py | sort)"
-          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' backend/routers/documents.py frontend/scripts/ci-v15-lot04-j2-authority.mjs .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-draft-restart.mjs | sort)"
+          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
@@ -309,6 +309,21 @@ jobs:
           # Do not reset rate limits, retry indefinitely, or weaken assertion deadlines.
           if [ "$DC_TEST_SCOPE" != stock-session ]; then
             timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot04-j2-authority.mjs
+            if [ "$DC_TEST_SCOPE" = cycle-preview ]; then
+              old_pid="$pid"
+              stop_lab_process BACKEND "$pid"
+              pid=
+              "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
+              pid=$!
+              test "$pid" != "$old_pid"
+              for attempt in $(seq 1 60); do
+                if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null; then break; fi
+                sleep 1
+              done
+              curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null
+              printf '%s\n' 'BACKEND_RESTART_DIFFERENT_PID_GRACEFUL_STOP_PASS' > "$DC_EVIDENCE/j3-b2-restart-process.txt"
+              timeout --kill-after=10s 180s node frontend/scripts/ci-v15-lot04-draft-restart.mjs
+            fi
           else
             timeout --kill-after=10s 1800s node frontend/scripts/ci-v15-lot04-j2-authority.mjs
           fi

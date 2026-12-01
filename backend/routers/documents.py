@@ -1,6 +1,7 @@
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictInt
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, and_, or_
 from typing import List, Optional, Dict
@@ -77,6 +78,49 @@ def require_document_permission(doc_type: str, current_user: models.User) -> Non
         )
     if not has_permission(current_user, permission):
         raise HTTPException(status_code=403, detail=f"Accès refusé. Permission requise : {permission}.")
+
+class DraftWriteV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: StrictInt
+    payload: Dict
+
+
+def _require_draft_lab_schema(db: Session) -> None:
+    # Candidate routes remain inert outside the explicitly isolated SQLCipher LAB.
+    # Never infer migration readiness from the historical Alembic stamp.
+    from backend.config import settings
+    from backend.core.runtime_safety import is_explicitly_isolated
+    from backend.services.document_draft_store_v15 import TABLE_NAME
+    from sqlalchemy import inspect
+
+    if (settings.ENVIRONMENT != "e2e_install_rehearsal"
+            or os.environ.get("GITHUB_ACTIONS") != "true"
+            or database.engine.dialect.driver != "pysqlcipher"
+            or not is_explicitly_isolated(str(settings.DATABASE_URL))
+            or not inspect(db.connection()).has_table(TABLE_NAME)):
+        raise HTTPException(503, "Brouillons indisponibles : schéma non qualifié")
+
+
+@router.get("/drafts-v15/{patient_id}/{kind}")
+def get_draft_v15(patient_id: int, kind: str, db: Session = Depends(database.get_db),
+                  current_user: models.User = Depends(get_current_user)):
+    from backend.services.document_draft_store_v15 import read_draft
+
+    _require_draft_lab_schema(db)
+    return JSONResponse({"draft": read_draft(db, current_user, patient_id, kind)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.put("/drafts-v15/{patient_id}/{kind}")
+def put_draft_v15(patient_id: int, kind: str, request: DraftWriteV15,
+                  db: Session = Depends(database.get_db),
+                  current_user: models.User = Depends(get_current_user)):
+    from backend.services.document_draft_store_v15 import save_draft
+
+    _require_draft_lab_schema(db)
+    result = save_draft(db, current_user, patient_id, kind, request.expected_revision, request.payload)
+    return JSONResponse({"draft": result}, headers={"Cache-Control": "no-store"})
+
 
 def can_read_historic_bilan(patient: models.Patient, actor: models.User) -> bool:
     """DEC-R2-01: dedicated R entitlement, never a general archive CRUD grant.
