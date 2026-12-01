@@ -856,6 +856,75 @@ with database.SessionLocal() as db:
   mark('D4-A2-E no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-branding.json',JSON.stringify({fileResult,fontEvidence,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-E'))}));
   assert.equal(deferred.length,0,'unresolved D4-A2-E authority controls');
+  // D4-A2-F: real embedded font dependency and schema restoration gap.
+  // The selected TTF is a disposable copy, not a system or release file.
+  const fontNames=async(q)=>oracle(guardPython+`
+from pathlib import Path
+from PyPDF2 import PdfReader
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+root=Path(os.environ["MEDIA_ROOT"]).resolve(strict=True)/"documents"
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ row=db.execute(sa.select(t).where(t.c.id==p["id"])).mappings().one()
+ path=(root/row["preview_path"]).resolve(strict=True)
+ assert path.is_relative_to(root/"cycle-previews-v1")
+ names=[]
+ for page in PdfReader(str(path)).pages:
+  refs=page["/Resources"].get("/Font")
+  if refs:
+   for ref in refs.get_object().values():
+    obj=ref.get_object()
+    desc=obj.get("/FontDescriptor")
+    if desc and desc.get_object().get("/FontFile2"):
+     names.append(str(obj.get("/BaseFont","")))
+ print(json.dumps(sorted(set(names))))
+`,{id:q.proof_id});
+  const fontOld=await newProof('D4-A2-F old embedded font proof');
+  const initialFonts=await fontNames(fontOld);
+  mark('D4-A2-F disposable selected TTF embedded',initialFonts.some(x=>x.includes('DejaVuSans')&&!x.includes('Mono')));
+  const selected=process.env.DIGITAL_CROWN_ARABIC_FONT;
+  assert.equal(selected,process.env.DC_LAB_ROOT+'/ci-validation-font.ttf');
+  const oldFont=fs.readFileSync(selected);
+  const newFont=fs.readFileSync('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf');
+  assert(!oldFont.equals(newFont));
+  try{
+   fs.writeFileSync(selected,newFont);
+   await probe('D4-A2-F changed font bytes refuse old proof',fontOld,409);
+   const r=await fetch(base+vpath+'/preview',{method:'POST',headers:{...B,'Content-Type':'application/json'},body:JSON.stringify(freshOpts),signal:AbortSignal.timeout(30000)});
+   const body=await r.json();
+   let names=[];
+   if(r.status===200)names=await fontNames(body);
+   deferredMark('D4-A2-F new proof must not use stale registered font',[409,503].includes(r.status)||(r.status===200&&names.some(x=>x.includes('DejaVuSansMono'))));
+   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-font-cache.json',JSON.stringify({initialFonts,afterStatus:r.status,afterFonts:names}));
+  }finally{fs.writeFileSync(selected,oldFont)}
+  // Drop/recreate a trigger and mutate the same patient while protection is
+  // absent. A and B are committed, then A is restored without a confirmation.
+  // This is a schema repair simulation, not a backup restoration.
+  const gapProof=await newProof('D4-A2-F schema repair old proof');
+  const gap=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+name="dv15_epoch_patient_update"
+with database.engine.begin() as conn:
+ ddl=conn.execute(sa.text("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=:n"),{"n":name}).scalar_one()
+ original=conn.execute(sa.text("SELECT prenom FROM patients WHERE id=:id"),{"id":p["patient"]}).scalar_one()
+ before=conn.exec_driver_sql("PRAGMA schema_version").scalar_one()
+ conn.exec_driver_sql("DROP TRIGGER "+name)
+ conn.execute(sa.text("UPDATE patients SET prenom='CI-SYNTHETIC-REPAIR' WHERE id=:id"),{"id":p["patient"]})
+ conn.execute(sa.text("UPDATE patients SET prenom=:value WHERE id=:id"),{"value":original,"id":p["patient"]})
+ conn.exec_driver_sql(ddl)
+ after=conn.exec_driver_sql("PRAGMA schema_version").scalar_one()
+ print(json.dumps({"schemaChanged":after!=before}))
+`,{patient:pb.id});
+  mark('D4-A2-F schema repair fixture changed generation',gap.schemaChanged);
+  await probe('D4-A2-F pre-repair proof permanently refused',gapProof,409);
+  const afterGap=await newProof('D4-A2-F new proof after schema repair');
+  await probe('D4-A2-F fresh proof after schema repair confirms',afterGap,200);
+  mark('D4-A2-F no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-f.json',JSON.stringify({gap,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-F'))}));
+  assert.equal(deferred.length,0,'unresolved D4-A2-F authority controls');
+
 
 
 
