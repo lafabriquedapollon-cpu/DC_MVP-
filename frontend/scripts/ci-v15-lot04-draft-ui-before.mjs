@@ -63,19 +63,32 @@ try{
   for(const width of [1440,1280,768,390]){
    await page.setViewportSize({width,height:900});
    await page.evaluate(()=>document.fonts.ready);
-   await tabs.scrollIntoViewIfNeeded();
+   // On compact screens the header and tabs occupy most of the viewport.
+   // Scroll the actual editor into view, without hiding banners or changing DOM/CSS.
+   await content.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
    await page.waitForTimeout(700);
    const selected=tabs.locator('[data-tour="tab-'+kind+'"][aria-pressed="true"]');
-   const editorVisible=await content.evaluate(el=>{
-    const rect=el.getBoundingClientRect();
-    const x=Math.max(0,Math.min(innerWidth-1,rect.left+rect.width/2));
-    const y=Math.max(0,Math.min(innerHeight-1,rect.top+Math.min(25,rect.height/2)));
-    const hit=document.elementFromPoint(x,y);
-    return rect.width>0&&rect.height>0&&!!hit&&el.contains(hit);
+   const visibility=await content.evaluate(el=>{
+    const selector='button:not([disabled]),input:not([type="hidden"]):not([disabled]),textarea:not([disabled]),select:not([disabled]),[contenteditable="true"]';
+    const controls=[...el.querySelectorAll(selector)];
+    let reachable=0, visible=0;
+    for(const c of controls){
+     const r=c.getBoundingClientRect(),style=getComputedStyle(c);
+     if(r.width<=0||r.height<=0||style.visibility==='hidden'||style.display==='none')continue;
+     const x=r.left+r.width/2,y=r.top+r.height/2;
+     if(x<0||x>=innerWidth||y<0||y>=innerHeight)continue;
+     visible++;
+     const hit=document.elementFromPoint(x,y);
+     if(hit&&(hit===c||c.contains(hit)))reachable++;
+    }
+    return {controls:controls.length,visible,reachable};
    });
    const previewVisible=await page.locator('[aria-labelledby="document-studio-live-preview-title"],[data-ordonnance-desktop-preview="inline"]').filter({visible:true}).count();
-   mark(kind+' visible editor '+width,await selected.isVisible()&&editorVisible&&previewVisible===0,{width,height:900});
+   const active=await selected.count()===1;
+   const passed=active&&visibility.reachable>0&&previewVisible===0;
+   // Retain the failing viewport, not just successful screenshots.
    await page.screenshot({path:path.join(evidence,'before-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+   mark(kind+' visible editor '+width,passed,{width,height:900,active,previewVisible,...visibility});
    mark(kind+' BEFORE '+width,true,{width,height:900});
   }
   await page.setViewportSize({width:1440,height:900});
