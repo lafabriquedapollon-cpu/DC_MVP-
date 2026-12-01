@@ -506,5 +506,69 @@ with database.SessionLocal() as db:
 `,{owner:pb.employer_id});
  mark('SQLCipher exact settings revision audit and no printer or claim',Object.values(settingProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a7-db.json',JSON.stringify({stale,settings:settingProof}));
+
+ // A8a: real Cabinet and Station HTTP authority. No print driver or clinical activation.
+ const CC=P+'/clinical-check', BJ=P+'/blocked-jobs';
+ const fakeSession='00000000-0000-4000-8000-000000000001';
+ const clinical={sessionId:fakeSession,documentId:docs.b.devis,archiveSha256:createHash('sha256').update('CI-SYNTHETIC-NOT-AN-ARCHIVE').digest('hex'),ownerPin:pin};
+ const unavailable=x=>x.cache?.includes('no-store')&&JSON.stringify(x.body)===JSON.stringify({status:'printing_unavailable',printingAvailable:false,claimCreated:false,archiveVerified:false});
+ const review=x=>x.cache?.includes('no-store')&&x.body?.status==='review_only'&&x.body?.printingAvailable===false&&x.body?.retrySupported===false&&x.body?.total===0&&Array.isArray(x.body?.jobs)&&x.body.jobs.length===0&&Object.keys(x.body).sort().join(',')==='jobs,printingAvailable,retrySupported,status,total';
+ await post('hub owner clinical preflight denied',CC,B,clinical,403);
+ await get('hub owner blocked jobs denied',BJ,B,403);
+ const cabinet=await post('owner chooses Cabinet mode',W+'/mode',B,{mode:'cabinet',ownerPin:pin},200);
+ mark('real Cabinet workstation mode',cabinet.body?.defaultExperience==='cabinet'&&cabinet.body?.stationLocked===false);
+ await post('anonymous clinical preflight denied',CC,{},clinical,401);
+ await get('anonymous blocked jobs denied',BJ,{},401);
+ for(const [name,headers,status] of [['secretary',S,403],['employee dentist',T,403],['delegated ADMIN',H['admin-read'],403],['Pocket secretary',mobileSecretary,401],['revoked Pocket owner',mobileOwner,401],['owner without workstation',bearer(ownerBToken),423],['owner with foreign workstation',{...bearer(ownerBToken),Cookie:A.Cookie},423]]){
+  await post(name+' clinical preflight denied',CC,headers,clinical,status);
+  await get(name+' blocked jobs denied',BJ,headers,status);
+ }
+ await post('clinical wrong PIN denied',CC,B,{...clinical,ownerPin:wrongPin},403);
+ await post('clinical cross-origin denied',CC,{...B,Origin:'https://invalid.example','Sec-Fetch-Site':'cross-site'},clinical,403);
+ await post('clinical client-controlled authority rejected',CC,B,{...clinical,archiveVerified:true},422);
+ const absent=await post('clinical missing session yields opaque no-print response',CC,B,clinical,200);
+ mark('missing session opaque and fail closed',unavailable(absent));
+ const foreignDoc=await post('clinical foreign archive selector opaque',CC,B,{...clinical,documentId:foreignId},200);
+ mark('foreign archive response indistinguishable',unavailable(foreignDoc)&&JSON.stringify(foreignDoc.body)===JSON.stringify(absent.body));
+ const emptyJobs=await get('Cabinet owner blocked jobs review-only',BJ,B,200);
+ mark('Cabinet review-only empty and minimized',review(emptyJobs));
+ await post('other cabinet owner configures synthetic PIN',W+'/owner-pin',A,{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:pin},200);
+ await post('other cabinet owner selects Cabinet mode',W+'/mode',A,{mode:'cabinet',ownerPin:pin},200);
+ mark('other Cabinet own review only',review(await get('other cabinet own blocked jobs',BJ,A,200)));
+ const enrolled=await post('second real workstation enrollment',W+'/enroll',bearer(ownerBToken),{accountPassword:process.env.DC_SYNTH_PASSWORD},200);
+ const stationCookie=enrolled.cookies.find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));
+ assert(stationCookie&&enrolled.body?.workstationId&&enrolled.body.workstationId!==cabinet.body.workstationId);
+ const station={...bearer(ownerBToken),Cookie:stationCookie.split(';')[0]};
+ const locked=await post('second workstation selects Station mode',W+'/mode',station,{mode:'station',ownerPin:pin},200);
+ mark('Station locked on real separate workstation',locked.body?.stationLocked===true&&locked.body?.stationEscapeAuthorized===false);
+ await post('locked Station clinical preflight denied',CC,station,clinical,423);
+ await get('locked Station blocked jobs denied',BJ,station,423);
+ await get('locked Station generic document denied',D+'/?patient_id='+pb.id,station,423);
+ const pending=await post('real Station patient session pending',W+'/patient-session',station,undefined,201);
+ assert(typeof pending.body?.sessionId==='string'&&pending.body.sessionId.length===36);
+ const stationPath=W+'/patient-session/'+pending.body.sessionId;
+ await get('unidentified Station document list refused',stationPath+'/documents',station,409);
+ await get('unidentified Station PDF refused',stationPath+'/documents/care-sheet/'+docs.b.devis,station,409);
+ const pendingCheck=await post('Cabinet preflight on pending Station session unavailable',CC,B,{...clinical,sessionId:pending.body.sessionId},200);
+ mark('pending session opaque no-print response',unavailable(pendingCheck));
+ await post('purge own pending Station session',stationPath+'/purge',station,undefined,204);
+ await post('Cabinet owner revokes second workstation',W+'/'+enrolled.body.workstationId+'/revoke',B,{ownerPin:pin},200);
+ await post('revoked Station clinical preflight denied',CC,station,clinical,423);
+ await get('revoked Station blocked jobs denied',BJ,station,423);
+ await get('revoked Station document list denied',stationPath+'/documents',station,423);
+ mark('Cabinet remains available after Station revocation',review(await get('Cabinet owner blocked jobs still review-only',BJ,B,200)));
+ const a8proof=await oracle(guardPython+`
+from sqlalchemy import text
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ row=db.get(models.WorkstationMode,p['station'])
+ session=db.get(models.WorkstationPatientSession,p['session'])
+ rows=db.execute(text("SELECT tenant_id,mode,revision,updated_by_user_id FROM station_print_configurations")).all()
+ audits=db.execute(text("SELECT tenant_id,revision,actor_user_id,mode FROM station_print_config_audit ORDER BY revision")).all()
+ counts={name:db.execute(text("SELECT COUNT(*) FROM "+name)).scalar_one() for name in ['station_print_config_stations','station_print_config_printers','station_print_held_claims','station_print_uncertain_reviews','station_print_device_evidence']}
+ print(json.dumps({'stationRevoked':row is not None and row.revoked_at is not None and row.employer_id==p['owner'],'sessionPurged':session is not None and session.purged_at is not None and session.patient_id is None and session.patient_access_id is None,'configUnchanged':[tuple(x) for x in rows]==[(p['owner'],'disabled',2,p['owner'])],'auditUnchanged':[tuple(x) for x in audits]==[(p['owner'],1,p['owner'],'disabled'),(p['owner'],2,p['owner'],'disabled')],'noPrintRecords':all(v==0 for v in counts.values())}))
+`,{owner:pb.employer_id,station:enrolled.body.workstationId,session:pending.body.sessionId});
+ mark('A8a durable revocation purge and no printing mutation',Object.values(a8proof).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8a-db.json',JSON.stringify(a8proof));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
