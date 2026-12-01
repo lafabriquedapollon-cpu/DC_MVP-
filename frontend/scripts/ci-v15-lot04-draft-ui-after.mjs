@@ -123,22 +123,30 @@ try{
     const work=page.getByRole('button',{name:'Arrêt de travail',exact:true});
     const free=page.getByRole('button',{name:'Certificat médical',exact:true});
     const days=page.locator('#certificate-rest-days'), start=page.locator('#certificate-rest-start'), body=page.locator('#certificate-free-content');
-    await work.click(); await days.fill('3'); await start.fill('2026-12-01');
+    await work.click(); await days.fill('3');
+    // A new certificate displays docDate as a fallback while explicit start_date is empty.
+    // Use a value distinct from that fallback to ensure a real controlled input change.
+    const fallback=await start.inputValue();
+    const explicitStart=fallback==='2026-11-27'?'2026-11-26':'2026-11-27';
+    await start.fill(explicitStart);
     await free.click(); await body.fill('CI-SYNTHETIC CERTIFICATE TEXT');
     // Retain both visible and hidden editor inputs, not an issued certificate.
     await work.click();
+    mark('certificate explicit input changed from fallback',await work.getAttribute('aria-pressed')==='true'&&await days.inputValue()==='3'&&await start.inputValue()===explicitStart&&fallback!==explicitStart);
     const first=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
     await save.click();
     mark('certificate save HTTP 200',(await first).status()===200);
     await getStatus('Brouillon enregistré');
     const row=await readDraft();
-    mark('certificate five fields exact',row.revision===1&&row.payload.data.editor_schema==='certificat-v1'&&row.payload.data.certif_type==='Arrêt de travail'&&row.payload.data.days===3&&row.payload.data.start_date==='2026-12-01'&&row.payload.data.custom_content==='CI-SYNTHETIC CERTIFICATE TEXT'&&/^\d{4}-\d{2}-\d{2}$/.test(row.payload.data.doc_date));
+    const d=row?.payload?.data;
+    const fields={revision:row?.revision===1,schema:d?.editor_schema==='certificat-v1',kind:d?.certif_type==='Arrêt de travail',days:d?.days===3,start:d?.start_date===explicitStart,content:d?.custom_content==='CI-SYNTHETIC CERTIFICATE TEXT',docDate:typeof d?.doc_date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date)};
+    mark('certificate five fields exact',Object.values(fields).every(Boolean),fields);
     await page.reload();await panel.waitFor({timeout:60000});await closePreview();
     await getStatus('Un brouillon existe');
     mark('certificate restore required',await save.isDisabled());
     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
     await getStatus('Brouillon repris');
-    mark('certificate restored work stop fields',await work.getAttribute('aria-pressed')==='true'&&await days.inputValue()==='3'&&await start.inputValue()==='2026-12-01');
+    mark('certificate restored work stop fields',await work.getAttribute('aria-pressed')==='true'&&await days.inputValue()==='3'&&await start.inputValue()===explicitStart);
     await free.click();
     mark('certificate restored hidden free text',await body.inputValue()==='CI-SYNTHETIC CERTIFICATE TEXT');
     await body.fill('CI-SYNTHETIC LOCAL CERTIFICATE');
@@ -228,4 +236,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,50);
+assert.equal(rows.length,51);
