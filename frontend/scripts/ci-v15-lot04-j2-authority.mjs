@@ -421,6 +421,15 @@ print(json.dumps(checks))
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-preview.json',JSON.stringify(proof));
   assert.equal(deferred.length,0,'J3 preview contract violations: '+deferred.join('; '));
+  const draftProof=await oracle(guardPython+`
+from backend.scripts.ci_v15_lot04_draft_store import run
+p=json.load(sys.stdin)
+print(json.dumps(run(p['pa'],p['pb'])))
+`,{pa:pa.id,pb:pb.id});
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b2-draft-store.json',JSON.stringify(draftProof));
+  for(const [key,value] of Object.entries(draftProof))deferredMark('J3 B2-A '+key,value);
+  deferredMark('J3 B2-A no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  assert.equal(deferred.length,0,'J3 draft contract violations: '+deferred.join('; '));
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
  try{
