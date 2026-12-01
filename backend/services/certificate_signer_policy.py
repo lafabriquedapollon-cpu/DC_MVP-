@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-# Les comptes ADMIN incluent le propriétaire du cabinet et le superadmin
-# (distingué par son email dans la politique d'authentification). Ils peuvent
-# donc signer les certificats au même titre qu'un compte DENTISTE.
+from backend.services.practitioner_policy import is_reserved_platform_identity
+
+# Preserve the historical root cabinet ADMIN role, not platform identity or
+# employee ADMIN. P3 independently resolves the active approved clinical author.
 CERTIFICATE_SIGNER_ROLES = frozenset({'DENTISTE', 'ADMIN'})
 
 
@@ -17,7 +18,12 @@ def certificate_signer_role(user: Any) -> str:
 
 
 def is_authorized_certificate_signer(user: Any) -> bool:
-    return certificate_signer_role(user) in CERTIFICATE_SIGNER_ROLES
+    if user is None or is_reserved_platform_identity(user):
+        return False
+    role = certificate_signer_role(user)
+    if role == 'ADMIN' and getattr(user, 'employer_id', None) is not None:
+        return False
+    return role in CERTIFICATE_SIGNER_ROLES
 
 
 def resolve_certificate_signer_name(user: Any) -> str:

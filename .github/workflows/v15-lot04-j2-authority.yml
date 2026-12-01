@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J2 A8b2b synthetic care-sheet consumer authority FUE-I LAB
+name: V1.5 LOT04 J2 A9 platform clinical authority boundary FUE-I LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -93,11 +93,11 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-          test "$(git rev-parse HEAD^)" = 'aa842f72fabb1bcee0a87a2b87380820b5863bbb'
-          test "$(git rev-parse HEAD^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+          test "$(git rev-parse HEAD^)" = '073fe1b7f3a5a03b8e597529ae6501bd7998e7d3'
+          test "$(git rev-parse HEAD^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
           test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
-          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
+          test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py frontend/scripts/ci-v15-lot04-j2-authority.mjs | sort)"
           echo LAB_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed

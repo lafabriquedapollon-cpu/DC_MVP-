@@ -439,7 +439,8 @@ with database.SessionLocal() as db:
  print(json.dumps({'archives':len(rows),'bilans':len(b),'immutable':invariant,'unsigned':no_sign,'employeeAdminAssignable':is_assignable_practitioner(actor,p['tenant']),'legacyRootAdminAssignable':is_assignable_practitioner(root_admin,root_admin.id),'revoked':actor.permissions.get('bilan_read') is False,'grantHistory':grant_history,'noExtraGrants':no_extra_grants}))
 `,{admin:bilan['admin-read'],new_admin:bilan['admin-denied'],secretary:bilan['secretary-read'],tenant:pb.employer_id});
  mark('BILAN fixture DB and bytes immutable and no clinical signatures',a6.archives===8&&a6.bilans===2&&a6.immutable&&a6.unsigned&&a6.revoked&&a6.grantHistory&&a6.noExtraGrants&&!a6.employeeAdminAssignable);
- observe('legacy root ADMIN practitioner eligibility independent oracle',200,{assignable:a6.legacyRootAdminAssignable,policyReview:true});
+ mark('reserved platform root ADMIN is not an assignable clinical author',a6.legacyRootAdminAssignable===false);
+ observe('legacy field name refers to reserved platform fixture, not a nonreserved legacy cabinet',200,{assignable:a6.legacyRootAdminAssignable,policyReview:true});
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a6-db.json',JSON.stringify({...a6,grantRoundtrip:stored}));
  // A7: preserve prior A6 oracle and qualify actual stale-snapshot refusal.
  const stale=await oracle(guardPython+`
@@ -857,5 +858,75 @@ with database.SessionLocal() as db:
 `,{owner:pb.employer_id,doc:sheetFixture.id,session:s3.id,sha:sheetFixture.sha,printSnapshot:blockedFixtures.snapshot});
  mark('synthetic fixture exact bytes and three audit transitions, no print mutation',Object.values(sheetProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b2b-db.json',JSON.stringify({...sheetProof,producerRouteQualified:false,ngapDefaultLocked:sheetFixture.ngapDefaultLocked}));
+
+ // A9: platform account is not a clinical practitioner; retain historical nonreserved root ADMIN.
+ const roleProof=await oracle(guardPython+`
+from backend.routers.auth import is_superadmin_user,has_permission
+from backend.services.practitioner_policy import is_assignable_practitioner,is_reserved_platform_identity,resolve_document_author
+from backend.services.certificate_signer_policy import is_authorized_certificate_signer
+from fastapi import HTTPException
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ platform=db.query(models.User).filter_by(email='ci-platform-admin@example.com').one()
+ root=db.get(models.User,p['owner'])
+ employee=db.get(models.User,p['employee'])
+ legacy=models.User(email='ci-j2-legacy-root-admin@example.com',hashed_password=database.pwd_context.hash(os.environ['DC_SYNTH_PASSWORD']),role=models.UserRole.ADMIN,employer_id=None,is_active=True,is_licensed=True,approval_status='approved',nom_complet='CI Synthetic Legacy Root',permissions={})
+ db.add(legacy);db.commit();db.refresh(legacy)
+ def denied(user,requested,code):
+  try:
+   resolve_document_author(db,user,requested)
+   return False
+  except HTTPException as e:
+   return e.status_code==code
+ print(json.dumps({'platformId':platform.id,'platformIdentity':is_superadmin_user(platform) and is_reserved_platform_identity(platform),'platformNonclinicalPermissionPreserved':has_permission(platform,'patients'),'platformAuthorDenied':not is_assignable_practitioner(platform,platform.id) and denied(platform,None,422) and denied(platform,platform.id,403),'platformCertificateDenied':not is_authorized_certificate_signer(platform),'employeeAdminDenied':not is_assignable_practitioner(employee,p['owner']) and not is_authorized_certificate_signer(employee),'ownerPreserved':is_assignable_practitioner(root,root.id) and is_authorized_certificate_signer(root) and resolve_document_author(db,root,None).id==root.id,'legacyRootCompatibility':not is_reserved_platform_identity(legacy) and is_assignable_practitioner(legacy,legacy.id) and is_authorized_certificate_signer(legacy),'legacyCannotActInOtherCabinet':not is_assignable_practitioner(legacy,root.id),'legacyId':legacy.id}))
+`,{owner:pb.employer_id,employee:bilan['admin-read']});
+ mark('exact platform role denied clinical attribution, historical cabinet compatibility retained',Object.entries(roleProof).filter(([k])=>!k.endsWith('Id')).every(([,v])=>v===true));
+ // Use genuine platform desktop login, never mint or mock credentials.
+ const platformToken=(await login('ci-platform-admin@example.com')).access_token;
+ const platformHeaders=await register(platformToken);
+ const pp=await patient(platformHeaders,'PlatformBoundary','0600000091');
+ mark('isolated synthetic platform patient for negative testing',pp.employer_id===roleProof.platformId);
+ await generate('platform clinical preview without author refused',platformHeaders,pp,'certificat',422);
+ await generate('platform clinical archive without author refused',platformHeaders,pp,'ordonnance',422,true);
+ const explicitPlatform={patient_id:pp.id,type:'certificat',data:data.certificat,author_practitioner_id:roleProof.platformId,is_accounted:false,payment_status:'EN_ATTENTE'};
+ await post('platform explicit self attribution refused',D+'/generate?archive=false&preview=true',platformHeaders,explicitPlatform,403);
+ await post('platform cannot borrow author from another cabinet',D+'/generate?archive=false&preview=true',platformHeaders,{...explicitPlatform,author_practitioner_id:pb.employer_id},403);
+ await get('platform cannot download other cabinet archive',download(docs.b.devis),platformHeaders,403);
+ await generate('nonreserved owner clinical preview remains available',B,pb,'certificat',200);
+ // Create a synthetic legacy P3 provenance fixture, never execute a signature.
+ const oldPlatformArchive=await oracle(guardPython+`
+from io import BytesIO
+from reportlab.pdfgen import canvas
+from backend.services.archive_service import ArchiveService
+from sqlalchemy import text
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ patient=db.get(models.Patient,p['patient'])
+ assert patient.nom=='CI-SYNTHETIC' and patient.employer_id==p['platform']
+ assert db.query(models.DocumentArchive).filter_by(patient_id=patient.id).count()==0
+ buf=BytesIO();c=canvas.Canvas(buf,invariant=1);c.drawString(20,700,'CI SYNTHETIC P3 NEGATIVE FIXTURE - NOT A CERTIFICATE');c.showPage();c.save()
+ doc,_=ArchiveService(db).archive_document(patient_id=patient.id,file_content=buf.getvalue(),filename='CI_PLATFORM_UNSIGNED_FIXTURE.pdf',doc_type=models.DocumentType.CERTIFICAT,uploaded_by_id=p['platform'],is_accounted=False)
+ db.execute(text('UPDATE document_archives SET author_practitioner_id=:u WHERE id=:d'),{'u':p['platform'],'d':doc.id})
+ db.commit()
+ print(json.dumps({'id':doc.id,'sha':doc.file_hash}))
+`,{patient:pp.id,platform:roleProof.platformId});
+ const refusedSign=await post('platform cannot sign own historic provenance fixture',D+'/'+oldPlatformArchive.id+'/sign',platformHeaders,undefined,403);
+ mark('exact clinical signer refusal',refusedSign.body?.detail==='Seul un praticien actif et approuvé peut signer');
+ const adminProof=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.core.media_paths import get_media_root
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.get(models.DocumentArchive,p['doc'])
+ row=db.execute(text('SELECT author_practitioner_id,signed_by_practitioner_id,signed_at FROM document_archives WHERE id=:d'),{'d':doc.id}).one()
+ signed=db.execute(text('SELECT count(*) FROM document_archives WHERE signed_at IS NOT NULL OR signed_by_practitioner_id IS NOT NULL')).scalar_one()
+ logs=db.query(models.AuditLog).filter_by(action='DOCUMENT_SIGNED',resource_id=str(doc.id)).count()
+ current={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in p['printSnapshot']}
+ print(json.dumps({'oneFixtureOnly':db.query(models.DocumentArchive).filter_by(patient_id=p['patient']).count()==1,'unchangedProvenance':tuple(row)==(p['platform'],None,None),'unchangedBytes':sha256((get_media_root()/doc.file_path.removeprefix('static/')).read_bytes()).hexdigest()==p['sha'],'noSignature':signed==0 and logs==0,'printRegistryUnchanged':current==p['printSnapshot']}))
+`,{patient:pp.id,platform:roleProof.platformId,doc:oldPlatformArchive.id,sha:oldPlatformArchive.sha,printSnapshot:blockedFixtures.snapshot});
+ mark('negative platform operations leave fixture unsigned and byte-exact',Object.values(adminProof).every(v=>v===true));
+ const {platformId,legacyId,...safeRoles}=roleProof;
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a9-db.json',JSON.stringify({roles:safeRoles,invariants:adminProof,legacyClinicalCredentialsVerified:false,producerRouteQualified:false}));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
