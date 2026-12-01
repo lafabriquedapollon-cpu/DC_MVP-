@@ -594,6 +594,116 @@ with database.SessionLocal() as db:
   mark('D4-A2 negative proofs remain unconfirmed',resistance.rowCount===6&&resistance.confirmedCount===1&&resistance.raceConfirmed===true);
   mark('D4-A2 no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-resistance.json',JSON.stringify({attempts,resistance,businessUnchanged:true}));
+  // D4-A2-C: diagnostic only. Keep all independent probes observable even on a refusal regression.
+  const observationsC=[];
+  const probe=async(label,q,want)=>{
+   const r=await fetch(base+vpath+'/confirm',{method:'POST',headers:{...B,'Content-Type':'application/json'},body:JSON.stringify(confirmBody(q)),signal:AbortSignal.timeout(30000)});
+   const body=await r.json();
+   const ok=r.status===want&&(want!==200||body.issuance_authorized===false);
+   observationsC.push({label,status:r.status,expected:want,pass:ok});
+   deferredMark(label,ok);
+  };
+  const aba=await newProof('D4-A2-C patient ABA preview');
+  const old=await changeContext(null,'patient');
+  try{await probe('D4-A2-C patient B refused',aba,409)}
+  finally{await changeContext(old,'patient')}
+  await probe('D4-A2-C patient ABA remains invalid',aba,409);
+  const cabAba=await newProof('D4-A2-C cabinet ABA preview');
+  const priorColor=await changeContext(null,'branding');
+  try{await probe('D4-A2-C cabinet B refused',cabAba,409)}
+  finally{await changeContext(priorColor,'branding')}
+  await probe('D4-A2-C cabinet ABA remains invalid',cabAba,409);
+  const asset=async(mode,restore=null,proofId=null)=>oracle(guardPython+`
+from pathlib import Path
+from PIL import Image
+from hashlib import sha256
+from PyPDF2 import PdfReader
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+root=Path(os.environ["MEDIA_ROOT"]).resolve(strict=True)
+assert root.is_relative_to(Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True))
+name="ci-synthetic-d4-letterhead.png"
+path=root/name
+assert path.parent==root and not path.is_symlink()
+with database.SessionLocal() as db:
+ cfg=db.query(models.CabinetConfig).filter_by(owner_id=p["owner"]).one()
+ fields=("letterhead_path","use_letterhead","hide_header","hide_footer")
+ if p["mode"]=="setup":
+  assert not path.exists()
+  old={k:getattr(cfg,k) for k in fields}
+  Image.new("RGB",(7,9),(17,91,183)).save(path)
+  cfg.letterhead_path=name;cfg.use_letterhead=True;cfg.hide_header=True;cfg.hide_footer=True
+  db.commit();out=old
+ elif p["mode"]=="inspect":
+  t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+  row=db.execute(sa.select(t).where(t.c.id==p["proof"])).mappings().one()
+  pdf=(root/"documents"/row["preview_path"]).resolve(strict=True)
+  assert pdf.is_relative_to(root/"documents"/"cycle-previews-v1")
+  seen=False
+  for page in PdfReader(str(pdf)).pages:
+   objects=page["/Resources"].get("/XObject")
+   if objects:
+    for ref in objects.get_object().values():
+     obj=ref.get_object()
+     if obj.get("/Subtype")=="/Image" and obj.get("/Width")==7 and obj.get("/Height")==9:
+      seen=seen or obj.get_data()==bytes([17,91,183])*63
+  out=seen
+ elif p["mode"]=="replace":
+  assert path.is_file()
+  old=sha256(path.read_bytes()).hexdigest()
+  Image.new("RGB",(7,9),(211,39,71)).save(path)
+  out=old!=sha256(path.read_bytes()).hexdigest()
+ elif p["mode"]=="remove":
+  assert path.is_file();path.unlink();out=True
+ else:
+  assert p["mode"]=="restore"
+  for k in fields:setattr(cfg,k,p["restore"][k])
+  db.commit()
+  if path.exists():path.unlink()
+  out=True
+print(json.dumps(out))
+`,{mode,restore,proof:proofId,owner:pb.employer_id});
+  const oldAsset=await asset('setup');
+  try{
+   const changedAsset=await newProof('D4-A2-C real letterhead preview');
+   const absentAsset=await newProof('D4-A2-C second letterhead preview');
+   mark('D4-A2-C exact synthetic pixels embedded in PDF',await asset('inspect',null,changedAsset.proof_id)===true);
+   mark('D4-A2-C letterhead bytes changed at same path',await asset('replace')===true);
+   await probe('D4-A2-C same-path replacement refuses old proof',changedAsset,409);
+   mark('D4-A2-C letterhead removed at same path',await asset('remove')===true);
+   await probe('D4-A2-C missing letterhead refuses old proof',absentAsset,409);
+  }finally{await asset('restore',oldAsset)}
+  const restartValid=await newProof('D4-A2-C unconfirmed preview before restart');
+  const restartConfirmed=await newProof('D4-A2-C confirmed preview before restart');
+  await probe('D4-A2-C confirmation before restart',restartConfirmed,200);
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-complement.json',JSON.stringify(observationsC,null,2));
+  fs.writeFileSync(process.env.DC_LAB_ROOT+'/validation-restart-request','READY',{flag:'wx',mode:0o600});
+  const restartDeadline=Date.now()+90000;
+  while(!fs.existsSync(process.env.DC_LAB_ROOT+'/validation-restart-ready')){
+   assert(Date.now()<restartDeadline,'validation restart handshake timeout');
+   await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  assert.equal(fs.readFileSync(process.env.DC_LAB_ROOT+'/validation-restart-ready','utf8'),'READY');
+  const persistedPdf=await readPdf(B,restartValid.pdf_url);
+  mark('D4-A2-C restarted preview bytes exact',persistedPdf.status===200&&persistedPdf.pdf&&persistedPdf.hash===restartValid.preview_sha256);
+  await probe('D4-A2-C unconfirmed proof confirms after restart',restartValid,200);
+  await probe('D4-A2-C confirmed replay refused after restart',restartConfirmed,409);
+  await probe('D4-A2-C expired proof refused after restart',expired,409);
+  await probe('D4-A2-C tampered proof refused after restart',damaged,409);
+  await probe('D4-A2-C missing proof refused after restart',missing,409);
+  const restartOracle=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows=db.execute(sa.select(t).where(t.c.id.in_(p["ids"]))).mappings().all()
+ print(json.dumps(len(rows)==2 and all(r["confirmed_at"] is not None for r in rows)))
+`,{ids:[restartValid.proof_id,restartConfirmed.proof_id]});
+  mark('D4-A2-C restarted confirmation persistence SQLCipher',restartOracle===true);
+  mark('D4-A2-C no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-complement.json',JSON.stringify(observationsC,null,2));
+  assert.equal(deferred.length,0,'unresolved D4-A2-C diagnostic controls');
+
   }
  }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-results.json',JSON.stringify(evidence,null,2))}
 }else if(scope==='archive-boundary'){
