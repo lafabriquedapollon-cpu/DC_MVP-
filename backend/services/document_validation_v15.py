@@ -120,6 +120,65 @@ def branding_assets(config):
     return state
 
 
+
+def render_font_state():
+    """Bind the exact bytes registered by ReportLab, not only the font name.
+
+    The legacy renderer caches global aliases. Do not mutate its cache from
+    validation or silently bless changed files; require a coherent cache first.
+    Candidate discovery is shared with the actual renderer. The environment
+    override is a local runtime setting, not a request or cabinet-provided path.
+    """
+    from reportlab.pdfbase import pdfmetrics
+    from backend.services.premium_document_headers import _arabic_font_candidates
+
+    font_dir = Path(__file__).resolve().parents[1] / "static" / "assets" / "fonts"
+    choices = {
+        "Outfit": (font_dir / "Outfit-Regular.ttf",),
+        "Outfit-Bold": (font_dir / "Outfit-Bold.ttf",),
+        "ArabicFont": tuple(_arabic_font_candidates(font_dir)),
+    }
+    registered = set(pdfmetrics.getRegisteredFontNames())
+    state = {}
+    for alias, candidates in choices.items():
+        checked = []
+        selected = None
+        for candidate in candidates:
+            path = candidate.absolute()
+            file_state = _asset_state(path.parent, Path(path.name))
+            checked.append([str(path), file_state])
+            if file_state[0] == "present":
+                selected = file_state[-1]
+                break
+        if selected is None:
+            if alias in registered:
+                raise HTTPException(409, "Police de rendu en cache sans source")
+            state[alias] = [checked, None]
+            continue
+        if alias not in registered:
+            # Includes newly added files or failed registration. Never invent
+            # a fingerprint for a font not actually loaded by the renderer.
+            raise HTTPException(409, "Police de rendu non qualifiée en mémoire")
+        cached = getattr(getattr(pdfmetrics.getFont(alias), "face", None), "_ttf_data", None)
+        if not isinstance(cached, bytes) or not cached or len(cached) > 20*1024*1024:
+            raise HTTPException(409, "Octets de police en cache non vérifiables")
+        cached_hash = sha256(cached).hexdigest()
+        if cached_hash != selected:
+            raise HTTPException(409, "Police modifiée : cache de rendu obsolète")
+        state[alias] = [checked, cached_hash]
+    return state
+
+
+def schema_generation(db):
+    # SQLite advances this cookie for committed schema changes, including
+    # DROP/CREATE repair restoring identical trigger definitions. It is not a
+    # backup anti-rollback counter; full DB restoration is a separate gate.
+    value = db.connection().exec_driver_sql("PRAGMA schema_version").scalar_one()
+    if type(value) is not int or value < 0:
+        raise HTTPException(503, "Génération de schéma non qualifiée")
+    return value
+
+
 def current(db, actor, patient_id, kind, author_id):
     if kind != "libre":
         raise HTTPException(503, "Validation de ce type non qualifiée")
@@ -130,8 +189,8 @@ def current(db, actor, patient_id, kind, author_id):
     if not row:
         raise HTTPException(404, "Brouillon introuvable")
     patient = db.get(models.Patient, patient_id)
-    # Bind durable database epochs and branding bytes; font/cache and
-    # filesystem mutation atomicity remain separate gates before issuance.
+    # Bind database epochs, schema generation and actual render assets/cache.
+    # Full restore and filesystem concurrency remain separate issuance gates.
     config = db.query(models.CabinetConfig).filter_by(owner_id=actor.get_employer_id()).one_or_none()
     fields = ("nom_cabinet","nom_praticien","nom_praticien_ar","logo_path","letterhead_path",
         "use_letterhead","header_lines_fr","header_lines_ar","specialty_ids","custom_specialty_fr",
@@ -147,7 +206,7 @@ def current(db, actor, patient_id, kind, author_id):
                       actor.id, actor.nom_complet, actor.get_employer_id(),
                       getattr(actor,"telephone_mobile",None),getattr(actor,"adresse_complete",None),
                       branding, context_epochs(db, patient_id, actor.get_employer_id(), actor.id),
-                      branding_assets(config)])
+                      branding_assets(config), render_font_state(), schema_generation(db)])
     return row, libre_request(patient_id,row["payload"]), context
 
 

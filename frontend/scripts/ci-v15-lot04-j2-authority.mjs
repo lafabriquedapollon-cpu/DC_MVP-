@@ -898,6 +898,9 @@ with database.SessionLocal() as db:
    deferredMark('D4-A2-F new proof must not use stale registered font',[409,503].includes(r.status)||(r.status===200&&names.some(x=>x.includes('DejaVuSansMono'))));
    fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-font-cache.json',JSON.stringify({initialFonts,afterStatus:r.status,afterFonts:names}));
   }finally{fs.writeFileSync(selected,oldFont)}
+  await probe('D4-A2-F restored font bytes cannot revive old proof',fontOld,409);
+  const restoredFont=await newProof('D4-A2-F fresh proof with restored coherent cache');
+  await probe('D4-A2-F restored coherent cache allows fresh confirmation',restoredFont,200);
   // Drop/recreate a trigger and mutate the same patient while protection is
   // absent. A and B are committed, then A is restored without a confirmation.
   // This is a schema repair simulation, not a backup restoration.
