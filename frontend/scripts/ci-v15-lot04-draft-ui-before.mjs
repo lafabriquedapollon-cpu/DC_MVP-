@@ -51,12 +51,34 @@ try{
   await tabs.waitFor({timeout:60000});
   await tabs.locator('[data-tour="tab-'+kind+'"][aria-pressed="true"]').waitFor({timeout:30000});
   mark(kind+' real DocumentHub route',new URL(page.url()).pathname==='/patients/'+patient.id);
+  // Capture the actual editor rather than an auto-open preview modal or skeleton.
+  const content=page.locator('[data-tour="document-hub-content"]');
+  await content.waitFor({state:'visible',timeout:30000});
+  if(kind==='certificat'||kind==='libre'){
+   const preview=page.locator('[data-ordonnance-desktop-preview="inline"]');
+   await preview.waitFor({state:'visible',timeout:30000});
+   await preview.getByRole('button',{name:'Fermer',exact:true}).click();
+   await preview.waitFor({state:'hidden',timeout:30000});
+  }
   for(const width of [1440,1280,768,390]){
    await page.setViewportSize({width,height:900});
-   await page.waitForTimeout(500);
+   await page.evaluate(()=>document.fonts.ready);
+   await tabs.scrollIntoViewIfNeeded();
+   await page.waitForTimeout(700);
+   const selected=tabs.locator('[data-tour="tab-'+kind+'"][aria-pressed="true"]');
+   const editorVisible=await content.evaluate(el=>{
+    const rect=el.getBoundingClientRect();
+    const x=Math.max(0,Math.min(innerWidth-1,rect.left+rect.width/2));
+    const y=Math.max(0,Math.min(innerHeight-1,rect.top+Math.min(25,rect.height/2)));
+    const hit=document.elementFromPoint(x,y);
+    return rect.width>0&&rect.height>0&&!!hit&&el.contains(hit);
+   });
+   const previewVisible=await page.locator('[aria-labelledby="document-studio-live-preview-title"],[data-ordonnance-desktop-preview="inline"]').filter({visible:true}).count();
+   mark(kind+' visible editor '+width,await selected.isVisible()&&editorVisible&&previewVisible===0,{width,height:900});
    await page.screenshot({path:path.join(evidence,'before-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
    mark(kind+' BEFORE '+width,true,{width,height:900});
   }
+  await page.setViewportSize({width:1440,height:900});
  }
  await context.close();
 }catch(error){
@@ -66,4 +88,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-before-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,28);
+assert.equal(rows.length,48);
