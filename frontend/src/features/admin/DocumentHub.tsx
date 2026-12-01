@@ -100,7 +100,8 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
     setPaymentStatus('EN_ATTENTE');
     setIsGlobalNote(false);
     setInstallments([]);
-  }, [setPaymentMode, setPaymentStatus, setIsGlobalNote, setInstallments]);
+    if (import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true') setIsAccounted(true);
+  }, [setPaymentMode, setPaymentStatus, setIsGlobalNote, setInstallments, setIsAccounted]);
 
   const {
     activeTab,
@@ -125,6 +126,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
     if (!import.meta.env.DEV || import.meta.env.VITE_DOCUMENT_DRAFT_LAB !== 'true' || editData) return;
     useAccountingStore.getState().reset();
     setSelectedTeethFromOdontogram([]);
+    setDocDate(new Date().toISOString().split('T')[0]);
     return () => { useAccountingStore.getState().reset(); };
   }, [patientId, user?.id, editData]);
 

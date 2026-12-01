@@ -171,6 +171,47 @@ try{
     await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab=devis');
     await panel.waitFor({timeout:60000});await getStatus('Un brouillon existe');
     mark('quote original patient draft remains exact',await save.isDisabled()&&canon((await readDraft()).payload)===canon({data:server}));
+    // Explicit synthetic catalogue setup, then real catalogue selection and price editing.
+    stage='devis-catalogue';
+    const spec=await call('/api/catalog/specialties','POST',{name:'CI SYNTHETIC QUOTE CATALOG'});
+    assert.equal(spec.status,201);
+    const actName='CI SYNTHETIC QUOTE CATALOG ACT';
+    const created=await call('/api/catalog/specialties/'+spec.body.id+'/acts','POST',{name:actName,base_price:430.5,is_active:true});
+    assert.equal(created.status,201);
+    const catalogBefore=await call('/api/catalog/specialties');
+    assert.equal(catalogBefore.status,200);
+    await page.goto(web+'/patients/'+other.body.id+'?tab=admin&documentTab=devis');
+    await panel.waitFor({timeout:60000});await getStatus('Aucun brouillon enregistré');
+    await page.getByText('Sélection rapide',{exact:true}).click();
+    await page.getByRole('button',{name:'Maxillaire',exact:true}).click();
+    const query=page.getByPlaceholder('Rechercher un acte pour cette sélection…');
+    await query.fill(actName);
+    await page.getByRole('button',{name:actName+' 430.5 MAD',exact:true}).click({timeout:30000});
+    const quoteInputs=page.getByPlaceholder('Rechercher un acte du catalogue...');
+    await quoteInputs.first().waitFor();
+    const price=page.getByPlaceholder('0.00').first();
+    mark('quote real selected catalogue act and price',await quoteInputs.first().inputValue()===actName&&Number(await price.inputValue())===430.5);
+    const quoteRead=async()=>{const r=await call(otherEndpoint);assert.equal(r.status,200);return r.body.draft;};
+    await price.fill('-1');await save.click();await getStatus('Saisie incompatible');
+    mark('quote negative price rejected without creating draft',(await quoteRead())===null);
+    await price.fill('455.25');await save.click();await getStatus('Brouillon enregistré');
+    const actual=await quoteRead(), line=actual.payload.data.items[0];
+    mark('quote actual group catalogue identity and edited price persisted',actual.revision===1&&actual.payload.data.items.length===1&&line.description===actName&&line.catalogActId===created.body.id&&line.price===455.25&&line.toothNumbers.length===16&&line.dent===line.toothNumbers.join(', '));
+    mark('quote real editor generated numeric identity preserved',typeof line.id==='number'&&line.id>0&&Number.isFinite(line.id));
+    const catalogAfter=await call('/api/catalog/specialties');
+    mark('quote selection and price edit do not rewrite catalogue',catalogAfter.status===200&&canon(catalogAfter.body)===canon(catalogBefore.body));
+    await page.reload();await panel.waitFor({timeout:60000});await getStatus('Un brouillon existe');
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
+    mark('quote real catalogue draft restores edited amount and tooth group',await quoteInputs.first().inputValue()===actName&&Number(await price.inputValue())===455.25&&await page.getByPlaceholder('--').first().inputValue()===line.dent&&await save.isDisabled());
+    // Same-document SPA navigation, intentional transfer but no draft or payment write.
+    await tabs.locator('[data-tour="tab-honoraires"]').click();
+    await tabs.locator('[data-tour="tab-honoraires"][aria-pressed="true"]').waitFor();
+    mark('quote explicit SPA honoraires transfer retains lines but not quote controls',await quoteInputs.first().inputValue()===actName&&Number(await price.inputValue())===455.25&&await panel.count()===0);
+    await tabs.locator('[data-tour="tab-devis"]').click();
+    await tabs.locator('[data-tour="tab-devis"][aria-pressed="true"]').waitFor();
+    await getStatus('Un brouillon existe');
+    const otherFees=await call('/api/documents/drafts-v15/'+other.body.id+'/honoraires');
+    mark('quote SPA transfer never writes honoraires or changes quote revision',otherFees.status===200&&otherFees.body.draft===null&&canon((await quoteRead()).payload)===canon(actual.payload)&&(await quoteRead()).revision===1&&await save.isDisabled());
     continue;
   }
   if(kind==='ordonnance'){
@@ -370,4 +411,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,107);
+assert.equal(rows.length,115);

@@ -79,7 +79,7 @@ function parseQuote(value:unknown):QuoteDraftV15|null {
   const ids=new Set<number>();
   for(const line of d.items){
     if(!line||typeof line!=='object'||Array.isArray(line)||Object.keys(line).some(k=>!quoteKeys.has(k)))return null;
-    if(!Number.isSafeInteger(line.id)||line.id<1||ids.has(line.id)||quoteStrings.some(k=>typeof line[k]!=='string'))return null;
+    if(typeof line.id!=='number'||!Number.isFinite(line.id)||line.id<1||line.id>Number.MAX_SAFE_INTEGER||ids.has(line.id)||quoteStrings.some(k=>typeof line[k]!=='string'))return null;
     ids.add(line.id);
     if(typeof line.price!=='number'||!Number.isFinite(line.price)||line.price<0)return null;
     if(quoteOptionalStrings.some(k=>line[k]!==undefined&&typeof line[k]!=='string'))return null;
