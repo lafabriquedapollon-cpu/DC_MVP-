@@ -4,7 +4,8 @@ import { cn } from '../../utils/cn';
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
-import { LibreDraftControlsV15, CertificateDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { setPrescriptionDirty } from './DocumentStudio/PrescriptionDirtyState';
 import { setCertificateDirty } from './DocumentStudio/CertificateDirtyState';
 import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
 import { StudioFooter } from './DocumentStudio/StudioFooter';
@@ -306,6 +307,14 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
                 setCertifType(d.certif_type); setCertifDays(d.days); setCertifStartDate(d.start_date);
                 setCertifCustomMotif(d.custom_content); setDocDate(d.doc_date);
                 setCertificateDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'ordonnance' && patientId && user && allowedTabs.includes('ordonnance') ? (
+            <PrescriptionDraftControlsV15 key={user.id + ':' + patientId + ':ordonnance'} patientId={patientId}
+              value={{editor_schema:'ordonnance-v1',drugs,indication:prescriptionIndication,show_legal_annotations:showLegalAnnotations,doc_date:docDate}}
+              onRestore={d=>{
+                setDrugs(d.drugs); setPrescriptionIndication(d.indication); setShowLegalAnnotations(d.show_legal_annotations); setDocDate(d.doc_date);
+                setPrescriptionDirty(true); generator.setHasChanges(true);
               }}
             />
           ) : undefined}

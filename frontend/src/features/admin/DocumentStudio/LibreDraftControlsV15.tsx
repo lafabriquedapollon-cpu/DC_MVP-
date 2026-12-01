@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../../services/api';
 import { CERTIFICATE_TYPES } from './CertificatePolicy';
+import type { DrugItem } from './Forms/prescriptionTypes';
 
 export type LibreDraftV15 = {
   editor_schema: 'libre-v1'; title: string; content: string; custom_patient: string;
@@ -34,7 +35,36 @@ function parseCertificate(value: unknown): CertificateDraftV15 | null {
   if (typeof d.doc_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date) || typeof d.custom_content !== 'string') return null;
   return {editor_schema:'certificat-v1',certif_type:d.certif_type,days:d.days,start_date:d.start_date,custom_content:d.custom_content,doc_date:d.doc_date};
 }
-type EditorDraft = LibreDraftV15 | CertificateDraftV15;
+export type PrescriptionDraftV15 = {
+  editor_schema: 'ordonnance-v1'; drugs: DrugItem[]; indication:string;
+  show_legal_annotations:boolean; doc_date:string;
+};
+const requiredDrugStrings=['name','dosage','forme','posologie'];
+const optionalDrugStrings=['catalogPresentationId','catalogDci','catalogSourceId','catalogSourceLabel','catalogSnapshotDate'];
+const optionalDrugBooleans=['quantiteExplicit','non_substituable','catalogMarketingStatusVerified'];
+const drugKeys=new Set(['id','type','quantite',...requiredDrugStrings,...optionalDrugStrings,...optionalDrugBooleans]);
+function parsePrescription(value:unknown): PrescriptionDraftV15|null {
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const d=value as Record<string,unknown>;
+  const fields=['editor_schema','drugs','indication','show_legal_annotations','doc_date'];
+  if(Object.keys(d).length!==fields.length||fields.some(k=>!Object.prototype.hasOwnProperty.call(d,k)))return null;
+  if(d.editor_schema!=='ordonnance-v1'||!Array.isArray(d.drugs)||typeof d.indication!=='string'||typeof d.show_legal_annotations!=='boolean'||typeof d.doc_date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date))return null;
+  const ids=new Set<number>();
+  for(const line of d.drugs){
+    if(!line||typeof line!=='object'||Array.isArray(line)||Object.keys(line).some(k=>!drugKeys.has(k)))return null;
+    if(!Number.isSafeInteger(line.id)||line.id<1||ids.has(line.id)||requiredDrugStrings.some(k=>typeof line[k]!=='string'))return null;
+    ids.add(line.id);
+    if(line.type!==undefined&&line.type!=='MEDICAMENT'&&line.type!=='EXAMEN')return null;
+    if(line.quantite!==undefined&&(!Number.isSafeInteger(line.quantite)||line.quantite<1))return null;
+    if(optionalDrugStrings.some(k=>line[k]!==undefined&&typeof line[k]!=='string')||optionalDrugBooleans.some(k=>line[k]!==undefined&&typeof line[k]!=='boolean'))return null;
+  }
+  return {editor_schema:'ordonnance-v1',drugs:d.drugs as DrugItem[],indication:d.indication,show_legal_annotations:d.show_legal_annotations,doc_date:d.doc_date};
+}
+// DB canonical JSON sorts keys; preserve array order and compare all serializable fields.
+function canonical(value:unknown):string {
+  return JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+}
+type EditorDraft = LibreDraftV15 | CertificateDraftV15 | PrescriptionDraftV15;
 type DraftRecord = {id: string; revision: number; payload: {data: unknown}; payload_sha256: string};
 function validRecord<T extends EditorDraft>(row: unknown, parse: (value:unknown)=>T|null): row is DraftRecord {
   if (!row || typeof row !== 'object') return false;
@@ -44,10 +74,10 @@ function validRecord<T extends EditorDraft>(row: unknown, parse: (value:unknown)
 }
 
 function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse, onRestore}: {
-  patientId: string; kind: 'libre'|'certificat'; value: T; parse:(value:unknown)=>T|null; onRestore: (value: T) => void;
+  patientId: string; kind: 'libre'|'certificat'|'ordonnance'; value: T; parse:(value:unknown)=>T|null; onRestore: (value: T) => void;
 }) {
   const url = '/documents/drafts-v15/' + encodeURIComponent(patientId) + '/' + kind;
-  const fingerprint = JSON.stringify(value);
+  const fingerprint = canonical(value);
   const latest = useRef(fingerprint);
   latest.current = fingerprint;
   const restore = useRef(onRestore);
@@ -113,7 +143,7 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
       }
       const row=res.data.draft as DraftRecord, parsed=parse(row.payload.data)!;
       if(action==='save'){
-        if(row.revision!==(revision!+1)||JSON.stringify(parsed)!==atStart){
+        if(row.revision!==(revision!+1)||canonical(parsed)!==atStart){
           setRevision(null);setSaved(null);setExisting(true);setProblem(true);setMessage('Réponse incohérente. Reprenez le brouillon serveur.');return;
         }
         setRevision(row.revision);setExisting(true);setSaved(atStart);setMessage('Brouillon enregistré sur le serveur local.');
@@ -122,7 +152,7 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
           setProblem(true);setMessage('La saisie a changé pendant la reprise. Aucun remplacement effectué.');return;
         }
         restore.current(parsed);
-        setRevision(row.revision);setSaved(JSON.stringify(parsed));setExisting(true);
+        setRevision(row.revision);setSaved(canonical(parsed));setExisting(true);
         setMessage('Brouillon repris. Vérifiez l’auteur et le contenu avant toute émission.');
       }
     }catch{
@@ -158,4 +188,8 @@ export function LibreDraftControlsV15(props:{patientId:string;value:LibreDraftV1
 }
 export function CertificateDraftControlsV15(props:{patientId:string;value:CertificateDraftV15;onRestore:(value:CertificateDraftV15)=>void}) {
   return <DraftControlsV15 {...props} kind="certificat" parse={parseCertificate}/>;
+}
+
+export function PrescriptionDraftControlsV15(props:{patientId:string;value:PrescriptionDraftV15;onRestore:(value:PrescriptionDraftV15)=>void}) {
+  return <DraftControlsV15 {...props} kind="ordonnance" parse={parsePrescription}/>;
 }

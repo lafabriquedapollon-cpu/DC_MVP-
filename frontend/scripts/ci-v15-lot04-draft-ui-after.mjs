@@ -44,7 +44,7 @@ try{
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
  mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
- for(const kind of ['libre','certificat']){
+ for(const kind of ['libre','certificat','ordonnance']){
   stage='studio-'+kind;
   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
   const tabs=page.locator('[data-tour="document-tabs"]');
@@ -118,6 +118,54 @@ try{
     await p.getByRole('button',{name:'Fermer',exact:true}).click();
     await p.waitFor({state:'hidden'});
   };
+  if(kind==='ordonnance'){
+    stage='ordonnance-save';
+    const studio=page.locator('[data-prescription-intelligence-studio="v1"]');
+    const indication=studio.getByRole('textbox',{name:'Indication de cette ordonnance'});
+    const name=studio.getByPlaceholder('NOM OU DCI DU MÉDICAMENT...');
+    await name.fill('CI-SYNTHETIC MEDICATION');
+    // Contextual choices are menus, not direct input fields.
+    for(const [field,value] of [['Dose','CI-SYNTHETIC DOSE'],['Forme','CI-SYNTHETIC FORM']]){
+      await studio.getByRole('button',{name:field,exact:true}).click();
+      const menu=studio.getByRole('menu');
+      await menu.getByRole('menuitem',{name:'Modifier manuellement…',exact:true}).click();
+      await menu.getByRole('textbox',{name:'Valeur personnalisée'}).fill(value);
+      await menu.getByRole('button',{name:'Appliquer',exact:true}).click();
+    }
+    await studio.getByRole('textbox',{name:'Posologie en texte libre'}).fill('CI-SYNTHETIC INSTRUCTIONS');
+    await studio.getByRole('spinbutton',{name:'Quantité à délivrer'}).fill('2');
+    await studio.getByRole('button',{name:'Non substituable',exact:true}).click();
+    await studio.getByRole('button',{name:'Ajouter une ligne',exact:true}).click();
+    await studio.getByRole('button',{name:'Type radio ou examen',exact:true}).last().click();
+    const exam=studio.getByPlaceholder("DÉTAILS DE L'EXAMEN RADIOLOGIQUE...");
+    await exam.fill('CI-SYNTHETIC EXAM');
+    await indication.fill('CI-SYNTHETIC INDICATION');
+    const legal=page.getByRole('switch',{name:'Mentions légales (Radioprotection)'});
+    const legalInitial=await legal.getAttribute('aria-checked');await legal.click();
+    const expectedLegal=legalInitial!=='true';
+    const first=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
+    await save.click();mark('prescription save HTTP200',(await first).status()===200);
+    await getStatus('Brouillon enregistré');
+    const row=await readDraft(), d=row.payload.data;
+    const fields={schema:d.editor_schema==='ordonnance-v1',revision:row.revision===1,lines:d.drugs.length===2&&d.drugs[0].name==='CI-SYNTHETIC MEDICATION'&&d.drugs[0].dosage==='CI-SYNTHETIC DOSE'&&d.drugs[0].forme==='CI-SYNTHETIC FORM'&&d.drugs[0].posologie==='CI-SYNTHETIC INSTRUCTIONS'&&d.drugs[0].quantite===2&&d.drugs[0].quantiteExplicit===true&&d.drugs[0].non_substituable===true&&d.drugs[1].type==='EXAMEN'&&d.drugs[1].name==='CI-SYNTHETIC EXAM',indication:d.indication==='CI-SYNTHETIC INDICATION',legal:d.show_legal_annotations===expectedLegal,date:/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date)};
+    mark('prescription editor fields exact',Object.values(fields).every(Boolean),fields);
+    await page.reload();await panel.waitFor({timeout:60000});
+    await getStatus('Un brouillon existe');mark('prescription restore required',await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
+    mark('prescription restored exact editor',await name.inputValue()==='CI-SYNTHETIC MEDICATION'&&await exam.inputValue()==='CI-SYNTHETIC EXAM'&&await indication.inputValue()==='CI-SYNTHETIC INDICATION'&&await studio.getByRole('spinbutton',{name:'Quantité à délivrer'}).inputValue()==='2'&&await legal.getAttribute('aria-checked')===String(expectedLegal)&&await save.isDisabled());
+    await indication.fill('CI-SYNTHETIC LOCAL RX');
+    const concurrent=await call(endpoint,'PUT',{expected_revision:1,payload:{...row.payload,data:{...d,indication:'CI-SYNTHETIC SERVER RX'}}});assert.equal(concurrent.status,200);
+    const conflict=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='PUT');
+    await save.click();mark('prescription stale save HTTP409',(await conflict).status()===409);
+    await getStatus('Conflit de révision');
+    mark('prescription conflict preserves input',await indication.inputValue()==='CI-SYNTHETIC LOCAL RX'&&(await readDraft()).revision===2&&await save.isDisabled());
+    await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
+    mark('prescription latest revision restored',await indication.inputValue()==='CI-SYNTHETIC SERVER RX');
+    const archive=await call('/api/documents/?patient_id='+patient.id);
+    mark('prescription no issued document',archive.status===200&&archive.body.total===0&&Array.isArray(archive.body.documents)&&archive.body.documents.length===0);
+    mark('prescription text absent from web storage',await page.evaluate(()=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes('CI-SYNTHETIC MEDICATION')||v.includes('CI-SYNTHETIC SERVER RX'))));
+    continue;
+  }
   if(kind==='certificat'){
     stage='certificat-save';
     const work=page.getByRole('button',{name:'Arrêt de travail',exact:true});
@@ -236,4 +284,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,51);
+assert.equal(rows.length,73);
