@@ -263,6 +263,66 @@ print(json.dumps(' '.join(page.extract_text() or '' for page in PdfReader(BytesI
   const rereads=await Promise.all(retained.map(async([h,url,hash])=>{const r=await readPdf(h,url);return r.status===200&&r.pdf&&r.hash===hash}));
   proof.retainedBytesUnchanged=rereads.every(Boolean);
   deferredMark('J3 all earlier collision PDFs retain exact bytes',proof.retainedBytesUnchanged);
+  const payloadFor=(type,marker)=>({
+   ordonnance:{medications:[{nom:marker,dosage:'TEST',posologie:'TEST'}]},
+   certificat:{reason:'CI-SYNTHETIC',content:marker},
+   devis:{items:[{acte:marker,dent:'11',prix_unitaire:100}]},
+   honoraires:{payments:[{acte:marker,montant:100,mode_reglement:'Espèces'}]}
+  })[type];
+  proof.otherCollisions={};
+  for(const type of ['ordonnance','certificat','devis','honoraires']){
+   const mA='CISYNTHALPHA',mB='CISYNTHBETA';
+   const [x,y]=await Promise.all([preview(A,pa,type,payloadFor(type,mA)),preview(B,pb,type,payloadFor(type,mB))]);
+   const u=x.body.pdf_url,v=y.body.pdf_url;
+   const [a,b,fa,fb]=await Promise.all([readPdf(A,u,true),readPdf(B,v,true),readPdf(B,u),readPdf(A,v)]);
+   const row={separatePaths:u.split('?')[0]!==v.split('?')[0],ownReads:a.status===200&&b.status===200&&a.pdf&&b.pdf,ownContent:a.text?.includes(mA)===true&&b.text?.includes(mB)===true&&!a.text.includes(mB)&&!b.text.includes(mA),differentPdfBytes:a.hash!==b.hash,crossTenantDenied:[403,404].includes(fa.status)&&[403,404].includes(fb.status)};
+   proof.otherCollisions[type]=row;
+   for(const [key,value] of Object.entries(row))deferredMark('J3 concurrent '+type+' '+key,value);
+   retained.push([A,u,a.hash],[B,v,b.hash]);
+  }
+  const rereadAll=await Promise.all(retained.map(async([h,url,hash])=>{const r=await readPdf(h,url);return r.status===200&&r.pdf&&r.hash===hash}));
+  deferredMark('J3 all five types retained exact bytes',rereadAll.every(Boolean));
+  const expired=(await preview(A,pa,'libre',{title:'CI-RETENTION',content:'CISYNTHEXPIRED'})).body.pdf_url;
+  const rel=expired.split('?')[0].slice('static/documents/'.length);
+  const retention=await oracle(guardPython+`
+from pathlib import Path
+import time
+from backend.services.cycle_preview_retention import ROOT_NAME, MARKER, GRACE_SECONDS
+from backend.services.document_preview_token import create_document_preview_token, PREVIEW_TOKEN_TTL_SECONDS
+from backend.main import _cycle_preview_sweep_once
+p=json.load(sys.stdin)
+docs=Path(os.environ['MEDIA_ROOT'])/'documents'
+root=docs/ROOT_NAME
+pdf=docs/p['expired']
+directory=root/Path(p['expired']).parts[1]
+marker=directory/MARKER
+record=json.loads(marker.read_text())
+assert pdf.is_file()
+now=int(time.time())
+# Controlled-clock fixture, never modifies real time or other PDFs.
+record['expires']=now-GRACE_SECONDS-1
+marker.write_text(json.dumps(record))
+legacy=docs/'CI-RETENTION-KEEP.pdf'
+legacy.write_bytes(b'CI SYNTHETIC LEGACY')
+unknown=root/'preview-unknown'
+unknown.mkdir()
+(unknown/'keep.pdf').write_bytes(b'CI SYNTHETIC UNKNOWN')
+outside=root/'preview-outside'
+outside.symlink_to(unknown, target_is_directory=True)
+removed=_cycle_preview_sweep_once(now=now)
+again=_cycle_preview_sweep_once(now=now)
+with database.SessionLocal() as db:
+ owner=db.query(models.User).filter_by(email='ci-owner@example.com').one()
+ token=create_document_preview_token(owner.get_employer_id(),p['expired'],now=now-PREVIEW_TOKEN_TTL_SECONDS-1)
+ print(json.dumps({'removed':removed==1,'expiredGone':not pdf.exists(),'idempotent':again==0,'legacyPreserved':legacy.read_bytes()==b'CI SYNTHETIC LEGACY','unknownPreserved':(unknown/'keep.pdf').exists(),'symlinkPreserved':outside.is_symlink(),'expiredToken':token}))
+`,{expired:rel});
+  const {expiredToken,...retentionChecks}=retention;
+  proof.retention=retentionChecks;
+  for(const [key,value] of Object.entries(retentionChecks))deferredMark('J3 retention '+key,value);
+  const expiredRead=await readPdf(A,'static/documents/'+rel+'?preview_token='+expiredToken);
+  deferredMark('J3 expired preview denied', [403,404].includes(expiredRead.status));
+  const stillLive=await Promise.all(retained.map(async([h,url,hash])=>{const r=await readPdf(h,url);return r.status===200&&r.pdf&&r.hash===hash}));
+  deferredMark('J3 retention preserves every live PDF',stillLive.every(Boolean));
   const end=await snapshot();
   proof.finalBusinessUnchanged=JSON.stringify(before)===JSON.stringify(end);
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);

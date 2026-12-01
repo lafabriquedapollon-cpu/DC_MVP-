@@ -7,7 +7,6 @@ from typing import List, Optional, Dict
 from datetime import date, datetime
 import os
 import pathlib
-import tempfile
 import time
 import json
 import logging
@@ -215,7 +214,8 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
             # token must not reference bytes another render can overwrite.
             factory = doc_factory
             if preview and req.type in {"ordonnance", "certificat", "devis", "honoraires", "note", "libre", "lettre"}:
-                preview_dir = tempfile.mkdtemp(prefix="preview-", dir=DOCS_DIR)
+                from backend.services.cycle_preview_retention import allocate_preview
+                preview_dir = allocate_preview(DOCS_DIR)
                 factory = DocumentFactory(output_dir=preview_dir, static_dir=STATIC_DIR)
             if req.type == "ordonnance":
                 return factory.create_ordonnance(thread_patient, schemas.OrdonnanceData(**req.data), thread_db, user_id)
@@ -477,9 +477,14 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
             from backend.services.document_preview_token import create_document_preview_token
 
             rel_preview_path = pdf_url[len("static/documents/"):]
+            issued = int(time.time())
+            if req.type in {"ordonnance", "certificat", "devis", "honoraires", "note", "libre", "lettre"}:
+                from backend.services.cycle_preview_retention import complete_preview
+                complete_preview(DOCS_DIR, pdf_path, issued)
             preview_token = create_document_preview_token(
                 current_user.get_employer_id(),
                 rel_preview_path,
+                now=issued,
             )
             pdf_url = f"{pdf_url}?preview_token={preview_token}"
 
