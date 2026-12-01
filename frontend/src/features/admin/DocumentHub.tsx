@@ -4,6 +4,8 @@ import { cn } from '../../utils/cn';
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
+import { LibreDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
 import { StudioFooter } from './DocumentStudio/StudioFooter';
 import { DocumentHubPreview } from './DocumentStudio/DocumentHubPreview';
 import { DocumentHubDialogs } from './DocumentStudio/DocumentHubDialogs';
@@ -286,6 +288,17 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
         <StudioTabs data-tour="document-tabs" activeTab={activeTab} onTabChange={handleTabChange} allowedTabs={allowedTabs} />
 
         <DocumentHubContent
+          draftControls={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'libre' && patientId && user && allowedTabs.includes('libre') ? (
+            <LibreDraftControlsV15 key={user.id + ':' + patientId + ':libre'} patientId={patientId}
+              value={{editor_schema:'libre-v1',title:libreTitle,content:libreContent,custom_patient:libreCustomPatient,custom_date:libreCustomDate,doc_date:docDate,hide_patient_header:libreHideHeader,page_size:librePageSize,alignment:libreAlignment}}
+              onRestore={d=>{
+                setLibreTitle(d.title); setLibreContent(d.content); setLibreCustomPatient(d.custom_patient);
+                setLibreCustomDate(d.custom_date); setDocDate(d.doc_date); setLibreHideHeader(d.hide_patient_header);
+                setLibrePageSize(d.page_size); setLibreAlignment(d.alignment);
+                setLibreDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : undefined}
           activeTab={activeTab}
           patientId={patientId}
           showLegalAnnotations={showLegalAnnotations}

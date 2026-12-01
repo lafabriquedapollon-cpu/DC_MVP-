@@ -1,0 +1,133 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../../../services/api';
+
+export type LibreDraftV15 = {
+  editor_schema: 'libre-v1'; title: string; content: string; custom_patient: string;
+  custom_date: string; doc_date: string; hide_patient_header: boolean;
+  page_size: 'A4' | 'A5'; alignment: 'left' | 'center' | 'right' | 'justify';
+};
+
+const keys = ['editor_schema','title','content','custom_patient','custom_date','doc_date','hide_patient_header','page_size','alignment'];
+function parseDraft(value: unknown): LibreDraftV15 | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const d = value as Record<string, unknown>;
+  if (Object.keys(d).length !== keys.length || keys.some(k => !Object.prototype.hasOwnProperty.call(d,k))) return null;
+  if (d.editor_schema !== 'libre-v1' || !['title','content','custom_patient','custom_date','doc_date'].every(k => typeof d[k] === 'string')) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.doc_date as string) || typeof d.hide_patient_header !== 'boolean') return null;
+  if (!['A4','A5'].includes(d.page_size as string) || !['left','center','right','justify'].includes(d.alignment as string)) return null;
+  return {editor_schema:'libre-v1',title:d.title as string,content:d.content as string,custom_patient:d.custom_patient as string,custom_date:d.custom_date as string,doc_date:d.doc_date as string,hide_patient_header:d.hide_patient_header,page_size:d.page_size as LibreDraftV15['page_size'],alignment:d.alignment as LibreDraftV15['alignment']};
+}
+type DraftRecord = {id: string; revision: number; payload: {data: unknown}; payload_sha256: string};
+function validRecord(row: unknown): row is DraftRecord {
+  if (!row || typeof row !== 'object') return false;
+  const d = row as DraftRecord;
+  return typeof d.id === 'string' && Number.isSafeInteger(d.revision) && d.revision > 0 &&
+    typeof d.payload_sha256 === 'string' && /^[a-f0-9]{64}$/.test(d.payload_sha256) && !!parseDraft(d.payload?.data);
+}
+
+export function LibreDraftControlsV15({patientId, value, onRestore}: {
+  patientId: string; value: LibreDraftV15; onRestore: (value: LibreDraftV15) => void;
+}) {
+  const url = '/documents/drafts-v15/' + encodeURIComponent(patientId) + '/libre';
+  const fingerprint = JSON.stringify(value);
+  const latest = useRef(fingerprint);
+  latest.current = fingerprint;
+  const restore = useRef(onRestore);
+  restore.current = onRestore;
+  const life = useRef<AbortController | null>(null);
+  const operation = useRef(false);
+  const [revision,setRevision] = useState<number | null>(null);
+  const [available,setAvailable] = useState(false);
+  const [existing,setExisting] = useState(false);
+  const [busy,setBusy] = useState(true);
+  const [saved,setSaved] = useState<string | null>(null);
+  const [message,setMessage] = useState('Vérification du brouillon…');
+  const [problem,setProblem] = useState(false);
+  const [confirm,setConfirm] = useState(false);
+
+  // Real authenticated API only: no localStorage, queue, draft cache or implicit issuance.
+  useEffect(() => {
+    const controller = new AbortController();
+    life.current = controller;
+    operation.current = true;
+    void (async () => {
+      try {
+        const res = await api.get(url,{signal:controller.signal,validateStatus:()=>true});
+        if (controller.signal.aborted) return;
+        if (res.status !== 200 || (res.data?.draft !== null && !validRecord(res.data?.draft))) {
+          setProblem(true); setMessage('Brouillon indisponible ou incompatible. Aucun changement local.'); return;
+        }
+        setAvailable(true);
+        const row = res.data.draft as DraftRecord | null;
+        setExisting(!!row);
+        setRevision(row ? null : 0);
+        setMessage(row ? 'Un brouillon existe. Reprenez-le avant toute modification enregistrée.' : 'Aucun brouillon enregistré.');
+      } catch {
+        if (!controller.signal.aborted) {setProblem(true);setMessage('Serveur indisponible. Aucun brouillon confirmé.');}
+      } finally {
+        if (!controller.signal.aborted) {operation.current=false;setBusy(false);}
+      }
+    })();
+    return () => {controller.abort();life.current=null;operation.current=false;};
+  },[url]);
+
+  const run = async (action: 'save'|'restore') => {
+    const controller = life.current;
+    if (!controller || controller.signal.aborted || operation.current || !available) return;
+    if (action==='save' && revision===null) return;
+    operation.current=true;setBusy(true);setProblem(false);setConfirm(false);
+    const atStart=latest.current;
+    try {
+      const options={signal:controller.signal,validateStatus:()=>true};
+      const res=action==='save'
+        ? await api.put(url,{expected_revision:revision,payload:{data:value}},options)
+        : await api.get(url,options);
+      if(controller.signal.aborted)return;
+      if(res.status===409){
+        setRevision(null);setSaved(null);setExisting(true);setProblem(true);
+        setMessage('Conflit de révision. Votre saisie est conservée. Reprenez le brouillon serveur avant de réessayer.');return;
+      }
+      if(res.status!==200 || !validRecord(res.data?.draft)){
+        setProblem(true);setMessage('Opération non confirmée. Votre saisie est conservée.');return;
+      }
+      const row=res.data.draft as DraftRecord, parsed=parseDraft(row.payload.data)!;
+      if(action==='save'){
+        if(row.revision!==(revision!+1)||JSON.stringify(parsed)!==atStart){
+          setRevision(null);setSaved(null);setExisting(true);setProblem(true);setMessage('Réponse incohérente. Reprenez le brouillon serveur.');return;
+        }
+        setRevision(row.revision);setExisting(true);setSaved(atStart);setMessage('Brouillon enregistré sur le serveur local.');
+      }else{
+        if(latest.current!==atStart){
+          setProblem(true);setMessage('La saisie a changé pendant la reprise. Aucun remplacement effectué.');return;
+        }
+        restore.current(parsed);
+        setRevision(row.revision);setSaved(JSON.stringify(parsed));setExisting(true);
+        setMessage('Brouillon repris. Vérifiez l’auteur et le contenu avant toute émission.');
+      }
+    }catch{
+      if(!controller.signal.aborted){setProblem(true);setMessage('Opération non confirmée. Votre saisie est conservée.');}
+    }finally{
+      if(!controller.signal.aborted){operation.current=false;setBusy(false);}
+    }
+  };
+  return (
+    <section data-testid="libre-draft-controls-v15" className="mb-3 shrink-0 rounded-2xl border border-border-main bg-card p-3 space-y-2" aria-label="Brouillon privé">
+      <div className="flex flex-wrap items-center gap-2 justify-between">
+        <span className="font-bold text-sm text-text-main">Brouillon privé</span>
+        <span className="text-xs text-text-muted">Non émis · laboratoire</span>
+      </div>
+      <p role={problem?'alert':'status'} aria-live="polite" className="text-xs text-text-main" data-testid="libre-draft-status">{message}{saved!==null&&saved!==fingerprint?' Modifications non enregistrées.':''}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={busy||!available||revision===null||saved===fingerprint} onClick={()=>void run('save')} className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Enregistrer le brouillon</button>
+        <button type="button" disabled={busy||!available||!existing} onClick={()=>setConfirm(true)} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Reprendre le brouillon</button>
+      </div>
+      {confirm&&<div className="rounded-xl border border-border-main p-3 space-y-2" role="group" aria-label="Confirmer la reprise">
+        <p className="text-sm text-text-main">La reprise remplacera la saisie actuelle par le brouillon du serveur. Continuer ?</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="min-h-11 rounded-lg border border-border-main px-3" onClick={()=>setConfirm(false)}>Annuler</button>
+          <button type="button" className="min-h-11 rounded-lg bg-primary px-3 text-white" onClick={()=>void run('restore')}>Confirmer la reprise</button>
+        </div>
+      </div>}
+    </section>
+  );
+}

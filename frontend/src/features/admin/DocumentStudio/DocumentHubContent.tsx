@@ -14,6 +14,7 @@ import type { CertifiableDocumentStudioTab } from './DocumentStudioVocabulary';
 type Generator = ReturnType<typeof useDocumentGenerator>;
 
 type DocumentHubContentProps = {
+  draftControls?: React.ReactNode;
   activeTab: CertifiableDocumentStudioTab;
   patientId: string | undefined;
   showLegalAnnotations: boolean;
@@ -51,6 +52,7 @@ type DocumentHubContentProps = {
 };
 
 export const DocumentHubContent: React.FC<DocumentHubContentProps> = ({
+  draftControls,
   activeTab,
   patientId,
   showLegalAnnotations,
@@ -87,6 +89,7 @@ export const DocumentHubContent: React.FC<DocumentHubContentProps> = ({
   generator,
 }) => (
   <div data-tour="document-hub-content" className="flex-1 flex flex-col p-2 min-h-min shrink-0">
+    {draftControls}
     {activeTab === 'ordonnance' && (
       <div data-ordonnance-coherence="u6">
         <style>{`
