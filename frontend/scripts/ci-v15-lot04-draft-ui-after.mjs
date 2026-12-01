@@ -241,12 +241,24 @@ try{
     await guard.waitFor({timeout:15000});
     await guard.getByRole('button',{name:'Rester sur ce dossier'}).click();
     mark('quote SPA cancel exit preserves editor',new URL(page.url()).pathname==='/patients/'+other.body.id&&await quoteInputs.first().inputValue()===actName);
+    stage='devis-spa-discard';
     await back.click();await guard.getByRole('button',{name:'Quitter sans sauvegarder'}).click();
     await page.waitForURL(web+'/patients');
-    await page.getByText('CI-SYNTHETIC DraftStudio',{exact:true}).filter({visible:true}).first().click({timeout:30000});
+    stage='devis-spa-select-patient';
+    // The real POST normalizes nom/firstname (upper/capitalize); use its returned identity.
+    assert.equal(typeof patient.nom,'string');assert.equal(typeof patient.prenom,'string');
+    const search=page.getByPlaceholder('Rechercher par nom, prénom ou dossier...');
+    await search.fill(patient.prenom);
+    const patientName=patient.nom.toUpperCase()+' '+patient.prenom;
+    const matching=page.getByText(patientName,{exact:true}).filter({visible:true});
+    await matching.first().waitFor({timeout:30000});
+    assert.equal(await matching.count(),1,'synthetic patient must be unambiguous');
+    await matching.click({timeout:15000});
     await page.waitForURL(web+'/patients/'+patient.id);
+    stage='devis-spa-document-tab';
     await page.getByRole('button',{name:'Document',exact:true}).click({timeout:30000});
     await tabs.locator('[data-tour="tab-devis"]').click();
+    stage='devis-spa-existing-draft';
     await getStatus('Un brouillon existe');
     mark('quote real SPA patient boundary clears previous editor',await page.evaluate(()=>performance.timeOrigin)===origin&&await quoteInputs.count()===0&&await save.isDisabled());
     mark('quote SPA patient boundary preserves separate server revisions',canon((await readDraft()).payload)===canon({data:server})&&canon((await quoteRead()).payload)===canon(actual.payload));
