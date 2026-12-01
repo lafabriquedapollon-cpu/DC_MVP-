@@ -300,36 +300,45 @@ try{
     mark('fees restored line and amount',await act.inputValue()===fixture.items[0].description&&await page.getByText('600 MAD',{exact:true}).count()>0&&await save.isDisabled());
     stage='fees-options';
     const openOptions=page.getByRole('button',{name:'Échéances & options',exact:true});
-    const closeOptions=async()=>{await page.getByRole('button',{name:'Appliquer à la note',exact:true}).click();await page.getByText('Encaissement',{exact:true}).waitFor({state:'hidden',timeout:10000});};
-    await openOptions.click();
-    await page.getByRole('button',{name:'Partiel',exact:true}).click();
-    const partial=page.getByText("Le paiement partiel doit être enregistré avec un montant encaissé explicite dans le flux d'encaissement dédié.",{exact:true});
+    // Scope every payment interaction to the actual modal. Footer has duplicate payment buttons.
+    const heading=page.getByRole('heading',{name:'Encaissement',exact:true});
+    const modal=heading.locator('xpath=ancestor::div[.//button[normalize-space(.)="Appliquer à la note"]][1]');
+    const openModal=async()=>{await openOptions.click();await modal.waitFor({state:'visible',timeout:10000});assert.equal(await modal.count(),1);};
+    const closeOptions=async()=>{await modal.getByRole('button',{name:'Appliquer à la note',exact:true}).click();await heading.waitFor({state:'hidden',timeout:10000});};
+    await openModal();
+    stage='fees-partial-guard';
+    await modal.getByRole('button',{name:'Partiel',exact:true}).click();
+    const partial=modal.getByText("Le paiement partiel doit être enregistré avec un montant encaissé explicite dans le flux d'encaissement dédié.",{exact:true});
     await partial.waitFor({timeout:10000});
-    mark('fees partial payment guard remains active',await partial.isVisible()&&await page.getByRole('button',{name:'Attente',exact:true}).getAttribute('class').then(x=>x.includes('text-warning')));
-    await page.getByRole('button',{name:'Compris',exact:true}).click();
-    await page.getByRole('button',{name:'Réglé',exact:true}).click();
+    mark('fees partial payment guard remains active',await partial.isVisible()&&await modal.getByRole('button',{name:'Attente',exact:true}).getAttribute('class').then(x=>x.includes('text-warning')));
+    await modal.getByRole('button',{name:'Compris',exact:true}).click();
+    await modal.getByRole('button',{name:'Réglé',exact:true}).click();
     await closeOptions();
+    stage='fees-paid-without-mode';
     await save.click();await getStatus('Saisie incompatible');
     mark('fees paid without mode rejected without revision', (await readDraft()).revision===2);
-    await openOptions.click();
-    await page.getByRole('button',{name:'Chèque',exact:true}).click();
-    const accounted=page.getByText('Comptabiliser CA',{exact:true}).locator('xpath=..').getByRole('button');
+    stage='fees-payment-and-plan';
+    await openModal();
+    await modal.getByRole('button',{name:'Chèque',exact:true}).click();
+    const accounted=modal.getByText('Comptabiliser CA',{exact:true}).locator('xpath=..').getByRole('button');
     await accounted.click();
-    await page.getByRole('button',{name:'Global / Planifié',exact:true}).click();
-    await page.getByRole('button',{name:'Nouvelle Échéance'}).click();
-    const plan=page.getByText('Configuration des Échéances',{exact:true}).locator('xpath=../..');
+    await modal.getByRole('button',{name:'Global / Planifié',exact:true}).click();
+    await modal.getByRole('button',{name:'Nouvelle Échéance'}).click();
+    const plan=modal.getByText('Configuration des Échéances',{exact:true}).locator('xpath=../..');
     await plan.locator('input[type=text]').fill('CI-SYNTHETIC FEE PLAN');
     await plan.locator('input[type=date]').fill('2026-12-20');
     await plan.locator('input[type=number]').fill('600');
     await closeOptions();
+    stage='fees-save-options';
     await saveConfirmed();
     const revised=await readDraft(), d=revised.payload.data, inst=d.installments[0];
     const expected={...fixture,payment_status:'PAYE',payment_mode:'Chèque',is_accounted:false,is_global_note:true,installments:[{id:inst.id,date:'2026-12-20',amount:600,label:'CI-SYNTHETIC FEE PLAN'}]};
     mark('fees full intended payment settings and schedule persisted exactly',revised.revision===3&&canon(revised.payload)===canon({data:expected}));
     await page.reload();await panel.waitFor({timeout:60000});await getStatus('Un brouillon existe');
     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();await getStatus('Brouillon repris');
-    await openOptions.click();
-    mark('fees restore payment options and schedule in real editor',await page.getByRole('button',{name:'Réglé',exact:true}).getAttribute('class').then(x=>x.includes('text-success'))&&await page.getByRole('button',{name:'Chèque',exact:true}).getAttribute('class').then(x=>x.includes('shadow-sm'))&&await accounted.getAttribute('class').then(x=>x.includes('bg-input-field'))&&await plan.locator('input[type=text]').inputValue()==='CI-SYNTHETIC FEE PLAN'&&await plan.locator('input[type=date]').inputValue()==='2026-12-20'&&await plan.locator('input[type=number]').inputValue()==='600');
+    stage='fees-restore-options';
+    await openModal();
+    mark('fees restore payment options and schedule in real editor',await modal.getByRole('button',{name:'Réglé',exact:true}).getAttribute('class').then(x=>x.includes('text-success'))&&await modal.getByRole('button',{name:'Chèque',exact:true}).getAttribute('class').then(x=>x.includes('shadow-sm'))&&await accounted.getAttribute('class').then(x=>x.includes('bg-input-field'))&&await plan.locator('input[type=text]').inputValue()==='CI-SYNTHETIC FEE PLAN'&&await plan.locator('input[type=date]').inputValue()==='2026-12-20'&&await plan.locator('input[type=number]').inputValue()==='600');
     await closeOptions();
     mark('fees restored fingerprint unchanged',await save.isDisabled());
     stage='fees-conflict';
@@ -547,7 +556,7 @@ try{
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
 }catch(error){
- const detail={stage,errorType:error?.name==='TimeoutError'?'TimeoutError':'Other'};
+ const detail={stage,errorType:error?.name==='TimeoutError'?'TimeoutError':error?.name==='AssertionError'?'AssertionError':'Other',strictLocator:/strict mode violation/i.test(String(error?.message||''))};
  if(page&&!page.isClosed()){
    try{
      // Fixed synthetic LAB only. Never persist network headers, tokens, storage or raw exceptions.
