@@ -728,5 +728,134 @@ with database.SessionLocal() as db:
 `,{owner:pb.employer_id,session:ss.id,access:cb.accessId,station:en2.body.workstationId,printSnapshot:blockedFixtures.snapshot});
  mark('Companion purge revocation durable and print tables unchanged',Object.values(companionProof).every(v=>v===true));
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b2a-db.json',JSON.stringify({presence:independent,companion:companionProof}));
+
+ // A8b2b: consumer authority with explicit synthetic producer-state fixture.
+ // This is NOT insurer rendering, NGAP validation, or a production finalization.
+ // Never substitute this fixture for the real insurance finalization route.
+ const sheetFixture=await oracle(guardPython+`
+from datetime import datetime
+from hashlib import sha256
+from io import BytesIO
+from reportlab.pdfgen import canvas
+from backend.services.archive_service import ArchiveService
+from backend.services.insurance_submission import INSURANCE_ARCHIVE_KIND
+from backend.services.station_care_sheet import care_sheet_state
+from backend.services.ngap_reference import DENTAL_NGAP_PRIMARY_PENDING
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ patient=db.get(models.Patient,p['patient'])
+ assert patient.nom=='CI-SYNTHETIC' and patient.employer_id==p['owner']
+ buf=BytesIO()
+ pdf=canvas.Canvas(buf,invariant=1,pageCompression=0)
+ pdf.drawString(50,700,'CI SYNTHETIC AUTHORITY FIXTURE - NOT A VALID CARE SHEET')
+ pdf.showPage();pdf.save()
+ contents=buf.getvalue();digest=sha256(contents).hexdigest()
+ # Deliberately no legal template, NGAP mapping, insurance claim or clinical signature.
+ # Model the post-render storage boundary, but do not mint provenance at creation.
+ metadata={'kind':INSURANCE_ARCHIVE_KIND,'draft':{'status':'VALIDATED','fixture_only':True},'validated_by_practitioner_id':p['owner'],'validated_at':datetime.utcnow().isoformat(),'render_evidence':{'renderer':'PDF_OVERLAY_V1','rendered_pdf_sha256':digest},'ci_fixture_only':True}
+ doc,_=ArchiveService(db).archive_document(patient_id=patient.id,file_content=contents,filename='CI_AUTHORITY_FIXTURE_NOT_CLINICAL.pdf',doc_type=models.DocumentType.AUTRE,uploaded_by_id=p['owner'],clinical_data=metadata,is_accounted=False)
+ state=care_sheet_state(db,doc,employer_id=p['owner'])
+ print(json.dumps({'id':doc.id,'sha':digest,'size':len(contents),'metadataInsufficient':not state.finalized and not state.withdrawal_authorized,'ngapDefaultLocked':not DENTAL_NGAP_PRIMARY_PENDING.is_locked_for_automatic_mapping()}))
+`,{patient:pb.id,owner:pb.employer_id});
+ mark('synthetic metadata without trusted event cannot finalize; NGAP default fail closed',sheetFixture.metadataInsufficient&&sheetFixture.ngapDefaultLocked);
+ const en3=await post('new separate workstation for care-sheet fixture',W+'/enroll',bearer(ownerBToken),{accountPassword:process.env.DC_SYNTH_PASSWORD},200);
+ const cookie3=en3.cookies.find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));assert(cookie3&&en3.body.workstationId!==en2.body.workstationId);
+ const st3={...bearer(ownerBToken),Cookie:cookie3.split(';')[0]};
+ await post('separate care-sheet Station mode',W+'/mode',st3,{mode:'station',ownerPin:pin},200);
+ const session3=await post('real care-sheet Station QR',W+'/patient-session',st3,undefined,201);
+ const s3={id:session3.body.sessionId,token:new URL(session3.body.handoffUrl).searchParams.get('stationSession')};
+ await claim2('previously paired active same patient Companion claims new Station',s3,otherDevice,200);
+ const st3path=W+'/patient-session/'+s3.id, cp3path=CP+'/station-session/'+s3.id;
+ const sheetPath=cp3path+'/documents/care-sheet/'+sheetFixture.id;
+ const authorize=W+'/documents/care-sheet/'+sheetFixture.id+'/authorize-withdrawal';
+ const checkSheet={sessionId:s3.id,documentId:sheetFixture.id,archiveSha256:sheetFixture.sha,ownerPin:pin};
+ const fixtureList=(x,eligible)=>x.cache?.includes('no-store')&&Array.isArray(x.body?.documents)&&x.body.documents.length===(eligible?2:1)&&x.body.documents.some(d=>d.kind==='presence_receipt'&&d.documentId===appointmentIds.b)&&x.body.documents.some(d=>d.kind==='care_sheet'&&d.documentId===sheetFixture.id)===eligible&&x.body.documents.every(d=>Object.keys(d).sort().join(',')==='documentId,kind');
+ const clist=()=>get('care-sheet Companion list',qaccess(cp3path+'/documents',otherDevice),otherDevice.headers,200);
+ const internalGate=async(expected)=>oracle(guardPython+`
+from backend.services.station_print_cabinet_clinical_gate_v15 import clinically_recheck_cabinet_print
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ gate=clinically_recheck_cabinet_print(db,authenticated_user=db.get(models.User,p['owner']),authenticated_workstation=db.get(models.WorkstationMode,p['cabinet']),session_id=p['session'],document_id=p['doc'],expected_sha256=p['sha'])
+ print(json.dumps({'exact':not gate.allowed and gate.reason==p['reason'] and gate.archive_verified==p['verified']}))
+`,{owner:pb.employer_id,cabinet:cabinet.body.workstationId,session:s3.id,doc:sheetFixture.id,sha:sheetFixture.sha,reason:expected,verified:expected==='TRUSTED_PRINTER_CERTIFICATION_REQUIRED'});
+ mark('metadata-only care sheet excluded on Companion',fixtureList(await clist(),false));
+ await get('metadata-only care sheet PDF denied',qaccess(sheetPath,otherDevice),otherDevice.headers,409);
+ await post('owner cannot authorize metadata-only care sheet',authorize,B,undefined,409);
+ mark('internal clinical gate rejects metadata without finalization audit',(await internalGate('CARE_SHEET_NOT_FINALIZED')).exact);
+ mark('HTTP preflight opaque before trusted fixture event',unavailable(await post('preflight before finalization',CC,B,checkSheet,200)));
+ // Synthetic producer boundary ONLY: call the existing trusted event service
+ // on the guarded fresh encrypted LAB. No fabricated clinical/NGAP approval.
+ const producerFixture=await oracle(guardPython+`
+from backend.services.station_care_sheet import record_trusted_finalization,care_sheet_state
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.get(models.DocumentArchive,p['doc'])
+ assert doc.clinical_data.get('ci_fixture_only') is True and doc.patient_id==p['patient']
+ record_trusted_finalization(db,doc,employer_id=p['owner'],practitioner_id=p['owner'],expected_patient_id=p['patient'])
+ state=care_sheet_state(db,doc,employer_id=p['owner'])
+ print(json.dumps({'finalizedFixture':state.finalized,'notAuthorized':not state.withdrawal_authorized}))
+`,{doc:sheetFixture.id,patient:pb.id,owner:pb.employer_id});
+ mark('trusted fixture event alone does not authorize withdrawal',producerFixture.finalizedFixture&&producerFixture.notAuthorized);
+ mark('internal gate rejects missing withdrawal event',(await internalGate('WITHDRAWAL_NOT_AUTHORIZED')).exact);
+ mark('finalized fixture still excluded without explicit withdrawal',fixtureList(await clist(),false));
+ await get('finalized but not authorized fixture PDF denied',qaccess(sheetPath,otherDevice),otherDevice.headers,409);
+ await post('foreign Cabinet cannot authorize care sheet',authorize,A,undefined,404);
+ await post('Station cannot authorize care sheet',authorize,st3,undefined,423);
+ const authorized=await post('real Cabinet owner explicitly authorizes synthetic fixture',authorize,B,undefined,200);
+ const repeat=await post('withdrawal authorization replay idempotent',authorize,B,undefined,200);
+ mark('authorization creates exactly one event',authorized.body?.created===true&&repeat.body?.created===false&&authorized.body?.status==='AUTHORIZED'&&repeat.body?.status==='AUTHORIZED');
+ mark('authorized fixture and presence only on personal Companion',fixtureList(await clist(),true));
+ mark('Station exposes metadata only after explicit authorization',fixtureList(await get('Station eligible metadata',st3path+'/documents',st3,200),true));
+ await get('shared Station cannot download authorized care sheet',st3path+'/documents/care-sheet/'+sheetFixture.id,st3,423);
+ await get('other patient cannot download authorized care sheet',qaccess(sheetPath,secondPatient),secondPatient.headers,404);
+ await get('foreign patient cannot download authorized care sheet',qaccess(sheetPath,foreignPatient),foreignPatient.headers,404);
+ await get('revoked prior patient device cannot download authorized care sheet',qaccess(sheetPath,cb),cb.headers,401);
+ mark('internal clinical gate verifies exact fixture bytes yet denies printing',(await internalGate('TRUSTED_PRINTER_CERTIFICATION_REQUIRED')).exact);
+ mark('HTTP preflight remains opaque despite verified fixture',unavailable(await post('preflight after authorization',CC,B,checkSheet,200)));
+ mark('HTTP wrong hash remains indistinguishable',unavailable(await post('preflight wrong digest',CC,B,{...checkSheet,archiveSha256:clinical.archiveSha256},200)));
+ mark('HTTP wrong tenant remains indistinguishable',unavailable(await post('foreign Cabinet preflight',CC,A,checkSheet,200)));
+ const sheetPdf=await fetch(base+qaccess(sheetPath,otherDevice),{headers:otherDevice.headers,signal:AbortSignal.timeout(15000)});
+ const sheetBytes=Buffer.from(await sheetPdf.arrayBuffer());
+ mark('authorized Companion receives exact fixture bytes only',sheetPdf.status===200&&sheetBytes.length===sheetFixture.size&&createHash('sha256').update(sheetBytes).digest('hex')===sheetFixture.sha&&sheetPdf.headers.get('content-type')?.includes('application/pdf')&&sheetPdf.headers.get('cache-control')?.includes('no-store')&&sheetPdf.headers.get('cache-control')?.includes('private')&&sheetPdf.headers.get('x-content-type-options')==='nosniff');
+ // Corruption is confined to this one synthetic fixture, restored in finally.
+ const changeFixture=async(corrupt)=>oracle(guardPython+`
+from hashlib import sha256
+from backend.core.media_paths import get_media_root
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.get(models.DocumentArchive,p['doc'])
+ assert doc.clinical_data.get('ci_fixture_only') is True and doc.file_path.startswith('static/archives/')
+ root=(get_media_root()/'archives').resolve()
+ target=(get_media_root()/doc.file_path.removeprefix('static/')).resolve()
+ assert target.is_relative_to(root) and target.is_file()
+ data=target.read_bytes()
+ flipped=data[:-1]+bytes([data[-1]^1])
+ assert (sha256(data).hexdigest()==doc.file_hash)==p['corrupt']
+ target.write_bytes(flipped)
+ print(json.dumps({'changed':sha256(flipped).hexdigest()!=doc.file_hash if p['corrupt'] else sha256(flipped).hexdigest()==doc.file_hash}))
+`,{doc:sheetFixture.id,corrupt});
+ mark('same-size fixture corruption staged', (await changeFixture(true)).changed);
+ try{
+  const refused=await get('corrupted fixture download refused',qaccess(sheetPath,otherDevice),otherDevice.headers,409);
+  mark('exact untrusted file refusal',refused.body?.detail==='STATION_CARE_SHEET_FILE_UNTRUSTED');
+ }finally{mark('fixture exact original bytes restored',(await changeFixture(false)).changed)}
+ await post('claiming Companion purges care-sheet session',qaccess(cp3path+'/purge',otherDevice),otherDevice.headers,undefined,204);
+ await get('care-sheet retrieval after purge refused',qaccess(sheetPath,otherDevice),otherDevice.headers,404);
+ await post('revoke care-sheet Station',W+'/'+en3.body.workstationId+'/revoke',B,{ownerPin:pin},200);
+ const sheetProof=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.services.station_care_sheet import FINALIZED_ACTION,AUTHORIZE_ACTION,WITHDRAW_ACTION,care_sheet_state,verified_care_sheet_bytes
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ doc=db.get(models.DocumentArchive,p['doc'])
+ state=care_sheet_state(db,doc,employer_id=p['owner'])
+ events={action:db.query(models.AuditLog).filter_by(employer_id=p['owner'],resource_type='DocumentArchive',resource_id=str(doc.id),action=action).all() for action in [FINALIZED_ACTION,AUTHORIZE_ACTION,WITHDRAW_ACTION]}
+ session=db.get(models.WorkstationPatientSession,p['session'])
+ current={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in p['printSnapshot']}
+ print(json.dumps({'fixtureOnly':doc.clinical_data.get('ci_fixture_only') is True,'archiveExact':state.finalized and state.withdrawal_authorized and sha256(verified_care_sheet_bytes(doc)).hexdigest()==p['sha'],'oneEach':all(len(x)==1 for x in events.values()),'actorsExact':all(len(events[a])==1 and events[a][0].user_id==p['owner'] for a in [FINALIZED_ACTION,AUTHORIZE_ACTION]) and len(events[WITHDRAW_ACTION])==1 and events[WITHDRAW_ACTION][0].user_id is None,'purged':session.purged_at is not None and session.patient_id is None and session.patient_access_id is None,'printRegistryUnchanged':current==p['printSnapshot']}))
+`,{owner:pb.employer_id,doc:sheetFixture.id,session:s3.id,sha:sheetFixture.sha,printSnapshot:blockedFixtures.snapshot});
+ mark('synthetic fixture exact bytes and three audit transitions, no print mutation',Object.values(sheetProof).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a8b2b-db.json',JSON.stringify({...sheetProof,producerRouteQualified:false,ngapDefaultLocked:sheetFixture.ngapDefaultLocked}));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
