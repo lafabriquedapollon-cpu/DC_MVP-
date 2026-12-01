@@ -220,8 +220,13 @@ with database.SessionLocal() as db:
    return {status:res.status,pdf:bytes.subarray(0,5).toString()==='%PDF-',hash:createHash('sha256').update(bytes).digest('hex')};
   };
   const before=await snapshot(), proof={types:{},collision:[]};
+  const refused=await post('J3 paid honoraires missing explicit payment method refused',D+'/generate?archive=true&preview=true',A,{patient_id:pa.id,type:'honoraires',data:data.honoraires,is_accounted:true,payment_status:'PAYE'},422);
+  proof.missingPaymentMethodDenied=Array.isArray(refused.body?.detail)&&refused.body.detail.some(e=>e.type==='honoraires_payment_method_required');
+  deferredMark('J3 exact financial validation reason',proof.missingPaymentMethodDenied);
+  deferredMark('J3 refused financial preview leaves DB and archive unchanged',JSON.stringify(before)===JSON.stringify(await snapshot()));
   for(const type of ['ordonnance','certificat','devis','honoraires','libre']){
-   const x=await preview(A,pa,type),url=x.body?.pdf_url;
+   const payload=type==='honoraires'?{...data.honoraires,payments:data.honoraires.payments.map(p=>({...p,mode_reglement:'Espèces'}))}:data[type];
+   const x=await preview(A,pa,type,payload),url=x.body?.pdf_url;
    const own=await readPdf(A,url),foreign=await readPdf(B,url);
    const noToken=await fetch(base+'/api/'+url.split('?')[0],{headers:A,signal:AbortSignal.timeout(15000)});
    await noToken.arrayBuffer();
