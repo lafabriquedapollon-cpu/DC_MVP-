@@ -1055,7 +1055,12 @@ async def serve_documents(
         preview_token = request.query_params.get("preview_token")
         if not verify_document_preview_token(preview_token, employer_id, rel_path):
             raise HTTPException(status_code=404, detail="Fichier non référencé")
-    return _serve_protected_file(os.path.join(str(MEDIA_DIR), "documents"), rel_path)
+    # Authorization and all ORM reads are complete. Do not hold the shared
+    # request DB connection while FileResponse asynchronously streams bytes:
+    # concurrent downloads must not exhaust the SQLCipher QueuePool.
+    response = _serve_protected_file(os.path.join(str(MEDIA_DIR), "documents"), rel_path)
+    db.close()
+    return response
 
 # Pièces jointes d'actes — AUTH + tenant requis (stockées dans uploads/actes/).
 @app.get("/api/static/uploads/actes/{filename}", include_in_schema=False)

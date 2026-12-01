@@ -321,8 +321,23 @@ with database.SessionLocal() as db:
   for(const [key,value] of Object.entries(retentionChecks))deferredMark('J3 retention '+key,value);
   const expiredRead=await readPdf(A,'static/documents/'+rel+'?preview_token='+expiredToken);
   deferredMark('J3 expired preview denied', [403,404].includes(expiredRead.status));
-  const stillLive=await Promise.all(retained.map(async([h,url,hash])=>{const r=await readPdf(h,url);return r.status===200&&r.pdf&&r.hash===hash}));
-  deferredMark('J3 retention preserves every live PDF',stillLive.every(Boolean));
+  // Preserve the original 16-way pressure and 15s deadline; no retries.
+  // allSettled records every outcome and lets the final DB oracle run.
+  assert.equal(retained.length,16,'J3 exact original concurrency pressure');
+  const start=performance.now();
+  const stillLive=await Promise.allSettled(retained.map(async([h,url,hash],i)=>{
+   const t=performance.now();
+   try{
+    const r=await readPdf(h,url);
+    return {index:i,ok:r.status===200&&r.pdf&&r.hash===hash,status:r.status,elapsedMs:Math.round(performance.now()-t)};
+   }catch(error){
+    return {index:i,ok:false,error: error?.name==='TimeoutError'?'TimeoutError':'ReadError',elapsedMs:Math.round(performance.now()-t)};
+   }
+  }));
+  proof.retentionStress={concurrency:retained.length,elapsedMs:Math.round(performance.now()-start),reads:stillLive.map((r,i)=>r.status==='fulfilled'?r.value:{index:i,ok:false,error:'Rejected'})};
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-b1-retention-stress.json',JSON.stringify(proof.retentionStress));
+  for(const row of proof.retentionStress.reads)deferredMark('J3 post-purge concurrent read '+row.index,row.ok);
+  deferredMark('J3 retention preserves every live PDF',proof.retentionStress.reads.every(r=>r.ok));
   const end=await snapshot();
   proof.finalBusinessUnchanged=JSON.stringify(before)===JSON.stringify(end);
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
