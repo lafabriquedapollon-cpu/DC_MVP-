@@ -7,6 +7,7 @@ from typing import List, Optional, Dict
 from datetime import date, datetime
 import os
 import pathlib
+import tempfile
 import time
 import json
 import logging
@@ -210,16 +211,22 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
     def _generate_pdf_in_thread() -> str:
         with database.SessionLocal() as thread_db:
             thread_patient = thread_db.query(models.Patient).filter(models.Patient.id == patient_id).first()
+            # Allocate a private render directory per preview. A tenant-bound
+            # token must not reference bytes another render can overwrite.
+            factory = doc_factory
+            if preview and req.type in {"ordonnance", "certificat", "devis", "honoraires", "note", "libre", "lettre"}:
+                preview_dir = tempfile.mkdtemp(prefix="preview-", dir=DOCS_DIR)
+                factory = DocumentFactory(output_dir=preview_dir, static_dir=STATIC_DIR)
             if req.type == "ordonnance":
-                return doc_factory.create_ordonnance(thread_patient, schemas.OrdonnanceData(**req.data), thread_db, user_id)
+                return factory.create_ordonnance(thread_patient, schemas.OrdonnanceData(**req.data), thread_db, user_id)
             elif req.type == "certificat":
-                return doc_factory.create_certificat(thread_patient, schemas.CertificatData(**req.data), thread_db, user_id)
+                return factory.create_certificat(thread_patient, schemas.CertificatData(**req.data), thread_db, user_id)
             elif req.type == "devis":
-                return doc_factory.create_devis(thread_patient, schemas.DevisData(**req.data), thread_db, user_id)
+                return factory.create_devis(thread_patient, schemas.DevisData(**req.data), thread_db, user_id)
             elif req.type in ["honoraires", "note"]:
-                return doc_factory.create_note_honoraires(thread_patient, schemas.HonorairesData(**req.data), thread_db, user_id)
+                return factory.create_note_honoraires(thread_patient, schemas.HonorairesData(**req.data), thread_db, user_id)
             elif req.type in ["libre", "lettre"]:
-                return doc_factory.create_document_libre(thread_patient, schemas.LibreData(**req.data), thread_db, user_id)
+                return factory.create_document_libre(thread_patient, schemas.LibreData(**req.data), thread_db, user_id)
             elif req.type == "echeancier":
                 if req.data.get("plan_id"):
                     return doc_factory.create_installment_plan(

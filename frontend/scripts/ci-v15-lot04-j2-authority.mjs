@@ -213,11 +213,19 @@ with database.SessionLocal() as db:
 `;
   const snapshot=()=>oracle(snapshotCode,null);
   const preview=async(h,p,type,payload=data[type])=>post('J3 '+type+' preview with archive=true',D+'/generate?archive=true&preview=true',h,{patient_id:p.id,type,data:payload,is_accounted:true,payment_status:'PAYE'},200);
-  const readPdf=async(h,url)=>{
+  const readPdf=async(h,url,extractText=false)=>{
    assert(typeof url==='string'&&url.startsWith('static/documents/')&&url.includes('preview_token='));
    const res=await fetch(base+'/api/'+url,{headers:h,signal:AbortSignal.timeout(15000)});
    const bytes=Buffer.from(await res.arrayBuffer());
-   return {status:res.status,pdf:bytes.subarray(0,5).toString()==='%PDF-',hash:createHash('sha256').update(bytes).digest('hex')};
+   const pdf=bytes.subarray(0,5).toString()==='%PDF-';
+   const text=extractText&&pdf?await oracle(guardPython+`
+from io import BytesIO
+import base64
+from PyPDF2 import PdfReader
+p=json.load(sys.stdin)
+print(json.dumps(' '.join(page.extract_text() or '' for page in PdfReader(BytesIO(base64.b64decode(p['pdf']))).pages)))
+`,{pdf:bytes.toString('base64')}):null;
+   return {status:res.status,pdf,hash:createHash('sha256').update(bytes).digest('hex'),text};
   };
   const before=await snapshot(), proof={types:{},collision:[]};
   const refused=await post('J3 paid honoraires missing explicit payment method refused',D+'/generate?archive=true&preview=true',A,{patient_id:pa.id,type:'honoraires',data:data.honoraires,is_accounted:true,payment_status:'PAYE'},422);
@@ -235,14 +243,26 @@ with database.SessionLocal() as db:
    proof.types[type]=row;
    for(const [key,value] of Object.entries(row))deferredMark('J3 '+type+' '+key,value);
   }
+  const retained=[];
   for(let i=0;i<3;i++){
-   const [x,y]=await Promise.all([preview(A,pa,'libre',{title:'CI-COLLISION',content:'CI-SYNTHETIC CABINET A'}),preview(B,pb,'libre',{title:'CI-COLLISION',content:'CI-SYNTHETIC CABINET B'})]);
+   const markerA='CISYNTHALPHA'+i,markerB='CISYNTHBETA'+i;
+   const [x,y]=await Promise.all([preview(A,pa,'libre',{title:'CI-COLLISION',content:markerA}),preview(B,pb,'libre',{title:'CI-COLLISION',content:markerB})]);
    const u=x.body?.pdf_url,v=y.body?.pdf_url;
-   const [a,b]=await Promise.all([readPdf(A,u),readPdf(B,v)]);
-   const row={separatePaths:u.split('?')[0]!==v.split('?')[0],differentPdfBytes:a.pdf&&b.pdf&&a.hash!==b.hash,ownReads:a.status===200&&b.status===200};
+   const [a,b,foreignA,foreignB]=await Promise.all([readPdf(A,u,true),readPdf(B,v,true),readPdf(B,u),readPdf(A,v)]);
+   const row={separatePaths:u.split('?')[0]!==v.split('?')[0],differentPdfBytes:a.pdf&&b.pdf&&a.hash!==b.hash,ownReads:a.status===200&&b.status===200,ownContent:a.text?.includes(markerA)===true&&b.text?.includes(markerB)===true&&!a.text.includes(markerB)&&!b.text.includes(markerA),crossTenantDenied:[403,404].includes(foreignA.status)&&[403,404].includes(foreignB.status)};
    proof.collision.push(row);
+   retained.push([A,u,a.hash],[B,v,b.hash]);
    for(const [key,value] of Object.entries(row))deferredMark('J3 concurrent two-tenant preview '+i+' '+key,value);
   }
+  const [s,t]=await Promise.all([preview(A,pa,'libre',{title:'CI-SAME',content:'CISYNTHGAMMA'}),preview(A,pa,'libre',{title:'CI-SAME',content:'CISYNTHDELTA'})]);
+  const su=s.body?.pdf_url,tu=t.body?.pdf_url;
+  const [sa,ta]=await Promise.all([readPdf(A,su,true),readPdf(A,tu,true)]);
+  proof.samePatientSeparate=su.split('?')[0]!==tu.split('?')[0]&&sa.status===200&&ta.status===200&&sa.hash!==ta.hash&&sa.text?.includes('CISYNTHGAMMA')===true&&ta.text?.includes('CISYNTHDELTA')===true&&!sa.text.includes('CISYNTHDELTA')&&!ta.text.includes('CISYNTHGAMMA');
+  deferredMark('J3 same-patient concurrent previews independently preserved',proof.samePatientSeparate);
+  retained.push([A,su,sa.hash],[A,tu,ta.hash]);
+  const rereads=await Promise.all(retained.map(async([h,url,hash])=>{const r=await readPdf(h,url);return r.status===200&&r.pdf&&r.hash===hash}));
+  proof.retainedBytesUnchanged=rereads.every(Boolean);
+  deferredMark('J3 all earlier collision PDFs retain exact bytes',proof.retainedBytesUnchanged);
   const end=await snapshot();
   proof.finalBusinessUnchanged=JSON.stringify(before)===JSON.stringify(end);
   deferredMark('J3 all previews leave business DB and archived bytes unchanged',proof.finalBusinessUnchanged);
