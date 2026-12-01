@@ -967,5 +967,67 @@ with database.SessionLocal() as db:
  mark('negative platform operations leave fixture unsigned and byte-exact',Object.values(adminProof).every(v=>v===true));
  const {platformId,legacyId,...safeRoles}=roleProof;
  fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a9-db.json',JSON.stringify({roles:safeRoles,invariants:adminProof,legacyClinicalCredentialsVerified:false,producerRouteQualified:false}));
+
+ // A10b: clinical insurance validation/finalization authorization is independent
+ // of accounting privileges and client-claimed practitioner identity.
+ // No actual insurer template or NGAP mapping is provisioned in this LAB.
+ const INS=D+'/insurance-submissions';
+ const invalidDraft=(p,actor)=>({patient_id:p.id,organization:'CNSS',honoraires_document_id:2147483647,lines:[{source:{honoraires_document_id:2147483647,honoraires_line_index:0},service_date:'2026-01-01',label:'CI-SYNTHETIC NEGATIVE REQUEST',amount_mad:1,mapping_status:'NOT_EVALUATED'}],status:'INCOMPLETE',template:{template_version:'CI-INVALID-NOT-AN-INSURER-TEMPLATE'},validated_by_practitioner_id:actor});
+ const insBefore=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.core.media_paths import get_media_root
+from backend.services.ngap_reference import DENTAL_NGAP_PRIMARY_PENDING
+from backend.routers.auth import has_permission
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ platform=db.get(models.User,p['platform'])
+ employee=db.get(models.User,p['employee'])
+ # Both accounts have accounting permission, which alone must not validate.
+ assert has_permission(platform,'accounting') and has_permission(employee,'accounting')
+ tables=['document_archives','actes','station_print_held_claims','station_print_claim_events','station_print_uncertain_reviews','station_print_device_evidence','station_print_configurations','station_print_config_audit','station_print_config_stations','station_print_config_printers']
+ fingerprints={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in tables}
+ finalizations=db.query(models.AuditLog).filter_by(action='STATION_CARE_SHEET_TRUSTED_FINALIZATION_V1').count()
+ source_root=get_media_root()/'insurance_sources'
+ print(json.dumps({'fingerprints':fingerprints,'finalizations':finalizations,'ngapPending':not DENTAL_NGAP_PRIMARY_PENDING.is_locked_for_automatic_mapping(),'sourceStoreUnprovisioned':not source_root.exists() or not any(source_root.rglob('source.pdf'))}))
+`,{platform:roleProof.platformId,employee:bilan['admin-read']});
+ mark('A10b LAB lacks trusted insurer binaries and default NGAP is pending',insBefore.ngapPending&&insBefore.sourceStoreUnprovisioned);
+ for(const action of ['validate','finalize']){
+  const plat=await post('A10b platform accounting cannot '+action,INS+'/'+action,platformHeaders,invalidDraft(pp,roleProof.platformId),403);
+  mark('A10b platform clinical guard '+action,plat.body?.detail==='INSURANCE_PRACTITIONER_REQUIRED');
+  const employee=await post('A10b employee ADMIN accounting cannot '+action,INS+'/'+action,H['admin-read'],invalidDraft(pb,bilan['admin-read']),403);
+  mark('A10b employee clinical guard '+action,employee.body?.detail==='INSURANCE_PRACTITIONER_REQUIRED');
+  await post('A10b anonymous '+action+' denied',INS+'/'+action,{},invalidDraft(pb,pb.employer_id),401);
+  await post('A10b foreign owner '+action+' denied',INS+'/'+action,A,invalidDraft(pb,pa.employer_id),403);
+  await post('A10b Pocket audience '+action+' denied',INS+'/'+action,mobileSecretary,invalidDraft(pb,pb.employer_id),401);
+ }
+ const ownerValidate=await post('A10b real owner still requires authoritative Honoraires',INS+'/validate',B,invalidDraft(pb,pb.employer_id),422);
+ mark('A10b owner reaches canonical source check not role bypass',ownerValidate.body?.detail==='Honoraires source document not found');
+ const ownerFinalize=await post('A10b owner invalid template rejected',INS+'/finalize',B,invalidDraft(pb,pb.employer_id),422);
+ mark('A10b owner cannot bypass template lock',ownerFinalize.body?.detail==='Insurance template version does not match organization profile');
+ await post('A10b owner cannot finalize under another practitioner identity',INS+'/finalize',B,invalidDraft(pb,pa.employer_id),403);
+ // Direct real validation service must independently deny actors; no mock.
+ const insuranceProof=await oracle(guardPython+`
+from hashlib import sha256
+from sqlalchemy import text
+from backend.core.media_paths import get_media_root
+from backend.schemas.insurance_submission import InsuranceSubmissionDraft
+from backend.services.insurance_validation import validate_insurance_draft_by_practitioner
+from backend.services.ngap_reference import DENTAL_NGAP_PRIMARY_PENDING
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ def refused(actor,draft,expected):
+  try:
+   validate_insurance_draft_by_practitioner(db,draft=InsuranceSubmissionDraft.model_validate(draft),practitioner_id=actor,source_store_root=get_media_root()/'insurance_sources')
+   return False
+  except ValueError as exc:
+   return str(exc)==expected
+ results={'platformDenied':refused(p['platform'],p['platformDraft'],'INSURANCE_PRACTITIONER_REQUIRED'),'employeeAdminDenied':refused(p['employee'],p['ownerDraft'],'INSURANCE_PRACTITIONER_REQUIRED'),'foreignPractitionerDenied':refused(p['foreign'],p['ownerDraft'],'INSURANCE_PRACTITIONER_REQUIRED'),'ownerRequiresCanonicalSource':refused(p['owner'],p['ownerDraft'],'Honoraires source document not found')}
+ current={t:sha256(json.dumps([list(x) for x in db.execute(text('SELECT * FROM '+t+' ORDER BY rowid')).all()],default=str).encode()).hexdigest() for t in p['before']['fingerprints']}
+ results.update({'archiveActeAndPrintTablesUnchanged':current==p['before']['fingerprints'],'noNewFinalization':db.query(models.AuditLog).filter_by(action='STATION_CARE_SHEET_TRUSTED_FINALIZATION_V1').count()==p['before']['finalizations'],'ngapStillPending':not DENTAL_NGAP_PRIMARY_PENDING.is_locked_for_automatic_mapping()})
+ print(json.dumps(results))
+`,{platform:roleProof.platformId,employee:bilan['admin-read'],foreign:pa.employer_id,owner:pb.employer_id,platformDraft:invalidDraft(pp,roleProof.platformId),ownerDraft:invalidDraft(pb,pb.employer_id),before:insBefore});
+ mark('A10b independent service denies clinical escalation and preserves archives and audits',Object.values(insuranceProof).every(v=>v===true));
+ fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-a10b-db.json',JSON.stringify({...insuranceProof,producerRouteQualified:false,legacyClinicalCredentialsVerified:false}));
  assert.equal(deferred.length,0,'unresolved deferred authority proofs');
 }finally{fs.writeFileSync(process.env.DC_EVIDENCE+'/j2-authority-results.json',JSON.stringify(evidence,null,2))}
