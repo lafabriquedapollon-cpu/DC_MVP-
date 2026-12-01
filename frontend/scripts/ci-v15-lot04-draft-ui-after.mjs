@@ -9,7 +9,7 @@ const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://1
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
 const {chromium}=req('playwright-core');
-const rows=[];let browser,stage='fixture';
+const rows=[];let browser,page,stage='fixture';
 const mark=(label,pass,meta={})=>{rows.push({label,pass,...meta});console.log('J3_UI_AFTER_CASE '+JSON.stringify(rows.at(-1)));assert(pass,label)};
 try{
  const login=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:'ci-owner@example.com',password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
@@ -32,7 +32,7 @@ try{
  await context.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
  // Transfer only the actual synthetic workstation cookie in memory; login is through the real UI.
  await context.addCookies([{name:'dc_workstation',value:cookie.split(';')[0].slice('dc_workstation='.length),url:api,httpOnly:true,sameSite:'Lax'}]);
- const page=await context.newPage();
+ page=await context.newPage();
  stage='login';
  await page.goto(web+'/login');
  await page.locator('input[type=email]').fill('ci-owner@example.com');
@@ -207,9 +207,20 @@ try{
     await tabs.locator('[data-tour="tab-honoraires"]').click();
     await tabs.locator('[data-tour="tab-honoraires"][aria-pressed="true"]').waitFor();
     mark('quote explicit SPA honoraires transfer retains lines but not quote controls',await quoteInputs.first().inputValue()===actName&&Number(await price.inputValue())===455.25&&await panel.count()===0);
-    await tabs.locator('[data-tour="tab-devis"]').click();
-    await tabs.locator('[data-tour="tab-devis"][aria-pressed="true"]').waitFor();
+    stage='devis-return-target';
+    const reverse=tabs.locator('[data-tour="tab-devis"]');
+    await reverse.waitFor({state:'visible',timeout:15000});
+    // Use the real visible tab, with ordinary click actionability; never force or dispatch a synthetic click.
+    await reverse.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+    await page.waitForTimeout(600);
+    await page.screenshot({path:path.join(evidence,'devis-return-before.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+    stage='devis-return-click';
+    await reverse.click({timeout:10000});
+    stage='devis-return-active';
+    await tabs.locator('[data-tour="tab-devis"][aria-pressed="true"]').waitFor({timeout:10000});
+    stage='devis-return-server-status';
     await getStatus('Un brouillon existe');
+    stage='devis-return-api-oracle';
     const otherFees=await call('/api/documents/drafts-v15/'+other.body.id+'/honoraires');
     mark('quote SPA transfer never writes honoraires or changes quote revision',otherFees.status===200&&otherFees.body.draft===null&&canon((await quoteRead()).payload)===canon(actual.payload)&&(await quoteRead()).revision===1&&await save.isDisabled());
     continue;
@@ -405,7 +416,21 @@ try{
  }
  await context.close();
 }catch(error){
- console.log('J3_UI_AFTER_DIAGNOSTIC '+JSON.stringify({stage,errorType:error?.name==='TimeoutError'?'TimeoutError':'Other'}));
+ const detail={stage,errorType:error?.name==='TimeoutError'?'TimeoutError':'Other'};
+ if(page&&!page.isClosed()){
+   try{
+     // Fixed synthetic LAB only. Never persist network headers, tokens, storage or raw exceptions.
+     detail.ui=await page.evaluate(()=>{
+       const target=document.querySelector('[data-tour="tab-devis"]'),r=target?.getBoundingClientRect();
+       const hit=r&&r.width&&r.height?document.elementFromPoint(r.left+r.width/2,r.top+r.height/2):null;
+       const status=document.querySelector('[data-testid="devis-draft-status"]');
+       return {urlTab:new URL(location.href).searchParams.get('documentTab'),activeTab:document.querySelector('[data-tour="document-tabs"] button[aria-pressed="true"]')?.getAttribute('data-tour')??null,quotePanel:!!document.querySelector('[data-testid="devis-draft-controls-v15"]'),statusCode:!status?'absent':status.textContent?.includes('Un brouillon existe')?'exists':status.textContent?.includes('Aucun brouillon enregistré')?'empty':status.textContent?.includes('Vérification')?'loading':'other',targetHit:!!(hit&&target&&(target===hit||target.contains(hit))),dialog:!!document.querySelector('[role="dialog"]'),preview:!!document.querySelector('[aria-labelledby="document-studio-live-preview-title"]')};
+     });
+     if(stage.startsWith('devis-return'))await page.screenshot({path:path.join(evidence,'devis-return-failure.png'),animations:'disabled',mask:[page.locator('input[type=password]')],timeout:5000});
+   }catch{detail.diagnosticCaptureFailed=true;}
+ }
+ fs.writeFileSync(path.join(evidence,'j3-ui-diagnostic.json'),JSON.stringify(detail));
+ console.log('J3_UI_AFTER_DIAGNOSTIC '+JSON.stringify(detail));
  throw Error('J3_UI_AFTER_FAILED_'+stage);
 }finally{
  if(browser)await browser.close();
