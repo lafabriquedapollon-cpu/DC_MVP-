@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
-assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DC_TEST_SCOPE==='cycle-ui-after'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
+const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
+assert(process.env.GITHUB_ACTIONS==='true'&&(b01||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
 const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
@@ -44,7 +45,7 @@ try{
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
  mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
- for(const kind of ['libre','certificat','ordonnance','devis','honoraires']){
+ for(const kind of (b01?[]:['libre','certificat','ordonnance','devis','honoraires'])){
   stage='studio-'+kind;
   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
   const tabs=page.locator('[data-tour="document-tabs"]');
@@ -555,7 +556,7 @@ try{
  }
 
  // D4-B: separate real UI validation gate; never generate an issued document.
- assert.equal(rows.length,146,'B2 regression control count');
+ assert.equal(rows.length,b01?3:146,'B2 regression control count');
  stage='d4b-validation';
  const validationRows=[],proofs=[];
  const check=(label,pass,meta={})=>{const row={label,pass,...meta};validationRows.push(row);console.log('D4B_UI_CASE '+JSON.stringify(row));assert(pass,label);};
@@ -592,10 +593,42 @@ try{
    await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-status"]')?.textContent?.includes('Un brouillon existe'),kind);
    check(kind+' validation absent before restore',await validation.count()===0);
    const restore=async()=>{
-     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
-     await validation.waitFor({timeout:20000});
+     stage='d4b-'+kind+'-restore-open';
+     await resume.click();
+     const restoreButton=panel.getByRole('button',{name:'Confirmer la reprise',exact:true});
+     await restoreButton.waitFor({state:'visible'});
+     const response=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='GET',{timeout:15000});
+     stage='d4b-'+kind+'-restore-request';
+     await restoreButton.click();
+     const restored=await response;
+     const returned=await restored.json();
+     check(kind+' restore exact server response',restored.status()===200&&returned.draft?.revision===seeded.body.draft.revision&&returned.draft?.payload_sha256===seeded.body.draft.payload_sha256);
+     stage='d4b-'+kind+'-restore-match';
+     const readiness=()=>panel.evaluate(el=>({
+       ready:el.getAttribute('data-validation-ready')==='true',
+       exact:el.getAttribute('data-draft-match')==='true',
+       hashReady:el.getAttribute('data-draft-hash-ready')==='true',
+       revisionReady:el.getAttribute('data-draft-revision-ready')==='true',
+       busy:el.getAttribute('data-draft-busy')==='true',
+       problem:el.getAttribute('data-draft-problem')==='true',
+       restoreOpen:el.getAttribute('data-draft-restore-open')==='true',
+       differentFields:el.getAttribute('data-draft-different-fields')||''
+     }));
+     await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-controls-v15"]')?.getAttribute('data-draft-busy')==='false',kind,{timeout:15000});
+     let diagnostic;
+     try {
+       await validation.waitFor({timeout:10000});
+       diagnostic=await readiness();
+     }catch{
+       diagnostic=await readiness();
+       fs.writeFileSync(path.join(evidence,'d4b-'+kind+'-restore-diagnostic.json'),JSON.stringify(diagnostic));
+       await page.screenshot({path:path.join(evidence,'d4b-'+kind+'-restore-red.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+       check(kind+' restored exact revision ready for validation',false,diagnostic);
+     }
+     check(kind+' restored exact revision ready for validation',diagnostic.ready&&diagnostic.exact&&diagnostic.hashReady&&diagnostic.revisionReady&&!diagnostic.problem,diagnostic);
    };
    await restore();
+   stage='d4b-'+kind+'-preview';
    const generate=validation.getByRole('button',{name:'Vérifier le PDF enregistré',exact:true});
    const confirmation=validation.getByRole('button',{name:'Confirmer la validation',exact:true});
    const review=validation.getByRole('checkbox');
@@ -618,7 +651,7 @@ try{
      return proof;
    };
    let proof=await generateProof();
-   if(kind==='libre'){
+   if(!b01&&kind==='libre'){
      // Editor change must destroy the old blob and never re-enable it on reverting.
      const input=page.locator('#document-studio-date');
      await input.fill('2026-11-28');
@@ -629,7 +662,7 @@ try{
      check('libre revert cannot revive old proof',await iframe.count()===0&&await confirmation.count()===0);
      proof=await generateProof();
    }
-   for(const width of [1440,1280,768,390]){
+   for(const width of (b01?[]:[1440,1280,768,390])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
      await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
@@ -650,14 +683,17 @@ try{
    await validation.getByText('Version validée par le serveur. Document non émis.',{exact:true}).waitFor();
    check(kind+' confirmed state prevents duplicate click',await confirmation.isDisabled());
    proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id});
-   const replay=await callValidation(vpath+'/confirm','POST',payload);
-   check(kind+' server replay refused',replay.status===409);
+   if(!b01){
+     const replay=await callValidation(vpath+'/confirm','POST',payload);
+     check(kind+' server replay refused',replay.status===409);
+   }
    const archive=await callValidation('/api/documents/?patient_id='+patient.id);
    check(kind+' no archived document',archive.status===200&&archive.body.total===0&&archive.body.documents.length===0);
    check(kind+' no validation proof persisted in browser storage',await page.evaluate(id=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes(id)),proof.proof_id));
    const archiveButton=page.getByRole('button',{name:'Enregistrer',exact:true}),printButton=page.getByRole('button',{name:kind==='libre'||kind==='certificat'?'Préparer impression':'Imprimer',exact:true});
    check(kind+' legacy issuance and printing disabled in LAB',await archiveButton.isDisabled()&&await printButton.isDisabled());
  }
+ if(!b01){
  // Cross-tab revision changes must fail server-side, even when no editor change is visible.
  stage='d4b-stale';
  const k='honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
@@ -676,12 +712,13 @@ try{
  await panel.getByRole('alert').waitFor();
  check('stale confirmation removes exact PDF and cannot show success',await panel.locator('iframe').count()===0&&await panel.getByText('Version validée par le serveur. Document non émis.').count()===0);
  proofs.push({kind:k,id:stale.proof_id,revision:stale.revision,hash:stale.preview_sha256,patientId:patient.id,stale:true});
+ }
  }finally{
    fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
  assert.equal(proofs.filter(p=>!p.stale).length,5);
- assert.equal(proofs.filter(p=>p.stale).length,1);
+ assert.equal(proofs.filter(p=>p.stale).length,b01?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
@@ -706,4 +743,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,146);
+assert.equal(rows.length,b01?3:146);

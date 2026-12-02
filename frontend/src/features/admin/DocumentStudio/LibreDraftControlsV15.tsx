@@ -362,8 +362,13 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
       if(!controller.signal.aborted){operation.current=false;setBusy(false);}
     }
   };
+  const validationReady = !busy&&!problem&&!confirm&&revision!==null&&revision>0&&saved===fingerprint&&!!savedHash;
+  // LAB-only diagnostics: field names/booleans, never document text or hashes.
+  const differentFields = saved!==null&&saved!==fingerprint
+    ? Object.keys(value).filter(k=>canonical((JSON.parse(saved) as Record<string,unknown>)[k])!==canonical((value as unknown as Record<string,unknown>)[k])).join(',')
+    : '';
   return (
-    <section data-testid={kind+"-draft-controls-v15"} className="mb-3 shrink-0 rounded-2xl border border-border-main bg-card p-3 space-y-2" aria-label="Brouillon privé">
+    <section data-testid={kind+"-draft-controls-v15"} data-validation-ready={validationReady} data-draft-match={saved===fingerprint} data-draft-hash-ready={!!savedHash} data-draft-revision-ready={revision!==null&&revision>0} data-draft-busy={busy} data-draft-problem={problem} data-draft-restore-open={confirm} data-draft-different-fields={differentFields} className="mb-3 shrink-0 rounded-2xl border border-border-main bg-card p-3 space-y-2" aria-label="Brouillon privé">
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <span className="font-bold text-sm text-text-main">Brouillon privé</span>
         <span className="text-xs text-text-muted">Non émis · laboratoire</span>
@@ -374,7 +379,7 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
         <button type="button" disabled={busy||!available||revision===null||saved===fingerprint} onClick={()=>void run('save')} className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Enregistrer le brouillon</button>
         <button type="button" disabled={busy||!available||!existing} onClick={()=>setConfirm(true)} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Reprendre le brouillon</button>
       </div>
-      {!busy&&!problem&&!confirm&&revision!==null&&revision>0&&saved===fingerprint&&savedHash?
+      {validationReady&&revision!==null&&savedHash?
         <ValidationPanelV15 key={url+':'+revision+':'+savedHash} patientId={patientId} kind={kind} record={{revision,hash:savedHash}}/>:
         <p className="text-xs text-text-muted">Enregistrez ou reprenez la version exacte avant de la valider.</p>}
       {confirm&&<div className="rounded-xl border border-border-main p-3 space-y-2" role="group" aria-label="Confirmer la reprise">
