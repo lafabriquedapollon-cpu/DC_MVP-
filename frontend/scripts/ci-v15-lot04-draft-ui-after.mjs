@@ -885,6 +885,78 @@ try{
      const body=p=>({proof_id:p.proof_id,expected_revision:p.revision,preview_sha256:p.preview_sha256,confirm:true});
      const cross=await fetch(api+vpath+'/confirm',{method:'POST',headers:otherHeaders,body:JSON.stringify(body(proof)),signal:AbortSignal.timeout(15000)});
      check('same actor different access session cannot confirm previous PDF',cross.status===409);
+     // A real same-document patient switch must revoke the old PDF, without pretending
+     // that a full page navigation exercises the SPA boundary.
+     stage='b02b2-spa-patient';
+     const other=await callValidation('/api/patients/','POST',{nom:'CI-SYNTHETIC',prenom:'ValidationSPA',date_naissance:'2001-04-06',sexe:'M',telephone:'0600000096'});
+     check('SPA second synthetic patient created',other.status===200&&other.body.id!==patient.id);
+     const otherEndpoint='/api/documents/drafts-v15/'+other.body.id+'/'+kind;
+     const otherDraft=await callValidation(otherEndpoint,'PUT',{expected_revision:0,payload:{data:{...value,title:'CI SYNTHETIC OTHER PATIENT'}}});
+     check('SPA second patient independent draft',otherDraft.status===200);
+     const spaOrigin=await page.evaluate(()=>performance.timeOrigin);
+     const spaUrl=await iframe.getAttribute('src');
+     const spaProof=proof;
+     proofs.push({kind,id:spaProof.proof_id,revision:spaProof.revision,hash:spaProof.preview_sha256,patientId:patient.id,stale:true,reason:'patient-spa'});
+     const selectPatient=async(target)=>{
+       await page.getByRole('button',{name:'Retourner à la liste des patients'}).click();
+       await page.waitForFunction(()=>location.pathname==='/patients'||!![...document.querySelectorAll('[role="alertdialog"]')].find(e=>e.textContent.includes('Quitter sans sauvegarder')&&e.getClientRects().length),null,{timeout:15000});
+       if(new URL(page.url()).pathname!=='/patients'){
+         await page.getByRole('alertdialog',{name:'Brouillon non enregistré'}).getByRole('button',{name:'Quitter sans sauvegarder'}).click();
+       }
+       await page.waitForURL(web+'/patients',{timeout:15000});
+       await page.getByPlaceholder('Rechercher par nom, prénom ou dossier...').fill(target.prenom);
+       const entry=page.getByText(target.nom.toUpperCase()+' '+target.prenom,{exact:true}).filter({visible:true});
+       await entry.first().waitFor({timeout:30000});
+       assert.equal(await entry.count(),1);
+       await entry.click({timeout:15000});
+       await page.waitForURL(web+'/patients/'+target.id,{timeout:15000});
+       await page.locator('[data-tour="patient-tabs"]').getByRole('button',{name:'Document',exact:true}).click({timeout:15000});
+       await page.waitForURL(u=>u.pathname==='/patients/'+target.id&&u.searchParams.get('tab')==='admin',{timeout:15000});
+       const tabs=page.locator('[data-tour="document-tabs"]');
+       const tab=tabs.locator('[data-tour="tab-'+kind+'"]');
+       await tab.waitFor({timeout:15000});
+       if(await tab.getAttribute('aria-pressed')!=='true')await tab.click({timeout:15000});
+       await panel.waitFor({timeout:30000});
+       await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-status"]')?.textContent?.includes('Un brouillon existe'),kind,{timeout:15000});
+     };
+     await selectPatient(other.body);
+     check('SPA patient switch preserves document runtime',await page.evaluate(()=>performance.timeOrigin)===spaOrigin);
+     check('SPA patient switch revokes previous PDF and review',await validation.count()===0&&await iframe.count()===0&&await page.evaluate(async u=>{try{await fetch(u);return false}catch{return true}},spaUrl));
+     const crossPatient=await callValidation('/api/documents/validation-v15/'+other.body.id+'/'+kind+'/confirm','POST',body(spaProof));
+     check('SPA cross-patient confirmation denied',crossPatient.status===404);
+     // Close the actual legacy overlay before leaving the second patient.
+     const legacyOther=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     if(await legacyOther.isVisible())await legacyOther.getByRole('button',{name:'Fermer',exact:true}).click();
+     await selectPatient(patient);
+     check('SPA return requires fresh explicit restore',await page.evaluate(()=>performance.timeOrigin)===spaOrigin&&await validation.count()===0&&await iframe.count()===0);
+     const legacyReturn=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     await legacyReturn.waitFor({state:'visible',timeout:30000});
+     await legacyReturn.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacyReturn.waitFor({state:'hidden'});
+     const unchangedA=await callValidation(endpoint),unchangedB=await callValidation(otherEndpoint);
+     check('SPA separate persisted revisions unchanged',unchangedA.body.draft?.payload_sha256===seeded.body.draft.payload_sha256&&unchangedA.body.draft?.revision===seeded.body.draft.revision&&unchangedB.body.draft?.payload_sha256===otherDraft.body.draft.payload_sha256&&unchangedB.body.draft?.revision===otherDraft.body.draft.revision);
+     await restore();
+     proof=await generateProof();
+     check('SPA return creates a distinct proof',proof.proof_id!==spaProof.proof_id);
+     // Separate real session: issue simultaneous confirmation and logout requests.
+     // Either serialization is permitted, but no confirmation after acknowledged logout.
+     stage='b02b2-concurrent-revocation';
+     const rp=await fetch(api+vpath+'/preview',{method:'POST',headers:otherHeaders,body:JSON.stringify({expected_revision:proof.revision,author_practitioner_id:browserIdentity.body.id}),signal:AbortSignal.timeout(35000)});
+     check('race independent real preview',rp.status===200);
+     const raceProof=await rp.json();
+     check('race proof distinct and bound to exact draft',raceProof.proof_id!==proof.proof_id&&raceProof.revision===proof.revision&&raceProof.draft_sha256===proof.draft_sha256&&raceProof.issuance_authorized===false);
+     const raceConfirm=fetch(api+vpath+'/confirm',{method:'POST',headers:otherHeaders,body:JSON.stringify(body(raceProof)),signal:AbortSignal.timeout(20000)});
+     const raceLogout=fetch(api+'/api/auth/logout',{method:'POST',headers:otherHeaders,body:JSON.stringify({refresh_token:auth.refresh_token}),signal:AbortSignal.timeout(20000)});
+     const [rc,rl]=await Promise.all([raceConfirm,raceLogout]);
+     check('concurrent logout acknowledged',rl.status===204);
+     check('concurrent confirmation serializable outcome',[200,401].includes(rc.status),{confirmStatus:rc.status,logoutStatus:rl.status});
+     if(rc.status===200){const result=await rc.json();check('race success exact proof and no issuance',result.proof_id===raceProof.proof_id&&result.confirmed_at>0&&result.issuance_authorized===false);}
+     proofs.push({kind,id:raceProof.proof_id,revision:raceProof.revision,hash:raceProof.preview_sha256,patientId:patient.id,stale:rc.status!==200,reason:'race'});
+     fs.writeFileSync(path.join(evidence,'j3-b02b2-race.json'),JSON.stringify({confirmStatus:rc.status,logoutStatus:rl.status,proofId:raceProof.proof_id}));
+     const afterRace=await fetch(api+vpath+'/confirm',{method:'POST',headers:otherHeaders,body:JSON.stringify(body(raceProof)),signal:AbortSignal.timeout(15000)});
+     check('confirmation after acknowledged concurrent logout denied',afterRace.status===401);
+     const raceRefresh=await fetch(api+'/api/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:auth.refresh_token}),signal:AbortSignal.timeout(15000)});
+     check('concurrent logout refresh replay denied',raceRefresh.status===401);
      const oldProof=proof;
      proofs.push({kind,id:oldProof.proof_id,revision:oldProof.revision,hash:oldProof.preview_sha256,patientId:patient.id,stale:true,reason:'session'});
      const oldUrl=await iframe.getAttribute('src');
@@ -892,13 +964,17 @@ try{
      // Real auth service logout via real endpoint: preserve only synthetic in-memory credentials to test revocation.
      const revokedToken=await page.evaluate(()=>localStorage.getItem('token'));
      assert(typeof revokedToken==='string'&&revokedToken.length>0);
+     const refreshCookie=(await context.cookies(api)).find(c=>c.name==='refresh_token'&&c.httpOnly);
+     assert(refreshCookie?.value,'real browser refresh cookie must exist before logout');
      await page.getByTitle('Déconnexion',{exact:true}).click();
      const logout=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST',{timeout:20000});
      await page.getByRole('button',{name:'Confirmer',exact:true}).click();
-     check('real session logout revokes access and refresh',(await logout).status()===204);
+     check('real session logout acknowledged',(await logout).status()===204);
      await page.waitForURL(u=>u.pathname==='/login',{timeout:30000});
      const revoked=await fetch(api+vpath+'/confirm',{method:'POST',headers:{...otherHeaders,Authorization:'Bearer '+revokedToken},body:JSON.stringify(body(oldProof)),signal:AbortSignal.timeout(15000)});
      check('revoked access token cannot confirm proof',revoked.status===401);
+     const refreshReplay=await fetch(api+'/api/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:refreshCookie.value}),signal:AbortSignal.timeout(15000)});
+     check('real browser logout refresh replay denied',refreshReplay.status===401);
      // Return to authentication through actual browser navigation, never inject a successful session.
      check('session exit removes review and previous PDF',await validation.count()===0&&await iframe.count()===0&&await page.evaluate(async u=>{try{await fetch(u);return false}catch{return true}},oldUrl));
      await page.locator('input[type=email]').fill('ci-owner@example.com');
@@ -976,8 +1052,9 @@ try{
    fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
- assert.equal(proofs.filter(p=>!p.stale).length,(b02a||b02b1||b02b2)?1:5);
- assert.equal(proofs.filter(p=>p.stale).length,b02b2?1:b02b1?2:b02a?7:b01?0:1);
+ const raceWon=b02b2&&proofs.some(p=>p.reason==='race'&&!p.stale);
+ assert.equal(proofs.filter(p=>!p.stale).length,b02b2?(raceWon?2:1):(b02a||b02b1)?1:5);
+ assert.equal(proofs.filter(p=>p.stale).length,b02b2?(raceWon?2:3):b02b1?2:b02a?7:b01?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}

@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B02b2 authenticated session binding LAB
+name: V1.5 LOT04 J3 D4-B B02b2 R2 session and SPA boundaries LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
