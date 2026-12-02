@@ -66,7 +66,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
 
       <div className={cn(
         "grid items-center gap-2",
-        isHonoraires ? "grid-cols-[92px_1fr] sm:grid-cols-[120px_minmax(260px,0.8fr)_minmax(320px,1fr)]" : "grid-cols-1 sm:grid-cols-[auto_1fr]"
+        isHonoraires ? (validationLab ? "grid-cols-1 xl:grid-cols-[120px_minmax(0,0.8fr)_minmax(0,1fr)]" : "grid-cols-[92px_1fr] sm:grid-cols-[120px_minmax(260px,0.8fr)_minmax(320px,1fr)]") : "grid-cols-1 sm:grid-cols-[auto_1fr]"
       )}>
         {(activeTab === 'devis' || activeTab === 'honoraires') && typeof total === 'number' ? (
           <div className="flex h-full min-h-9 items-center justify-between gap-2 rounded-xl bg-background px-2 py-1 dark:bg-slate-900">
@@ -104,7 +104,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
               ))}
             </div>
 
-            <div aria-label="Mode de paiement" className="col-span-2 grid grid-cols-4 gap-1 rounded-xl bg-input-field p-1 dark:bg-slate-900 sm:col-span-1">
+            <div aria-label="Mode de paiement" className={cn("grid gap-1 rounded-xl bg-input-field p-1 dark:bg-slate-900", validationLab ? "grid-cols-2 sm:grid-cols-4" : "col-span-2 grid-cols-4 sm:col-span-1")}>
               {(['Espèces', 'TPE', 'Chèque', 'Virement'] as const).map(mode => (
                 <button
                   key={mode}

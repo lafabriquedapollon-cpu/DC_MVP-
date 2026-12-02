@@ -278,11 +278,14 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
     );
   }
 
+  const validationLab = import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData;
+  const accounting = activeTab === 'devis' || activeTab === 'honoraires';
+
   return (
     <div className="relative w-full h-full overflow-hidden flex animate-in fade-in duration-700">
       <div className={cn(
         "flex-1 h-full flex flex-col px-4 sm:px-8 pt-6 gap-3 overflow-y-auto bg-transparent dark:bg-slate-900/50 transition-all duration-500 custom-scrollbar",
-        activeTab === 'honoraires' ? "pb-44 sm:pb-36" : activeTab === 'devis' ? "pb-28 sm:pb-28" : "pb-32",
+        validationLab && accounting ? "pb-20" : activeTab === 'honoraires' ? "pb-44 sm:pb-36" : activeTab === 'devis' ? "pb-28 sm:pb-28" : "pb-32",
         sideStudioType === 'PREVIEW' ? "xl:pr-[570px]" : ""
       )}>
         <StudioHeader
@@ -386,9 +389,10 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
           generator={generator}
         />
 
-        {activeTab !== 'devis' && activeTab !== 'honoraires' && (
+        {(!accounting || validationLab) && (
+          <div data-lab-accounting-flow={accounting && validationLab ? 'true' : undefined} className="min-w-0 shrink-0">
           <StudioFooter
-            validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
+            validationLab={validationLab}
             loading={generator.loading}
             activeTab={activeTab}
             onGenerate={generator.handleGenerate}
@@ -399,10 +403,11 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
             sideStudioType={sideStudioType}
             onTogglePreview={() => setSideStudioType(prev => prev === 'PREVIEW' ? 'NONE' : 'PREVIEW')}
           />
+          </div>
         )}
       </div>
 
-      {(activeTab === 'devis' || activeTab === 'honoraires') && (
+      {accounting && !validationLab && (
         <div
           data-accounting-action-dock
           className={cn(

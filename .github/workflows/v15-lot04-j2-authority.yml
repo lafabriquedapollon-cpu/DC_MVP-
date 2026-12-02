@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B03 R6 all five document visual qualification LAB
+name: V1.5 LOT04 J3 D4-B B03 R7 non-obstructing accounting review LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]

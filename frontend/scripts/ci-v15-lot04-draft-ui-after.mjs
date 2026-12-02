@@ -1055,6 +1055,10 @@ try{
            hitTag:hit?.tagName??null,hitPosition:hit?getComputedStyle(hit).position:null,
            hitFixedAncestor:!!hit&&(()=>{for(let x=hit;x;x=x.parentElement){if(['fixed','sticky'].includes(getComputedStyle(x).position))return true;}return false;})()};
        });
+       if(kind==='devis'||kind==='honoraires'){
+         const dock=page.locator('[data-lab-accounting-flow="true"]');
+         check(kind+' accounting footer in normal scroll flow',await dock.count()===1&&await dock.evaluate(el=>{const pos=getComputedStyle(el).position;return pos!=='fixed'&&pos!=='absolute'&&pos!=='sticky'&&el.scrollWidth<=el.clientWidth+1;})&&await page.locator('[data-accounting-action-dock]').count()===0);
+       }
        const first=await zoomHit();
        const offline=page.locator('[data-offline-queue-viewer]');
        if(await offline.isVisible()){
