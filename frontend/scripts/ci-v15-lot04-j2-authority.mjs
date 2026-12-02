@@ -1103,7 +1103,7 @@ with database.SessionLocal() as db:
    'im=Image.new("RGB",(592,840),"white");d=ImageDraw.Draw(im);d.line((30,55,562,55),fill=(20,60,90),width=2);d.line((30,785,562,785),fill=(20,60,90),width=2)\n'+
    'buf=BytesIO();im.save(buf,format="PNG");print(json.dumps(base64.b64encode(buf.getvalue()).decode()))\n',{}),'base64');
   await upload('D4-A3 realistic white letterhead upload',B,'letterhead',paper);
-  await put('D4-A3 realistic letterhead settings',clinicRoute,B,{use_letterhead:true,hide_header:true,hide_footer:true,watermark_enabled:false,margin_top:3.6,margin_bottom:3.2},200);
+  await put('D4-A3 realistic letterhead settings',clinicRoute,B,{use_letterhead:true,hide_header:true,hide_footer:true,watermark_enabled:false,margin_top:3.6,margin_bottom:3.2,primary_color:'#1B5B97'},200);
   const paperProof=(await post('D4-A3 realistic letterhead certificate preview',certPath+'/preview',B,certOpts(),200)).body;
   const paperResponse=await fetch(base+'/api/'+paperProof.pdf_url,{headers:B,signal:AbortSignal.timeout(15000)});
   const paperBytes=Buffer.from(await paperResponse.arrayBuffer());
@@ -1122,7 +1122,7 @@ with database.SessionLocal() as db:
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-layout.json',JSON.stringify(layout));
   deferredMark('D4-A3 complete signature and bounded text on normal and letterhead PDFs and long name',layout.length===3&&layout.every(x=>x.pages>=1&&x.caption&&x.bounds&&x.name));
   await post('D4-A3 realistic letterhead proof confirm',certPath+'/confirm',B,certConfirm(paperProof),200);
-  await put('D4-A3 restore normal branding for financial variants',clinicRoute,B,{use_letterhead:false,hide_header:false,hide_footer:false,watermark_enabled:false},200);
+  await put('D4-A3 restore normal branding for financial variants',clinicRoute,B,{use_letterhead:false,hide_header:false,hide_footer:false,watermark_enabled:false,primary_color:'#1B5B97'},200);
 
   }
   {
@@ -1191,8 +1191,20 @@ with database.SessionLocal() as db:
    ['exam','ordonnance',{...rx,drugs:[drug,{id:2,name:'CI SYNTHETIC EXAM',dosage:'',forme:'',posologie:'CI EXAM INSTRUCTION',type:'EXAMEN'}]},['CI SYNTHETIC EXAM','CI EXAM INSTRUCTION','QUANTITÉ : 2','RADIOPROTECTION'],[]],
    ['multi','devis',{...quote,items:[item,{id:3,description:'--- CI PHASE ---',dent:'',price:0},item2]},['CI SYNTHETIC ACT','CI SECOND ACT','500.00','36'],['CI PHASE']],
    ['paid','honoraires',{...fees,payment_status:'PAYE',payment_mode:'Virement'},['CI SYNTHETIC ACT','VIREMENT','450.25'],[]],
-   ['planned','honoraires',planned,['GLOBALE','ÉCHÉANCIER PRÉVISIONNEL','CI FIRST DUE','CI SECOND DUE','10/12/2026','20/12/2026','200.00','300.00','500.00','TOTAL PRÉVU','NON PLANIFIÉ'],['TOTAL VERSÉ','RESTE À PAYER','SUIVI DES RÈGLEMENTS']]
+   ['planned','honoraires',planned,['GLOBALE','ÉCHÉANCIER PRÉVISIONNEL','CI FIRST DUE','CI SECOND DUE','CI FIRST DUE 10/12/2026 200.00','CI SECOND DUE 20/12/2026 300.00','TOTAL PRÉVU 500.00 MAD','NON PLANIFIÉ 0.00 MAD'],['TOTAL VERSÉ','RESTE À PAYER','SUIVI DES RÈGLEMENTS']]
   ];
+  // Retain an independent forced-page-split oracle for the real table builder.
+  const splitEvidence=await oracle(guardPython+
+   'from pathlib import Path\nfrom datetime import date\nfrom types import SimpleNamespace\nfrom reportlab.platypus import SimpleDocTemplate,Spacer\nfrom reportlab.lib.pagesizes import A5\nfrom reportlab.lib import colors\nimport fitz\nfrom backend.services.generators.accounting_gen import AccountingGenerator\n'+
+   'root=Path(os.environ["DC_EVIDENCE"]).resolve(strict=True);assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))\n'+
+   'gen=AccountingGenerator(base_output_dir=str(root));rows=[SimpleNamespace(label="CI FIRST DUE",date=date(2026,12,10),amount=200),SimpleNamespace(label="CI SECOND DUE",date=date(2026,12,20),amount=300)]\n'+
+   'out=[]\nfor planned in (False,True):\n'+
+   ' path=root/("j3-d4-a3-split-planned.pdf" if planned else "j3-d4-a3-split-legacy.pdf");table=gen._create_installments_table(rows,500,colors.HexColor("#1B5B97"),planned=planned);SimpleDocTemplate(str(path),pagesize=A5,topMargin=90,bottomMargin=90,leftMargin=42,rightMargin=42).build([Spacer(1,300),table])\n'+
+   ' with fitz.open(path) as doc:\n'+
+   '  pages=[" ".join(page.get_text().split()).upper() for page in doc];text=" ".join(pages);total="TOTAL PRÉVU" if planned else "TOTAL VERSÉ";balance="NON PLANIFIÉ" if planned else "RESTE À PAYER";out.append({"planned":planned,"pages":len(pages),"rows":all(text.count(x)==1 for x in ("CI FIRST DUE 10/12/2026 200.00","CI SECOND DUE 20/12/2026 300.00",total+" 500.00 MAD",balance+" 0.00 MAD")),"lastGroup":any(all(x in page for x in ("CI SECOND DUE 20/12/2026 300.00",total,balance)) for page in pages)})\n'+
+   'print(json.dumps(out))\n',{});
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-split.json',JSON.stringify(splitEvidence));
+  deferredMark('D4-A3 forced pagination preserves every due date and groups last installment with summaries in both modes',splitEvidence.length===2&&splitEvidence.every(x=>x.pages>=2&&x.rows&&x.lastGroup));
   const variantResults=[];
   for(const [label,kind,value,required,forbidden] of variants){
    const dp=draftUrl(pb,kind),vp=D+'/validation-v15/'+pb.id+'/'+kind;

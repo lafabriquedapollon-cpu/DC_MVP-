@@ -231,15 +231,20 @@ class AccountingGenerator:
         table_data.append([Paragraph("TOTAL PRÉVU" if planned else "TOTAL VERSÉ", summary_style), "", Paragraph(verse_text, verse_amount_style)])
         table_data.append([Paragraph("NON PLANIFIÉ" if planned else "RESTE À PAYER", summary_style), "", Paragraph(reste_text, reste_amount_style)])
         
-        t = Table(table_data, colWidths=[5.3*cm, 3.3*cm, 3.2*cm])
+        # Negative-index SPAN commands can be reapplied to the wrong rows
+        # when ReportLab splits the table, hiding a due date and total label.
+        # Keep summary cells independent, repeat the column header, and carry
+        # the last installment with both summaries onto the next page.
+        last_due = len(table_data) - 3
+        last_row = len(table_data) - 1
+        t = Table(table_data, colWidths=[5.3*cm, 3.3*cm, 3.2*cm], repeatRows=1)
         t.setStyle(TableStyle([
             ('BACKGROUND', (0,0), (-1,0), p_color),
-            ('GRID', (0,0), (-1,-3), 0.3, p_color),
+            ('GRID', (0,0), (-1,last_due), 0.3, p_color),
             ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('SPAN', (0,-2), (1,-2)),
-            ('SPAN', (0,-1), (1,-1)),
-            ('BACKGROUND', (0,-1), (-1,-1), colors.HexColor("#FFFBEB")),
-            ('BOX', (0,-1), (-1,-1), 0.3, colors.HexColor("#FDE68A")),
+            ('NOSPLIT', (0,last_due), (-1,last_row)),
+            ('BACKGROUND', (0,last_row), (-1,last_row), colors.HexColor("#FFFBEB")),
+            ('BOX', (0,last_row), (-1,last_row), 0.3, colors.HexColor("#FDE68A")),
             ('BOTTOMPADDING', (0,0), (-1,-1), 6),
             ('TOPPADDING', (0,0), (-1,-1), 6),
             ('LEFTPADDING', (0,0), (-1,-1), 3),
