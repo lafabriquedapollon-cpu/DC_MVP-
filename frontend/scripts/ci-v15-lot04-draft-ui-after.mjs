@@ -1,6 +1,7 @@
 // B2-C visual baseline: real DocumentHub in the patient route, no mocked auth or data.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -32,7 +33,7 @@ try{
  let ready=false;
  for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
  assert(ready,'Vite not ready');
- browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+ browser=await chromium.launch({headless:targeted,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await context.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
  // Transfer only the actual synthetic workstation cookie in memory; login is through the real UI.
@@ -1001,16 +1002,39 @@ try{
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
      await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
-     await page.waitForTimeout(300);
+     await page.waitForTimeout(1000);
      await page.screenshot({path:path.join(evidence,'d4b-after-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
      const box=await validation.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,left:r.left,right:r.right,scroll:el.scrollWidth,client:el.clientWidth}});
      check(kind+' validation panel bounded '+width,box.left>=0&&box.right<=width+1&&box.scroll<=box.client+1,{width,height:900});
      await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
      const reachable=await confirmation.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.height>=44&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&!!hit&&(hit===el||el.contains(hit));});
      check(kind+' confirmation reachable '+width,reachable);
+     await page.screenshot({path:path.join(evidence,'d4b-review-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+     if(width===1440||width===390){
+       await iframe.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+       await page.waitForTimeout(1000);
+       execFileSync(process.env.DC_PYTHON,['-c','from PIL import ImageGrab; import sys; ImageGrab.grab().save(sys.argv[1])',path.join(evidence,'d4b-native-'+kind+'-'+width+'.png')],{timeout:10000});
+     }
    }
    await page.setViewportSize({width:1440,height:900});
    if(!targeted){
+     stage='d4b-'+kind+'-zoom';
+     // Real Chrome browser zoom through its desktop accelerator, not CSS or deviceScaleFactor.
+     await page.bringToFront();
+     const baseline=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+     try{
+       execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
+       for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus'],{timeout:5000});
+       await page.waitForFunction(b=>devicePixelRatio>=b.dpr*1.99&&devicePixelRatio<=b.dpr*2.01,baseline,{timeout:5000});
+       const zoom=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+       check(kind+' real browser zoom 200 percent',Math.abs(zoom.dpr/baseline.dpr-2)<.02&&zoom.width<=baseline.width*.55,zoom);
+       await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+       check(kind+' zoom confirmation reachable',await confirmation.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&!!hit&&(hit===el||el.contains(hit));}));
+       await page.screenshot({path:path.join(evidence,'d4b-zoom200-'+kind+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+     }finally{
+       execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
+       await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,baseline,{timeout:5000});
+     }
      stage='d4b-'+kind+'-keyboard';
      await review.focus();
      check(kind+' review checkbox keyboard focus and accessible name',await review.evaluate(el=>document.activeElement===el&&!!el.labels?.length&&Array.from(el.labels).some(l=>l.textContent.includes('J’ai relu le PDF exact'))));

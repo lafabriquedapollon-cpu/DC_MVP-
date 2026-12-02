@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B03 visual and keyboard LAB
+name: V1.5 LOT04 J3 D4-B B03 R2 native PDF and browser zoom LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -62,7 +62,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
