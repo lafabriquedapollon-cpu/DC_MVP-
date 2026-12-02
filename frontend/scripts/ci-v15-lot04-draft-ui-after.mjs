@@ -1008,14 +1008,14 @@ try{
      proof=await generateProof();
      check('new session creates distinct proof',proof.proof_id!==oldProof.proof_id);
    }
-   if(b03diag){
-     stage='b03diag-independent-pdf';
+   if(visual){
+     stage='b03-independent-pdf-'+kind;
      const bytes=await iframe.evaluate(async el=>Array.from(new Uint8Array(await (await fetch(el.getAttribute('src'))).arrayBuffer())));
      const exact=Buffer.from(bytes);
-     const renderer=execFileSync(process.env.DC_PYTHON,['-c','import sys,fitz,hashlib,json; b=sys.stdin.buffer.read(); d=fitz.open(stream=b,filetype="pdf"); assert 0<len(d)<=20; p=d[0]; p.get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False).save(sys.argv[1]); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"pages":len(d),"textPresent":bool(p.get_text().strip())}))',path.join(evidence,'b03diag-independent-render.png')],{input:exact,timeout:15000});
+     const renderer=execFileSync(process.env.DC_PYTHON,['-c','import sys,fitz,hashlib,json; b=sys.stdin.buffer.read(); d=fitz.open(stream=b,filetype="pdf"); assert 0<len(d)<=20; p=d[0]; p.get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False).save(sys.argv[1]); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"pages":len(d),"textPresent":bool(p.get_text().strip())}))',path.join(evidence,'b03-independent-render-'+kind+'.png')],{input:exact,timeout:15000});
      const raster=JSON.parse(renderer.toString());
      check('independent local PDF raster from exact bytes',raster.sha256===proof.preview_sha256&&raster.pages>0&&raster.textPresent,raster);
-     fs.writeFileSync(path.join(evidence,'b03diag-independent-render.json'),JSON.stringify(raster));
+     fs.writeFileSync(path.join(evidence,'b03-independent-render-'+kind+'.json'),JSON.stringify(raster));
    }
    for(const width of (visual?[1440,1280,768,430,390]:[])){
      await page.setViewportSize({width,height:900});
@@ -1059,9 +1059,16 @@ try{
        const offline=page.locator('[data-offline-queue-viewer]');
        if(await offline.isVisible()){
          const collapse=offline.getByRole('button',{name:'Réduire le bandeau hors-ligne'});
+         const expand=offline.getByRole('button',{name:'Afficher le statut hors-ligne'});
+         // Re-open an already collapsed status using the real user control; verify
+         // status/count is retained across both transitions, then reduce for review.
+         if(await expand.isVisible())await expand.click({timeout:10000});
+         await collapse.waitFor({state:'visible',timeout:10000});
+         const count=await offline.evaluate(el=>el.textContent?.match(/\d+ action(?:s)?/)?.[0]??null);
+         check(kind+' offline expanded status and queue count available',!!count);
          await collapse.click({timeout:10000});
          await page.locator('[data-offline-queue-collapsed]').waitFor({state:'visible'});
-         check(kind+' offline status remains available after user collapse',await offline.getByRole('button',{name:'Afficher le statut hors-ligne'}).isVisible());
+         check(kind+' offline status remains available after user collapse',await expand.isVisible()&&(await expand.textContent())?.includes(count));
          await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
        }
        let last=await zoomHit();
