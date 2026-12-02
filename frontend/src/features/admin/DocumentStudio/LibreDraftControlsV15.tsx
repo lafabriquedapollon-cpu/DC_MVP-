@@ -183,27 +183,31 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
   useEffect(()=>{
     const guard=()=>{
       const p=proofRef.current;
-      if((p||request.current)&&(!current.current.eligible||!navigator.onLine||
+      if((p||request.current)&&(!current.current.eligible||
         getRuntimeAuthToken()!==tokenRef.current||(p&&p.expires_at<=Date.now()/1000))) {
         reset('Aperçu invalidé. Recommencez la validation.',true);
       }
     };
     const timer=window.setInterval(guard,500);
     window.addEventListener('storage',guard);
-    window.addEventListener('offline',guard);
+    // A connectivity transition invalidates in-flight evidence. navigator.onLine
+    // itself is not authoritative for a local-first loopback/LAN server.
+    const disconnected=()=>{if(proofRef.current||request.current)reset('Connexion modifiée. Recommencez la validation.',true);};
+    window.addEventListener('offline',disconnected);
     window.addEventListener('focus',guard);
-    return ()=>{window.clearInterval(timer);window.removeEventListener('storage',guard);window.removeEventListener('offline',guard);window.removeEventListener('focus',guard);};
+    return ()=>{window.clearInterval(timer);window.removeEventListener('storage',guard);window.removeEventListener('offline',disconnected);window.removeEventListener('focus',guard);};
   },[]);
 
   const stillCurrent=(controller:AbortController)=>request.current===controller&&!controller.signal.aborted&&
     current.current.eligible&&current.current.actor===actor&&getDocumentAuthorPractitionerId()===actor&&
-    navigator.onLine&&getRuntimeAuthToken()===tokenRef.current;
+    getRuntimeAuthToken()===tokenRef.current;
   const statusText=(status:number)=>status===409?'Version ou contexte obsolète. Reprenez le brouillon serveur si nécessaire.':
     status===422?'Brouillon incomplet ou non représentable dans le PDF.':
     status===401||status===403||status===404?'Validation non autorisée ou brouillon inaccessible.':
     'Validation indisponible. Aucun résultat confirmé.';
   const generate=async()=>{
-    if(!eligible||!navigator.onLine||request.current)return;
+    // Always consult the authenticated local API. No offline queue or fallback.
+    if(!eligible||request.current)return;
     reset('Génération du PDF serveur…');
     const controller=new AbortController();request.current=controller;tokenRef.current=getRuntimeAuthToken();setBusy(true);
     try {
@@ -232,7 +236,7 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
   const confirmProof=async()=>{
     const p=proofRef.current;
     if(!eligible||!p||!loaded||!reviewed||confirmed||request.current)return;
-    if(!navigator.onLine||getRuntimeAuthToken()!==tokenRef.current||p.expires_at<=Date.now()/1000||
+    if(getRuntimeAuthToken()!==tokenRef.current||p.expires_at<=Date.now()/1000||
       getDocumentAuthorPractitionerId()!==actor){reset('Aperçu invalidé. Recommencez la validation.',true);return;}
     const controller=new AbortController();request.current=controller;setBusy(true);setReviewed(false);
     try{
@@ -249,7 +253,7 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     }catch{if(stillCurrent(controller))reset('Confirmation incertaine. Ne présumez pas de sa réussite. Aucune émission.',true);}
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
   };
-  return <section data-testid={kind+'-validation-v15'} aria-label="Validation de la version" className="rounded-xl border border-border-main bg-background p-3 space-y-3">
+  return <section data-testid={kind+'-validation-v15'} data-validation-busy={busy} data-validation-eligible={eligible} data-validation-error={error} aria-label="Validation de la version" className="rounded-xl border border-border-main bg-background p-3 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="font-bold text-sm text-text-main">Validation du document</span>
       <span className="text-xs text-text-muted">Version {record.revision} · Non émis</span>

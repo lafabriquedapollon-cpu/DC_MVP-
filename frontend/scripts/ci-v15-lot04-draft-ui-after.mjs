@@ -656,10 +656,24 @@ try{
      check(kind+' author gate enabled',await generate.isEnabled(),eligibility);
      stage='d4b-'+kind+'-preview-click';
      await generate.click({trial:true,timeout:5000});
-     const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/preview'&&r.request().method()==='POST',{timeout:20000});
+     const browserOnline=await page.evaluate(()=>navigator.onLine);
+     const localHealth=await page.evaluate(async api=>{try{return (await fetch(api+'/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).status}catch{return 0}},api);
+     check(kind+' local backend reachable independent of network indicator',localHealth===200,{browserOnline,localHealth});
+     let sent=false,failed=false,anyStatus=null;
+     const match=r=>new URL(r.url()).pathname===vpath+'/preview'&&r.method()==='POST';
+     const onRequest=r=>{if(match(r))sent=true};
+     const onFailed=r=>{if(match(r))failed=true};
+     const onResponse=r=>{if(match(r.request()))anyStatus=r.status()};
+     page.on('request',onRequest);page.on('requestfailed',onFailed);page.on('response',onResponse);
+     const pending=page.waitForResponse(r=>match(r.request()),{timeout:35000});
      await generate.click({timeout:5000});
      stage='d4b-'+kind+'-preview-response';
-     const res=await pending;check(kind+' real preview response',res.status()===200);
+     let res;
+     try{res=await pending}catch{
+       const diagnostic=await validation.evaluate(el=>({busy:el.getAttribute('data-validation-busy')==='true',eligible:el.getAttribute('data-validation-eligible')==='true',error:el.getAttribute('data-validation-error')==='true',online:navigator.onLine}));
+       check(kind+' preview request completed',false,{sent,failed,anyStatus,browserOnline,localHealth,...diagnostic});
+     }finally{page.off('request',onRequest);page.off('requestfailed',onFailed);page.off('response',onResponse);}
+     check(kind+' actual preview request sent',sent);check(kind+' real preview response',res.status()===200);
      const proof=await res.json();
      const payload=res.request().postDataJSON();
      check(kind+' exact preview revision and draft hash',payload.expected_revision===proof.revision&&proof.revision===seeded.body.draft.revision&&proof.draft_sha256===seeded.body.draft.payload_sha256&&proof.issuance_authorized===false);
