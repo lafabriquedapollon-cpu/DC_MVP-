@@ -987,6 +987,7 @@ with database.SessionLocal() as db:
   mark('D4-A2-G no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-g.json',JSON.stringify({concurrentEvidence,brandConfirm:brandConfirm.status,isolationConfirm:isolationConfirm.status,gRows,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-G'))}));
   assert.equal(deferred.length,0,'unresolved D4-A2-G authority controls');
+  {
   // D4-A3-CERT: real editor contract and PDF, three native certificate modes.
   const certDraft=draftUrl(pb,'certificat');
   const certPath=D+'/validation-v15/'+pb.id+'/certificat';
@@ -1047,6 +1048,7 @@ with database.SessionLocal() as db:
   mark('D4-A3-CERT persisted certificate proof states',JSON.stringify(certRows)===JSON.stringify([true,false,true,true]));
   mark('D4-A3-CERT no archive or business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert.json',JSON.stringify({certRows,validatedModes:3,issuance:false}));
+  }
 
 
 
