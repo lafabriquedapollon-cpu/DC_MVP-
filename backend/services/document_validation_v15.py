@@ -460,7 +460,12 @@ def pdf_bytes(documents_dir, relative):
         content = path.read_bytes()
         if not content.startswith(b"%PDF-") or len(content)>20*1024*1024:
             raise ValueError()
-    except (OSError,ValueError):
+        # A valid hash and PDF magic cannot prove that a document has pages.
+        import fitz
+        with fitz.open(stream=content, filetype="pdf") as document:
+            if document.page_count < 1:
+                raise ValueError()
+    except (OSError,ValueError,RuntimeError):
         raise HTTPException(409,"Aperçu indisponible ou invalide")
     return sha256(content).hexdigest(), len(content)
 

@@ -989,6 +989,30 @@ with database.SessionLocal() as db:
   assert.equal(deferred.length,0,'unresolved D4-A2-G authority controls');
   {
   // D4-A3-CERT: real editor contract and PDF, three native certificate modes.
+  const invalidPdf=await oracle(guardPython+`
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from reportlab.pdfgen.canvas import Canvas
+from fastapi import HTTPException
+from backend.services.document_validation_v15 import pdf_bytes
+import fitz
+with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+ root=Path(directory)
+ relative="cycle-previews-v1/preview-certnegative/2026/12/zero.pdf"
+ path=root/relative
+ path.parent.mkdir(parents=True)
+ Canvas(str(path)).save()
+ with fitz.open(path) as document:
+  count=document.page_count
+ try:
+  pdf_bytes(root,relative)
+ except HTTPException as exc:
+  rejected=exc.status_code==409
+ else:
+  rejected=False
+ print(json.dumps({"pages":count,"rejected":rejected}))
+`,{});
+  mark('D4-A3-CERT zero page PDF rejected by production validation',invalidPdf.pages===0&&invalidPdf.rejected===true);
   const certDraft=draftUrl(pb,'certificat');
   const certPath=D+'/validation-v15/'+pb.id+'/certificat';
   let certRev=(await get('D4-A3-CERT initial private certificate draft',certDraft,B,200)).body.draft?.revision||0;
@@ -1053,7 +1077,7 @@ with database.SessionLocal() as db:
     {hash:stop.preview_sha256});
   const dateTokens=stopPdf.text.match(/\d{2}\s*\/\s*\d{2}\s*\/\s*\d{4}/g)||[];
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-dates.json',JSON.stringify({dateTokens,expected:['27/11/2026','29/11/2026'],hashMatch:stopHashMatch,pyPDF2Text:stopPdf.text.slice(0,4000),independent}));
-  deferredMark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&stopHashMatch&&independent.hashMatch&&independent.exactSentence&&independent.issueDate);
+  deferredMark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&stopHashMatch&&independent.hashMatch&&independent.exactSentence&&independent.issueDate&&independent.pageCount>=1);
   await post('D4-A3-CERT work stop confirm',certPath+'/confirm',B,certConfirm(stop),200);
   await saveCert('D4-A3-CERT explicit presence editor',{...certBase,certif_type:'Certificat de Présence',custom_content:'',days:0});
   const presence=(await post('D4-A3-CERT actual presence preview',certPath+'/preview',B,certOpts(),200)).body;

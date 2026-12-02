@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import re
+from copy import deepcopy
 from datetime import datetime, date
 from xml.sax.saxutils import escape
 from reportlab.lib import colors
@@ -415,7 +416,8 @@ class CertificatGenerator:
         # Les certificats standard restent compacts sans devenir illisibles.
         # Le certificat médical libre reste à taille normale et peut s'étendre sur plusieurs pages.
         for compression_factor in _certificate_compression_factors(is_free_medical):
-            scaled_elements = self._scale_elements(elements, compression_factor)
+            # ReportLab consumes the story in build(); every attempt needs fresh flowables.
+            scaled_elements = self._scale_elements(deepcopy(elements), compression_factor)
             doc = SimpleDocTemplate(
                 filepath, pagesize=A5,
                 rightMargin=m_right, leftMargin=m_left,
