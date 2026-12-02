@@ -5,9 +5,17 @@ export interface DocumentPractitionerOption {
 }
 
 let selectedAuthorPractitionerId: number | null = null;
+const authorListeners = new Set<() => void>();
+
+export function subscribeDocumentAuthor(listener: () => void): () => void {
+  authorListeners.add(listener);
+  return () => { authorListeners.delete(listener); };
+}
 
 export function setDocumentAuthorPractitionerId(practitionerId: number | null): void {
+  if (selectedAuthorPractitionerId === practitionerId) return;
   selectedAuthorPractitionerId = practitionerId;
+  authorListeners.forEach(listener => listener());
 }
 
 export function getDocumentAuthorPractitionerId(): number | null {
@@ -15,7 +23,7 @@ export function getDocumentAuthorPractitionerId(): number | null {
 }
 
 export function clearDocumentAuthorPractitionerId(): void {
-  selectedAuthorPractitionerId = null;
+  setDocumentAuthorPractitionerId(null);
 }
 
 export function resolveDocumentAuthorPreselection(

@@ -553,6 +553,136 @@ try{
   const archive=await call('/api/documents/?patient_id='+patient.id);
   mark('no archived document for new synthetic patient',archive.status===200&&archive.body.total===0&&Array.isArray(archive.body.documents)&&archive.body.documents.length===0);
  }
+
+ // D4-B: separate real UI validation gate; never generate an issued document.
+ assert.equal(rows.length,146,'B2 regression control count');
+ stage='d4b-validation';
+ const validationRows=[],proofs=[];
+ const check=(label,pass,meta={})=>{const row={label,pass,...meta};validationRows.push(row);console.log('D4B_UI_CASE '+JSON.stringify(row));assert(pass,label);};
+ const callValidation=async(path,method='GET',payload=null)=>page.evaluate(async({api,path,method,payload})=>{
+   const r=await fetch(api+path,{method,credentials:'include',cache:'no-store',headers:payload===null?{}:{'Content-Type':'application/json'},body:payload===null?undefined:JSON.stringify(payload)});
+   return {status:r.status,body:await r.json()};
+ },{api,path,method,payload});
+ const date='2026-11-26',item={id:1,description:'CI SYNTHETIC VALIDATION ACT',dent:'16',price:250};
+ const fixtures={
+   libre:{editor_schema:'libre-v1',title:'CI SYNTHETIC VALIDATION',content:'CI SYNTHETIC EXACT PDF',custom_patient:'',custom_date:'',doc_date:date,hide_patient_header:false,page_size:'A5',alignment:'justify'},
+   certificat:{editor_schema:'certificat-v1',certif_type:'Arrêt de travail',days:3,start_date:'2026-11-27',custom_content:'',doc_date:date},
+   ordonnance:{editor_schema:'ordonnance-v1',drugs:[{id:1,name:'CI SYNTHETIC EXAM',dosage:'',forme:'',posologie:'CI SYNTHETIC INSTRUCTION',type:'EXAMEN'}],indication:'',show_legal_annotations:true,doc_date:date},
+   devis:{editor_schema:'devis-v1',items:[item],doc_date:date},
+   honoraires:{editor_schema:'honoraires-v1',items:[item],doc_date:date,payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]}
+ };
+ try{
+ for(const [kind,value] of Object.entries(fixtures)){
+   stage='d4b-'+kind;
+   const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind,vpath='/api/documents/validation-v15/'+patient.id+'/'+kind;
+   const row=await callValidation(endpoint);assert.equal(row.status,200);
+   const seeded=await callValidation(endpoint,'PUT',{expected_revision:row.body.draft?.revision||0,payload:{data:value}});
+   check(kind+' real saved fixture',seeded.status===200);
+   await page.setViewportSize({width:1440,height:900});
+   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
+   const panel=page.getByTestId(kind+'-draft-controls-v15'),validation=page.getByTestId(kind+'-validation-v15');
+   await panel.waitFor({timeout:60000});
+   if(kind==='certificat'||kind==='libre'){
+     const legacy=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     await legacy.waitFor({state:'visible',timeout:30000});
+     await legacy.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacy.waitFor({state:'hidden'});
+   }
+   const resume=panel.getByRole('button',{name:'Reprendre le brouillon',exact:true});
+   await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-status"]')?.textContent?.includes('Un brouillon existe'),kind);
+   check(kind+' validation absent before restore',await validation.count()===0);
+   const restore=async()=>{
+     await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
+     await validation.waitFor({timeout:20000});
+   };
+   await restore();
+   const generate=validation.getByRole('button',{name:'Vérifier le PDF enregistré',exact:true});
+   const confirmation=validation.getByRole('button',{name:'Confirmer la validation',exact:true});
+   const review=validation.getByRole('checkbox');
+   const iframe=validation.locator('iframe[title="PDF exact à relire"]');
+   const generateProof=async()=>{
+     const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/preview'&&r.request().method()==='POST',{timeout:20000});
+     await generate.click();
+     const res=await pending;check(kind+' real preview response',res.status()===200);
+     const proof=await res.json();
+     const payload=res.request().postDataJSON();
+     check(kind+' exact preview revision and draft hash',payload.expected_revision===proof.revision&&proof.revision===seeded.body.draft.revision&&proof.draft_sha256===seeded.body.draft.payload_sha256&&proof.issuance_authorized===false);
+     await iframe.waitFor({timeout:20000});
+     const actual=await iframe.evaluate(async el=>{
+       const url=el.getAttribute('src');if(!url?.startsWith('blob:'))return null;
+       const bytes=await (await fetch(url)).arrayBuffer();
+       return {size:bytes.byteLength,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')};
+     });
+     check(kind+' browser displayed exact PDF bytes',actual?.hash===proof.preview_sha256&&actual.size===proof.preview_size);
+     check(kind+' explicit review required',await confirmation.isDisabled());
+     return proof;
+   };
+   let proof=await generateProof();
+   if(kind==='libre'){
+     // Editor change must destroy the old blob and never re-enable it on reverting.
+     const input=page.locator('#document-studio-date');
+     await input.fill('2026-11-28');
+     await validation.waitFor({state:'detached'});
+     check('libre edit destroys preview and confirmation',await iframe.count()===0);
+     await input.fill(date);
+     await validation.waitFor({timeout:10000});
+     check('libre revert cannot revive old proof',await iframe.count()===0&&await confirmation.count()===0);
+     proof=await generateProof();
+   }
+   for(const width of [1440,1280,768,390]){
+     await page.setViewportSize({width,height:900});
+     await page.evaluate(()=>document.fonts.ready);
+     await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
+     await page.waitForTimeout(300);
+     await page.screenshot({path:path.join(evidence,'d4b-after-'+kind+'-'+width+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+     const box=await validation.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,left:r.left,right:r.right,scroll:el.scrollWidth,client:el.clientWidth}});
+     check(kind+' validation panel bounded '+width,box.left>=0&&box.right<=width+1&&box.scroll<=box.client+1,{width,height:900});
+     await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+     const reachable=await confirmation.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.height>=44&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&!!hit&&(hit===el||el.contains(hit));});
+     check(kind+' confirmation reachable '+width,reachable);
+   }
+   await page.setViewportSize({width:1440,height:900});
+   await review.check({timeout:15000});
+   const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.request().method()==='POST',{timeout:20000});
+   await confirmation.click();
+   const res=await pending;const x=await res.json(),payload=res.request().postDataJSON();
+   check(kind+' real explicit confirmation',res.status()===200&&payload.confirm===true&&payload.proof_id===proof.proof_id&&payload.expected_revision===proof.revision&&payload.preview_sha256===proof.preview_sha256&&x.issuance_authorized===false&&x.confirmed_at>0);
+   await validation.getByText('Version validée par le serveur. Document non émis.',{exact:true}).waitFor();
+   check(kind+' confirmed state prevents duplicate click',await confirmation.isDisabled());
+   proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id});
+   const replay=await callValidation(vpath+'/confirm','POST',payload);
+   check(kind+' server replay refused',replay.status===409);
+   const archive=await callValidation('/api/documents/?patient_id='+patient.id);
+   check(kind+' no archived document',archive.status===200&&archive.body.total===0&&archive.body.documents.length===0);
+   check(kind+' no validation proof persisted in browser storage',await page.evaluate(id=>![...Object.values(localStorage),...Object.values(sessionStorage)].some(v=>v.includes(id)),proof.proof_id));
+   const archiveButton=page.getByRole('button',{name:'Enregistrer',exact:true}),printButton=page.getByRole('button',{name:kind==='libre'||kind==='certificat'?'Préparer impression':'Imprimer',exact:true});
+   check(kind+' legacy issuance and printing disabled in LAB',await archiveButton.isDisabled()&&await printButton.isDisabled());
+ }
+ // Cross-tab revision changes must fail server-side, even when no editor change is visible.
+ stage='d4b-stale';
+ const k='honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
+ const panel=page.getByTestId(k+'-validation-v15');
+ const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vp+'/preview'&&r.request().method()==='POST');
+ await panel.getByRole('button',{name:'Vérifier le PDF enregistré',exact:true}).click();
+ const staleResponse=await pending;assert.equal(staleResponse.status(),200);const stale=await staleResponse.json();
+ await panel.locator('iframe').waitFor();
+ const row=await callValidation(dp);assert.equal(row.status,200);
+ const competing=await callValidation(dp,'PUT',{expected_revision:row.body.draft.revision,payload:{data:{...row.body.draft.payload.data,doc_date:'2026-11-29'}}});
+ assert.equal(competing.status,200);
+ await panel.getByRole('checkbox').check({timeout:15000});
+ const refused=page.waitForResponse(r=>new URL(r.url()).pathname===vp+'/confirm'&&r.request().method()==='POST');
+ await panel.getByRole('button',{name:'Confirmer la validation',exact:true}).click();
+ check('concurrent server draft refuses stale UI confirmation',(await refused).status()===409);
+ await panel.getByRole('alert').waitFor();
+ check('stale confirmation removes exact PDF and cannot show success',await panel.locator('iframe').count()===0&&await panel.getByText('Version validée par le serveur. Document non émis.').count()===0);
+ proofs.push({kind:k,id:stale.proof_id,revision:stale.revision,hash:stale.preview_sha256,patientId:patient.id,stale:true});
+ }finally{
+   fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
+   fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
+ }
+ assert.equal(proofs.filter(p=>!p.stale).length,5);
+ assert.equal(proofs.filter(p=>p.stale).length,1);
+
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
 }catch(error){

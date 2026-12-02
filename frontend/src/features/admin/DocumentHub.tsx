@@ -387,6 +387,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
 
         {activeTab !== 'devis' && activeTab !== 'honoraires' && (
           <StudioFooter
+            validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
             loading={generator.loading}
             activeTab={activeTab}
             onGenerate={generator.handleGenerate}
@@ -409,6 +410,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
           )}
         >
           <StudioFooter
+            validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
             loading={generator.loading}
             activeTab={activeTab}
             onGenerate={generator.handleGenerate}

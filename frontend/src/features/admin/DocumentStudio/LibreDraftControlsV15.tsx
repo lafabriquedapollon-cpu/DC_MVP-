@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { api } from '../../../services/api';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { api, getRuntimeAuthToken } from '../../../services/api';
+import { useAuthStore } from '../../../stores/useAuthStore';
+import { getDocumentAuthorPractitionerId, subscribeDocumentAuthor } from './DocumentAuthorSelection';
 import { CERTIFICATE_TYPES } from './CertificatePolicy';
 import type { DrugItem } from './Forms/prescriptionTypes';
 import type { PriceItem, PaymentMode, InstallmentItem } from '../store/useAccountingStore';
@@ -124,6 +126,153 @@ function validRecord<T extends EditorDraft>(row: unknown, parse: (value:unknown)
     (!['devis-v1','honoraires-v1'].includes((d.payload.data as {editor_schema:string}).editor_schema)||(Object.keys(d.payload).length===1&&Object.hasOwn(d.payload,'data')));
 }
 
+
+type ValidationProof = {
+  proof_id: string; revision: number; draft_sha256: string; preview_sha256: string;
+  preview_size: number; pdf_url: string; expires_at: number; issuance_authorized: false;
+};
+const shaPattern = /^[a-f0-9]{64}$/;
+const proofPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const previewPathPattern = /^static\/documents\/cycle-previews-v1\/preview-[a-z0-9_]+\/[0-9]{4}\/(?:0[1-9]|1[0-2])\/[^\/\\:?#%\x00-\x1f]+\.pdf\?preview_token=[0-9]+\.[a-f0-9]{64}$/;
+const validProof = (x: unknown, revision: number, hash: string): x is ValidationProof => {
+  if (!x || typeof x !== 'object') return false;
+  const p = x as ValidationProof;
+  return typeof p.proof_id === 'string' && proofPattern.test(p.proof_id) && p.revision === revision &&
+    p.draft_sha256 === hash && typeof p.preview_sha256 === 'string' && shaPattern.test(p.preview_sha256) &&
+    Number.isSafeInteger(p.preview_size) && p.preview_size > 0 && p.preview_size <= 20*1024*1024 &&
+    typeof p.pdf_url === 'string' && previewPathPattern.test(p.pdf_url) &&
+    Number.isSafeInteger(p.expires_at) && p.expires_at > Date.now()/1000 && p.issuance_authorized === false;
+};
+
+function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:string;record:{revision:number;hash:string}}) {
+  const user = useAuthStore(s=>s.user);
+  const authenticated = useAuthStore(s=>s.isAuthenticated);
+  const author = useSyncExternalStore(subscribeDocumentAuthor,getDocumentAuthorPractitionerId);
+  const actor = Number(user?.id);
+  const endpoint = '/documents/validation-v15/'+encodeURIComponent(patientId)+'/'+kind;
+  const eligible = authenticated && Number.isSafeInteger(actor) && actor > 0 && author === actor;
+  const current = useRef({eligible,actor,author});
+  current.current = {eligible,actor,author};
+  const request = useRef<AbortController|null>(null);
+  const blobRef = useRef<string|null>(null);
+  const proofRef = useRef<ValidationProof|null>(null);
+  const tokenRef = useRef<string|null>(null);
+  const [proof,setProof] = useState<ValidationProof|null>(null);
+  const [blob,setBlob] = useState<string|null>(null);
+  const [loaded,setLoaded] = useState(false);
+  const [reviewed,setReviewed] = useState(false);
+  const [confirmed,setConfirmed] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState('Générez le PDF de cette version enregistrée.');
+  const [error,setError] = useState(false);
+
+  function release() {
+    request.current?.abort(); request.current=null;
+    if(blobRef.current) URL.revokeObjectURL(blobRef.current);
+    blobRef.current=null; proofRef.current=null; tokenRef.current=null;
+  }
+  function reset(reason:string,problem=false) {
+    release();setProof(null);setBlob(null);setLoaded(false);setReviewed(false);
+    setConfirmed(false);setBusy(false);setMessage(reason);setError(problem);
+  }
+  useEffect(()=>{
+    // Any author or session change drops the local proof. No browser persistence.
+    reset('Générez le PDF de cette version enregistrée.');
+    return release;
+  },[endpoint,record.revision,record.hash,actor,author,authenticated]);
+  useEffect(()=>{
+    const guard=()=>{
+      const p=proofRef.current;
+      if((p||request.current)&&(!current.current.eligible||!navigator.onLine||
+        getRuntimeAuthToken()!==tokenRef.current||(p&&p.expires_at<=Date.now()/1000))) {
+        reset('Aperçu invalidé. Recommencez la validation.',true);
+      }
+    };
+    const timer=window.setInterval(guard,500);
+    window.addEventListener('storage',guard);
+    window.addEventListener('offline',guard);
+    window.addEventListener('focus',guard);
+    return ()=>{window.clearInterval(timer);window.removeEventListener('storage',guard);window.removeEventListener('offline',guard);window.removeEventListener('focus',guard);};
+  },[]);
+
+  const stillCurrent=(controller:AbortController)=>request.current===controller&&!controller.signal.aborted&&
+    current.current.eligible&&current.current.actor===actor&&getDocumentAuthorPractitionerId()===actor&&
+    navigator.onLine&&getRuntimeAuthToken()===tokenRef.current;
+  const statusText=(status:number)=>status===409?'Version ou contexte obsolète. Reprenez le brouillon serveur si nécessaire.':
+    status===422?'Brouillon incomplet ou non représentable dans le PDF.':
+    status===401||status===403||status===404?'Validation non autorisée ou brouillon inaccessible.':
+    'Validation indisponible. Aucun résultat confirmé.';
+  const generate=async()=>{
+    if(!eligible||!navigator.onLine||request.current)return;
+    reset('Génération du PDF serveur…');
+    const controller=new AbortController();request.current=controller;tokenRef.current=getRuntimeAuthToken();setBusy(true);
+    try {
+      const options={signal:controller.signal,validateStatus:()=>true};
+      const res=await api.post(endpoint+'/preview',{expected_revision:record.revision,author_practitioner_id:actor},options);
+      if(!stillCurrent(controller))return;
+      if(res.status!==200){reset(statusText(res.status),true);return;}
+      if(!validProof(res.data,record.revision,record.hash)){reset('Preuve serveur incohérente. Aucun PDF validable.',true);return;}
+      const p=res.data;
+      const pdf=await api.get('/'+p.pdf_url,{...options,responseType:'arraybuffer'});
+      if(!stillCurrent(controller))return;
+      const bytes=pdf.data;
+      if(pdf.status!==200||!(bytes instanceof ArrayBuffer)||bytes.byteLength!==p.preview_size||
+        new TextDecoder().decode(new Uint8Array(bytes,0,Math.min(5,bytes.byteLength)))!=='%PDF-'){
+        reset('PDF indisponible ou incompatible. Aucun résultat confirmé.',true);return;
+      }
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(!stillCurrent(controller))return;
+      if(hash!==p.preview_sha256||p.expires_at<=Date.now()/1000){reset('Octets du PDF ou délai incompatibles. Recommencez.',true);return;}
+      const local=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+      blobRef.current=local;proofRef.current=p;setBlob(local);setProof(p);
+      setMessage('PDF de la version exacte vérifié. Relisez-le intégralement avant de confirmer.');
+    }catch{if(stillCurrent(controller))reset('Impossible de vérifier le PDF. Aucun résultat confirmé.',true);}
+    finally{if(request.current===controller){request.current=null;setBusy(false);}}
+  };
+  const confirmProof=async()=>{
+    const p=proofRef.current;
+    if(!eligible||!p||!loaded||!reviewed||confirmed||request.current)return;
+    if(!navigator.onLine||getRuntimeAuthToken()!==tokenRef.current||p.expires_at<=Date.now()/1000||
+      getDocumentAuthorPractitionerId()!==actor){reset('Aperçu invalidé. Recommencez la validation.',true);return;}
+    const controller=new AbortController();request.current=controller;setBusy(true);setReviewed(false);
+    try{
+      const res=await api.post(endpoint+'/confirm',{proof_id:p.proof_id,expected_revision:p.revision,preview_sha256:p.preview_sha256,confirm:true},
+        {signal:controller.signal,validateStatus:()=>true});
+      if(!stillCurrent(controller))return;
+      if(res.status!==200){reset(statusText(res.status),true);return;}
+      const x=res.data;
+      if(x?.proof_id!==p.proof_id||x.revision!==p.revision||x.preview_sha256!==p.preview_sha256||
+        !Number.isSafeInteger(x.confirmed_at)||x.confirmed_at<=0||x.issuance_authorized!==false){
+        reset('Réponse non confirmée. Aucune émission.',true);return;
+      }
+      setConfirmed(true);setMessage('Version validée par le serveur. Document non émis.');setError(false);
+    }catch{if(stillCurrent(controller))reset('Confirmation incertaine. Ne présumez pas de sa réussite. Aucune émission.',true);}
+    finally{if(request.current===controller){request.current=null;setBusy(false);}}
+  };
+  return <section data-testid={kind+'-validation-v15'} aria-label="Validation de la version" className="rounded-xl border border-border-main bg-background p-3 space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="font-bold text-sm text-text-main">Validation du document</span>
+      <span className="text-xs text-text-muted">Version {record.revision} · Non émis</span>
+    </div>
+    <p className="text-xs text-text-main" role={error?'alert':'status'} aria-live="polite">{eligible?message:'Validation réservée au praticien connecté, sélectionné comme auteur.'}</p>
+    <button type="button" disabled={!eligible||busy} onClick={()=>void generate()} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Vérifier le PDF enregistré</button>
+    {proof&&blob&&eligible&&<div className="space-y-3 min-w-0">
+      <p className="text-xs text-text-muted break-all">SHA-256 du PDF : {proof.preview_sha256}</p>
+      <iframe src={blob} title="PDF exact à relire" onLoad={()=>setLoaded(true)} onError={()=>reset('Lecteur PDF indisponible.',true)}
+        className="w-full h-[420px] rounded-lg border border-border-main bg-white"/>
+      {!confirmed&&<label className="flex items-start gap-2 text-sm text-text-main min-h-11">
+        <input type="checkbox" checked={reviewed} disabled={!loaded||busy} onChange={e=>setReviewed(e.target.checked)} className="mt-1 h-5 w-5 shrink-0"/>
+        <span>J’ai relu le PDF exact et je confirme son contenu pour ce patient.</span>
+      </label>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={!loaded||!reviewed||busy||confirmed} onClick={()=>void confirmProof()} className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Confirmer la validation</button>
+        <button type="button" onClick={()=>reset('Aperçu fermé. Recommencez pour valider.')} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm text-text-main focus-visible:ring-2 focus-visible:ring-primary">Fermer le PDF</button>
+      </div>
+      <p className="text-xs text-text-muted">Cette étape n’archive, n’imprime et n’encaisse rien.</p>
+    </div>}
+  </section>;
+}
+
 function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse, onRestore}: {
   patientId: string; kind: 'libre'|'certificat'|'ordonnance'|'devis'|'honoraires'; value: T; parse:(value:unknown)=>T|null; onRestore: (value: T) => void;
 }) {
@@ -140,6 +289,7 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
   const [existing,setExisting] = useState(false);
   const [busy,setBusy] = useState(true);
   const [saved,setSaved] = useState<string | null>(null);
+  const [savedHash,setSavedHash] = useState<string | null>(null);
   const [message,setMessage] = useState('Vérification du brouillon…');
   const [problem,setProblem] = useState(false);
   const [confirm,setConfirm] = useState(false);
@@ -177,7 +327,7 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
     if(action==='save' && !parse(value)){
       setProblem(true);setMessage('Saisie incompatible avec le brouillon. Corrigez les champs avant de sauvegarder.');return;
     }
-    operation.current=true;setBusy(true);setProblem(false);setConfirm(false);
+    operation.current=true;setBusy(true);setProblem(false);setConfirm(false);setSavedHash(null);
     const atStart=latest.current;
     try {
       const options={signal:controller.signal,validateStatus:()=>true};
@@ -197,13 +347,13 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
         if(row.revision!==(revision!+1)||canonical(parsed)!==atStart){
           setRevision(null);setSaved(null);setExisting(true);setProblem(true);setMessage('Réponse incohérente. Reprenez le brouillon serveur.');return;
         }
-        setRevision(row.revision);setExisting(true);setSaved(atStart);setMessage('Brouillon enregistré sur le serveur local.');
+        setRevision(row.revision);setExisting(true);setSaved(atStart);setSavedHash(row.payload_sha256);setMessage('Brouillon enregistré sur le serveur local.');
       }else{
         if(latest.current!==atStart){
           setProblem(true);setMessage('La saisie a changé pendant la reprise. Aucun remplacement effectué.');return;
         }
         restore.current(parsed);
-        setRevision(row.revision);setSaved(canonical(parsed));setExisting(true);
+        setRevision(row.revision);setSaved(canonical(parsed));setSavedHash(row.payload_sha256);setExisting(true);
         setMessage('Brouillon repris. Vérifiez l’auteur et le contenu avant toute émission.');
       }
     }catch{
@@ -224,6 +374,9 @@ function DraftControlsV15<T extends EditorDraft>({patientId, kind, value, parse,
         <button type="button" disabled={busy||!available||revision===null||saved===fingerprint} onClick={()=>void run('save')} className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Enregistrer le brouillon</button>
         <button type="button" disabled={busy||!available||!existing} onClick={()=>setConfirm(true)} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Reprendre le brouillon</button>
       </div>
+      {!busy&&!problem&&!confirm&&revision!==null&&revision>0&&saved===fingerprint&&savedHash?
+        <ValidationPanelV15 key={url+':'+revision+':'+savedHash} patientId={patientId} kind={kind} record={{revision,hash:savedHash}}/>:
+        <p className="text-xs text-text-muted">Enregistrez ou reprenez la version exacte avant de la valider.</p>}
       {confirm&&<div className="rounded-xl border border-border-main p-3 space-y-2" role="group" aria-label="Confirmer la reprise">
         <p className="text-sm text-text-main">La reprise remplacera la saisie actuelle par le brouillon du serveur. Continuer ?</p>
         <div className="flex flex-wrap gap-2">
