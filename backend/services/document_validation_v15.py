@@ -54,6 +54,48 @@ def libre_request(patient_id, payload):
         is_accounted=False, payment_status="EN_ATTENTE")
 
 
+
+def certificate_request(patient_id, payload):
+    from backend.services.certificate_payload_policy import (
+        CERTIFICATE_TYPE_WORK_STOP, CERTIFICATE_TYPE_PRESENCE,
+        CERTIFICATE_TYPE_FREE, normalize_and_validate_certificate_data,
+    )
+    if type(payload) is not dict or set(payload) != {"data"}:
+        raise HTTPException(422, "Brouillon certificat incompatible")
+    d = payload["data"]
+    fields = {"editor_schema","certif_type","days","start_date","custom_content","doc_date"}
+    if (type(d) is not dict or set(d) != fields or d["editor_schema"] != "certificat-v1"
+            or any(type(d[k]) is not str for k in fields-{"days"})
+            or type(d["days"]) is not int or not 0 <= d["days"] <= 365
+            or len(d["custom_content"]) > 20000):
+        raise HTTPException(422, "Champs certificat invalides")
+    def explicit_date(value):
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError()
+            return value
+        except ValueError:
+            raise HTTPException(422, "Date certificat invalide")
+    issue = explicit_date(d["doc_date"])
+    start = explicit_date(d["start_date"]) if d["start_date"] else None
+    reason = d["certif_type"]
+    if reason not in {CERTIFICATE_TYPE_WORK_STOP,CERTIFICATE_TYPE_PRESENCE,CERTIFICATE_TYPE_FREE}:
+        raise HTTPException(422, "Nature certificat explicite requise")
+    data = {"reason":reason, "days":0, "doc_date":issue}
+    if reason == CERTIFICATE_TYPE_WORK_STOP:
+        # The native editor uses its explicit issue date if start_date is empty.
+        data.update(days=d["days"], start_date=start or issue)
+    elif reason == CERTIFICATE_TYPE_FREE:
+        data["content"] = d["custom_content"].strip()
+    try:
+        normalize_and_validate_certificate_data(schemas.CertificatData(**data))
+        return schemas.DocumentRequest(type="certificat", patient_id=patient_id,
+            data=data, is_accounted=False, payment_status="EN_ATTENTE")
+    except ValueError:
+        raise HTTPException(422, "Certificat incomplet ou invalide")
+
+
+
 EPOCH_TABLE = "document_validation_context_epochs_v15"
 
 
@@ -180,7 +222,8 @@ def schema_generation(db):
 
 
 def current(db, actor, patient_id, kind, author_id):
-    if kind != "libre":
+    codecs = {"libre": libre_request, "certificat": certificate_request}
+    if kind not in codecs:
         raise HTTPException(503, "Validation de ce type non qualifiée")
     db.expire_all()
     row = read_draft(db, actor, patient_id, kind)
@@ -207,7 +250,7 @@ def current(db, actor, patient_id, kind, author_id):
                       getattr(actor,"telephone_mobile",None),getattr(actor,"adresse_complete",None),
                       branding, context_epochs(db, patient_id, actor.get_employer_id(), actor.id),
                       branding_assets(config), render_font_state(), schema_generation(db)])
-    return row, libre_request(patient_id,row["payload"]), context
+    return row, codecs[kind](patient_id,row["payload"]), context
 
 
 def lock_draft(db, row):

@@ -987,6 +987,67 @@ with database.SessionLocal() as db:
   mark('D4-A2-G no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-g.json',JSON.stringify({concurrentEvidence,brandConfirm:brandConfirm.status,isolationConfirm:isolationConfirm.status,gRows,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-G'))}));
   assert.equal(deferred.length,0,'unresolved D4-A2-G authority controls');
+  // D4-A3-CERT: real editor contract and PDF, three native certificate modes.
+  const certDraft=draftUrl(pb,'certificat');
+  const certPath=D+'/validation-v15/'+pb.id+'/certificat';
+  let certRev=(await get('D4-A3-CERT initial private certificate draft',certDraft,B,200)).body.draft?.revision||0;
+  const certBase={editor_schema:'certificat-v1',certif_type:'Certificat médical',days:0,start_date:'',custom_content:'CI SYNTHETIC CERTIFICATE EXACT TEXT',doc_date:'2026-11-26'};
+  const saveCert=async(label,data)=>{
+   const result=await put(label,certDraft,B,{expected_revision:certRev,payload:{data}},200);
+   certRev=result.body.draft.revision;return result.body.draft;
+  };
+  const certOpts=()=>({expected_revision:certRev,author_practitioner_id:pb.employer_id});
+  const certConfirm=q=>({proof_id:q.proof_id,expected_revision:q.revision,preview_sha256:q.preview_sha256,confirm:true});
+  const negatives=[
+   ['empty nature',{...certBase,certif_type:''}],
+   ['legacy nature',{...certBase,certif_type:'Repos médical'}],
+   ['empty free content',{...certBase,custom_content:'   '}],
+   ['invalid calendar date',{...certBase,doc_date:'2026-02-30'}],
+   ['zero work stop',{...certBase,certif_type:'Arrêt de travail',days:0}],
+   ['boolean days',{...certBase,days:true}],
+   ['unknown field',{...certBase,extra:'CI'}],
+   ['wrong editor schema',{...certBase,editor_schema:'libre-v1'}]
+  ];
+  for(const [label,data] of negatives){
+   await saveCert('D4-A3-CERT store invalid '+label,data);
+   await post('D4-A3-CERT reject '+label,certPath+'/preview',B,certOpts(),422);
+  }
+  const stored=await saveCert('D4-A3-CERT save exact medical certificate',certBase);
+  await post('D4-A3-CERT foreign actor denied',certPath+'/preview',A,{...certOpts(),author_practitioner_id:pa.employer_id},404);
+  await post('D4-A3-CERT substituted author denied',certPath+'/preview',B,{...certOpts(),author_practitioner_id:pa.employer_id},403);
+  const cert=(await post('D4-A3-CERT actual medical certificate preview',certPath+'/preview',B,certOpts(),200)).body;
+  const certPdf=await readPdf(B,cert.pdf_url,true);
+  mark('D4-A3-CERT exact PDF and draft bytes',certPdf.pdf&&certPdf.hash===cert.preview_sha256&&certPdf.text.includes('CI SYNTHETIC CERTIFICATE EXACT TEXT')&&cert.draft_sha256===stored.payload_sha256&&cert.issuance_authorized===false);
+  await post('D4-A3-CERT foreign confirmation denied',certPath+'/confirm',A,certConfirm(cert),404);
+  await post('D4-A3-CERT forged hash denied',certPath+'/confirm',B,{...certConfirm(cert),preview_sha256:'0'.repeat(64)},409);
+  await post('D4-A3-CERT cross-type proof denied',vpath+'/confirm',B,{...certConfirm(cert),expected_revision:fresh.revision},404);
+  const certYes=(await post('D4-A3-CERT explicit medical confirmation',certPath+'/confirm',B,certConfirm(cert),200)).body;
+  mark('D4-A3-CERT confirmation no issuance',certYes.issuance_authorized===false&&certYes.proof_id===cert.proof_id);
+  await post('D4-A3-CERT replay denied',certPath+'/confirm',B,certConfirm(cert),409);
+  const stale=(await post('D4-A3-CERT second medical proof',certPath+'/preview',B,certOpts(),200)).body;
+  await saveCert('D4-A3-CERT explicit work stop editor',{...certBase,certif_type:'Arrêt de travail',days:3,start_date:'2026-11-27',custom_content:''});
+  await post('D4-A3-CERT previous revision denied',certPath+'/confirm',B,certConfirm(stale),409);
+  const stop=(await post('D4-A3-CERT actual work stop preview',certPath+'/preview',B,certOpts(),200)).body;
+  const stopPdf=await readPdf(B,stop.pdf_url,true);
+  mark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&stopPdf.text.includes('27/11/2026')&&stopPdf.text.includes('29/11/2026'));
+  await post('D4-A3-CERT work stop confirm',certPath+'/confirm',B,certConfirm(stop),200);
+  await saveCert('D4-A3-CERT explicit presence editor',{...certBase,certif_type:'Certificat de Présence',custom_content:'',days:0});
+  const presence=(await post('D4-A3-CERT actual presence preview',certPath+'/preview',B,certOpts(),200)).body;
+  const presencePdf=await readPdf(B,presence.pdf_url,true);
+  mark('D4-A3-CERT presence exact PDF without work stop dates',presencePdf.pdf&&presencePdf.hash===presence.preview_sha256&&!presencePdf.text.includes('27/11/2026')&&!presencePdf.text.includes('29/11/2026')&&/pr[ée]sence/i.test(presencePdf.text));
+  await post('D4-A3-CERT presence confirm',certPath+'/confirm',B,certConfirm(presence),200);
+  const certRows=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows={r["id"]:r for r in db.execute(sa.select(t).where(t.c.id.in_(p["ids"]))).mappings()}
+ print(json.dumps([rows[i]["kind"]=="certificat" and (rows[i]["confirmed_at"] is not None) for i in p["ids"]]))
+`,{ids:[cert,stale,stop,presence].map(x=>x.proof_id)});
+  mark('D4-A3-CERT persisted certificate proof states',JSON.stringify(certRows)===JSON.stringify([true,false,true,true]));
+  mark('D4-A3-CERT no archive or business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert.json',JSON.stringify({certRows,validatedModes:3,issuance:false}));
+
 
 
 

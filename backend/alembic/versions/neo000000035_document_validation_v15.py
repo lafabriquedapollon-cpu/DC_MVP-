@@ -73,7 +73,7 @@ def upgrade():
         sa.Column("preview_size", sa.Integer, nullable=False),
         sa.Column("expires_at", sa.Integer, nullable=False),
         sa.Column("confirmed_at", sa.Integer, nullable=True),
-        sa.CheckConstraint("kind = 'libre'", name="ck_document_validation_v15_kind"),
+        sa.CheckConstraint("kind IN ('libre', 'certificat')", name="ck_document_validation_v15_kind"),
         sa.CheckConstraint("revision >= 1 AND preview_size > 0", name="ck_document_validation_v15_positive"),
     )
     _install_context_epochs()
