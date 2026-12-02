@@ -634,13 +634,41 @@ try{
    const review=validation.getByRole('checkbox');
    const iframe=validation.locator('iframe[title="PDF exact à relire"]');
    const generateProof=async()=>{
+     stage='d4b-'+kind+'-author';
+     const selector=page.locator('#document-studio-author');
+     const actor=await page.evaluate(()=>Number(JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user?.id));
+     const directory=await callValidation('/api/patients/_clinic/practitioners');
+     const assignment=await callValidation('/api/patients/'+patient.id+'/practitioner');
+     const selfListed=directory.status===200&&Array.isArray(directory.body)&&directory.body.some(x=>Number(x.id)===actor);
+     check(kind+' current practitioner authorized by real directory',Number.isSafeInteger(actor)&&actor>0&&selfListed&&assignment.status===200,{directoryStatus:directory.status,assignmentStatus:assignment.status,selfListed});
+     await selector.waitFor({state:'visible'});
+     await page.waitForFunction(id=>{const el=document.querySelector('#document-studio-author');return !!el&&!el.disabled&&Array.from(el.options).some(o=>Number(o.value)===id)},actor,{timeout:10000});
+     // Select the authenticated practitioner through the real control, never by mutating state.
+     await selector.selectOption(String(actor));
+     const eligibility=await validation.evaluate(el=>({disabled:el.querySelector('button')?.disabled===true,status:el.querySelector('[role="status"]')?.textContent?.includes('réservée')?'denied':'other'}));
+     check(kind+' explicit current author selected',Number(await selector.inputValue())===actor);
+     await page.waitForFunction(k=>{const el=document.querySelector('[data-testid="'+k+'-validation-v15"] button');return !!el&&!el.disabled},kind,{timeout:10000}).catch(async()=>{
+       const diagnostic=await validation.evaluate(el=>({disabled:el.querySelector('button')?.disabled===true,denied:el.textContent?.includes('réservée au praticien connecté')===true}));
+       fs.writeFileSync(path.join(evidence,'d4b-'+kind+'-author-diagnostic.json'),JSON.stringify({selfListed,...diagnostic}));
+       await page.screenshot({path:path.join(evidence,'d4b-'+kind+'-author-red.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+       check(kind+' author gate enabled',false,diagnostic);
+     });
+     check(kind+' author gate enabled',await generate.isEnabled(),eligibility);
+     stage='d4b-'+kind+'-preview-click';
+     await generate.click({trial:true,timeout:5000});
      const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/preview'&&r.request().method()==='POST',{timeout:20000});
-     await generate.click();
+     await generate.click({timeout:5000});
+     stage='d4b-'+kind+'-preview-response';
      const res=await pending;check(kind+' real preview response',res.status()===200);
      const proof=await res.json();
      const payload=res.request().postDataJSON();
      check(kind+' exact preview revision and draft hash',payload.expected_revision===proof.revision&&proof.revision===seeded.body.draft.revision&&proof.draft_sha256===seeded.body.draft.payload_sha256&&proof.issuance_authorized===false);
-     await iframe.waitFor({timeout:20000});
+     stage='d4b-'+kind+'-pdf-bytes';
+     try{await iframe.waitFor({timeout:20000});}catch{
+       const diagnostic=await validation.evaluate(el=>({incoherent:el.textContent?.includes('Preuve serveur incohérente')===true,pdfUnavailable:el.textContent?.includes('PDF indisponible')===true,hashMismatch:el.textContent?.includes('Octets du PDF')===true,verifyFailed:el.textContent?.includes('Impossible de vérifier')===true}));
+       fs.writeFileSync(path.join(evidence,'d4b-'+kind+'-pdf-diagnostic.json'),JSON.stringify(diagnostic));
+       check(kind+' verified PDF visible',false,diagnostic);
+     }
      const actual=await iframe.evaluate(async el=>{
        const url=el.getAttribute('src');if(!url?.startsWith('blob:'))return null;
        const bytes=await (await fetch(url)).arrayBuffer();
