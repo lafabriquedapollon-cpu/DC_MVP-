@@ -699,11 +699,11 @@ try{
        check(kind+' verified PDF visible',false,diagnostic);
      }
      const actual=await iframe.evaluate(async el=>{
-       const url=el.getAttribute('src');if(!url?.startsWith('blob:'))return null;
+       const url=el.getAttribute('src');if(!url?.startsWith('blob:')||!url.endsWith('#view=FitH'))return null;
        const bytes=await (await fetch(url)).arrayBuffer();
        return {size:bytes.byteLength,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')};
      });
-     check(kind+' browser displayed exact PDF bytes',actual?.hash===proof.preview_sha256&&actual.size===proof.preview_size);
+     check(kind+' exact PDF bytes and fit-width viewer request',actual?.hash===proof.preview_sha256&&actual.size===proof.preview_size);
      check(kind+' explicit review required',await confirmation.isDisabled());
      return proof;
    };

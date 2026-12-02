@@ -262,7 +262,8 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     <button type="button" disabled={!eligible||busy} onClick={()=>void generate()} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Vérifier le PDF enregistré</button>
     {proof&&blob&&eligible&&<div className="space-y-3 min-w-0">
       <p className="text-xs text-text-muted break-all">SHA-256 du PDF : {proof.preview_sha256}</p>
-      <iframe src={blob} title="PDF exact à relire" onLoad={()=>setLoaded(true)} onError={()=>reset('Lecteur PDF indisponible.',true)}
+      <p className="text-xs text-text-main">Aperçu ajusté à la largeur. Agrandissez le PDF si nécessaire et vérifiez toutes ses pages avant de confirmer.</p>
+      <iframe src={blob+'#view=FitH'} title="PDF exact à relire" onLoad={()=>setLoaded(true)} onError={()=>reset('Lecteur PDF indisponible.',true)}
         className="w-full h-[420px] rounded-lg border border-border-main bg-white"/>
       {!confirmed&&<label className="flex items-start gap-2 text-sm text-text-main min-h-11">
         <input type="checkbox" checked={reviewed} disabled={!loaded||busy} onChange={e=>setReviewed(e.target.checked)} className="mt-1 h-5 w-5 shrink-0"/>

@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B04 integrated regression LAB
+name: V1.5 LOT04 J3 D4-B R8 compact PDF fit-width and integrated regression LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
