@@ -493,7 +493,7 @@ print(json.dumps(True))
   await post('D4-A1 substituted author denied',vpath+'/preview',B,{...opts,author_practitioner_id:pa.employer_id},403);
   await post('D4-A1 stale revision denied',vpath+'/preview',B,{...opts,expected_revision:saved.revision-1},409);
   await post('D4-A1 caller supplied PDF forbidden',vpath+'/preview',B,{...opts,pdf_url:'arbitrary'},422);
-  await post('D4-A1 unsupported kind remains closed',D+'/validation-v15/'+pb.id+'/ordonnance/preview',B,opts,503);
+  await post('D4-A1 unsupported kind remains closed',D+'/validation-v15/'+pb.id+'/lettre/preview',B,opts,503);
   const p=(await post('D4-A1 server renders exact saved Libre draft',vpath+'/preview',B,opts,200)).body;
   const read=await readPdf(B,p.pdf_url,true);
   mark('D4-A1 actual PDF exact hash and synthetic content',read.status===200&&read.pdf&&read.hash===p.preview_sha256&&read.text.includes('CI SYNTHETIC EXACT VERSION')&&p.draft_sha256===saved.payload_sha256&&p.issuance_authorized===false);
@@ -1030,7 +1030,9 @@ with database.SessionLocal() as db:
   await post('D4-A3-CERT previous revision denied',certPath+'/confirm',B,certConfirm(stale),409);
   const stop=(await post('D4-A3-CERT actual work stop preview',certPath+'/preview',B,certOpts(),200)).body;
   const stopPdf=await readPdf(B,stop.pdf_url,true);
-  mark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&stopPdf.text.includes('27/11/2026')&&stopPdf.text.includes('29/11/2026'));
+  const dateTokens=stopPdf.text.match(/\d{2}\s*\/\s*\d{2}\s*\/\s*\d{4}/g)||[];
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-dates.json',JSON.stringify({dateTokens,expected:['27/11/2026','29/11/2026'],hashMatch:stopPdf.hash===stop.preview_sha256}));
+  deferredMark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&['27/11/2026','29/11/2026'].every(x=>dateTokens.some(t=>t.replace(/\s/g,'')===x)));
   await post('D4-A3-CERT work stop confirm',certPath+'/confirm',B,certConfirm(stop),200);
   await saveCert('D4-A3-CERT explicit presence editor',{...certBase,certif_type:'Certificat de Présence',custom_content:'',days:0});
   const presence=(await post('D4-A3-CERT actual presence preview',certPath+'/preview',B,certOpts(),200)).body;
@@ -1049,6 +1051,68 @@ with database.SessionLocal() as db:
   mark('D4-A3-CERT no archive or business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert.json',JSON.stringify({certRows,validatedModes:3,issuance:false}));
   }
+  {
+  // Grouped D4-A3: each document gets its own real HTTP contract, PDF oracle,
+  // persisted proof and independent negative cases. Continue on deferred
+  // semantic failures, but do not waive any failed assertion.
+  const drug={id:1,name:'CI SYNTHETIC MEDICATION',dosage:'CI DOSE',forme:'Comprime',posologie:'CI INSTRUCTION',type:'MEDICAMENT',quantite:2,quantiteExplicit:true,non_substituable:false};
+  const item={id:1,description:'CI SYNTHETIC ACT',dent:'16, 26',toothNumbers:[16,26],price:450.25};
+  const rx={editor_schema:'ordonnance-v1',drugs:[drug],indication:'',show_legal_annotations:true,doc_date:'2026-11-26'};
+  const quote={editor_schema:'devis-v1',items:[item],doc_date:'2026-11-26'};
+  const fees={editor_schema:'honoraires-v1',items:[item],doc_date:'2026-11-26',payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]};
+  const cases=[
+   ['ordonnance',rx,['CI SYNTHETIC MEDICATION','CI INSTRUCTION','CI DOSE'],[
+     {...rx,indication:'CI UNREPRESENTED INDICATION'},{...rx,drugs:[{...drug,non_substituable:true}]},{...rx,drugs:[]},{...rx,drugs:[{...drug,quantite:true}]},{...rx,drugs:[drug,drug]}]],
+   ['devis',quote,['CI SYNTHETIC ACT','450.25','16, 26'],[
+     {...quote,items:[]},{...quote,items:[{...item,price:-1}]},{...quote,items:[{...item,toothNumbers:[99],dent:'99'}]},{...quote,items:[{...item,dent:'16'}]},{...quote,items:[{...item,price:true}]}]],
+   ['honoraires',fees,['CI SYNTHETIC ACT','450.25','16, 26'],[
+     {...fees,items:[]},{...fees,items:[{...item,price:0}]},{...fees,payment_status:'PAYE'},{...fees,payment_status:'PARTIEL'},{...fees,installments:[{id:1,date:'2026-12-01',amount:450.25,label:'CI'}]}]]
+  ];
+  const results=[];
+  for(const [kind,value,tokens,invalids] of cases){
+   const dp=draftUrl(pb,kind),vp=D+'/validation-v15/'+pb.id+'/'+kind;
+   let rev=(await get('D4-A3 '+kind+' initial draft',dp,B,200)).body.draft?.revision||0;
+   const save=async(label,d)=>{
+    const x=await put(label,dp,B,{expected_revision:rev,payload:{data:d}},200);
+    rev=x.body.draft.revision;return x.body.draft;
+   };
+   const options=()=>({expected_revision:rev,author_practitioner_id:pb.employer_id});
+   const confirm=q=>({proof_id:q.proof_id,expected_revision:q.revision,preview_sha256:q.preview_sha256,confirm:true});
+   for(let i=0;i<invalids.length;i++){
+    await save('D4-A3 '+kind+' save negative '+i,invalids[i]);
+    await post('D4-A3 '+kind+' reject negative '+i,vp+'/preview',B,options(),422);
+   }
+   const stored=await save('D4-A3 '+kind+' exact editor',value);
+   await post('D4-A3 '+kind+' foreign patient denied',vp+'/preview',A,{...options(),author_practitioner_id:pa.employer_id},404);
+   const proof=(await post('D4-A3 '+kind+' native preview',vp+'/preview',B,options(),200)).body;
+   const pdf=await readPdf(B,proof.pdf_url,true);
+   const normalized=(pdf.text||'').replace(/\s+/g,' ').toUpperCase();
+   const matches=tokens.map(t=>normalized.includes(t.toUpperCase()));
+   deferredMark('D4-A3 '+kind+' exact PDF content and hash',pdf.pdf&&pdf.hash===proof.preview_sha256&&proof.draft_sha256===stored.payload_sha256&&matches.every(Boolean)&&proof.issuance_authorized===false);
+   await post('D4-A3 '+kind+' foreign confirmation denied',vp+'/confirm',A,confirm(proof),404);
+   await post('D4-A3 '+kind+' forged digest refused',vp+'/confirm',B,{...confirm(proof),preview_sha256:'0'.repeat(64)},409);
+   const yes=(await post('D4-A3 '+kind+' confirm exact proof',vp+'/confirm',B,confirm(proof),200)).body;
+   mark('D4-A3 '+kind+' no issuance authority',yes.issuance_authorized===false&&yes.proof_id===proof.proof_id);
+   await post('D4-A3 '+kind+' replay refused',vp+'/confirm',B,confirm(proof),409);
+   const stale=(await post('D4-A3 '+kind+' second preview',vp+'/preview',B,options(),200)).body;
+   await save('D4-A3 '+kind+' revision update',value);
+   await post('D4-A3 '+kind+' stale revision denied',vp+'/confirm',B,confirm(stale),409);
+   const states=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows={r["id"]:r for r in db.execute(sa.select(t).where(t.c.id.in_(p["ids"]))).mappings()}
+ print(json.dumps([rows[i]["kind"]==p["kind"] and rows[i]["confirmed_at"] is not None for i in p["ids"]]))
+`,{kind,ids:[proof.proof_id,stale.proof_id]});
+   mark('D4-A3 '+kind+' persisted proof states',JSON.stringify(states)===JSON.stringify([true,false]));
+   mark('D4-A3 '+kind+' no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+   results.push({kind,matches,states});
+  }
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-group.json',JSON.stringify(results));
+  assert.equal(deferred.length,0,'unresolved grouped D4-A3 document controls');
+  }
+
 
 
 

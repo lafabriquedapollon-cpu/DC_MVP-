@@ -96,6 +96,185 @@ def certificate_request(patient_id, payload):
 
 
 
+
+def _editor(payload, fields, schema):
+    if type(payload) is not dict or set(payload) != {"data"}:
+        raise HTTPException(422, "Brouillon incompatible")
+    d = payload["data"]
+    if type(d) is not dict or set(d) != fields or d["editor_schema"] != schema:
+        raise HTTPException(422, "Contrat éditeur incompatible")
+    return d
+
+
+def _require(condition):
+    if not condition:
+        raise HTTPException(422, "Saisie invalide ou non représentable dans le PDF")
+
+
+def _date(value):
+    try:
+        _require(type(value) is str and date.fromisoformat(value).isoformat() == value)
+    except ValueError:
+        raise HTTPException(422, "Date invalide")
+    return value
+
+
+def _string(value, maximum=2000):
+    return type(value) is str and len(value) <= maximum
+
+
+def _id(value, integer=True):
+    import math
+    return (type(value) in (int, float) and math.isfinite(value)
+            and 1 <= value <= 9007199254740991
+            and (not integer or type(value) is int))
+
+
+def _amount(value, positive=False):
+    import math
+    return (type(value) in (int, float) and math.isfinite(value)
+            and (value > 0 if positive else value >= 0) and value <= 1000000)
+
+
+def prescription_request(patient_id, payload):
+    d = _editor(payload, {"editor_schema","drugs","indication","show_legal_annotations","doc_date"}, "ordonnance-v1")
+    _require(type(d["drugs"]) is list and 1 <= len(d["drugs"]) <= 100
+             and type(d["show_legal_annotations"]) is bool and d["indication"] == "")
+    issue = _date(d["doc_date"])
+    strings = {"name","dosage","forme","posologie"}
+    optional_strings = {"catalogPresentationId","catalogDci","catalogSourceId","catalogSourceLabel","catalogSnapshotDate"}
+    optional_bools = {"quantiteExplicit","non_substituable","catalogMarketingStatusVerified"}
+    required = strings | {"id"}
+    allowed = required | optional_strings | optional_bools | {"type","quantite"}
+    seen = set()
+    lines = []
+    for row in d["drugs"]:
+        _require(type(row) is dict and required <= set(row) <= allowed
+                 and _id(row["id"]) and row["id"] not in seen
+                 and all(_string(row[k]) for k in strings)
+                 and all(_string(row[k]) for k in optional_strings & set(row))
+                 and all(type(row[k]) is bool for k in optional_bools & set(row))
+                 and bool(row["name"].strip()))
+        seen.add(row["id"])
+        kind = row.get("type","MEDICAMENT")
+        quantity = row.get("quantite")
+        explicit = row.get("quantiteExplicit",False)
+        # The existing generator cannot print non-substitution or indication.
+        # Never certify a clinical instruction that disappears in projection.
+        _require(kind in ("MEDICAMENT","EXAMEN") and not row.get("non_substituable",False)
+                 and ("quantite" not in row or _id(quantity))
+                 and (not explicit or quantity is not None))
+        # The legacy renderer uses inline ReportLab markup for these fields.
+        _require(not any(c in row[k] for k in strings for c in "<>&"))
+        if kind == "EXAMEN" or "RADIO" in row["name"].upper() or "X-RAY" in row["name"].upper():
+            _require(not row["dosage"] and not row["forme"] and not explicit and quantity is None)
+        lines.append(dict(nom=row["name"],dosage=row["dosage"],forme=row["forme"],
+                          posologie=row["posologie"],type=kind,quantite=quantity,
+                          quantite_explicit=explicit))
+    data = dict(medications=lines,doc_date=issue,show_legal_annotations=d["show_legal_annotations"])
+    try:
+        schemas.OrdonnanceData(**data)
+        return schemas.DocumentRequest(type="ordonnance",patient_id=patient_id,data=data,is_accounted=False,payment_status="EN_ATTENTE")
+    except ValueError:
+        raise HTTPException(422,"Ordonnance invalide")
+
+
+_FDI = {q*10+n for q in range(1,9) for n in range(1,9 if q <= 4 else 6)}
+
+
+def accounting_request(patient_id, payload, kind):
+    base = {"editor_schema","items","doc_date"}
+    fees = kind == "honoraires"
+    d = _editor(payload, base | ({"payment_status","payment_mode","is_accounted","is_global_note","installments"} if fees else set()),kind+"-v1")
+    issue = _date(d["doc_date"])
+    _require(type(d["items"]) is list and 1 <= len(d["items"]) <= 200)
+    required = {"id","description","dent","price"}
+    optional = {"_odontogramKey","category","odontogramNotes","odontogramTreatmentCode","catalogActId","toothNumbers","odontogramSurfaces"}
+    strings = {"description","dent","_odontogramKey","category","odontogramNotes","odontogramTreatmentCode"}
+    lines, seen, by_tooth = [], set(), {}
+    for row in d["items"]:
+        _require(type(row) is dict and required <= set(row) <= required|optional
+                 and _id(row["id"],False) and row["id"] not in seen
+                 and _amount(row["price"],False)
+                 and all(_string(row[k]) for k in strings & set(row))
+                 and ("catalogActId" not in row or _id(row["catalogActId"])))
+        seen.add(row["id"])
+        label = row["description"]
+        teeth = row.get("toothNumbers",[])
+        surfaces = row.get("odontogramSurfaces",[])
+        _require(type(teeth) is list and all(type(n) is int and n in _FDI for n in teeth)
+                 and teeth == sorted(set(teeth))
+                 and type(surfaces) is list and all(_string(x,40) for x in surfaces))
+        key = row.get("_odontogramKey","")
+        if key:
+            prefix = key.split("::",1)[0]
+            _require(prefix.isascii() and prefix.isdigit() and int(prefix) in _FDI
+                     and teeth and int(prefix) in teeth)
+        if teeth:
+            _require(row["dent"] == ", ".join(map(str,teeth)))
+        # Match the editor's presentation-only separator filtering; refuse a
+        # nonempty price or structured dental payload on a discarded row.
+        if not label.strip() or re.fullmatch(r"---\s+.+\s+---",label.strip()):
+            _require(row["price"] == 0 and not teeth and not key)
+            continue
+        _require(not any(c in label or c in row["dent"] for c in "<>&")
+                 and _amount(row["price"],fees))
+        line = dict(acte=label,dent=row["dent"] or "0",dents=teeth,
+                    prix_unitaire=row["price"],montant=row["price"],date=issue)
+        if "category" in row:
+            line["category"]=row["category"]
+        lines.append(line)
+        if key:
+            tooth=int(prefix)
+            current=by_tooth.setdefault(tooth,dict(tooth_number=tooth,treatments=[],surfaces=[],notes=""))
+            current["treatments"].append(dict(code=row.get("odontogramTreatmentCode") or "ACT",name=label,price=row["price"]))
+            for surface in surfaces:
+                if surface and surface not in current["surfaces"]:
+                    current["surfaces"].append(surface)
+            note=row.get("odontogramNotes","").strip()
+            if note and note not in current["notes"].splitlines():
+                current["notes"]="\n".join(filter(None,[current["notes"],note]))
+    _require(bool(lines))
+    data={"doc_date":issue,"teeth_data":[by_tooth[k] for k in sorted(by_tooth)]}
+    status="EN_ATTENTE"
+    accounted=False
+    if fees:
+        status=d["payment_status"]
+        mode=d["payment_mode"]
+        _require(type(status) is str and status in ("EN_ATTENTE","PAYE")
+                 and type(mode) is str and mode in ("","Espèces","Chèque","TPE","Virement")
+                 and (status!="PAYE" or bool(mode))
+                 and type(d["is_accounted"]) is bool and type(d["is_global_note"]) is bool
+                 and type(d["installments"]) is list and len(d["installments"])<=200)
+        _require(not d["installments"] or (d["is_global_note"] and status=="EN_ATTENTE"))
+        accounted=d["is_accounted"]
+        installments=[]
+        seen_ids=set()
+        for row in d["installments"]:
+            _require(type(row) is dict and set(row)=={"id","date","amount","label"}
+                     and _id(row["id"]) and row["id"] not in seen_ids
+                     and _amount(row["amount"],True) and _string(row["label"])
+                     and bool(row["label"].strip()) and not any(c in row["label"] for c in "<>&"))
+            seen_ids.add(row["id"])
+            installments.append(dict(date=_date(row["date"]),amount=row["amount"],label=row["label"]))
+        for line in lines:
+            if status=="PAYE":
+                line["mode_reglement"]=mode
+        data.update(payments=lines,installments=installments,is_global_note=d["is_global_note"])
+    else:
+        data["items"]=lines
+    try:
+        if fees:
+            from backend.services.honoraires_contract import validate_honoraires_document_data
+            validate_honoraires_document_data(schemas.HonorairesData(**data))
+        else:
+            schemas.DevisData(**data)
+        return schemas.DocumentRequest(type=kind,patient_id=patient_id,data=data,is_accounted=accounted,payment_status=status)
+    except ValueError:
+        raise HTTPException(422,"Document financier invalide")
+
+
+
 EPOCH_TABLE = "document_validation_context_epochs_v15"
 
 
@@ -222,7 +401,10 @@ def schema_generation(db):
 
 
 def current(db, actor, patient_id, kind, author_id):
-    codecs = {"libre": libre_request, "certificat": certificate_request}
+    codecs = {"libre": libre_request, "certificat": certificate_request,
+              "ordonnance": prescription_request,
+              "devis": lambda p,d: accounting_request(p,d,"devis"),
+              "honoraires": lambda p,d: accounting_request(p,d,"honoraires")}
     if kind not in codecs:
         raise HTTPException(503, "Validation de ce type non qualifiée")
     db.expire_all()
