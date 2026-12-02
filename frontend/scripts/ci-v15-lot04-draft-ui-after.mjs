@@ -997,7 +997,7 @@ try{
      proof=await generateProof();
      check('new session creates distinct proof',proof.proof_id!==oldProof.proof_id);
    }
-   for(const width of (targeted?[]:[1440,1280,768,390])){
+   for(const width of (targeted?[]:[1440,1280,768,430,390])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
      await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
@@ -1010,6 +1010,19 @@ try{
      check(kind+' confirmation reachable '+width,reachable);
    }
    await page.setViewportSize({width:1440,height:900});
+   if(!targeted){
+     stage='d4b-'+kind+'-keyboard';
+     await review.focus();
+     check(kind+' review checkbox keyboard focus and accessible name',await review.evaluate(el=>document.activeElement===el&&!!el.labels?.length&&Array.from(el.labels).some(l=>l.textContent.includes('J’ai relu le PDF exact'))));
+     await page.keyboard.press('Space');
+     check(kind+' keyboard review enables confirmation',await review.isChecked()&&await confirmation.isEnabled());
+     await page.keyboard.press('Tab');
+     check(kind+' keyboard reaches confirmation',await confirmation.evaluate(el=>document.activeElement===el));
+     await page.keyboard.press('Shift+Tab');
+     check(kind+' keyboard returns to review',await review.evaluate(el=>document.activeElement===el));
+     await page.keyboard.press('Space');
+     check(kind+' keyboard withdrawal disables confirmation',!await review.isChecked()&&await confirmation.isDisabled());
+   }
    await review.check({timeout:15000});
    const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.request().method()==='POST',{timeout:20000});
    await confirmation.click();
