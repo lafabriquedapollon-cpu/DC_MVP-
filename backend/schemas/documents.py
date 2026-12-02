@@ -182,6 +182,7 @@ class PaymentItem(BaseModel):
 
 
 class HonorairesData(BaseModel):
+    is_global_note: bool = False
     payments: List[PaymentItem] = []
     doc_date: Optional[datetime.date] = None
     teeth_data: List[ToothData] = []

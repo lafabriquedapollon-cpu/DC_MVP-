@@ -989,6 +989,8 @@ with database.SessionLocal() as db:
   assert.equal(deferred.length,0,'unresolved D4-A2-G authority controls');
   {
   // D4-A3-CERT: real editor contract and PDF, three native certificate modes.
+  // Isolate adversarial branding fixtures from the normal visual qualification.
+  await put('D4-A3 normal visual branding',clinicRoute,B,{use_letterhead:false,hide_header:false,hide_footer:false,watermark_enabled:false,font_fr:'serif'},200);
   const invalidPdf=await oracle(guardPython+`
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1095,6 +1097,33 @@ with database.SessionLocal() as db:
   mark('D4-A3-CERT persisted certificate proof states',JSON.stringify(certRows)===JSON.stringify([true,false,true,true]));
   mark('D4-A3-CERT no archive or business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert.json',JSON.stringify({certRows,validatedModes:3,issuance:false}));
+  // Actual preview on a paper-like letterhead after the normal-branding PDF.
+  const paper=Buffer.from(await oracle(guardPython+
+   'from PIL import Image,ImageDraw\nfrom io import BytesIO\nimport base64\n'+
+   'im=Image.new("RGB",(592,840),"white");d=ImageDraw.Draw(im);d.line((30,55,562,55),fill=(20,60,90),width=2);d.line((30,785,562,785),fill=(20,60,90),width=2)\n'+
+   'buf=BytesIO();im.save(buf,format="PNG");print(json.dumps(base64.b64encode(buf.getvalue()).decode()))\n',{}),'base64');
+  await upload('D4-A3 realistic white letterhead upload',B,'letterhead',paper);
+  await put('D4-A3 realistic letterhead settings',clinicRoute,B,{use_letterhead:true,hide_header:true,hide_footer:true,watermark_enabled:false,margin_top:3.6,margin_bottom:3.2},200);
+  const paperProof=(await post('D4-A3 realistic letterhead certificate preview',certPath+'/preview',B,certOpts(),200)).body;
+  const paperResponse=await fetch(base+'/api/'+paperProof.pdf_url,{headers:B,signal:AbortSignal.timeout(15000)});
+  const paperBytes=Buffer.from(await paperResponse.arrayBuffer());
+  mark('D4-A3 realistic letterhead exact bytes',paperResponse.status===200&&createHash('sha256').update(paperBytes).digest('hex')===paperProof.preview_sha256);
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-letterhead.pdf',paperBytes);
+  const layout=await oracle(guardPython+
+   'from pathlib import Path\nimport fitz, re\nfrom reportlab.pdfgen.canvas import Canvas\nfrom reportlab.lib.pagesizes import A5\nfrom backend.services.generators.certificat_gen import CertificateSignatureSpace\n'+
+   'root=Path(os.environ["DC_EVIDENCE"]).resolve(strict=True);assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))\n'+
+   'name="CI SYNTHETIC LONG PRACTITIONER NAME ALPHA BETA GAMMA DELTA EPSILON ZETA ETA THETA"\n'+
+   'path=root/"j3-d4-a3-signature-long.pdf";canvas=Canvas(str(path),pagesize=A5);flow=CertificateSignatureSpace("Helvetica",signer_name=name);w,h=flow.wrap(A5[0]-90,400);flow.drawOn(canvas,45,100);canvas.showPage();canvas.save()\n'+
+   'results=[]\nfor filename in ("j3-d4-a3-cert-work-stop-synthetic.pdf","j3-d4-a3-cert-letterhead.pdf","j3-d4-a3-signature-long.pdf"):\n'+
+   ' with fitz.open(root/filename) as doc:\n'+
+   '  text=" ".join(" ".join(p.get_text().split()) for p in doc); words=[(p.rect,w) for p in doc for w in p.get_text("words")];bounds=all(r.x0<=w[0] and r.y0<=w[1] and w[2]<=r.x1 and w[3]<=r.y1 for r,w in words)\n'+
+   '  results.append({"file":filename,"pages":len(doc),"caption":"Signature manuscrite du praticien" in text,"bounds":bounds,"name":name in text if filename.endswith("signature-long.pdf") else True})\n'+
+   'print(json.dumps(results))\n', {});
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-layout.json',JSON.stringify(layout));
+  deferredMark('D4-A3 complete signature and bounded text on normal and letterhead PDFs and long name',layout.length===3&&layout.every(x=>x.pages>=1&&x.caption&&x.bounds&&x.name));
+  await post('D4-A3 realistic letterhead proof confirm',certPath+'/confirm',B,certConfirm(paperProof),200);
+  await put('D4-A3 restore normal branding for financial variants',clinicRoute,B,{use_letterhead:false,hide_header:false,hide_footer:false,watermark_enabled:false},200);
+
   }
   {
   // Grouped D4-A3: each document gets its own real HTTP contract, PDF oracle,
@@ -1155,6 +1184,48 @@ with database.SessionLocal() as db:
    results.push({kind,matches,states});
   }
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-group.json',JSON.stringify(results));
+  // Additional real draft/preview/confirm variants; no accounting or archive writes.
+  const item2={id:2,description:'CI SECOND ACT',dent:'36',toothNumbers:[36],price:49.75};
+  const planned={...fees,items:[item,item2],is_global_note:true,installments:[{id:1,date:'2026-12-10',amount:200,label:'CI FIRST DUE'},{id:2,date:'2026-12-20',amount:300,label:'CI SECOND DUE'}]};
+  const variants=[
+   ['exam','ordonnance',{...rx,drugs:[drug,{id:2,name:'CI SYNTHETIC EXAM',dosage:'',forme:'',posologie:'CI EXAM INSTRUCTION',type:'EXAMEN'}]},['CI SYNTHETIC EXAM','CI EXAM INSTRUCTION','QUANTITÉ : 2','RADIOPROTECTION'],[]],
+   ['multi','devis',{...quote,items:[item,{id:3,description:'--- CI PHASE ---',dent:'',price:0},item2]},['CI SYNTHETIC ACT','CI SECOND ACT','500.00','36'],['CI PHASE']],
+   ['paid','honoraires',{...fees,payment_status:'PAYE',payment_mode:'Virement'},['CI SYNTHETIC ACT','VIREMENT','450.25'],[]],
+   ['planned','honoraires',planned,['GLOBALE','ÉCHÉANCIER PRÉVISIONNEL','CI FIRST DUE','CI SECOND DUE','10/12/2026','20/12/2026','200.00','300.00','500.00','TOTAL PRÉVU','NON PLANIFIÉ'],['TOTAL VERSÉ','RESTE À PAYER','SUIVI DES RÈGLEMENTS']]
+  ];
+  const variantResults=[];
+  for(const [label,kind,value,required,forbidden] of variants){
+   const dp=draftUrl(pb,kind),vp=D+'/validation-v15/'+pb.id+'/'+kind;
+   let rev=(await get('D4-A3 variant '+label+' current draft',dp,B,200)).body.draft?.revision||0;
+   const save=async(d)=>{const x=await put('D4-A3 variant '+label+' save',dp,B,{expected_revision:rev,payload:{data:d}},200);rev=x.body.draft.revision;return x.body.draft;};
+   const opts=()=>({expected_revision:rev,author_practitioner_id:pb.employer_id});
+   if(label==='planned'){
+    await save({...planned,installments:[{...planned.installments[0],amount:199},planned.installments[1]]});
+    await post('D4-A3 planned mismatch denied',vp+'/preview',B,opts(),422);
+    await save({...planned,installments:[{...planned.installments[0],date:''},planned.installments[1]]});
+    await post('D4-A3 planned invalid date denied',vp+'/preview',B,opts(),422);
+   }
+   const stored=await save(value);
+   const proof=(await post('D4-A3 variant '+label+' preview',vp+'/preview',B,opts(),200)).body;
+   const r=await fetch(base+'/api/'+proof.pdf_url,{headers:B,signal:AbortSignal.timeout(15000)});
+   const bytes=Buffer.from(await r.arrayBuffer());
+   const hashOK=r.status===200&&createHash('sha256').update(bytes).digest('hex')===proof.preview_sha256&&proof.draft_sha256===stored.payload_sha256;
+   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-variant-'+label+'.pdf',bytes);
+   const native=await oracle(guardPython+
+    'from pathlib import Path\nimport fitz\np=json.load(sys.stdin);root=Path(os.environ["DC_EVIDENCE"]).resolve(strict=True);assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))\n'+
+    'with fitz.open(root/("j3-d4-a3-variant-"+p["label"]+".pdf")) as doc:\n'+
+    ' text=" ".join(" ".join(page.get_text().split()) for page in doc).upper();print(json.dumps({"pages":len(doc),"text":text[:10000]}))\n',{label});
+   const matches=required.map(x=>native.text.includes(x)),absent=forbidden.map(x=>!native.text.includes(x));
+   deferredMark('D4-A3 variant '+label+' exact native PDF semantics',hashOK&&native.pages>=1&&matches.every(Boolean)&&absent.every(Boolean)&&proof.issuance_authorized===false);
+   const yes=(await post('D4-A3 variant '+label+' confirmation',vp+'/confirm',B,{proof_id:proof.proof_id,expected_revision:rev,preview_sha256:proof.preview_sha256,confirm:true},200)).body;
+   mark('D4-A3 variant '+label+' no issuance',yes.issuance_authorized===false);
+   variantResults.push({label,kind,proofId:proof.proof_id,hashOK,required,matches,forbidden,absent,native});
+  }
+  const persisted=await oracle(guardPython+
+   'import sqlalchemy as sa\np=json.load(sys.stdin)\nwith database.SessionLocal() as db:\n t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection());rows={r["id"]:r for r in db.execute(sa.select(t).where(t.c.id.in_(p))).mappings()};print(json.dumps([rows[i]["confirmed_at"] is not None for i in p]))\n',variantResults.map(x=>x.proofId));
+  mark('D4-A3 variant confirmations persisted',persisted.every(Boolean)&&persisted.length===variants.length);
+  mark('D4-A3 variants no business mutation',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-variants.json',JSON.stringify({variantResults,persisted}));
   assert.equal(deferred.length,0,'unresolved grouped D4-A3 document controls');
   }
 
