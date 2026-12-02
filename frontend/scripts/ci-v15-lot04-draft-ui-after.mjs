@@ -6,7 +6,8 @@ import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
 const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
 const b02a=process.env.DC_TEST_SCOPE==='cycle-ui-b02a';
-const targeted=b01||b02a;
+const b02b1=process.env.DC_TEST_SCOPE==='cycle-ui-b02b1';
+const targeted=b01||b02a||b02b1;
 assert(process.env.GITHUB_ACTIONS==='true'&&(targeted||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
 const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
@@ -575,7 +576,7 @@ try{
    honoraires:{editor_schema:'honoraires-v1',items:[item],doc_date:date,payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]}
  };
  try{
- for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!b02a||k==='libre')){
+ for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!(b02a||b02b1)||k==='libre')){
    stage='d4b-'+kind;
    const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind,vpath='/api/documents/validation-v15/'+patient.id+'/'+kind;
    const row=await callValidation(endpoint);assert.equal(row.status,200);
@@ -695,7 +696,7 @@ try{
      return proof;
    };
    let proof=await generateProof();
-   if(!b01&&kind==='libre'){
+   if(!b01&&!b02b1&&kind==='libre'){
      if(b02a)proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id,stale:true,reason:'edit-revert'});
      // Editor change must destroy the old blob and never re-enable it on reverting.
      const input=page.locator('#document-studio-date');
@@ -792,6 +793,54 @@ try{
      const wrongHash=await callValidation(vpath+'/confirm','POST',{...payload(proof),preview_sha256:'0'.repeat(64)});
      check('server refuses wrong PDF digest',wrongHash.status===409);
    }
+   if(b02b1){
+     const root=fs.realpathSync(process.env.DC_LAB_ROOT),runner=fs.realpathSync(process.env.RUNNER_TEMP);
+     assert(root.startsWith(runner+path.sep));
+     const signal=async(name,value)=>{
+       const request=path.join(root,'b02b1-'+name+'-request'),ready=path.join(root,'b02b1-'+name+'-ready');
+       assert(!fs.existsSync(request)&&!fs.existsSync(ready));
+       fs.writeFileSync(request+'.tmp',value,{flag:'wx',mode:0o600});fs.renameSync(request+'.tmp',request);
+       const deadline=Date.now()+90000;
+       while(!fs.existsSync(ready)&&Date.now()<deadline)await sleep(200);
+       assert.equal(fs.readFileSync(ready,'utf8'),'READY');
+     };
+     const remember=(p,reason)=>proofs.push({kind,id:p.proof_id,revision:p.revision,hash:p.preview_sha256,patientId:patient.id,stale:true,reason});
+     const gone=async(label,url)=>{
+       await iframe.waitFor({state:'detached',timeout:15000});
+       check(label,await confirmation.count()===0&&await validation.getByText('Version validée par le serveur. Document non émis.').count()===0&&await page.evaluate(async u=>{try{await fetch(u);return false}catch{return true}},url));
+     };
+     stage='b02b1-server-expiry';
+     let oldUrl=await iframe.getAttribute('src');
+     remember(proof,'server-expiry');
+     // Explicit isolated DB fixture: move only this unconfirmed proof's deadline into the past.
+     // Real HTTP confirmation must reject it; browser still has the original expiry.
+     await signal('expire',proof.proof_id);
+     await review.check({timeout:15000});
+     let pending=page.waitForResponse(r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.request().method()==='POST',{timeout:20000});
+     await confirmation.click();
+     check('expired server proof rejected HTTP409',(await pending).status()===409);
+     await gone('server expiry removes exact PDF and success',oldUrl);
+     proof=await generateProof();
+     stage='b02b1-backend-stop';
+     oldUrl=await iframe.getAttribute('src');remember(proof,'backend-stop');
+     await review.check({timeout:15000});
+     await signal('stop','READY');
+     const health=await page.evaluate(async api=>{try{return (await fetch(api+'/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).status}catch{return 0}},api);
+     check('actual local backend unreachable after process stop',health===0);
+     const failed=page.waitForEvent('requestfailed',{predicate:r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.method()==='POST',timeout:35000});
+     await confirmation.click();
+     await failed;
+     await gone('network failure removes proof without confirmation',oldUrl);
+     stage='b02b1-backend-restart';
+     await signal('restart','READY');
+     const back=await page.evaluate(async api=>{try{return (await fetch(api+'/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).status}catch{return 0}},api);
+     check('local backend reachable after actual restart',back===200);
+     check('backend restart cannot revive previous PDF',await iframe.count()===0&&await confirmation.count()===0);
+     const persisted=await callValidation(endpoint);
+     check('restart preserves exact saved draft revision and hash',persisted.status===200&&persisted.body.draft.revision===seeded.body.draft.revision&&persisted.body.draft.payload_sha256===seeded.body.draft.payload_sha256);
+     proof=await generateProof();
+     check('fresh proof after backend restart',!proofs.some(p=>p.id===proof.proof_id));
+   }
    for(const width of (targeted?[]:[1440,1280,768,390])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
@@ -823,7 +872,7 @@ try{
    const archiveButton=page.getByRole('button',{name:'Enregistrer',exact:true}),printButton=page.getByRole('button',{name:kind==='libre'||kind==='certificat'?'Préparer impression':'Imprimer',exact:true});
    check(kind+' legacy issuance and printing disabled in LAB',await archiveButton.isDisabled()&&await printButton.isDisabled());
  }
- if(!b01){
+ if(!b01&&!b02b1){
  // Cross-tab revision changes must fail server-side, even when no editor change is visible.
  stage='d4b-stale';
  const k=b02a?'libre':'honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
@@ -847,8 +896,8 @@ try{
    fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
- assert.equal(proofs.filter(p=>!p.stale).length,b02a?1:5);
- assert.equal(proofs.filter(p=>p.stale).length,b02a?7:b01?0:1);
+ assert.equal(proofs.filter(p=>!p.stale).length,(b02a||b02b1)?1:5);
+ assert.equal(proofs.filter(p=>p.stale).length,b02b1?2:b02a?7:b01?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
