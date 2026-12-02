@@ -5,7 +5,9 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
 const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
-assert(process.env.GITHUB_ACTIONS==='true'&&(b01||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
+const b02a=process.env.DC_TEST_SCOPE==='cycle-ui-b02a';
+const targeted=b01||b02a;
+assert(process.env.GITHUB_ACTIONS==='true'&&(targeted||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
 const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
@@ -45,7 +47,7 @@ try{
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
  mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
- for(const kind of (b01?[]:['libre','certificat','ordonnance','devis','honoraires'])){
+ for(const kind of (targeted?[]:['libre','certificat','ordonnance','devis','honoraires'])){
   stage='studio-'+kind;
   await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
   const tabs=page.locator('[data-tour="document-tabs"]');
@@ -556,7 +558,7 @@ try{
  }
 
  // D4-B: separate real UI validation gate; never generate an issued document.
- assert.equal(rows.length,b01?3:146,'B2 regression control count');
+ assert.equal(rows.length,targeted?3:146,'B2 regression control count');
  stage='d4b-validation';
  const validationRows=[],proofs=[];
  const check=(label,pass,meta={})=>{const row={label,pass,...meta};validationRows.push(row);console.log('D4B_UI_CASE '+JSON.stringify(row));assert(pass,label);};
@@ -573,7 +575,7 @@ try{
    honoraires:{editor_schema:'honoraires-v1',items:[item],doc_date:date,payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]}
  };
  try{
- for(const [kind,value] of Object.entries(fixtures)){
+ for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!b02a||k==='libre')){
    stage='d4b-'+kind;
    const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind,vpath='/api/documents/validation-v15/'+patient.id+'/'+kind;
    const row=await callValidation(endpoint);assert.equal(row.status,200);
@@ -694,6 +696,7 @@ try{
    };
    let proof=await generateProof();
    if(!b01&&kind==='libre'){
+     if(b02a)proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id,stale:true,reason:'edit-revert'});
      // Editor change must destroy the old blob and never re-enable it on reverting.
      const input=page.locator('#document-studio-date');
      await input.fill('2026-11-28');
@@ -704,7 +707,92 @@ try{
      check('libre revert cannot revive old proof',await iframe.count()===0&&await confirmation.count()===0);
      proof=await generateProof();
    }
-   for(const width of (b01?[]:[1440,1280,768,390])){
+   if(b02a){
+     const remember=(p,reason)=>proofs.push({kind,id:p.proof_id,revision:p.revision,hash:p.preview_sha256,patientId:patient.id,stale:true,reason});
+     const awaitGone=async(label,url)=>{
+       await iframe.waitFor({state:'detached',timeout:10000});
+       const revoked=await page.evaluate(async u=>{try{await fetch(u);return false}catch{return true}},url);
+       check(label,revoked&&await confirmation.count()===0);
+     };
+     const payload=p=>({proof_id:p.proof_id,expected_revision:p.revision,preview_sha256:p.preview_sha256,confirm:true});
+     // Explicit author removal must destroy the old verified blob, even if the author is reselected.
+     stage='b02a-author-invalidation';
+     let oldUrl=await iframe.getAttribute('src');
+     remember(proof,'author');
+     const selector=page.locator('#document-studio-author');
+     const selected=await selector.inputValue();
+     await selector.selectOption('');
+     await awaitGone('author deselection revokes exact PDF and confirmation',oldUrl);
+     check('no preview without current author',await generate.isDisabled());
+     await selector.selectOption(selected);
+     check('author reselect cannot revive old proof',await iframe.count()===0&&await confirmation.count()===0);
+     proof=await generateProof();
+     // Closing the viewer discards the reviewed proof.
+     stage='b02a-close';
+     oldUrl=await iframe.getAttribute('src');remember(proof,'close');
+     await validation.getByRole('button',{name:'Fermer le PDF',exact:true}).click();
+     await awaitGone('close revokes blob and confirmation',oldUrl);
+     proof=await generateProof();
+     // Clock advancement only in the browser: tests local expiry, not server time.
+     stage='b02a-expiry';
+     oldUrl=await iframe.getAttribute('src');remember(proof,'browser-expiry');
+     const realNow=Date.now();
+     await page.clock.setFixedTime(new Date((proof.expires_at+1)*1000));
+     try{await awaitGone('browser deadline expires proof and revokes blob',oldUrl);}
+     finally{await page.clock.setFixedTime(new Date(realNow));}
+     proof=await generateProof();
+     // True same-document SPA type change, using the real discard confirmation.
+     stage='b02a-type';
+     oldUrl=await iframe.getAttribute('src');remember(proof,'type');
+     const origin=await page.evaluate(()=>performance.timeOrigin);
+     const tabs=page.locator('[data-tour="document-tabs"]');
+     await tabs.locator('[data-tour="tab-devis"]').click();
+     const discard=page.getByRole('dialog',{name:'Document en cours'});
+     await discard.getByRole('button',{name:'Continuer',exact:true}).click();
+     await tabs.locator('[data-tour="tab-devis"][aria-pressed="true"]').waitFor();
+     await awaitGone('SPA type switch revokes Libre PDF',oldUrl);
+     check('type change stays in same document runtime',await page.evaluate(()=>performance.timeOrigin)===origin);
+     await tabs.locator('[data-tour="tab-libre"]').click();
+     await panel.waitFor();
+     await page.waitForFunction(()=>document.querySelector('[data-testid="libre-draft-status"]')?.textContent?.includes('Un brouillon existe'));
+     check('type return requires explicit restore',await validation.count()===0);
+     const legacy=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     await legacy.waitFor({state:'visible',timeout:30000});
+     await legacy.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacy.waitFor({state:'hidden'});
+     await restore();
+     proof=await generateProof();
+     // Patient navigation through real routes; no claim of SPA patient-path coverage here.
+     stage='b02a-patient';
+     const other=await callValidation('/api/patients/','POST',{nom:'CI-SYNTHETIC',prenom:'ValidationOther',date_naissance:'2001-04-06',sexe:'M',telephone:'0600000096'});
+     check('separate synthetic patient created',other.status===200&&other.body.id!==patient.id);
+     remember(proof,'patient');
+     await page.goto(web+'/patients/'+other.body.id+'?tab=admin&documentTab=libre');
+     await panel.waitFor();
+     await page.waitForFunction(()=>document.querySelector('[data-testid="libre-draft-status"]')?.textContent?.includes('Aucun brouillon enregistré'));
+     check('different patient cannot access previous validation panel',await validation.count()===0&&await iframe.count()===0);
+     // Seed second patient so cross-patient proof reaches the actual authority lookup.
+     const otherDraft=await callValidation('/api/documents/drafts-v15/'+other.body.id+'/libre','PUT',{expected_revision:0,payload:{data:value}});
+     check('second patient independent saved revision',otherDraft.status===200);
+     const cross=await callValidation('/api/documents/validation-v15/'+other.body.id+'/libre/confirm','POST',payload(proof));
+     check('cross-patient proof rejected by server',cross.status===404);
+     await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab=libre');
+     await panel.waitFor();
+     await page.waitForFunction(()=>document.querySelector('[data-testid="libre-draft-status"]')?.textContent?.includes('Un brouillon existe'));
+     check('return to patient never revives previous proof',await validation.count()===0);
+     await legacy.waitFor({state:'visible',timeout:30000});
+     await legacy.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacy.waitFor({state:'hidden'});
+     await restore();
+     proof=await generateProof();
+     // Negative confirmation requests use the actual server and must not mutate proof.
+     stage='b02a-negative-confirm';
+     const noConsent=await callValidation(vpath+'/confirm','POST',{...payload(proof),confirm:false});
+     check('server refuses absent explicit consent',noConsent.status===422);
+     const wrongHash=await callValidation(vpath+'/confirm','POST',{...payload(proof),preview_sha256:'0'.repeat(64)});
+     check('server refuses wrong PDF digest',wrongHash.status===409);
+   }
+   for(const width of (targeted?[]:[1440,1280,768,390])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
      await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
@@ -738,7 +826,7 @@ try{
  if(!b01){
  // Cross-tab revision changes must fail server-side, even when no editor change is visible.
  stage='d4b-stale';
- const k='honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
+ const k=b02a?'libre':'honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
  const panel=page.getByTestId(k+'-validation-v15');
  const pending=page.waitForResponse(r=>new URL(r.url()).pathname===vp+'/preview'&&r.request().method()==='POST');
  await panel.getByRole('button',{name:'Vérifier le PDF enregistré',exact:true}).click();
@@ -759,8 +847,8 @@ try{
    fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
- assert.equal(proofs.filter(p=>!p.stale).length,5);
- assert.equal(proofs.filter(p=>p.stale).length,b01?0:1);
+ assert.equal(proofs.filter(p=>!p.stale).length,b02a?1:5);
+ assert.equal(proofs.filter(p=>p.stale).length,b02a?7:b01?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
@@ -785,4 +873,4 @@ try{
  if(browser)await browser.close();
  fs.writeFileSync(path.join(evidence,'j3-b2-c-after-results.json'),JSON.stringify(rows,null,2));
 }
-assert.equal(rows.length,b01?3:146);
+assert.equal(rows.length,targeted?3:146);

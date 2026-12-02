@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 case "${DC_TEST_SCOPE:-}" in
-  cycle-preview|cycle-ui-b01|cycle-ui-after|cycle-ui-before|archive-boundary|stock-session) ;;
+  cycle-preview|cycle-ui-b02a|cycle-ui-b01|cycle-ui-after|cycle-ui-before|archive-boundary|stock-session) ;;
   *) echo INVALID_LAB_SCOPE >&2; exit 2 ;;
 esac
 test "${GITHUB_ACTIONS:-}" = true
@@ -41,21 +41,23 @@ test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
 test "$(ip -o link show | wc -l)" -eq 1
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = 'd39d057a52ab3ac5e71349aa43a8a4545371c4f5'
-test "$(git rev-parse HEAD^^)" = '3f50ace8dfb9e5feae90974bac18e5c716e1c8ce'
-test "$(git rev-parse HEAD^^^)" = 'a5083dd322eb84de4d481b3b8bb1a1dc73cebcf4'
-test "$(git rev-parse HEAD^^^^)" = '80fef5d133997e898e8dbb48900114aec6553584'
-test "$(git rev-parse HEAD^^^^^)" = '3896bd33cf70b615922f916c33e844a4f38b6a38'
-test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
+test "$(git rev-parse HEAD^)" = 'ad56333cad539f6833e32403cb44229edb13f378'
+test "$(git rev-parse HEAD^^)" = 'd39d057a52ab3ac5e71349aa43a8a4545371c4f5'
+test "$(git rev-parse HEAD^^^)" = '3f50ace8dfb9e5feae90974bac18e5c716e1c8ce'
+test "$(git rev-parse HEAD^^^^)" = 'a5083dd322eb84de4d481b3b8bb1a1dc73cebcf4'
+test "$(git rev-parse HEAD^^^^^)" = '80fef5d133997e898e8dbb48900114aec6553584'
+test "$(git rev-parse HEAD^^^^^^)" = '3896bd33cf70b615922f916c33e844a4f38b6a38'
+test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = '857cff367130be780c5cecf2845b2178a6e6e74f'
 test "$(git rev-parse 857cff367130be780c5cecf2845b2178a6e6e74f^{tree})" = 'd9d37d707e41b69fb80191dfe10ab4407904b027'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
-test "$(git diff --name-only HEAD^^ HEAD^ | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
-test "$(git diff --name-only HEAD^^^ HEAD^^ | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
-test "$(git diff --name-only HEAD^^^^ HEAD^^^ | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml .github/scripts/v15-lot04-j3-lab.sh | sort)"
-test "$(git diff --name-only HEAD^^^^^ HEAD^^^^ | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/src/features/admin/DocumentStudio/DocumentAuthorSelection.ts frontend/src/features/admin/DocumentStudio/StudioFooter.tsx frontend/src/features/admin/DocumentHub.tsx backend/services/generators/ordonnance_gen.py frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/workflows/v15-lot04-j2-authority.yml | sort)"
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
+test "$(git diff --name-only HEAD^^ HEAD^ | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
+test "$(git diff --name-only HEAD^^^ HEAD^^ | sort)" = "$(printf '%s\n' frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
+test "$(git diff --name-only HEAD^^^^ HEAD^^^ | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/scripts/v15-lot04-j3-lab.sh .github/workflows/v15-lot04-j2-authority.yml | sort)"
+test "$(git diff --name-only HEAD^^^^^ HEAD^^^^ | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml .github/scripts/v15-lot04-j3-lab.sh | sort)"
+test "$(git diff --name-only HEAD^^^^^^ HEAD^^^^^ | sort)" = "$(printf '%s\n' frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/src/features/admin/DocumentStudio/DocumentAuthorSelection.ts frontend/src/features/admin/DocumentStudio/StudioFooter.tsx frontend/src/features/admin/DocumentHub.tsx backend/services/generators/ordonnance_gen.py frontend/scripts/ci-v15-lot04-draft-ui-after.mjs .github/workflows/v15-lot04-j2-authority.yml | sort)"
 test "$(git diff --name-only 857cff367130be780c5cecf2845b2178a6e6e74f HEAD | sort)" = "$(printf '%s\n' .github/workflows/v15-lot04-j2-authority.yml backend/routers/mobile_legacy.py backend/routers/team.py backend/services/practitioner_policy.py backend/services/certificate_signer_policy.py backend/services/station_print_cabinet_clinical_gate_v15.py backend/routers/insurance_submissions.py backend/services/insurance_validation.py backend/routers/documents.py backend/services/archive_service.py backend/services/document_signature_p3.py backend/models_document_provenance_p3.py backend/main.py backend/services/cycle_preview_retention.py frontend/scripts/ci-v15-lot04-j2-authority.mjs backend/alembic/versions/neo000000034_document_drafts_v15.py backend/services/document_draft_store_v15.py backend/scripts/ci_v15_lot04_draft_store.py frontend/scripts/ci-v15-lot04-draft-restart.mjs frontend/scripts/ci-v15-lot04-draft-ui-before.mjs frontend/src/features/admin/DocumentHub.tsx frontend/src/features/admin/DocumentStudio/DocumentHubContent.tsx frontend/src/features/admin/DocumentStudio/LibreDraftControlsV15.tsx frontend/scripts/ci-v15-lot04-draft-ui-after.mjs backend/services/document_validation_v15.py backend/alembic/versions/neo000000035_document_validation_v15.py backend/services/generators/certificat_gen.py backend/schemas/documents.py backend/services/generators/accounting_gen.py frontend/src/features/admin/DocumentStudio/DocumentAuthorSelection.ts frontend/src/features/admin/DocumentStudio/StudioFooter.tsx backend/services/generators/ordonnance_gen.py .github/scripts/v15-lot04-j3-lab.sh | sort)"
 echo LAB_LOOPBACK_ONLY
-if [ "$DC_TEST_SCOPE" = cycle-preview ] || [ "$DC_TEST_SCOPE" = cycle-ui-after ] || [ "$DC_TEST_SCOPE" = cycle-ui-b01 ]; then
+if [ "$DC_TEST_SCOPE" = cycle-preview ] || [ "$DC_TEST_SCOPE" = cycle-ui-after ] || [ "$DC_TEST_SCOPE" = cycle-ui-b01 ] || [ "$DC_TEST_SCOPE" = cycle-ui-b02a ]; then
   export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
   cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf "$DIGITAL_CROWN_ARABIC_FONT"
 fi
@@ -178,7 +180,7 @@ class DiagnosticServer(uvicorn.Server):
             await asyncio.gather(task, return_exceptions=True)
 
 if __name__ == "__main__":
-    if os.environ.get("DC_TEST_SCOPE") in ("cycle-ui-after","cycle-ui-b01"):
+    if os.environ.get("DC_TEST_SCOPE") in ("cycle-ui-after","cycle-ui-b01","cycle-ui-b02a"):
         # Explicitly fictional reference; do not imitate CNOPS or AMMPS provenance.
         import json
         from pathlib import Path
@@ -283,7 +285,7 @@ assert get('/api/health/db')['status'] == 'ok'
 assert get('/api/health/storage')['status'] == 'ok'
 print('BACKEND_HTTP_PASS: /health, /api/health, /api/health/db, /api/health/storage')
 PY
-if [ "$DC_TEST_SCOPE" = cycle-ui-after ] || [ "$DC_TEST_SCOPE" = cycle-ui-b01 ]; then
+if [ "$DC_TEST_SCOPE" = cycle-ui-after ] || [ "$DC_TEST_SCOPE" = cycle-ui-b01 ] || [ "$DC_TEST_SCOPE" = cycle-ui-b02a ]; then
   "$DC_PYTHON" - <<'PY'
 import importlib.util
 from pathlib import Path
@@ -319,7 +321,7 @@ from pathlib import Path
 from hashlib import sha256
 from sqlalchemy import MetaData,Table,select
 from backend import database
-assert os.environ.get('DC_TEST_SCOPE') in ('cycle-ui-after','cycle-ui-b01')
+assert os.environ.get('DC_TEST_SCOPE') in ('cycle-ui-after','cycle-ui-b01','cycle-ui-b02a')
 assert os.environ.get('DIGITALCROWN_ISOLATED_RUNTIME')=='true'
 assert os.environ.get('ENVIRONMENT')=='e2e_install_rehearsal'
 names=['document_archives','actes','payments','installment_plans','installments','appointments','doctor_act_habits','cabinet_catalog_act_preferences']
@@ -347,8 +349,10 @@ import sqlalchemy as sa
 from backend import database
 root=Path(os.environ["DC_EVIDENCE"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))
-assert os.environ["DC_TEST_SCOPE"] in ("cycle-ui-after","cycle-ui-b01")
-expected=5 if os.environ["DC_TEST_SCOPE"]=="cycle-ui-b01" else 6
+assert os.environ["DC_TEST_SCOPE"] in ("cycle-ui-after","cycle-ui-b01","cycle-ui-b02a")
+scope=os.environ["DC_TEST_SCOPE"]
+expected=8 if scope=="cycle-ui-b02a" else 5 if scope=="cycle-ui-b01" else 6
+confirmed_expected=1 if scope=="cycle-ui-b02a" else 5
 proofs=json.loads((root/"j3-d4b-proof-ids.json").read_text())
 assert len(proofs)==expected and len({p["id"] for p in proofs})==expected
 with database.SessionLocal() as db:
@@ -360,8 +364,10 @@ with database.SessionLocal() as db:
         assert r["kind"]==p["kind"] and r["patient_id"]==p["patientId"]
         assert r["revision"]==p["revision"] and r["preview_sha256"]==p["hash"]
         assert (r["confirmed_at"] is not None)==(not p.get("stale",False))
-    assert {p["kind"] for p in proofs if not p.get("stale")}=={"libre","certificat","ordonnance","devis","honoraires"}
-    (root/"j3-d4b-db-proof.json").write_text(json.dumps({"exact_confirmed":5,"stale_unconfirmed":expected-5,"business_unchanged":True}))
+    assert {p["kind"] for p in proofs if not p.get("stale")}==({"libre"} if scope=="cycle-ui-b02a" else {"libre","certificat","ordonnance","devis","honoraires"})
+    if scope=="cycle-ui-b02a":
+        assert {p.get("reason","stale") for p in proofs if p.get("stale")}=={"edit-revert","author","close","browser-expiry","type","patient","stale"}
+    (root/"j3-d4b-db-proof.json").write_text(json.dumps({"exact_confirmed":confirmed_expected,"stale_unconfirmed":expected-confirmed_expected,"business_unchanged":True}))
 PY
 elif [ "$DC_TEST_SCOPE" = cycle-ui-before ]; then
   test -x "$DC_CHROME"
