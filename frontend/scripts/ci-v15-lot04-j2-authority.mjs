@@ -927,6 +927,67 @@ with database.engine.begin() as conn:
   mark('D4-A2-F no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
   fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-f.json',JSON.stringify({gap,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-F'))}));
   assert.equal(deferred.length,0,'unresolved D4-A2-F authority controls');
+  // D4-A2-G: actual HTTP concurrency; a success is admissible only if its
+  // ordering and exact PDF agree with the committed state. No simulated lock.
+  const invoke=async(path,body)=>{
+   const r=await fetch(base+vpath+path,{method:'POST',headers:{...B,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+   return {status:r.status,body:await r.json()};
+  };
+  const concurrentEvidence=[];
+  for(let i=0;i<3;i++){
+   const name='Concurrency'+['Alpha','Beta','Gamma'][i];
+   const oldProof=await newProof('D4-A2-G pre-mutation proof '+i);
+   const [candidate,mutation]=await Promise.all([
+    invoke('/preview',freshOpts),
+    put('D4-A2-G concurrent actual patient update '+i,patientRoute,B,{prenom:name},200)
+   ]);
+   deferredMark('D4-A2-G concurrent preview bounded outcome '+i,[200,409].includes(candidate.status));
+   await probe('D4-A2-G pre-mutation proof refused after concurrent commit '+i,oldProof,409);
+   let status=null,matched=null;
+   if(candidate.status===200){
+    const pdf=await readPdf(B,candidate.body.pdf_url,true);
+    matched=pdf.status===200&&pdf.pdf&&pdf.hash===candidate.body.preview_sha256&&pdf.text.toUpperCase().includes(name.toUpperCase());
+    const confirmation=await invoke('/confirm',confirmBody(candidate.body));status=confirmation.status;
+    deferredMark('D4-A2-G concurrent candidate matches committed identity or refuses '+i,status===409||(status===200&&matched&&confirmation.body.issuance_authorized===false));
+   }else{
+    deferredMark('D4-A2-G concurrent candidate matches committed identity or refuses '+i,candidate.status===409);
+   }
+   const after=await newProof('D4-A2-G fresh committed patient proof '+i);
+   const pdf=await readPdf(B,after.pdf_url,true);
+   mark('D4-A2-G fresh PDF contains committed identity '+i,pdf.status===200&&pdf.pdf&&pdf.hash===after.preview_sha256&&pdf.text.toUpperCase().includes(name.toUpperCase()));
+   await probe('D4-A2-G fresh proof confirms '+i,after,200);
+   concurrentEvidence.push({iteration:i,previewStatus:candidate.status,confirmationStatus:status,matched});
+  }
+  const brandBefore=await newProof('D4-A2-G concurrent branding first proof');
+  const brandSecond=await newProof('D4-A2-G concurrent branding second proof');
+  const [brandConfirm]=await Promise.all([
+   invoke('/confirm',confirmBody(brandBefore)),
+   upload('D4-A2-G concurrent real same-cabinet letterhead upload',B,'letterhead',image1)
+  ]);
+  deferredMark('D4-A2-G simultaneous confirmation serializes or refuses',[200,409].includes(brandConfirm.status)&&(brandConfirm.status!==200||brandConfirm.body.issuance_authorized===false));
+  await probe('D4-A2-G remaining old proof refuses after branding commit',brandSecond,409);
+  const brandAfter=await newProof('D4-A2-G fresh branding proof');
+  await probe('D4-A2-G fresh branding confirmation',brandAfter,200);
+  const isolation=await newProof('D4-A2-G unrelated concurrent upload proof');
+  const [isolationConfirm]=await Promise.all([
+   invoke('/confirm',confirmBody(isolation)),
+   upload('D4-A2-G concurrent real other-cabinet upload',A,'logo',image1)
+  ]);
+  deferredMark('D4-A2-G unrelated concurrent upload does not prevent confirmation',isolationConfirm.status===200&&isolationConfirm.body.issuance_authorized===false);
+  const gRows=await oracle(guardPython+`
+import sqlalchemy as sa
+p=json.load(sys.stdin)
+with database.SessionLocal() as db:
+ t=sa.Table("document_validation_v15",sa.MetaData(),autoload_with=db.connection())
+ rows={r["id"]:r for r in db.execute(sa.select(t).where(t.c.id.in_(p["ids"]))).mappings()}
+ assert len(rows)==len(p["ids"])
+ print(json.dumps([rows[i]["confirmed_at"] is not None for i in p["ids"]]))
+`,{ids:[brandBefore,brandSecond,brandAfter,isolation].map(x=>x.proof_id)});
+  mark('D4-A2-G persisted confirmation matches HTTP outcomes',JSON.stringify(gRows)===JSON.stringify([brandConfirm.status===200,false,true,true]));
+  mark('D4-A2-G no business mutation or archive',JSON.stringify(before)===JSON.stringify(await snapshot()));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a2-g.json',JSON.stringify({concurrentEvidence,brandConfirm:brandConfirm.status,isolationConfirm:isolationConfirm.status,gRows,observations:observationsC.filter(x=>x.label.startsWith('D4-A2-G'))}));
+  assert.equal(deferred.length,0,'unresolved D4-A2-G authority controls');
+
 
 
 
