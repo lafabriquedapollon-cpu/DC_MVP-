@@ -1030,9 +1030,30 @@ with database.SessionLocal() as db:
   await post('D4-A3-CERT previous revision denied',certPath+'/confirm',B,certConfirm(stale),409);
   const stop=(await post('D4-A3-CERT actual work stop preview',certPath+'/preview',B,certOpts(),200)).body;
   const stopPdf=await readPdf(B,stop.pdf_url,true);
+  // Independently extract and retain the actual synthetic PDF bytes. Do not
+  // weaken the oracle: require the explicit start, inclusive end and duration
+  // in the work-stop sentence, not merely a match in unrelated header text.
+  const actualStop=await fetch(base+'/api/'+stop.pdf_url,{headers:B,signal:AbortSignal.timeout(15000)});
+  const actualStopBytes=Buffer.from(await actualStop.arrayBuffer());
+  const stopHashMatch=actualStop.status===200&&actualStopBytes.subarray(0,5).toString()==='%PDF-'&&createHash('sha256').update(actualStopBytes).digest('hex')===stop.preview_sha256;
+  mark('D4-A3-CERT second actual PDF fetch exact hash',stopHashMatch);
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-work-stop-synthetic.pdf',actualStopBytes);
+  const independent=await oracle(guardPython+
+    'from pathlib import Path\nimport re, fitz\nfrom hashlib import sha256\n'+
+    'p=json.load(sys.stdin)\nroot=Path(os.environ["DC_EVIDENCE"]).resolve(strict=True)\n'+
+    'assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))\n'+
+    'path=root/"j3-d4-a3-cert-work-stop-synthetic.pdf"\n'+
+    'raw=path.read_bytes();assert sha256(raw).hexdigest()==p["hash"]\n'+
+    'with fitz.open(stream=raw,filetype="pdf") as doc:\n'+
+    ' text=" ".join(page.get_text(sort=True) for page in doc)\n'+
+    ' body=" ".join(text.split())\n'+
+    ' compact=re.sub(r"\\s+","",body).casefold()\n'+
+    ' matches=re.findall(r"du27/11/2026au29/11/2026inclus\\(3jours\\)",compact)\n'+
+    ' print(json.dumps({"hashMatch":True,"exactSentence":bool(matches),"issueDate":"26/11/2026" in compact,"text":body[:4000],"pageCount":len(doc)}))\n',
+    {hash:stop.preview_sha256});
   const dateTokens=stopPdf.text.match(/\d{2}\s*\/\s*\d{2}\s*\/\s*\d{4}/g)||[];
-  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-dates.json',JSON.stringify({dateTokens,expected:['27/11/2026','29/11/2026'],hashMatch:stopPdf.hash===stop.preview_sha256}));
-  deferredMark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&['27/11/2026','29/11/2026'].every(x=>dateTokens.some(t=>t.replace(/\s/g,'')===x)));
+  fs.writeFileSync(process.env.DC_EVIDENCE+'/j3-d4-a3-cert-dates.json',JSON.stringify({dateTokens,expected:['27/11/2026','29/11/2026'],hashMatch:stopHashMatch,pyPDF2Text:stopPdf.text.slice(0,4000),independent}));
+  deferredMark('D4-A3-CERT actual dates and duration',stopPdf.pdf&&stopPdf.hash===stop.preview_sha256&&stopHashMatch&&independent.hashMatch&&independent.exactSentence&&independent.issueDate);
   await post('D4-A3-CERT work stop confirm',certPath+'/confirm',B,certConfirm(stop),200);
   await saveCert('D4-A3-CERT explicit presence editor',{...certBase,certif_type:'Certificat de Présence',custom_content:'',days:0});
   const presence=(await post('D4-A3-CERT actual presence preview',certPath+'/preview',B,certOpts(),200)).body;
