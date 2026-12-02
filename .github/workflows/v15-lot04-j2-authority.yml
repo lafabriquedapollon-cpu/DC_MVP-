@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B02b1 native backend interruption LAB
+name: V1.5 LOT04 J3 D4-B B02b1 workstation recovery LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]

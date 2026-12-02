@@ -827,10 +827,34 @@ try{
      await signal('stop','READY');
      const health=await page.evaluate(async api=>{try{return (await fetch(api+'/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).status}catch{return 0}},api);
      check('actual local backend unreachable after process stop',health===0);
-     const failed=page.waitForEvent('requestfailed',{predicate:r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.method()==='POST',timeout:35000});
-     await confirmation.click();
-     await failed;
-     await gone('network failure removes proof without confirmation',oldUrl);
+     // The actual workstation gate revalidates every 5s and may unmount the
+     // editor before a confirm request is sent. Both paths must fail closed.
+     let sent=false,failed=false,responseStatus=null;
+     const match=r=>new URL(r.url()).pathname===vpath+'/confirm'&&r.method()==='POST';
+     const onRequest=r=>{if(match(r))sent=true};
+     const onFailed=r=>{if(match(r))failed=true};
+     const onResponse=r=>{if(match(r.request()))responseStatus=r.status()};
+     const atRecovery=()=>{const u=new URL(page.url());return u.pathname==='/hub'&&u.searchParams.get('mode-check')==='failed'};
+     page.on('request',onRequest);page.on('requestfailed',onFailed);page.on('response',onResponse);
+     try{
+       if(await confirmation.isVisible()){
+         try{await confirmation.click({timeout:3000});}
+         catch(e){if(!atRecovery()&&await confirmation.isVisible())throw e;}
+       }
+       await page.waitForFunction(k=>{
+         const u=new URL(location.href);
+         const p=document.querySelector('[data-testid="'+k+'-validation-v15"]');
+         return (u.pathname==='/hub'&&u.searchParams.get('mode-check')==='failed')||
+           (p?.getAttribute('data-validation-error')==='true'&&!p.querySelector('iframe'));
+       },kind,{timeout:35000});
+       const recovery=atRecovery();
+       check('backend outage blocks confirm via actual gate or failed request',responseStatus===null&&(recovery||(sent&&failed)),{sent,failed,responseStatus,recovery});
+       await gone('network failure removes proof without confirmation',oldUrl);
+       // Require the workstation fail-closed recovery route, even if a failed
+       // request already cleared the proof before the periodic authority check.
+       await page.waitForURL(u=>u.pathname==='/hub'&&u.searchParams.get('mode-check')==='failed',{timeout:20000});
+       check('workstation gate redirects to recovery hub without document',await validation.count()===0&&await panel.count()===0);
+     }finally{page.off('request',onRequest);page.off('requestfailed',onFailed);page.off('response',onResponse);}
      stage='b02b1-backend-restart';
      await signal('restart','READY');
      const back=await page.evaluate(async api=>{try{return (await fetch(api+'/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).status}catch{return 0}},api);
@@ -838,6 +862,15 @@ try{
      check('backend restart cannot revive previous PDF',await iframe.count()===0&&await confirmation.count()===0);
      const persisted=await callValidation(endpoint);
      check('restart preserves exact saved draft revision and hash',persisted.status===200&&persisted.body.draft.revision===seeded.body.draft.revision&&persisted.body.draft.payload_sha256===seeded.body.draft.payload_sha256);
+     await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
+     await panel.waitFor({timeout:60000});
+     await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-status"]')?.textContent?.includes('Un brouillon existe'),kind);
+     check('return after backend restart requires explicit restore',await validation.count()===0&&await iframe.count()===0);
+     const legacy=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     await legacy.waitFor({state:'visible',timeout:30000});
+     await legacy.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacy.waitFor({state:'hidden'});
+     await restore();
      proof=await generateProof();
      check('fresh proof after backend restart',!proofs.some(p=>p.id===proof.proof_id));
    }
