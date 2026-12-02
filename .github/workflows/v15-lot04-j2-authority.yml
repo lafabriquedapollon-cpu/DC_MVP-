@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B03 R3 compact header and PDF diagnosis LAB
+name: V1.5 LOT04 J3 D4-B B03 targeted offline and native PDF LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]
@@ -7,8 +7,8 @@ on:
       scope:
         description: 'Targeted iteration or full J2 qualification'
         type: choice
-        options: [cycle-ui-b02b2, cycle-ui-b02b1, cycle-ui-b02a, cycle-ui-b01, cycle-ui-after, cycle-ui-before, cycle-preview, archive-boundary, stock-session]
-        default: cycle-ui-after
+        options: [cycle-ui-b03diag, cycle-ui-b02b2, cycle-ui-b02b1, cycle-ui-b02a, cycle-ui-b01, cycle-ui-after, cycle-ui-before, cycle-preview, archive-boundary, stock-session]
+        default: cycle-ui-b03diag
 permissions:
   contents: read
 concurrency:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: ${{ fromJSON(inputs.scope && format('["{0}"]', inputs.scope) || '["cycle-ui-after"]') }}
+        scope: ${{ fromJSON(inputs.scope && format('["{0}"]', inputs.scope) || '["cycle-ui-b03diag"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.scope == 'stock-session' && 40 || startsWith(matrix.scope, 'cycle-ui-') && 20 || 12 }}
     steps:

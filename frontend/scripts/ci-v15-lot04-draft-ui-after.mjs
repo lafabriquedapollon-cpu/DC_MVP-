@@ -9,7 +9,9 @@ const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
 const b02a=process.env.DC_TEST_SCOPE==='cycle-ui-b02a';
 const b02b1=process.env.DC_TEST_SCOPE==='cycle-ui-b02b1';
 const b02b2=process.env.DC_TEST_SCOPE==='cycle-ui-b02b2';
-const targeted=b01||b02a||b02b1||b02b2;
+const b03diag=process.env.DC_TEST_SCOPE==='cycle-ui-b03diag';
+const targeted=b01||b02a||b02b1||b02b2||b03diag;
+const visual=!targeted||b03diag;
 assert(process.env.GITHUB_ACTIONS==='true'&&(targeted||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
 const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
@@ -33,15 +35,15 @@ try{
  let ready=false;
  for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
  assert(ready,'Vite not ready');
- browser=await chromium.launch({headless:targeted,...(!targeted?{ignoreDefaultArgs:['--disable-extensions','--disable-component-extensions-with-background-pages']}:{}),executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+ browser=await chromium.launch({headless:!visual,...(visual?{ignoreDefaultArgs:['--disable-extensions','--disable-component-extensions-with-background-pages']}:{}),executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  // Permit only the isolated local application and Chrome's built-in PDF viewer.
  // No external network is possible in the enclosing loopback-only namespace.
  const routeCounts={local:0,internalPdf:0,blocked:0};
- await context.route('**/*',r=>{
+ await context.route(visual?'http*://**/*':'**/*',r=>{
    const u=new URL(r.request().url());
    if([web,api].includes(u.origin)){routeCounts.local++;return r.continue();}
-   if(!targeted&&((u.protocol==='chrome-extension:'&&u.hostname==='mhjfbmdgcfjbbpaeojofohoefgiehjai')||(u.protocol==='blob:'&&u.origin===web))){routeCounts.internalPdf++;return r.continue();}
+   if(visual&&((u.protocol==='chrome-extension:'&&u.hostname==='mhjfbmdgcfjbbpaeojofohoefgiehjai')||(u.protocol==='blob:'&&u.origin===web))){routeCounts.internalPdf++;return r.continue();}
    routeCounts.blocked++;return r.abort();
  });
  // Transfer only the actual synthetic workstation cookie in memory; login is through the real UI.
@@ -586,7 +588,7 @@ try{
    honoraires:{editor_schema:'honoraires-v1',items:[item],doc_date:date,payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]}
  };
  try{
- for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!(b02a||b02b1||b02b2)||k==='libre')){
+ for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!(b02a||b02b1||b02b2||b03diag)||k==='libre')){
    stage='d4b-'+kind;
    const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind,vpath='/api/documents/validation-v15/'+patient.id+'/'+kind;
    const row=await callValidation(endpoint);assert.equal(row.status,200);
@@ -706,7 +708,7 @@ try{
      return proof;
    };
    let proof=await generateProof();
-   if(!b01&&!b02b1&&!b02b2&&kind==='libre'){
+   if(!b01&&!b02b1&&!b02b2&&!b03diag&&kind==='libre'){
      if(b02a)proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id,stale:true,reason:'edit-revert'});
      // Editor change must destroy the old blob and never re-enable it on reverting.
      const input=page.locator('#document-studio-date');
@@ -1006,7 +1008,16 @@ try{
      proof=await generateProof();
      check('new session creates distinct proof',proof.proof_id!==oldProof.proof_id);
    }
-   for(const width of (targeted?[]:[1440,1280,768,430,390])){
+   if(b03diag){
+     stage='b03diag-independent-pdf';
+     const bytes=await iframe.evaluate(async el=>Array.from(new Uint8Array(await (await fetch(el.getAttribute('src'))).arrayBuffer())));
+     const exact=Buffer.from(bytes);
+     const renderer=execFileSync(process.env.DC_PYTHON,['-c','import sys,fitz,hashlib,json; b=sys.stdin.buffer.read(); d=fitz.open(stream=b,filetype="pdf"); assert 0<len(d)<=20; p=d[0]; p.get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False).save(sys.argv[1]); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"pages":len(d),"textPresent":bool(p.get_text().strip())}))',path.join(evidence,'b03diag-independent-render.png')],{input:exact,timeout:15000});
+     const raster=JSON.parse(renderer.toString());
+     check('independent local PDF raster from exact bytes',raster.sha256===proof.preview_sha256&&raster.pages>0&&raster.textPresent,raster);
+     fs.writeFileSync(path.join(evidence,'b03diag-independent-render.json'),JSON.stringify(raster));
+   }
+   for(const width of (visual?[1440,1280,768,430,390]:[])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
      await validation.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'}));
@@ -1025,7 +1036,7 @@ try{
      }
    }
    await page.setViewportSize({width:1440,height:900});
-   if(!targeted){
+   if(visual){
      stage='d4b-'+kind+'-zoom';
      // Real Chrome browser zoom through its desktop accelerator, not CSS or deviceScaleFactor.
      await page.bringToFront();
@@ -1045,7 +1056,15 @@ try{
            hitFixedAncestor:!!hit&&(()=>{for(let x=hit;x;x=x.parentElement){if(['fixed','sticky'].includes(getComputedStyle(x).position))return true;}return false;})()};
        });
        const first=await zoomHit();
-       let last=first;
+       const offline=page.locator('[data-offline-queue-viewer]');
+       if(await offline.isVisible()){
+         const collapse=offline.getByRole('button',{name:'Réduire le bandeau hors-ligne'});
+         await collapse.click({timeout:10000});
+         await page.locator('[data-offline-queue-collapsed]').waitFor({state:'visible'});
+         check(kind+' offline status remains available after user collapse',await offline.getByRole('button',{name:'Afficher le statut hors-ligne'}).isVisible());
+         await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+       }
+       let last=await zoomHit();
        // Try bounded ordinary user scrolling, never hide overlays or force a click.
        const offsets=[-70,140,-210,280,-350,420];
        for(const dy of offsets){
@@ -1091,7 +1110,7 @@ try{
    const archiveButton=page.getByRole('button',{name:'Enregistrer',exact:true}),printButton=page.getByRole('button',{name:kind==='libre'||kind==='certificat'?'Préparer impression':'Imprimer',exact:true});
    check(kind+' legacy issuance and printing disabled in LAB',await archiveButton.isDisabled()&&await printButton.isDisabled());
  }
- if(!b01&&!b02b1&&!b02b2){
+ if(!b01&&!b02b1&&!b02b2&&!b03diag){
  // Cross-tab revision changes must fail server-side, even when no editor change is visible.
  stage='d4b-stale';
  const k=b02a?'libre':'honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
@@ -1116,8 +1135,8 @@ try{
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
  const raceWon=b02b2&&proofs.some(p=>p.reason==='race'&&!p.stale);
- assert.equal(proofs.filter(p=>!p.stale).length,b02b2?(raceWon?2:1):(b02a||b02b1)?1:5);
- assert.equal(proofs.filter(p=>p.stale).length,b02b2?(raceWon?2:3):b02b1?2:b02a?7:b01?0:1);
+ assert.equal(proofs.filter(p=>!p.stale).length,b02b2?(raceWon?2:1):(b02a||b02b1||b03diag)?1:5);
+ assert.equal(proofs.filter(p=>p.stale).length,b02b2?(raceWon?2:3):b02b1?2:b02a?7:(b01||b03diag)?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}

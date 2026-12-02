@@ -4,10 +4,20 @@ import { CloudOff, RefreshCw, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 
-const OfflineQueueViewerContent: React.FC = () => {
+const OfflineQueueViewerContent: React.FC<{ compactable?: boolean }> = ({ compactable = false }) => {
   const { queue, isOffline } = useOfflineQueue();
+  const [collapsed, setCollapsed] = useState(false);
 
   if (!isOffline && queue.length === 0) return null;
+  if (compactable && collapsed) return (
+    <div data-offline-queue-viewer data-offline-queue-collapsed className="fixed bottom-2 right-2 z-50 max-w-[calc(100%-1rem)]">
+      <button type="button" aria-label="Afficher le statut hors-ligne" aria-expanded={false}
+        onClick={() => setCollapsed(false)}
+        className="min-h-11 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-md focus-visible:ring-2 focus-visible:ring-blue-400">
+        {isOffline ? 'Hors ligne' : 'Synchronisation'} · {queue.length} action{queue.length > 1 ? 's' : ''}
+      </button>
+    </div>
+  );
 
   return (
     <AnimatePresence>
@@ -33,6 +43,7 @@ const OfflineQueueViewerContent: React.FC = () => {
             <span className="bg-slate-800 px-2 py-1 rounded-full text-xs font-bold">
               {queue.length} action{queue.length > 1 ? 's' : ''}
             </span>
+            {compactable && <button type="button" aria-label="Réduire le bandeau hors-ligne" aria-expanded={true} onClick={() => setCollapsed(true)} className="min-h-11 shrink-0 rounded-lg border border-slate-600 px-2 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-blue-400">Réduire</button>}
           </div>
 
           {queue.length > 0 ? (
@@ -98,5 +109,6 @@ export const OfflineQueueViewer: React.FC = () => {
   if (publicPaths.has(pathname)) return <PublicConnectionNotice />;
   if (pathname === '/hub' || pathname === '/control-center'
     || pathname === '/station' || pathname.startsWith('/station/')) return null;
-  return <OfflineQueueViewerContent />;
+  const documentLab = import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && /^\/patients\/\d+$/.test(pathname) && new URLSearchParams(location.search).get('tab') === 'admin';
+  return <OfflineQueueViewerContent key={documentLab ? 'document-lab' : 'standard'} compactable={documentLab} />;
 };
