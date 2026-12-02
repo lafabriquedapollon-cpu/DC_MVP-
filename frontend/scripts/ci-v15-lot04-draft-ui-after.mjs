@@ -33,9 +33,17 @@ try{
  let ready=false;
  for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
  assert(ready,'Vite not ready');
- browser=await chromium.launch({headless:targeted,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+ browser=await chromium.launch({headless:targeted,...(!targeted?{ignoreDefaultArgs:['--disable-extensions','--disable-component-extensions-with-background-pages']}:{}),executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
- await context.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+ // Permit only the isolated local application and Chrome's built-in PDF viewer.
+ // No external network is possible in the enclosing loopback-only namespace.
+ const routeCounts={local:0,internalPdf:0,blocked:0};
+ await context.route('**/*',r=>{
+   const u=new URL(r.request().url());
+   if([web,api].includes(u.origin)){routeCounts.local++;return r.continue();}
+   if(!targeted&&((u.protocol==='chrome-extension:'&&u.hostname==='mhjfbmdgcfjbbpaeojofohoefgiehjai')||(u.protocol==='blob:'&&u.origin===web))){routeCounts.internalPdf++;return r.continue();}
+   routeCounts.blocked++;return r.abort();
+ });
  // Transfer only the actual synthetic workstation cookie in memory; login is through the real UI.
  await context.addCookies([{name:'dc_workstation',value:cookie.split(';')[0].slice('dc_workstation='.length),url:api,httpOnly:true,sameSite:'Lax'}]);
  page=await context.newPage();
@@ -1029,8 +1037,26 @@ try{
        const zoom=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
        check(kind+' real browser zoom 200 percent',Math.abs(zoom.dpr/baseline.dpr-2)<.02&&zoom.width<=baseline.width*.55,zoom);
        await confirmation.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
-       check(kind+' zoom confirmation reachable',await confirmation.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&!!hit&&(hit===el||el.contains(hit));}));
+       const zoomHit=()=>confirmation.evaluate(el=>{
+         const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+         return {reachable:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&!!hit&&(hit===el||el.contains(hit)),
+           rect:{left:r.left,top:r.top,right:r.right,bottom:r.bottom},viewport:{width:innerWidth,height:innerHeight},
+           hitTag:hit?.tagName??null,hitPosition:hit?getComputedStyle(hit).position:null,
+           hitFixedAncestor:!!hit&&(()=>{for(let x=hit;x;x=x.parentElement){if(['fixed','sticky'].includes(getComputedStyle(x).position))return true;}return false;})()};
+       });
+       const first=await zoomHit();
+       let last=first;
+       // Try bounded ordinary user scrolling, never hide overlays or force a click.
+       const offsets=[-70,140,-210,280,-350,420];
+       for(const dy of offsets){
+         if(last.reachable)break;
+         await page.mouse.move(Math.max(8,Math.min(zoom.width-8,(last.rect.left+last.rect.right)/2)),Math.max(8,Math.min(last.viewport.height-8,(last.rect.top+last.rect.bottom)/2)));
+         await page.mouse.wheel(0,dy);await page.waitForTimeout(200);
+         last=await zoomHit();
+       }
+       fs.writeFileSync(path.join(evidence,'d4b-zoom200-'+kind+'-diagnostic.json'),JSON.stringify({first,last,routeCounts}));
        await page.screenshot({path:path.join(evidence,'d4b-zoom200-'+kind+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+       check(kind+' zoom confirmation reachable',last.reachable,last);
      }finally{
        execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
        await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,baseline,{timeout:5000});

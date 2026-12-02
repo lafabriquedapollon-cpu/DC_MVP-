@@ -1,4 +1,4 @@
-name: V1.5 LOT04 J3 D4-B B03 R2 native PDF and browser zoom LAB
+name: V1.5 LOT04 J3 D4-B B03 R3 compact header and PDF diagnosis LAB
 on:
   push:
     branches: [ci/v15-lot04-j2-authority-a7-20261201]

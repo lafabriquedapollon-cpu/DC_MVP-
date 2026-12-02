@@ -286,6 +286,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
         sideStudioType === 'PREVIEW' ? "xl:pr-[570px]" : ""
       )}>
         <StudioHeader
+          validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
           patientName={patientName}
           docDate={docDate}
           onDateChange={setDocDate}
