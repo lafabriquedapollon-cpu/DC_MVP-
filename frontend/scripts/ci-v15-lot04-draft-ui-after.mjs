@@ -7,7 +7,8 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
 const b02a=process.env.DC_TEST_SCOPE==='cycle-ui-b02a';
 const b02b1=process.env.DC_TEST_SCOPE==='cycle-ui-b02b1';
-const targeted=b01||b02a||b02b1;
+const b02b2=process.env.DC_TEST_SCOPE==='cycle-ui-b02b2';
+const targeted=b01||b02a||b02b1||b02b2;
 assert(process.env.GITHUB_ACTIONS==='true'&&(targeted||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
 const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
@@ -576,7 +577,7 @@ try{
    honoraires:{editor_schema:'honoraires-v1',items:[item],doc_date:date,payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:true,is_global_note:false,installments:[]}
  };
  try{
- for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!(b02a||b02b1)||k==='libre')){
+ for(const [kind,value] of Object.entries(fixtures).filter(([k])=>!(b02a||b02b1||b02b2)||k==='libre')){
    stage='d4b-'+kind;
    const endpoint='/api/documents/drafts-v15/'+patient.id+'/'+kind,vpath='/api/documents/validation-v15/'+patient.id+'/'+kind;
    const row=await callValidation(endpoint);assert.equal(row.status,200);
@@ -696,7 +697,7 @@ try{
      return proof;
    };
    let proof=await generateProof();
-   if(!b01&&!b02b1&&kind==='libre'){
+   if(!b01&&!b02b1&&!b02b2&&kind==='libre'){
      if(b02a)proofs.push({kind,id:proof.proof_id,revision:proof.revision,hash:proof.preview_sha256,patientId:patient.id,stale:true,reason:'edit-revert'});
      // Editor change must destroy the old blob and never re-enable it on reverting.
      const input=page.locator('#document-studio-date');
@@ -874,6 +875,52 @@ try{
      proof=await generateProof();
      check('fresh proof after backend restart',!proofs.some(p=>p.id===proof.proof_id));
    }
+   if(b02b2){
+     stage='b02b2-independent-session';
+     // The Node bootstrap login and the real browser login are distinct real access sessions of the same dentist.
+     const otherHeaders={...headers,Cookie:cookie.split(';')[0],'Content-Type':'application/json'};
+     const otherIdentity=await fetch(api+'/api/auth/me',{headers:otherHeaders});
+     const browserIdentity=await callValidation('/api/auth/me');
+     check('independent authenticated session has exact same actor',otherIdentity.status===200&&browserIdentity.status===200&&(await otherIdentity.json()).id===browserIdentity.body.id);
+     const body=p=>({proof_id:p.proof_id,expected_revision:p.revision,preview_sha256:p.preview_sha256,confirm:true});
+     const cross=await fetch(api+vpath+'/confirm',{method:'POST',headers:otherHeaders,body:JSON.stringify(body(proof)),signal:AbortSignal.timeout(15000)});
+     check('same actor different access session cannot confirm previous PDF',cross.status===409);
+     const oldProof=proof;
+     proofs.push({kind,id:oldProof.proof_id,revision:oldProof.revision,hash:oldProof.preview_sha256,patientId:patient.id,stale:true,reason:'session'});
+     const oldUrl=await iframe.getAttribute('src');
+     stage='b02b2-logout';
+     // Real auth service logout via real endpoint: preserve only synthetic in-memory credentials to test revocation.
+     const revokedToken=await page.evaluate(()=>localStorage.getItem('token'));
+     assert(typeof revokedToken==='string'&&revokedToken.length>0);
+     await page.getByTitle('Déconnexion',{exact:true}).click();
+     const logout=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST',{timeout:20000});
+     await page.getByRole('button',{name:'Confirmer',exact:true}).click();
+     check('real session logout revokes access and refresh',(await logout).status()===204);
+     await page.waitForURL(u=>u.pathname==='/login',{timeout:30000});
+     const revoked=await fetch(api+vpath+'/confirm',{method:'POST',headers:{...otherHeaders,Authorization:'Bearer '+revokedToken},body:JSON.stringify(body(oldProof)),signal:AbortSignal.timeout(15000)});
+     check('revoked access token cannot confirm proof',revoked.status===401);
+     // Return to authentication through actual browser navigation, never inject a successful session.
+     check('session exit removes review and previous PDF',await validation.count()===0&&await iframe.count()===0&&await page.evaluate(async u=>{try{await fetch(u);return false}catch{return true}},oldUrl));
+     await page.locator('input[type=email]').fill('ci-owner@example.com');
+     await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+     const logged=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:45000});
+     await page.locator('button[type=submit]').first().click();
+     check('real same actor login creates new session',(await logged).status()===200);
+     await page.waitForFunction(t=>{const x=localStorage.getItem('token');return !!x&&x!==t},revokedToken,{timeout:45000});
+     const replay=await callValidation(vpath+'/confirm','POST',body(oldProof));
+     check('same actor relogin cannot confirm previous session proof',replay.status===409);
+     await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab='+kind);
+     await panel.waitFor({timeout:60000});
+     await page.waitForFunction(k=>document.querySelector('[data-testid="'+k+'-draft-status"]')?.textContent?.includes('Un brouillon existe'),kind);
+     check('new session requires explicit draft restore',await validation.count()===0);
+     const legacy=page.locator('[data-ordonnance-desktop-preview="inline"]');
+     await legacy.waitFor({state:'visible',timeout:30000});
+     await legacy.getByRole('button',{name:'Fermer',exact:true}).click();
+     await legacy.waitFor({state:'hidden'});
+     await restore();
+     proof=await generateProof();
+     check('new session creates distinct proof',proof.proof_id!==oldProof.proof_id);
+   }
    for(const width of (targeted?[]:[1440,1280,768,390])){
      await page.setViewportSize({width,height:900});
      await page.evaluate(()=>document.fonts.ready);
@@ -905,7 +952,7 @@ try{
    const archiveButton=page.getByRole('button',{name:'Enregistrer',exact:true}),printButton=page.getByRole('button',{name:kind==='libre'||kind==='certificat'?'Préparer impression':'Imprimer',exact:true});
    check(kind+' legacy issuance and printing disabled in LAB',await archiveButton.isDisabled()&&await printButton.isDisabled());
  }
- if(!b01&&!b02b1){
+ if(!b01&&!b02b1&&!b02b2){
  // Cross-tab revision changes must fail server-side, even when no editor change is visible.
  stage='d4b-stale';
  const k=b02a?'libre':'honoraires',vp='/api/documents/validation-v15/'+patient.id+'/'+k,dp='/api/documents/drafts-v15/'+patient.id+'/'+k;
@@ -929,8 +976,8 @@ try{
    fs.writeFileSync(path.join(evidence,'j3-d4b-ui-results.json'),JSON.stringify(validationRows,null,2));
    fs.writeFileSync(path.join(evidence,'j3-d4b-proof-ids.json'),JSON.stringify(proofs,null,2));
  }
- assert.equal(proofs.filter(p=>!p.stale).length,(b02a||b02b1)?1:5);
- assert.equal(proofs.filter(p=>p.stale).length,b02b1?2:b02a?7:b01?0:1);
+ assert.equal(proofs.filter(p=>!p.stale).length,(b02a||b02b1||b02b2)?1:5);
+ assert.equal(proofs.filter(p=>p.stale).length,b02b2?1:b02b1?2:b02a?7:b01?0:1);
 
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}

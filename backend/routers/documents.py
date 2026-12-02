@@ -144,12 +144,20 @@ def _require_validation_lab_schema(db):
         raise HTTPException(503, "Validation indisponible : schéma non qualifié")
 
 
+def _validation_session_jti(http_request: Request) -> str:
+    jti = getattr(http_request.state, "authenticated_access_jti", None)
+    if not isinstance(jti, str) or not jti or len(jti) > 128:
+        raise HTTPException(401, "Session de validation non qualifiée")
+    return jti
+
+
 @router.post("/validation-v15/{patient_id}/{kind}/preview")
-async def validation_preview_v15(patient_id: int, kind: str, request: ValidationPreviewV15,
+async def validation_preview_v15(patient_id: int, kind: str, request: ValidationPreviewV15, http_request: Request,
                                 db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
     from backend.services import document_validation_v15 as validation
     _require_validation_lab_schema(db)
-    row, req, context = validation.current(db,current_user,patient_id,kind,request.author_practitioner_id)
+    session_jti = _validation_session_jti(http_request)
+    row, req, context = validation.current(db,current_user,patient_id,kind,request.author_practitioner_id,session_jti)
     if row["revision"] != request.expected_revision:
         raise HTTPException(409,"Révision obsolète")
     before = (row["id"],row["revision"],row["payload_sha256"],context)
@@ -157,18 +165,18 @@ async def validation_preview_v15(patient_id: int, kind: str, request: Validation
     db.rollback()
     result = await generate_document(req, archive=False, preview=True, force=False, db=db, current_user=current_user)
     db.rollback()
-    proof = validation.register_preview(db,current_user,patient_id,kind,request.author_practitioner_id,before,result["pdf_url"],DOCS_DIR)
+    proof = validation.register_preview(db,current_user,patient_id,kind,request.author_practitioner_id,before,result["pdf_url"],DOCS_DIR,session_jti)
     return JSONResponse(proof,headers={"Cache-Control":"no-store"})
 
 
 @router.post("/validation-v15/{patient_id}/{kind}/confirm")
-def validation_confirm_v15(patient_id: int, kind: str, request: ValidationConfirmV15,
+def validation_confirm_v15(patient_id: int, kind: str, request: ValidationConfirmV15, http_request: Request,
                            db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
     from backend.services import document_validation_v15 as validation
     _require_validation_lab_schema(db)
     if request.confirm is not True:
         raise HTTPException(422,"Confirmation explicite requise")
-    proof = validation.confirm(db,current_user,patient_id,kind,request.proof_id,request.expected_revision,request.preview_sha256,DOCS_DIR)
+    proof = validation.confirm(db,current_user,patient_id,kind,request.proof_id,request.expected_revision,request.preview_sha256,DOCS_DIR,_validation_session_jti(http_request))
     return JSONResponse(proof,headers={"Cache-Control":"no-store"})
 
 

@@ -400,7 +400,10 @@ def schema_generation(db):
     return value
 
 
-def current(db, actor, patient_id, kind, author_id):
+def current(db, actor, patient_id, kind, author_id, session_jti):
+    from backend.security import token_blacklist
+    if not isinstance(session_jti, str) or not session_jti or len(session_jti) > 128 or token_blacklist.is_revoked(session_jti, db):
+        raise HTTPException(401, "Session de validation non qualifiée")
     codecs = {"libre": libre_request, "certificat": certificate_request,
               "ordonnance": prescription_request,
               "devis": lambda p,d: accounting_request(p,d,"devis"),
@@ -431,7 +434,8 @@ def current(db, actor, patient_id, kind, author_id):
                       actor.id, actor.nom_complet, actor.get_employer_id(),
                       getattr(actor,"telephone_mobile",None),getattr(actor,"adresse_complete",None),
                       branding, context_epochs(db, patient_id, actor.get_employer_id(), actor.id),
-                      branding_assets(config), render_font_state(), schema_generation(db)])
+                      branding_assets(config), render_font_state(), schema_generation(db),
+                      ["access-session-v1", session_jti]])
     return row, codecs[kind](patient_id,row["payload"]), context
 
 
@@ -470,10 +474,10 @@ def pdf_bytes(documents_dir, relative):
     return sha256(content).hexdigest(), len(content)
 
 
-def register_preview(db, actor, patient_id, kind, author_id, before, pdf_url, documents_dir):
-    row, req, context = current(db,actor,patient_id,kind,author_id)
+def register_preview(db, actor, patient_id, kind, author_id, before, pdf_url, documents_dir, session_jti):
+    row, req, context = current(db,actor,patient_id,kind,author_id,session_jti)
     lock_draft(db,row)
-    row, req, context = current(db,actor,patient_id,kind,author_id)
+    row, req, context = current(db,actor,patient_id,kind,author_id,session_jti)
     if (row["id"],row["revision"],row["payload_sha256"],context) != before:
         raise HTTPException(409,"Brouillon ou contexte modifié pendant le rendu")
     prefix = "static/documents/"
@@ -495,11 +499,11 @@ def register_preview(db, actor, patient_id, kind, author_id, before, pdf_url, do
             "issuance_authorized":False}
 
 
-def confirm(db, actor, patient_id, kind, proof_id, revision, pdf_hash, documents_dir):
+def confirm(db, actor, patient_id, kind, proof_id, revision, pdf_hash, documents_dir, session_jti):
     t = table(db)
-    row, req, context = current(db,actor,patient_id,kind,actor.id)
+    row, req, context = current(db,actor,patient_id,kind,actor.id,session_jti)
     lock_draft(db,row)
-    row, req, context = current(db,actor,patient_id,kind,actor.id)
+    row, req, context = current(db,actor,patient_id,kind,actor.id,session_jti)
     scope = sa.and_(t.c.id==proof_id,t.c.employer_id==actor.get_employer_id(),t.c.actor_id==actor.id,
                    t.c.author_id==actor.id,t.c.patient_id==patient_id,t.c.kind==kind)
     proof = db.execute(sa.select(t).where(scope)).mappings().one_or_none()
