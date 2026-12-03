@@ -3,10 +3,8 @@
 Linux descriptor-relative checks only; unsupported platforms fail closed.
 A verified snapshot is not a permission to issue, print, link or mutate.
 """
-import hashlib
 import os
 from pathlib import Path
-import stat
 
 import sqlalchemy as sa
 from fastapi import HTTPException
@@ -15,6 +13,7 @@ from backend import database, models
 from backend.core.media_paths import get_media_root
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services.document_issuance_preflight_v15 import MAX_PDF_BYTES
+from backend.services.document_issue_filesystem_v15 import PinnedPDF
 
 
 def _check_file(row, archive):
@@ -40,40 +39,36 @@ def _check_file(row, archive):
     size = row["document_size"]
     if type(size) is not int or not 0 < size <= MAX_PDF_BYTES:
         return False
-    dirs = []
-    fd = None
     try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        dirs.append(os.open(root, flags))
-        for part in parts[1:-1]:
-            dirs.append(os.open(part, flags, dir_fd=dirs[-1]))
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     dir_fd=dirs[-1])
-        before = os.fstat(fd)
-        def identity(st):
-            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        if not stat.S_ISREG(before.st_mode) or before.st_size != size:
-            return False
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            data = stream.read(size + 1)
-            after = os.fstat(stream.fileno())
-        if (identity(before) != identity(after)
-                or identity(before) != identity(os.stat(parts[-1], dir_fd=dirs[-1], follow_symlinks=False))
-                or len(data) != size or not data.startswith(b"%PDF-")
-                or hashlib.sha256(data).hexdigest() != row["document_sha256"]):
-            return False
-        import fitz
-        with fitz.open(stream=data, filetype="pdf") as doc:
-            return (doc.page_count > 0 and not doc.needs_pass and not doc.is_repaired
-                    and doc.xref_get_key(-1, "Encrypt")[0] == "null")
+        with PinnedPDF(root, root.joinpath(*parts[1:])) as primary:
+            primary.open_existing()
+            primary.verify(size, row["document_sha256"])
+            os.lseek(primary.fd, 0, os.SEEK_SET)
+            data = bytearray()
+            while len(data) <= size:
+                chunk = os.read(primary.fd, min(65536, size + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) != size or not data.startswith(b"%PDF-"):
+                return False
+            import fitz
+            with fitz.open(stream=bytes(data), filetype="pdf") as doc:
+                if (doc.page_count < 1 or doc.needs_pass or doc.is_repaired
+                        or doc.xref_get_key(-1, "Encrypt")[0] != "null"):
+                    return False
+            if row["document_kind"] != "libre":
+                legacy = root / "documents" / parts[4] / f"{int(parts[5]):02d}" / parts[6]
+                with PinnedPDF(root, legacy) as copy:
+                    copy.open_existing()
+                    copy.verify(size, row["document_sha256"])
+                    primary.verify(size, row["document_sha256"])
+                    copy.verify(size, row["document_sha256"])
+            else:
+                primary.verify(size, row["document_sha256"])
+            return True
     except (OSError, ValueError, RuntimeError):
         return False
-    finally:
-        if fd is not None:
-            os.close(fd)
-        for d in reversed(dirs):
-            os.close(d)
 
 
 def inspect_receipt(actor_id, workstation_id, patient_id, receipt_id):
