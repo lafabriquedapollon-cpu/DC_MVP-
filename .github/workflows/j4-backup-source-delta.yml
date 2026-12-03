@@ -1,0 +1,67 @@
+name: J4 public source delta export only
+on:
+  push:
+    branches: [recovery/j4-backup-export-20261203]
+    paths: ['.github/workflows/j4-backup-source-delta.yml']
+permissions:
+  contents: read
+jobs:
+  delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b947e0d797e05651052d55ebbb65d727e9cc015c
+          persist-credentials: false
+      - name: Verify exact source and export only already public reviewed files
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = b947e0d797e05651052d55ebbb65d727e9cc015c
+          test "$(git rev-parse HEAD^{tree})" = eee26717cd3994a71e396b1df77f211cd3d09cb2
+          python - <<'PY'
+          import hashlib,json,os,re,subprocess
+          from pathlib import Path
+          out=Path(os.environ["RUNNER_TEMP"])/"j4-public-source-delta"
+          out.mkdir(exist_ok=False)
+          expected=[[".github/workflows/lot04-j4-final-consolidated.yml","100644","896e788e2a90eb6c8b16340ca596751a5e800bcf",35614],[".github/workflows/lot04-j4-http-lab.yml","100644","bd1be191bd3a5cf1dc266fd665a2ebd8607dd9b1",4189],[".github/workflows/lot04-j4-windows-integration.yml","100644","a1438b3f661582bfd9957aa69bda56514d224a4f",3404],[".github/workflows/lot04-j4-windows-primitives.yml","100644","803eb4369b46ed3a0743e05dcc22a280739d2751",3860],[".github/workflows/lot04-j4a-recovery.yml","100644","e522a9b6c9563a65c6399f7416b8a794c43f20cb",4268],[".github/workflows/lot04-j4b-consolidated.yml","100644","e2f70e3687516da2ac315796a24d54997ff1e960",20485],[".github/workflows/lot04-j4b1-recovery.yml","100644","e8690170e9fb31a343183ea9c7f75a5afe2602dd",4151],[".github/workflows/lot04-j4b2-persistence.yml","100644","0db1d38d92f2d9fde1ae62701d30cac177e2ccca",4161],[".github/workflows/lot04-j4b3-negative.yml","100644","eba0b2c1cc6e6e841f6226cfc90263508ab0f73f",4603],[".github/workflows/lot04-j4b4-restore.yml","100644","41b07f0c0874ff7884d8a6bdd9a4a9ba60b0714a",4167],[".github/workflows/lot04-j4b5-context-diagnostic.yml","100644","15e5ee7ff7ee0b0deb6dac55583169559a40caeb",4416],[".github/workflows/lot04-j4b5-context-qualification.yml","100644","7075a8698356c34f5c7a2ce5ee4e911f3482507a",24483],[".github/workflows/lot04-j4b6-filesystem.yml","100644","b69daf1a3522753cd54168d15b5d255843631442",28457],["backend/scripts/ci_v15_lot04_j4_http.py","100644","f3c6e2ba814635b09bd845decf72c1feba1ef792",11597],["backend/scripts/ci_v15_lot04_j4_windows_campaign.py","100644","f58c4348317d65644ee333689f49765129a5a758",4884],["backend/scripts/ci_v15_lot04_j4_windows_integration.py","100644","a3ce3abab7370d04a66006d057199d680f3b079e",4942],["backend/scripts/ci_v15_lot04_j4_windows_primitives.py","100644","c46b52395fe5db52071f987cbb576baac91539c1",9416],["backend/scripts/ci_v15_lot04_j4b1_recovery.py","100644","bfa8cda569becedf1970f9662586bc6cfdc47eea",5216],["backend/scripts/ci_v15_lot04_j4b2_persistence.py","100644","3ec4ed3ae78eae1f478993111e3798f930e6befe",5474],["backend/scripts/ci_v15_lot04_j4b3_negative.py","100644","45fb058f1f40242211531ddad97cf985def8429d",7566],["backend/scripts/ci_v15_lot04_j4b4_restore.py","100644","d6cae301c4df3cd9f66eeab2c674c5b14a5a1392",7588],["backend/scripts/ci_v15_lot04_j4b5_context_diagnostic.py","100644","5c46d87fa2360790b57835e181d01606b6e7e6d3",4753],["backend/scripts/ci_v15_lot04_j4b5_context_qualification.py","100644","a2ca73129038f1ec3206f6ddf4513dc5ed32a833",5119],["backend/scripts/ci_v15_lot04_j4b5_fixture.py","100644","c86082b800eb6ccb8e2a2d802c4b982953d235f8",3024],["backend/scripts/ci_v15_lot04_j4b6_filesystem.py","100644","bde0f701d0243c9218bf013c51faa1bd9aa0e2b9",6853],["backend/scripts/ci_v15_lot04_latin_fonts.py","100644","744cccf34382c37601342914df12cf9f3f4fabde",7852],["backend/scripts/j4_http_lab_router.py","100644","d46ac286eb75af4db552dbf07cd7931dce6c630c",5123],["backend/services/document_issue_filesystem_v15.py","100644","6c11cefa339a82101b48ae999dcf22e2a36409e7",4656],["backend/services/document_issue_persistence_v15.py","100644","9e5250932c39a85a68993f7b717e85a025e651d7",10309],["backend/services/document_issue_recovery_v15.py","100644","ad42d7c39a4604eeae6defbf93c50a6483e333eb",5346],["backend/services/document_issue_windows_filesystem_v15.py","100644","0c58cebdca36a461e4df0f09f843b0514fa65fb2",9092],["backend/services/document_latin_fonts.py","100644","cf944ce2b73a3b61c9ecf4136d583073dbd2325f",6527],["backend/services/document_validation_v15.py","100644","98d4f5b1655a70b96f0f71d91865c87bde99c67d",29478]]
+          tree=[]
+          for entry in subprocess.check_output(["git","ls-tree","-r","-z","-l","HEAD"]).split(b"\0"):
+              if not entry: continue
+              info,name=entry.split(b"\t",1)
+              mode,typ,blob,size=info.decode().split()
+              path=name.decode("utf-8")
+              assert typ=="blob" and mode in ("100644","100755")
+              assert not path.startswith("/") and ".." not in Path(path).parts
+              tree.append({"path":path,"mode":mode,"git_blob":blob,"bytes":int(size)})
+          assert len(tree)==1482 and len({x["path"] for x in tree})==1482
+          lookup={x["path"]:x for x in tree}
+          signatures=re.compile(rb"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{35,}|AKIA[A-Z0-9]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}|AIza[A-Za-z0-9_-]{35}")
+          inventory=[]
+          for path,mode,blob,size in expected:
+              assert path.startswith((".github/workflows/lot04-j4","backend/scripts/ci_v15_lot04_","backend/scripts/j4_http_lab_router.py","backend/services/document_"))
+              assert path.endswith((".py",".yml")) and mode=="100644"
+              assert lookup[path]=={"path":path,"mode":mode,"git_blob":blob,"bytes":size}
+              data=subprocess.check_output(["git","cat-file","blob",blob])
+              assert len(data)==size and hashlib.sha1(b"blob "+str(size).encode()+b"\0"+data).hexdigest()==blob
+              data.decode("utf-8")
+              assert not signatures.search(data),"Credential signature found; export refused"
+              target=out/"delta"/path
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(data)
+              inventory.append({**lookup[path],"sha256":hashlib.sha256(data).hexdigest()})
+          assert len(inventory)==33 and sum(x["bytes"] for x in inventory)==301073
+          (out/"tree.json").write_text(json.dumps({"head":"b947e0d797e05651052d55ebbb65d727e9cc015c","tree":"eee26717cd3994a71e396b1df77f211cd3d09cb2","base_tree":"9a836468c94da626fd283ce6f9134f16460646fe","files":tree,"delta":inventory},sort_keys=True),encoding="utf-8")
+          print("J4_EXPORT_EXACT_TREE_1482_PASS")
+          print("J4_EXPORT_PUBLIC_DELTA_33_PASS")
+          print("J4_EXPORT_SIGNATURE_SCAN_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: j4-public-source-delta
+          path: ${{ runner.temp }}/j4-public-source-delta/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
