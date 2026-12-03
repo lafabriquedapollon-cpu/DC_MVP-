@@ -3,49 +3,26 @@
 No routes or clinical authorization. No automatic replay, cleanup or adoption
 of orphan files. Revalidate D4 context inside the LAB effect boundary.
 """
+from contextlib import ExitStack
 from datetime import datetime
+from uuid import uuid4
 from hashlib import sha256
 import os
 from pathlib import Path
-import stat
 
 import sqlalchemy as sa
 from fastapi import HTTPException
 
 from backend import database, models
 from backend.core.media_paths import get_media_root
-from backend.schemas import ConflictResolution
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services import document_issue_recovery_v15 as recovery
 from backend.services.archive_service import ArchiveService
+from backend.services.document_issue_filesystem_v15 import PinnedPDF
 from backend.services.document_issuance_preflight_v15 import (
     MAX_PDF_BYTES, ServerBinding, PreflightRejected, check_confirmed_preview,
 )
 from backend.services import document_validation_v15 as validation
-
-
-def _sync_archive(path, root):
-    """Require successful file and ancestor sync; no best-effort fallback."""
-    parts = path.relative_to(root).parts
-    dirs = []
-    fd = None
-    try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        dirs.append(os.open(root, flags))
-        for part in parts[:-1]:
-            dirs.append(os.open(part, flags, dir_fd=dirs[-1]))
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirs[-1])
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise RuntimeError("Nonregular archive")
-        os.fsync(fd)
-        for directory in reversed(dirs):
-            os.fsync(directory)
-        # The media root is an already provisioned LAB directory.
-    finally:
-        if fd is not None:
-            os.close(fd)
-        for directory in reversed(dirs):
-            os.close(directory)
 
 
 def _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root):
@@ -142,83 +119,50 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                     filename = "j4b-" + rid + ".pdf"
                     today = datetime.now()
                     expected = root / "archives" / str(patient_id) / doc_type.value / str(today.year) / str(today.month) / filename
-                    for parent in expected.parents:
-                        if parent == root:
-                            break
-                        if parent.is_symlink():
-                            raise RuntimeError("Archive parent symlink")
-                    if expected.exists() or expected.is_symlink():
-                        raise RuntimeError("Unexpected archive file")
-                    legacy = None
-                    if kind != "libre":
-                        legacy = root / "documents" / str(today.year) / f"{today.month:02d}" / filename
-                        for parent in legacy.parents:
-                            if parent == root:
-                                break
-                            if parent.is_symlink():
-                                raise RuntimeError("Legacy parent symlink")
-                        if legacy.exists() or legacy.is_symlink():
-                            raise RuntimeError("Unexpected legacy file")
-                    archive, _ = ArchiveService(db).archive_document(
-                        patient_id, content, filename, doc_type,
-                        uploaded_by_id=actor_id, is_accounted=False, commit=False,
-                        on_conflict=ConflictResolution.CANCEL)
-                    path = root / archive.file_path.removeprefix("static/")
-                    if path != expected:
-                        raise RuntimeError("Unexpected archive path")
-                    _checkpoint("file_written")
-                    _sync_archive(path, root)
-                    meta = {"file_path": archive.file_path, "filename": archive.filename}
-                    if not recovery._check_file(row, meta):
-                        raise RuntimeError("Archive verification failed")
-                    if legacy is not None:
-                        _sync_archive(legacy, root)
-                        if not _verify_legacy(legacy, root, content):
-                            raise RuntimeError("Legacy PDF verification failed")
-                    _checkpoint("file_synced")
-                    _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
-                    ledger.complete_with_existing_archive(db, actor, workstation_id,
-                                                          patient_id, rid, archive.id)
-                    _checkpoint("before_commit")
-                    db.commit()
+                    legacy = (root / "documents" / str(today.year) / f"{today.month:02d}" / filename
+                              if kind != "libre" else None)
+                    digest = sha256(content).hexdigest()
+                    conflict = ArchiveService(db).check_conflicts(patient_id, digest, filename, doc_type)
+                    if conflict["has_conflict"]:
+                        raise ValueError(conflict["message"])
+                    # This is a separate LAB writer; legacy routes are unchanged.
+                    # Do not use path-based copy2 or overwrite existing destinations.
+                    with ExitStack() as stack:
+                        files = [stack.enter_context(PinnedPDF(root, p))
+                                 for p in (expected, legacy) if p is not None]
+                        _checkpoint("before_file_create")
+                        for f in files:
+                            f.create(content)
+                        archive = models.DocumentArchive(
+                            patient_id=patient_id, uploaded_by_id=actor_id,
+                            document_type=doc_type, filename=filename, original_filename=filename,
+                            document_group_id=str(uuid4()), version_number=1, is_latest_version=True,
+                            file_hash=digest, file_size=len(content),
+                            file_path="static/" + expected.relative_to(root).as_posix(),
+                            title=filename, tags=[], is_accounted=False, is_collected=False,
+                            payment_status=models.PaiementStatut.EN_ATTENTE,
+                            status=models.DocumentStatus.ACTIF)
+                        db.add(archive)
+                        db.flush()
+                        _checkpoint("file_written")
+                        for f in files:
+                            f.sync(len(content), digest)
+                        _checkpoint("file_synced")
+                        _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
+                        ledger.complete_with_existing_archive(db, actor, workstation_id,
+                                                              patient_id, rid, archive.id)
+                        _checkpoint("before_commit")
+                        # Retain both descriptors, re-open and compare full path
+                        # chains after the last checkpoint, immediately before SQL commit.
+                        for f in files:
+                            f.verify(len(content), digest)
+                        db.commit()
                     _checkpoint("after_commit")
         finally:
             conn.rollback()
             conn.exec_driver_sql("PRAGMA synchronous=" + str(int(previous)))
             conn.commit()
     return recovery.inspect_receipt(actor_id, workstation_id, patient_id, rid)
-
-
-def _verify_legacy(path, root, content):
-    """Check exact regular legacy bytes via no-follow descriptors."""
-    dirs = []
-    fd = None
-    try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        dirs.append(os.open(root, flags))
-        parts = path.relative_to(root).parts
-        for part in parts[:-1]:
-            dirs.append(os.open(part, flags, dir_fd=dirs[-1]))
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     dir_fd=dirs[-1])
-        before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_size != len(content):
-            return False
-        with os.fdopen(fd, "rb") as stream:
-            fd = None
-            saved = stream.read(len(content) + 1)
-            after = os.fstat(stream.fileno())
-        def identity(st):
-            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        return (saved == content and identity(before) == identity(after)
-                and identity(before) == identity(os.stat(parts[-1], dir_fd=dirs[-1], follow_symlinks=False)))
-    except OSError:
-        return False
-    finally:
-        if fd is not None:
-            os.close(fd)
-        for directory in reversed(dirs):
-            os.close(directory)
 
 
 def persist_lab_libre(actor_id, workstation_id, patient_id, proof_id, version,
