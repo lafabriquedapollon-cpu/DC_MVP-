@@ -7,6 +7,7 @@ import type { DrugItem } from './Forms/prescriptionTypes';
 import type { PriceItem, PaymentMode, InstallmentItem } from '../store/useAccountingStore';
 import { normalizeStructuredAccountingItems } from './AccountingOdontogramSourcePolicy';
 import { OfflineQueueReviewSlot } from '../../../components/mobile/OfflineQueueViewer';
+import { FinalizedDeliveryLab, deliveryLabEnabled, type DeliveryKind } from '../../documents/FinalizedDeliveryLab';
 
 export type LibreDraftV15 = {
   editor_schema: 'libre-v1'; title: string; content: string; custom_patient: string;
@@ -316,6 +317,7 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
       </div>
       <p className="text-xs text-text-muted">Cette étape n’archive, n’imprime et n’encaisse rien.</p>
     </div>}
+    {deliveryLabEnabled&&eligible&&<FinalizedDeliveryLab key={patientId+kind+actor} patientId={patientId} kind={kind as DeliveryKind} audience="desktop"/>}
   </section>;
 }
 

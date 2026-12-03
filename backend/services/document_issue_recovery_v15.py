@@ -108,12 +108,57 @@ def _completed_bytes(db, row):
     return _read_verified_file(row, archive)
 
 
+def _delivery_identity(db, actor, workstation_id, patient_id):
+    identity = ledger._identity(db, actor, workstation_id, patient_id)
+    if db.query(models.Patient.id).filter(
+        models.Patient.id == patient_id, models.Patient.employer_id == identity[0],
+        models.Patient.deleted_at.is_(None),
+    ).first() is None:
+        raise HTTPException(404, "Patient introuvable")
+    station = db.get(models.WorkstationMode, workstation_id)
+    if station is None or station.default_experience == "station":
+        raise HTTPException(423, "Poste emetteur indisponible")
+    return identity
+
+
+def list_completed_references(db, actor, patient_id, kind, workstation_id=None):
+    """Bounded metadata only. Each delivery rechecks the archive and exact bytes."""
+    from backend.routers.documents import require_document_permission
+    ledger._require_lab(db)
+    require_document_permission(kind, actor)
+    if workstation_id is not None:
+        _delivery_identity(db, actor, workstation_id, patient_id)
+    if db.query(models.Patient.id).filter(
+        models.Patient.id == patient_id, models.Patient.employer_id == actor.get_employer_id(),
+        models.Patient.deleted_at.is_(None),
+    ).first() is None:
+        raise HTTPException(404, "Patient introuvable")
+    t = ledger._table(db, ledger.TABLE_NAME)
+    q = sa.select(t).where(
+        t.c.employer_id == actor.get_employer_id(), t.c.actor_id == actor.id,
+        t.c.patient_id == patient_id, t.c.document_kind == kind,
+        t.c.status == "COMPLETED",
+    )
+    if workstation_id is not None:
+        q = q.where(t.c.workstation_id == workstation_id)
+    rows = db.execute(q.order_by(t.c.completed_at.desc(), t.c.id.desc()).limit(20)).mappings().all()
+    result = []
+    for row in rows:
+        try:
+            _delivery_identity(db, actor, row["workstation_id"], patient_id)
+        except HTTPException:
+            continue
+        result.append(dict(receipt_id=row["id"], revision=row["document_revision"],
+            sha256=row["document_sha256"], size=row["document_size"]))
+    return result
+
+
 def read_completed_pdf(db, actor, workstation_id, patient_id, kind, receipt_id):
     """LAB-only, strict original actor/workstation scope, never issue or regenerate."""
     from backend.routers.documents import require_document_permission
     ledger._require_lab(db)
     require_document_permission(kind, actor)
-    identity = ledger._identity(db, actor, workstation_id, patient_id)
+    identity = _delivery_identity(db, actor, workstation_id, patient_id)
     row = _scoped_receipt(db, identity, receipt_id)
     if row["document_kind"] != kind:
         raise HTTPException(404, "Recu introuvable")

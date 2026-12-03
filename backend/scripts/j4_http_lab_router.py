@@ -17,7 +17,7 @@ from backend.routers.workstation_mode import _find_workstation, WORKSTATION_COOK
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services import document_validation_v15 as validation
 from backend.services.document_issue_persistence_v15 import persist_lab_document
-from backend.services.document_issue_recovery_v15 import inspect_receipt, read_completed_pdf
+from backend.services.document_issue_recovery_v15 import inspect_receipt, read_completed_pdf, list_completed_references
 from backend.core.media_paths import get_media_root
 
 PREFIX="/api/documents/j4-lab"
@@ -83,6 +83,13 @@ def make_router():
         result=persist_lab_document(identity[1],identity[2],patient_id,body.proof_id,
               body.revision,body.intent_id,key,jti,content,kind=kind)
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
+
+    @router.get("/{patient_id}/{kind}/receipts")
+    def references(patient_id:int,kind:Kind,request:Request,
+                   db=Depends(database.get_db),actor=Depends(get_current_user)):
+        identity,_jti=_scope(db,request,actor,patient_id,kind)
+        return JSONResponse({"receipts":list_completed_references(
+            db,actor,patient_id,kind,identity[2])},headers={"Cache-Control":"no-store, private"})
 
     @router.get("/{patient_id}/{kind}/receipts/{receipt_id}")
     def receipt(patient_id:int,kind:Kind,receipt_id:str,request:Request,
