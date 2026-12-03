@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from reportlab.pdfgen import canvas
 from backend import database, models
 from backend.scripts import ci_v15_lot04_j4a_receipts as fixture
+from backend.scripts import ci_v15_lot04_j4b5_fixture as d4fixture
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services.document_issue_persistence_v15 import persist_lab_libre
 from backend.services.document_issue_recovery_v15 import inspect_receipt
@@ -20,6 +21,7 @@ from backend.core.media_paths import get_media_root
 
 
 def child(label):
+    d4fixture.prepare_fonts()
     args = json.loads(os.environ["J4B2_SYNTH_ARGS"])
     data = (Path(os.environ["DC_LAB_ROOT"]) / ("fixture-" + label + ".pdf")).read_bytes()
     def checkpoint(stage):
@@ -31,6 +33,7 @@ def child(label):
 
 def main():
     fixture._install_candidate_schema()
+    d4fixture.prepare_fonts()
     labels = ("reserved", "file_written", "file_synced", "before_commit", "after_commit", "normal")
     cases = {}
     with database.SessionLocal() as db:
@@ -39,7 +42,6 @@ def main():
         station = fixture._make_station(db, owner.id, "J4B2")
         for label in labels:
             patient = fixture._make_patient(db, owner.id, "J4B2-" + label)
-            proof, _, _, _ = fixture._make_proof(db, actor, patient)
             out = BytesIO()
             pdf = canvas.Canvas(out)
             pdf.drawString(40, 700, "SYNTHETIC ONLY " + label)
@@ -47,11 +49,9 @@ def main():
             data = out.getvalue()
             p = Path(os.environ["DC_LAB_ROOT"]) / ("fixture-" + label + ".pdf")
             p.write_bytes(data)
-            t = ledger._table(db, "document_validation_v15")
-            db.execute(t.update().where(t.c.id == proof).values(
-                preview_sha256=sha256(data).hexdigest(), preview_size=len(data)))
+            proof, session = d4fixture.confirmed(db, actor, patient, "libre", data)
             cases[label] = [actor.id, station.id, patient.id, proof, 1,
-                            str(uuid4()), "j4b2-key-" + label]
+                            str(uuid4()), "j4b2-key-" + label, session]
         db.commit()
     database.engine.dispose()
     for label, args in cases.items():
