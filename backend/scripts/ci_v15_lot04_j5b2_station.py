@@ -21,12 +21,20 @@ def mark(name):
     print("J5B2_" + name + "_PASS", flush=True)
 
 
+def check_security_headers(response):
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["x-xss-protection"] == "1; mode=block"
+    assert response.headers["permissions-policy"] == "camera=(self), microphone=(), geolocation=()"
+
+
 def check_pdf(response):
     assert response.status_code == 200, response.status_code
     assert response.headers["cache-control"] == "no-store, private"
     assert response.headers["pragma"] == "no-cache"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+    check_security_headers(response)
     assert response.headers["content-type"] == "application/pdf"
     with fitz.open(stream=response.content, filetype="pdf") as document:
         assert document.page_count >= 1
@@ -105,6 +113,11 @@ def main():
     station=j4.headers(ids["tok"],ids["locked"])
     staff=j4.headers(ids["tok"],ids["raw"])
     with j4.server() as client:
+        ordinary = client.get("/health")
+        assert ordinary.status_code == 200, ordinary.status_code
+        assert ordinary.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+        check_security_headers(ordinary)
+        mark("MIDDLEWARE_DEFAULT_SECURITY_HEADERS")
         def claim():
             result=client.post(STATION,headers=station)
             created=j4.check(result,201)
