@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc
+          ref: ec2f04692e261678f9c0ad2f971e201e131a49a2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -22,14 +22,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne 'b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc') { throw 'HEAD_MISMATCH' }
+          if ((git rev-parse HEAD) -ne 'ec2f04692e261678f9c0ad2f971e201e131a49a2') { throw 'HEAD_MISMATCH' }
           Write-Host 'J4WIN_EXACT_CANDIDATE_PASS'
           $output = @(& python -B -I backend/scripts/ci_v15_lot04_j4_windows_primitives.py)
           $probeExit = $LASTEXITCODE
           $output | Write-Host
           if ($probeExit -ne 0) { throw 'WINDOWS_PRIMITIVES_FAILED' }
           $markers = @($output | Where-Object { $_ -match '^J4WIN_.*_PASS$' })
-          if ($markers.Count -ne 7) { throw 'WINDOWS_MARKERS_MISSING' }
+          if ($markers.Count -ne 8) { throw 'WINDOWS_MARKERS_MISSING' }
           if (@($output | Where-Object { $_ -match '^J4WIN_HARDLINK_(DETECTED|DENIED)$' }).Count -ne 1) { throw 'HARDLINK_RESULT_MISSING' }
           if (@($output | Where-Object { $_ -match '^J4WIN_DIRECTORY_(FLUSH_RETURNED_SUCCESS|FLUSH_UNSUPPORTED_CODE=\d+|OPEN_WRITE_DENIED_CODE=\d+)$' }).Count -ne 1) { throw 'DIRECTORY_FLUSH_RESULT_MISSING' }
           if ($output -notcontains 'J4WIN_DIAGNOSTIC_COMPLETE_NOT_QUALIFICATION') { throw 'DIAGNOSTIC_INCOMPLETE' }
@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc
+          ref: ec2f04692e261678f9c0ad2f971e201e131a49a2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne 'b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc') { throw 'HEAD_MISMATCH' }
+          if ((git rev-parse HEAD) -ne 'ec2f04692e261678f9c0ad2f971e201e131a49a2') { throw 'HEAD_MISMATCH' }
           Write-Host 'J4WIN_STORAGE_EXACT_CANDIDATE_PASS'
           $lab = Join-Path $env:RUNNER_TEMP ('dc-native-build-' + [guid]::NewGuid().ToString('N'))
           try {
