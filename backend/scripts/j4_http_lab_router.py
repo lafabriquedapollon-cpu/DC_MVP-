@@ -8,7 +8,7 @@ import os
 from typing import Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictBool, Field
 from backend import database, models
 from backend.routers.auth import get_current_user
@@ -17,7 +17,7 @@ from backend.routers.workstation_mode import _find_workstation, WORKSTATION_COOK
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services import document_validation_v15 as validation
 from backend.services.document_issue_persistence_v15 import persist_lab_document
-from backend.services.document_issue_recovery_v15 import inspect_receipt
+from backend.services.document_issue_recovery_v15 import inspect_receipt, read_completed_pdf
 from backend.core.media_paths import get_media_root
 
 PREFIX="/api/documents/j4-lab"
@@ -94,4 +94,16 @@ def make_router():
         db.rollback()
         return JSONResponse(inspect_receipt(identity[1],identity[2],patient_id,receipt_id),
                             headers={"Cache-Control":"no-store"})
+
+    @router.get("/{patient_id}/{kind}/receipts/{receipt_id}/pdf")
+    def deliver(patient_id:int,kind:Kind,receipt_id:str,request:Request,
+                db=Depends(database.get_db),actor=Depends(get_current_user)):
+        identity,_jti=_scope(db,request,actor,patient_id,kind)
+        content=read_completed_pdf(db,actor,identity[2],patient_id,kind,receipt_id)
+        return Response(content,media_type="application/pdf",headers={
+            "Cache-Control":"no-store, private",
+            "Pragma":"no-cache",
+            "X-Content-Type-Options":"nosniff",
+            "Content-Disposition":'attachment; filename="document.pdf"',
+        })
     return router

@@ -117,10 +117,10 @@ def seed():
 def issue_url(patient,kind="libre"):
     return f"{PREFIX}/{patient}/{kind}/issue"
 
-def make_proof(client,ids,patient):
+def make_proof(client,ids,patient,kind="libre"):
     auth=headers(ids["tok"],ids["raw"])
-    path=f"/api/documents/drafts-v15/{patient}/libre"
-    check(client.put(path,headers=auth,json={"expected_revision":0,"payload":{"data":d4.editor("libre")}}),200)
+    path=f"/api/documents/drafts-v15/{patient}/{kind}"
+    check(client.put(path,headers=auth,json={"expected_revision":0,"payload":{"data":d4.editor(kind)}}),200)
     # D4 register_preview is real, PDF is a synthetic fixture (not actual renderer).
     out=BytesIO()
     pdf=canvas.Canvas(out)
@@ -134,12 +134,12 @@ def make_proof(client,ids,patient):
     jti=jwt.decode(ids["tok"],SECRET_KEY,algorithms=[ALGORITHM])["jti"]
     with database.SessionLocal() as db:
         actor=db.get(models.User,ids["actor"])
-        row,req,context=validation.current(db,actor,patient,"libre",actor.id,jti)
-        proof=validation.register_preview(db,actor,patient,"libre",actor.id,
+        row,req,context=validation.current(db,actor,patient,kind,actor.id,jti)
+        proof=validation.register_preview(db,actor,patient,kind,actor.id,
              (row["id"],row["revision"],row["payload_sha256"],context),
              "static/documents/"+relative+"?preview_token="+create_document_preview_token(actor.get_employer_id(),relative),
              ROOT/"documents",jti)
-    confirm=f"/api/documents/validation-v15/{patient}/libre/confirm"
+    confirm=f"/api/documents/validation-v15/{patient}/{kind}/confirm"
     payload={"proof_id":proof["proof_id"],"expected_revision":1,"preview_sha256":proof["preview_sha256"],"confirm":True}
     assert check(client.post(confirm,headers=auth,json=payload),200)["issuance_authorized"] is False
     return {"proof_id":proof["proof_id"],"revision":1,"intent_id":str(uuid4()),"confirm":True},content
