@@ -21,15 +21,25 @@ function isRef(value:unknown):value is Ref {
     Number.isSafeInteger(r.revision)&&r.revision>0&&typeof r.sha256==='string'&&sha.test(r.sha256)&&
     Number.isSafeInteger(r.size)&&r.size>0&&r.size<=MAX_BYTES;
 }
+function localBase(base:string):string|null{
+  try{
+    const url=new URL(base,window.location.origin);
+    if(!['127.0.0.1','localhost'].includes(window.location.hostname)||!['127.0.0.1','localhost'].includes(url.hostname)||
+       !['http:','https:'].includes(url.protocol)||url.username||url.password||url.pathname!=='/'||url.search||url.hash)return null;
+    return url.origin;
+  }catch{return null;}
+}
 async function session(audience:'desktop'|'pocket'):Promise<Session|null>{
   if(!deliveryLabEnabled)return null;
   if(audience==='desktop'){
     const token=getRuntimeAuthToken();
-    return token?{token,base:API_BASE}:null;
+    const base=localBase(API_BASE);
+    return token&&base?{token,base}:null;
   }
   const credentials=await MobileStorage.getCredentials();
   const token=MobileStorage.getBiometricAccessToken()||credentials?.access_token;
-  return credentials&&token?{token,base:resolveMobileApiBaseUrl(credentials.api_base_url)}:null;
+  const base=credentials?localBase(resolveMobileApiBaseUrl(credentials.api_base_url)):null;
+  return token&&base?{token,base}:null;
 }
 export function FinalizedDeliveryLab({patientId,kind,audience}:{
   patientId:string;kind:DeliveryKind;audience:'desktop'|'pocket';
