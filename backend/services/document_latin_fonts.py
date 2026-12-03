@@ -52,22 +52,30 @@ def verified_assets(font_dir):
     for alias, (name, expected) in items.items():
         path = root / name
         try:
-            initial = path.lstat()
-            if not stat.S_ISREG(initial.st_mode) or not 0 < initial.st_size <= 20 * 1024 * 1024:
-                raise LatinFontAssetError("Invalid Latin PDF asset")
-            def identity(info):
-                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            source = identity(initial)
-            with path.open("rb") as stream:
-                if identity(os.fstat(stream.fileno())) != source:
-                    raise LatinFontAssetError("Latin PDF asset changed before read")
-                raw = stream.read(20 * 1024 * 1024 + 1)
-                if len(raw) != initial.st_size or identity(os.fstat(stream.fileno())) != source:
-                    raise LatinFontAssetError("Latin PDF asset changed during read")
-            if identity(path.lstat()) != source or path.is_symlink():
-                raise LatinFontAssetError("Latin PDF asset changed after read")
+            if os.name == "nt":
+                from backend.services.document_issue_windows_filesystem_v15 import read_verified_asset
+                raw, source = read_verified_asset(root, path)
+                if not raw:
+                    raise LatinFontAssetError("Empty Latin PDF asset")
+            else:
+                initial = path.lstat()
+                if not stat.S_ISREG(initial.st_mode) or not 0 < initial.st_size <= 20 * 1024 * 1024:
+                    raise LatinFontAssetError("Invalid Latin PDF asset")
+                def identity(info):
+                    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                source = identity(initial)
+                with path.open("rb") as stream:
+                    if identity(os.fstat(stream.fileno())) != source:
+                        raise LatinFontAssetError("Latin PDF asset changed before read")
+                    raw = stream.read(20 * 1024 * 1024 + 1)
+                    if len(raw) != initial.st_size or identity(os.fstat(stream.fileno())) != source:
+                        raise LatinFontAssetError("Latin PDF asset changed during read")
+                if identity(path.lstat()) != source or path.is_symlink():
+                    raise LatinFontAssetError("Latin PDF asset changed after read")
             digest = sha256(raw).hexdigest()
-        except OSError as exc:
+        except LatinFontAssetError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
             raise LatinFontAssetError("Unreadable Latin PDF asset") from exc
         if digest != expected:
             raise LatinFontAssetError("Latin PDF asset digest mismatch")
