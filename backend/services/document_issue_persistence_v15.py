@@ -18,7 +18,7 @@ from backend.core.media_paths import get_media_root
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services import document_issue_recovery_v15 as recovery
 from backend.services.archive_service import ArchiveService
-from backend.services.document_issue_filesystem_v15 import PinnedPDF
+from backend.services.document_issue_filesystem_v15 import PinnedPDF, supported_platform
 from backend.services.document_issuance_preflight_v15 import (
     MAX_PDF_BYTES, ServerBinding, PreflightRejected, check_confirmed_preview,
 )
@@ -59,7 +59,7 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
     if type(kind) is not str or kind not in ledger.KINDS:
         raise HTTPException(422, "Document kind invalid")
     doc_type = models.DocumentType[ledger.ARCHIVE_TYPES[kind]]
-    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
+    if not supported_platform():
         raise HTTPException(503, "LAB platform unsupported")
     root = get_media_root()
     lab = Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
