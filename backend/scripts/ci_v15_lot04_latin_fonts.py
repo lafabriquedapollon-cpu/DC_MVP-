@@ -8,7 +8,9 @@ from unittest.mock import patch
 import argparse
 import base64
 import json
+import os
 import shutil
+import subprocess
 
 from backend.services.document_latin_fonts import (
     ASSETS, ASSET_SUBDIR, FAMILIES, NOTICE_SHA256, SOURCE_VERSION,
@@ -81,8 +83,14 @@ def qualify():
         update_document_fonts(base, {"font_fr": pref})
         check("preference "+pref, (base.premium_font, base.premium_bold) == FAMILIES[family][:2])
         check("header preference "+pref, (base.header_font, base.header_bold) == FAMILIES[family][:2])
-    with TemporaryDirectory(prefix="dc-latin-fixture-") as tmp:
-        root = Path(tmp)
+    # Use a canonical, newly created fixture directory. Windows TEMP can
+    # contain an 8.3 alias; do not loosen the product path-identity guard.
+    temp_parent = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) if os.name == "nt" else None
+    with TemporaryDirectory(prefix="dc-latin-fixture-", dir=temp_parent) as tmp:
+        root = Path(tmp).resolve(strict=True)
+        assert root.is_dir() and not root.is_symlink()
+        if temp_parent is not None:
+            assert root.parent == temp_parent
         clone = root / ASSET_SUBDIR
         shutil.copytree(FONT_DIR / ASSET_SUBDIR, clone)
         name = ASSETS["DCLatinSans"][0]
@@ -92,6 +100,10 @@ def qualify():
         face.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
         denied("same size alteration denied", lambda: latin_font_state(root))
         face.write_bytes(raw)
+        if os.name == "nt":
+            # Set a distinct timestamp explicitly; NTFS timestamp precision
+            # and cached last-write times must not make this test timing-based.
+            os.utime(face, ns=(face.stat().st_atime_ns, face.stat().st_mtime_ns + 2_000_000_000))
         clone_after = latin_font_state(root)
         check("restored source matches original cache bytes", clone_after["DCLatinSans"]["sha256"] == state["DCLatinSans"]["sha256"])
         check("restored bytes have changed source identity", clone_after != clone_before)
@@ -103,8 +115,22 @@ def qualify():
         denied("missing license denied", lambda: latin_font_state(root))
         shutil.copyfile(FONT_DIR / ASSET_SUBDIR / "LICENSE_DEJAVU", notice)
         face.unlink()
-        face.symlink_to(FONT_DIR / ASSET_SUBDIR / name)
-        denied("symlink face denied", lambda: latin_font_state(root))
+        if os.name == "nt":
+            # Native junction negative on an isolated clone, requiring no
+            # symlink privilege. All links must be rejected, not followed.
+            face.write_bytes(raw)
+            displaced = root / "displaced-fonts"
+            clone.rename(displaced)
+            proc = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "mklink", "/J",
+                                   str(clone), str(displaced)], capture_output=True, timeout=20)
+            assert proc.returncode == 0, "Fixture junction creation failed"
+            try:
+                denied("junction font directory denied", lambda: latin_font_state(root))
+            finally:
+                os.rmdir(clone)
+        else:
+            face.symlink_to(FONT_DIR / ASSET_SUBDIR / name)
+            denied("symlink face denied", lambda: latin_font_state(root))
         cached_face = pdfmetrics.getFont("DCLatinSans").face
         original = cached_face._ttf_data
         with patch.object(cached_face, "_ttf_data", b"synthetic mismatch"):
