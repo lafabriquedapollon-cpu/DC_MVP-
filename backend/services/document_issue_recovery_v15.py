@@ -140,3 +140,24 @@ def inspect_receipt(actor_id, workstation_id, patient_id, receipt_id):
         if _completed_bytes(db, row) is None:
             return hold
         return {"receipt_id": receipt_id, "outcome": "VERIFIED_COMPLETED_SNAPSHOT"}
+
+def read_pocket_completed_pdf(db, actor, patient_id, kind, receipt_id):
+    """Original issuing actor only; caller must authenticate the current paired device.
+
+    No client-supplied workstation, no authorization inherited from a receipt.
+    The original issuing workstation must still be valid. No patient sharing.
+    """
+    from backend.routers.documents import require_document_permission
+    ledger._require_lab(db)
+    require_document_permission(kind, actor)
+    if not ledger._uuid(receipt_id):
+        raise HTTPException(404, "Recu introuvable")
+    t = ledger._table(db, ledger.TABLE_NAME)
+    row = db.execute(sa.select(t).where(
+        t.c.id == receipt_id, t.c.employer_id == actor.get_employer_id(),
+        t.c.actor_id == actor.id, t.c.patient_id == patient_id,
+        t.c.document_kind == kind,
+    )).mappings().one_or_none()
+    if row is None:
+        raise HTTPException(404, "Recu introuvable")
+    return read_completed_pdf(db, actor, row["workstation_id"], patient_id, kind, receipt_id)

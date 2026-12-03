@@ -31,7 +31,7 @@ class IssueRequest(BaseModel):
     intent_id: str=Field(pattern=UUID_PATTERN)
     confirm: StrictBool
 
-def _guard(db, request):
+def _lab_boundary(db, request):
     ledger._require_lab(db)
     root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
     runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -39,6 +39,9 @@ def _guard(db, request):
             or Path(database.engine.url.database).resolve()!=root/"fresh-rehearsal.db"
             or request.client is None or request.client.host!="127.0.0.1"):
         raise HTTPException(503,"LAB boundary rejected")
+
+def _guard(db, request):
+    _lab_boundary(db,request)
     # No cookie-only mutation or ambiguous precedence. No browser deployment.
     if request.cookies.get("access_token") or not request.headers.get("authorization","").startswith("Bearer "):
         raise HTTPException(401,"Explicit bearer required")
