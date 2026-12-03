@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6e50cfcb21167d5d2e77c196fa2b19a90b8d2694
+          ref: b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -22,11 +22,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne '6e50cfcb21167d5d2e77c196fa2b19a90b8d2694') { throw 'HEAD_MISMATCH' }
+          if ((git rev-parse HEAD) -ne 'b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc') { throw 'HEAD_MISMATCH' }
           Write-Host 'J4WIN_EXACT_CANDIDATE_PASS'
           $output = @(& python -B -I backend/scripts/ci_v15_lot04_j4_windows_primitives.py)
-          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_PRIMITIVES_FAILED' }
+          $probeExit = $LASTEXITCODE
           $output | Write-Host
+          if ($probeExit -ne 0) { throw 'WINDOWS_PRIMITIVES_FAILED' }
           $markers = @($output | Where-Object { $_ -match '^J4WIN_.*_PASS$' })
           if ($markers.Count -ne 7) { throw 'WINDOWS_MARKERS_MISSING' }
           if (@($output | Where-Object { $_ -match '^J4WIN_HARDLINK_(DETECTED|DENIED)$' }).Count -ne 1) { throw 'HARDLINK_RESULT_MISSING' }
@@ -40,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6e50cfcb21167d5d2e77c196fa2b19a90b8d2694
+          ref: b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -50,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne '6e50cfcb21167d5d2e77c196fa2b19a90b8d2694') { throw 'HEAD_MISMATCH' }
+          if ((git rev-parse HEAD) -ne 'b6bfbe0c7943146b1af6a2a0150f5cd90c81d6dc') { throw 'HEAD_MISMATCH' }
           Write-Host 'J4WIN_STORAGE_EXACT_CANDIDATE_PASS'
           $lab = Join-Path $env:RUNNER_TEMP ('dc-native-build-' + [guid]::NewGuid().ToString('N'))
           try {
