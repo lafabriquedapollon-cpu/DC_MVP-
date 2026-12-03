@@ -1,0 +1,182 @@
+"""J4 Windows diagnostic only: Win32 sharing and durability primitives.
+
+No clinical data, application database, route, product change or runtime activation.
+The runner is disposable. Directory flush is characterized, not assumed.
+"""
+import ctypes as C
+from ctypes import wintypes as W
+from contextlib import contextmanager
+import hashlib
+import msvcrt
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+K = C.WinDLL("kernel32", use_last_error=True)
+K.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, W.LPVOID, W.DWORD, W.DWORD, W.HANDLE]
+K.CreateFileW.restype = W.HANDLE
+K.CloseHandle.argtypes = [W.HANDLE]
+K.CloseHandle.restype = W.BOOL
+K.FlushFileBuffers.argtypes = [W.HANDLE]
+K.FlushFileBuffers.restype = W.BOOL
+K.GetFileInformationByHandle.argtypes = [W.HANDLE, W.LPVOID]
+K.GetFileInformationByHandle.restype = W.BOOL
+
+INVALID = C.c_void_p(-1).value
+READ = 0x80000000
+WRITE = 0x40000000
+ATTR = 0x80
+SHARE_READ, SHARE_WRITE = 1, 2
+CREATE_NEW, OPEN_EXISTING = 1, 3
+REPARSE, BACKUP, THROUGH = 0x00200000, 0x02000000, 0x80000000
+REPARSE_ATTRIBUTE, DIRECTORY_ATTRIBUTE = 0x400, 0x10
+
+class Info(C.Structure):
+    _fields_ = [("attributes",W.DWORD),("created",W.FILETIME),("accessed",W.FILETIME),
+                ("written",W.FILETIME),("volume",W.DWORD),("size_hi",W.DWORD),
+                ("size_lo",W.DWORD),("links",W.DWORD),("id_hi",W.DWORD),("id_lo",W.DWORD)]
+
+def info(handle):
+    value = Info()
+    if not K.GetFileInformationByHandle(handle,C.byref(value)):
+        raise C.WinError(C.get_last_error())
+    return value
+
+def open_handle(path, access, share, mode=OPEN_EXISTING, flags=REPARSE):
+    handle = K.CreateFileW(str(path), access, share, None, mode, flags, None)
+    if handle == INVALID:
+        raise C.WinError(C.get_last_error())
+    return handle
+
+@contextmanager
+def opened(path, access, share, mode=OPEN_EXISTING, flags=REPARSE):
+    handle = open_handle(path,access,share,mode,flags)
+    try:
+        yield handle
+    finally:
+        if not K.CloseHandle(handle):
+            raise C.WinError(C.get_last_error())
+
+def identity(value):
+    return value.volume,value.id_hi,value.id_lo
+
+def deny(call, codes):
+    try:
+        call()
+    except OSError as error:
+        assert error.winerror in codes, error.winerror
+    else:
+        raise AssertionError("Expected Win32 rejection")
+
+def child(mode, path, other):
+    code = """import os,sys
+from pathlib import Path
+mode,p,q=sys.argv[1:]
+p,q=Path(p),Path(q)
+try:
+    if mode=='write':
+        with p.open('r+b') as f: f.write(b'ALTERED')
+    elif mode=='delete': p.unlink()
+    elif mode=='rename': p.rename(q)
+    elif mode=='link': os.link(p,q)
+    else: raise AssertionError(mode)
+except OSError as e:
+    print('DENIED',e.winerror)
+else:
+    print('APPLIED')
+"""
+    proc = subprocess.run([sys.executable,"-I","-c",code,mode,str(path),str(other)],
+                          capture_output=True,text=True,timeout=20)
+    assert proc.returncode == 0, "Child probe failed"
+    result = proc.stdout.strip()
+    assert result == "APPLIED" or result in {"DENIED 5","DENIED 32","DENIED 33"}, result
+    return result
+
+def main():
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="dc-j4-win-probe-",dir=runner) as name:
+        lab = Path(name)
+        parent = lab/"archive"
+        parent.mkdir()
+        target = parent/"synthetic.pdf"
+        other = lab/"other"
+        content = b"%PDF-1.4 synthetic Win32 primitive only\n"
+        with opened(parent, ATTR, SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as directory:
+            first = info(directory)
+            assert first.attributes & DIRECTORY_ATTRIBUTE and not first.attributes & REPARSE_ATTRIBUTE
+            print("J4WIN_DIRECTORY_IDENTITY_PASS",flush=True)
+            handle = open_handle(target,READ|WRITE,0,CREATE_NEW,REPARSE|THROUGH)
+            try:
+                fd = msvcrt.open_osfhandle(handle, os.O_BINARY|os.O_RDWR)
+            except BaseException:
+                K.CloseHandle(handle)
+                raise
+            with os.fdopen(fd,"w+b") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+                native = msvcrt.get_osfhandle(stream.fileno())
+                assert K.FlushFileBuffers(native)
+                state = info(native)
+                assert not state.attributes & (DIRECTORY_ATTRIBUTE|REPARSE_ATTRIBUTE) and state.links == 1
+                stream.seek(0)
+                assert hashlib.sha256(stream.read()).digest() == hashlib.sha256(content).digest()
+                print("J4WIN_EXCLUSIVE_FILE_FLUSH_HASH_PASS",flush=True)
+                for mode in ("write","delete","rename"):
+                    assert child(mode,target,other).startswith("DENIED "),mode
+                print("J4WIN_COMPETING_WRITE_DELETE_RENAME_DENIED_PASS",flush=True)
+                # A link may be creatable despite sharing restrictions. Observe
+                # and require detectable link count rather than assume prevention.
+                outcome = child("link",target,other)
+                if outcome == "APPLIED":
+                    assert info(native).links == 2
+                    print("J4WIN_HARDLINK_DETECTED",flush=True)
+                else:
+                    assert info(native).links == 1
+                    print("J4WIN_HARDLINK_DENIED",flush=True)
+            if other.exists():
+                other.unlink()
+            assert child("rename",parent,other).startswith("DENIED ")
+            with opened(parent,ATTR,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as again:
+                assert identity(info(again)) == identity(first)
+            print("J4WIN_PARENT_RENAME_DENIED_PASS",flush=True)
+        # Collision: must be refused without changing existing bytes.
+        def collide():
+            with opened(target,READ|WRITE,0,CREATE_NEW,REPARSE|THROUGH):
+                pass
+        deny(collide,{80,183})
+        assert target.read_bytes() == content
+        print("J4WIN_CREATE_NEW_COLLISION_PASS",flush=True)
+        # Use a directory junction, no symlink privilege requirement.
+        destination = lab/"sentinel"
+        destination.mkdir()
+        junction = lab/"junction"
+        proc = subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(destination)],
+                              capture_output=True,timeout=20)
+        assert proc.returncode == 0,"Junction creation failed"
+        try:
+            with opened(junction,ATTR,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as link:
+                assert info(link).attributes & REPARSE_ATTRIBUTE
+            assert not list(destination.iterdir())
+            print("J4WIN_JUNCTION_IDENTIFIED_PASS",flush=True)
+        finally:
+            os.rmdir(junction)
+        # Characterization only. No directory durability claim from file flush.
+        try:
+            with opened(parent,READ|WRITE,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as directory:
+                if K.FlushFileBuffers(directory):
+                    print("J4WIN_DIRECTORY_FLUSH_RETURNED_SUCCESS",flush=True)
+                else:
+                    print("J4WIN_DIRECTORY_FLUSH_UNSUPPORTED_CODE="+str(C.get_last_error()),flush=True)
+        except OSError as exc:
+            print("J4WIN_DIRECTORY_OPEN_WRITE_DENIED_CODE="+str(exc.winerror),flush=True)
+    assert not lab.exists()
+    print("J4WIN_CLEANUP_PASS",flush=True)
+    print("J4WIN_DIAGNOSTIC_COMPLETE_NOT_QUALIFICATION",flush=True)
+
+if __name__ == "__main__":
+    main()
