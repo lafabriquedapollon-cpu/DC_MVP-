@@ -16,6 +16,7 @@ interface StudioFooterProps {
   total?: number;
   sideStudioType: 'NONE' | 'PREVIEW';
   onTogglePreview: () => void;
+  validationLab?: boolean;
 }
 
 export const StudioFooter: React.FC<StudioFooterProps> = ({
@@ -26,7 +27,8 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
   onCloseWarning,
   total,
   sideStudioType,
-  onTogglePreview
+  onTogglePreview,
+  validationLab = false
 }) => {
   const preparesFreshPdf = activeTab === 'certificat' || activeTab === 'libre';
   const isAccounting = activeTab === 'devis' || activeTab === 'honoraires';
@@ -64,7 +66,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
 
       <div className={cn(
         "grid items-center gap-2",
-        isHonoraires ? "grid-cols-[92px_1fr] sm:grid-cols-[120px_minmax(260px,0.8fr)_minmax(320px,1fr)]" : "grid-cols-1 sm:grid-cols-[auto_1fr]"
+        isHonoraires ? (validationLab ? "grid-cols-1 xl:grid-cols-[120px_minmax(0,0.8fr)_minmax(0,1fr)]" : "grid-cols-[92px_1fr] sm:grid-cols-[120px_minmax(260px,0.8fr)_minmax(320px,1fr)]") : "grid-cols-1 sm:grid-cols-[auto_1fr]"
       )}>
         {(activeTab === 'devis' || activeTab === 'honoraires') && typeof total === 'number' ? (
           <div className="flex h-full min-h-9 items-center justify-between gap-2 rounded-xl bg-background px-2 py-1 dark:bg-slate-900">
@@ -102,7 +104,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
               ))}
             </div>
 
-            <div aria-label="Mode de paiement" className="col-span-2 grid grid-cols-4 gap-1 rounded-xl bg-input-field p-1 dark:bg-slate-900 sm:col-span-1">
+            <div aria-label="Mode de paiement" className={cn("grid gap-1 rounded-xl bg-input-field p-1 dark:bg-slate-900", validationLab ? "grid-cols-2 sm:grid-cols-4" : "col-span-2 grid-cols-4 sm:col-span-1")}>
               {(['Espèces', 'TPE', 'Chèque', 'Virement'] as const).map(mode => (
                 <button
                   key={mode}
@@ -145,7 +147,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
         <button
           type="button"
           onClick={() => onGenerate(true, false, false, false)}
-          disabled={loading}
+          disabled={loading||validationLab}
           className="min-h-9 min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-5 py-1.5 bg-card dark:bg-slate-900 text-text-main dark:text-text-muted border border-border-main dark:border-white/10 rounded-xl text-[9px] sm:text-[10px] font-black uppercase tracking-normal sm:tracking-wider whitespace-nowrap hover:border-primary hover:text-primary transition-all active:scale-95 disabled:opacity-50 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           <Archive size={14} className="shrink-0" /> <span>{activeTab === 'echeancier' ? 'Générer PDF' : 'Enregistrer'}</span>
@@ -156,7 +158,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
           onClick={() => preparesFreshPdf
             ? onGenerate(true, false, false, true)
             : onGenerate(false, true, false, false)}
-          disabled={loading}
+          disabled={loading||validationLab}
           className="min-h-9 min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-6 py-1.5 bg-slate-900 dark:bg-card text-white dark:text-text-main rounded-xl text-[9px] sm:text-[10px] font-black uppercase tracking-normal sm:tracking-wider whitespace-nowrap hover:bg-black dark:hover:bg-input-field transition-all shadow-md active:scale-95 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
         >
           <Printer size={14} className="shrink-0" />
@@ -164,7 +166,9 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
         </button>
       </div>
 
-      {showPrintWarning && !preparesFreshPdf && typeof document !== 'undefined' && createPortal(
+      {validationLab&&<p className="text-xs text-text-muted">Laboratoire : émission et impression désactivées.</p>}
+
+      {showPrintWarning && !validationLab && !preparesFreshPdf && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 sm:p-8 animate-in fade-in zoom-in-95 duration-300">
           <div
             className="flex flex-col items-center text-center max-w-sm bg-card dark:bg-slate-950 p-6 sm:p-8 rounded-3xl shadow-2xl border border-border-main dark:border-white/10"

@@ -210,6 +210,7 @@ async def lifespan(app: FastAPI):
     firebase_sync_task = None
     patient_relay_task = None
     station_ttl_cleanup_task = None
+    preview_cleanup_task = None
     try:
         boot_policy = assert_runtime_startup_allowed(_cfg)
 
@@ -304,6 +305,12 @@ async def lifespan(app: FastAPI):
             and str(_cfg.ENVIRONMENT).lower() in {"cabinet", "production"}
             else None
         )
+        preview_cleanup_task = (
+            asyncio.create_task(_periodic_cycle_preview_cleanup())
+            if boot_policy != REHEARSAL_MIGRATION_ONLY
+            and str(_cfg.ENVIRONMENT).lower() in {"cabinet", "production"}
+            else None
+        )
 
     except asyncio.CancelledError:
         raise
@@ -319,6 +326,8 @@ async def lifespan(app: FastAPI):
         patient_relay_task.cancel()
     if station_ttl_cleanup_task is not None:
         station_ttl_cleanup_task.cancel()
+    if preview_cleanup_task is not None:
+        preview_cleanup_task.cancel()
     logger.info("Arret de l'API...")
 
 
@@ -421,6 +430,30 @@ def _station_ttl_sweep_once() -> int:
             if cleaned < STATION_SESSION_SWEEP_BATCH_SIZE:
                 break
     return total
+
+
+def _cycle_preview_sweep_once(*, now=None) -> int:
+    from pathlib import Path
+    from backend.services.cycle_preview_retention import purge_expired_previews
+
+    with database.SessionLocal() as db:
+        def referenced(path):
+            return db.query(models.DocumentArchive.id).filter(
+                models.DocumentArchive.file_path == path
+            ).first() is not None
+        return purge_expired_previews(Path(MEDIA_DIR) / "documents", now=now, is_referenced=referenced)
+
+
+async def _periodic_cycle_preview_cleanup() -> None:
+    from backend.services.cycle_preview_retention import SWEEP_INTERVAL_SECONDS
+    while True:
+        try:
+            await run_in_threadpool(_cycle_preview_sweep_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Cycle preview cleanup failed; will retry.")
+        await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
 
 async def _periodic_station_session_cleanup() -> None:
@@ -1022,7 +1055,12 @@ async def serve_documents(
         preview_token = request.query_params.get("preview_token")
         if not verify_document_preview_token(preview_token, employer_id, rel_path):
             raise HTTPException(status_code=404, detail="Fichier non référencé")
-    return _serve_protected_file(os.path.join(str(MEDIA_DIR), "documents"), rel_path)
+    # Authorization and all ORM reads are complete. Do not hold the shared
+    # request DB connection while FileResponse asynchronously streams bytes:
+    # concurrent downloads must not exhaust the SQLCipher QueuePool.
+    response = _serve_protected_file(os.path.join(str(MEDIA_DIR), "documents"), rel_path)
+    db.close()
+    return response
 
 # Pièces jointes d'actes — AUTH + tenant requis (stockées dans uploads/actes/).
 @app.get("/api/static/uploads/actes/{filename}", include_in_schema=False)

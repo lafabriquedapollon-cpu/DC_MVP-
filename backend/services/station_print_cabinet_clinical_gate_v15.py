@@ -52,7 +52,8 @@ def clinically_recheck_cabinet_print(
     This is an internal verification helper, not a session/print endpoint.
     Identity inputs come from the authenticated Cabinet dependencies, not
     client-provided actor IDs. The existing ORM Session owns the transaction.
-    Exception/IO errors propagate (fail closed). Never calls db.commit().
+    Archive validation/IO failures deny without exposing an archive oracle.
+    Unexpected database errors propagate. Never calls db.commit().
     """
     def deny(reason: str) -> CabinetPrintClinicalGate:
         return CabinetPrintClinicalGate(False, reason)
@@ -113,7 +114,10 @@ def clinically_recheck_cabinet_print(
 
     # Re-read immutable bytes from the canonical archive path. The helper
     # rejects symlinks/path traversal, size mismatch and wrong SHA256.
-    pdf_bytes = verified_care_sheet_bytes(locked_document)
+    try:
+        pdf_bytes = verified_care_sheet_bytes(locked_document)
+    except (ValueError, OSError):
+        return deny("ARCHIVE_FILE_UNTRUSTED")
     if hashlib.sha256(pdf_bytes).hexdigest() != expected_sha256:
         return deny("ARCHIVE_DIGEST_CHANGED")
 

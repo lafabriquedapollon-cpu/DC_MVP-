@@ -8,14 +8,32 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from backend import models
+from backend.config import settings
+
+
+def is_reserved_platform_identity(user: object) -> bool:
+    """A reserved platform account is never a clinical practitioner.
+
+    Deny by configured identity even if the authentication candidate is disabled
+    or the account cannot currently prove its platform credentials. This is a
+    restriction, never a grant of platform privilege.
+    """
+    email = str(getattr(user, 'email', '') or '').strip().lower()
+    reserved = str(settings.SUPERADMIN_EMAIL or '').strip().lower()
+    return bool(reserved and email == reserved)
 
 
 def is_assignable_practitioner(user: models.User, employer_id: int) -> bool:
     """Return True only for an active, approved practitioner in the same cabinet."""
+    if is_reserved_platform_identity(user):
+        return False
     if not user.is_active or user.approval_status != models.ApprovalStatus.APPROVED.value:
         return False
+    # Root ADMIN is a cabinet-administration role, not proof of clinical credentials.
+    # Preserve the account and its administrative rights; clinical eligibility stays
+    # denied until separately verified and explicitly authorized. No automatic migration.
     if user.id == employer_id:
-        return user.role in (models.UserRole.DENTISTE, models.UserRole.ADMIN)
+        return user.role == models.UserRole.DENTISTE
     return user.employer_id == employer_id and user.role == models.UserRole.DENTISTE
 
 

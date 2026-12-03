@@ -13,6 +13,7 @@ Workflow :
 
 Pending + approved comptent dans le quota (evite le gaming).
 """
+import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -231,7 +232,9 @@ def create_team_member(
     return new_user
 
 
-def _write_unarchived_member(db: Session, member: models.User, values: dict, *, action: str, expected_approval=None):
+def _write_unarchived_member(db: Session, member: models.User, values: dict, *, action: str, expected_approval=None, permission_actor: Optional[models.User] = None):
+    if "permissions" in values and (permission_actor is None or permission_actor.id != member.employer_id):
+        raise HTTPException(status_code=403, detail="Autorité de modification des permissions requise.")
     # Check archive state at the actual SQL write, not only at the earlier read.
     stmt = update(models.User).where(
         models.User.id == member.id,
@@ -240,13 +243,37 @@ def _write_unarchived_member(db: Session, member: models.User, values: dict, *, 
     )
     if expected_approval is not None:
         stmt = stmt.where(models.User.approval_status == expected_approval)
+    # Protect the preserved historical entitlement against concurrent
+    # owner changes: a stale ADMIN grant snapshot must never restore a revoke.
+    if "permissions" in values and member.role == models.UserRole.ADMIN:
+        stmt = stmt.where(
+            models.User.permissions == member.permissions
+            if member.permissions is not None else models.User.permissions.is_(None)
+        )
     result = db.execute(stmt.values(**values).execution_options(
         synchronize_session=False, dc_team_mutation=action,
     ))
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="Compte archive ou modifie concurremment.")
-    db.commit()
+    try:
+        if "permissions" in values:
+            # Record the applied grant set, not a possibly stale prior snapshot.
+            # The update and its audit entry share one database transaction.
+            db.add(models.AuditLog(
+                employer_id=member.employer_id,
+                user_id=permission_actor.id,
+                action="TEAM_PERMISSIONS_UPDATED",
+                resource_type="User",
+                resource_id=str(member.id),
+                details=json.dumps({"applied_permissions": values["permissions"]}, sort_keys=True, separators=(",", ":")),
+            ))
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        if "permissions" in values:
+            raise HTTPException(status_code=500, detail="TEAM_PERMISSION_AUDIT_COMMIT_FAILED") from exc
+        raise
     db.refresh(member)
     return member
 
@@ -368,12 +395,25 @@ def update_team_member(
         values["hashed_password"] = get_password_hash(updates.new_password)
     if updates.permissions is not None:
         values["permissions"] = sanitize_permissions(updates.permissions, member.permissions or {})
+        # DEC-R2-01 is a dedicated historical read entitlement, not a
+        # generic team grant. Existing ADMIN members only; strict boolean.
+        # A legacy editor that omits the field must not erase it.
+        if member.role == models.UserRole.ADMIN:
+            prior = member.permissions or {}
+            if "bilan_read" in updates.permissions:
+                requested = updates.permissions["bilan_read"]
+                if type(requested) is not bool:
+                    raise HTTPException(status_code=422, detail="BILAN_READ_BOOLEAN_REQUIRED")
+                values["permissions"]["bilan_read"] = requested
+            elif "bilan_read" in prior:
+                values["permissions"]["bilan_read"] = prior["bilan_read"] is True
 
     if not values:
         return member
     return _write_unarchived_member(
         db, member, values, action="update",
         expected_approval=member.approval_status if updates.is_active is True else None,
+        permission_actor=current_user,
     )
 
 

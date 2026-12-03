@@ -404,7 +404,7 @@ const SmartRootRouter = () => {
 // APP PRINCIPAL
 // =============================================================================
 
-import { OfflineQueueViewer } from './components/mobile/OfflineQueueViewer';
+import { OfflineQueueViewer, OfflineQueueReviewProvider } from './components/mobile/OfflineQueueViewer';
 
 function App() {
   const [, setAnimatedBg] = useState(() => safeStorage.get('app_background_animated') === 'true');
@@ -447,6 +447,7 @@ function CabinetRouteTree() {
   }, [location.pathname]);
   return (
     <PatientDraftRouteGuard>
+      <OfflineQueueReviewProvider>
       <OfflineQueueViewer />
       <ContextualToaster />
       <Routes>
@@ -503,6 +504,7 @@ function CabinetRouteTree() {
           </CabinetAuthTransitionBoundary>
         } />
       </Routes>
+      </OfflineQueueReviewProvider>
     </PatientDraftRouteGuard>
   );
 }

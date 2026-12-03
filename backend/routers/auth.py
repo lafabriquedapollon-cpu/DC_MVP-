@@ -132,6 +132,9 @@ async def get_current_user(
             user,
             session_jti=str(jti) if jti else None,
         )
+    # Server-authenticated access-session identity for narrowly scoped consumers.
+    # Never expose the token or accept a caller-provided session identifier.
+    request.state.authenticated_access_jti = jti if isinstance(jti, str) else None
     return user
 
 

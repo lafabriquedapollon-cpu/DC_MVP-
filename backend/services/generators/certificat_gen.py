@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import re
+from copy import deepcopy
 from datetime import datetime, date
 from xml.sax.saxutils import escape
 from reportlab.lib import colors
@@ -54,27 +55,33 @@ class CertificateSignatureSpace(Flowable):
 
     def wrap(self, availWidth, availHeight):
         self.width = availWidth
-        self.height = self.signature_height
-        return availWidth, self.signature_height
+        # Wrap the complete signer identity; never truncate or shrink it
+        # to fit a fixed-width signature line.
+        style = ParagraphStyle(
+            "CertificateSignatureCaption", fontName=self.font_name,
+            fontSize=8, leading=10, textColor=self.text_color,
+            alignment=TA_RIGHT, splitLongWords=True,
+        )
+        caption = escape(SIGNATURE_LABEL)
+        if self.signer_name:
+            caption = "Dr " + escape(self.signer_name) + "<br/>" + caption
+        self._caption = Paragraph(caption, style)
+        _, self._caption_height = self._caption.wrap(availWidth, availHeight)
+        self.height = self.signature_height + self._caption_height
+        return availWidth, self.height
 
     def draw(self):
         canvas = self.canv
         canvas.saveState()
         effective_line_width = min(self.line_width, self.width * 0.55)
         line_start = self.width - effective_line_width
-        line_y = 0.62 * cm
+        line_y = self._caption_height + 0.35 * cm
 
         canvas.setStrokeColor(self.text_color)
         canvas.setLineWidth(0.5)
         canvas.line(line_start, line_y, self.width, line_y)
 
-        canvas.setFillColor(self.text_color)
-        canvas.setFont(self.font_name, 7.5)
-        canvas.drawCentredString(
-            line_start + effective_line_width / 2,
-            0.26 * cm,
-            self._signature_caption(),
-        )
+        self._caption.drawOn(canvas, 0, 0.10 * cm)
         canvas.restoreState()
 
 
@@ -415,7 +422,8 @@ class CertificatGenerator:
         # Les certificats standard restent compacts sans devenir illisibles.
         # Le certificat médical libre reste à taille normale et peut s'étendre sur plusieurs pages.
         for compression_factor in _certificate_compression_factors(is_free_medical):
-            scaled_elements = self._scale_elements(elements, compression_factor)
+            # ReportLab consumes the story in build(); every attempt needs fresh flowables.
+            scaled_elements = self._scale_elements(deepcopy(elements), compression_factor)
             doc = SimpleDocTemplate(
                 filepath, pagesize=A5,
                 rightMargin=m_right, leftMargin=m_left,

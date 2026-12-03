@@ -195,7 +195,7 @@ class AccountingGenerator:
         header_content = [[Paragraph(patient_text, adaptive_patient_style), Paragraph(f"Le : <u>{current_date}</u>", style_right)]]
         return Table(header_content, colWidths=[7.0*cm, 4.8*cm])
 
-    def _create_installments_table(self, installments, total_honoraires, p_color):
+    def _create_installments_table(self, installments, total_honoraires, p_color, *, planned=False):
         """Crée un tableau de suivi des règlements (échéancier)."""
         if not installments:
             return None
@@ -205,7 +205,7 @@ class AccountingGenerator:
         
         header_style = ParagraphStyle(name='InstHeader', fontName=font_bold, fontSize=9, textColor=colors.white, alignment=TA_CENTER)
         text_style = ParagraphStyle(name='InstText', fontName=font_main, fontSize=9, textColor=p_color, alignment=TA_CENTER)
-        table_data = [[Paragraph("ÉCHÉANCE / AVANCE", header_style), Paragraph("DATE", header_style), Paragraph("MONTANT (MAD)", header_style)]]
+        table_data = [[Paragraph("ÉCHÉANCE PRÉVUE" if planned else "ÉCHÉANCE / AVANCE", header_style), Paragraph("DATE", header_style), Paragraph("MONTANT (MAD)", header_style)]]
         
         total_verse = 0.0
         for inst in installments:
@@ -227,18 +227,24 @@ class AccountingGenerator:
         verse_amount_style = self.base_template.get_adaptive_style(text_style, verse_text, amt_col_w, min_fs=6.5)
         reste_amount_style = self.base_template.get_adaptive_style(reste_style, reste_text, amt_col_w, min_fs=6.5)
 
-        table_data.append([Paragraph("TOTAL VERSÉ", summary_style), "", Paragraph(verse_text, verse_amount_style)])
-        table_data.append([Paragraph("RESTE À PAYER", summary_style), "", Paragraph(reste_text, reste_amount_style)])
+        # Global-note installments are a reconciled schedule, not receipts.
+        table_data.append([Paragraph("TOTAL PRÉVU" if planned else "TOTAL VERSÉ", summary_style), "", Paragraph(verse_text, verse_amount_style)])
+        table_data.append([Paragraph("NON PLANIFIÉ" if planned else "RESTE À PAYER", summary_style), "", Paragraph(reste_text, reste_amount_style)])
         
-        t = Table(table_data, colWidths=[5.3*cm, 3.3*cm, 3.2*cm])
+        # Negative-index SPAN commands can be reapplied to the wrong rows
+        # when ReportLab splits the table, hiding a due date and total label.
+        # Keep summary cells independent, repeat the column header, and carry
+        # the last installment with both summaries onto the next page.
+        last_due = len(table_data) - 3
+        last_row = len(table_data) - 1
+        t = Table(table_data, colWidths=[5.3*cm, 3.3*cm, 3.2*cm], repeatRows=1)
         t.setStyle(TableStyle([
             ('BACKGROUND', (0,0), (-1,0), p_color),
-            ('GRID', (0,0), (-1,-3), 0.3, p_color),
+            ('GRID', (0,0), (-1,last_due), 0.3, p_color),
             ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('SPAN', (0,-2), (1,-2)),
-            ('SPAN', (0,-1), (1,-1)),
-            ('BACKGROUND', (0,-1), (-1,-1), colors.HexColor("#FFFBEB")),
-            ('BOX', (0,-1), (-1,-1), 0.3, colors.HexColor("#FDE68A")),
+            ('NOSPLIT', (0,last_due), (-1,last_row)),
+            ('BACKGROUND', (0,last_row), (-1,last_row), colors.HexColor("#FFFBEB")),
+            ('BOX', (0,last_row), (-1,last_row), 0.3, colors.HexColor("#FDE68A")),
             ('BOTTOMPADDING', (0,0), (-1,-1), 6),
             ('TOPPADDING', (0,0), (-1,-1), 6),
             ('LEFTPADDING', (0,0), (-1,-1), 3),
@@ -362,10 +368,10 @@ class AccountingGenerator:
         ]))
         elements.append(t)
         
-        inst_table = self._create_installments_table(getattr(data, 'installments', []), total, p_color)
+        inst_table = self._create_installments_table(getattr(data, 'installments', []), total, p_color, planned=is_global)
         if inst_table:
             elements.append(Spacer(1, 0.8*cm))
-            elements.append(Paragraph("SUIVI DES RÈGLEMENTS", ParagraphStyle('InstTitle', fontName=font_bold, fontSize=10, textColor=p_color, spaceAfter=8)))
+            elements.append(Paragraph("ÉCHÉANCIER PRÉVISIONNEL" if is_global else "SUIVI DES RÈGLEMENTS", ParagraphStyle('InstTitle', fontName=font_bold, fontSize=10, textColor=p_color, spaceAfter=8)))
             elements.append(inst_table)
 
         total_words = self._amount_to_words(total)

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from backend import models
 from backend.core.media_paths import get_media_root
 from backend.services.practitioner_policy import is_assignable_practitioner
+from backend.services.archive_service import ArchiveMutationConflict, lock_archive_mutation
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -133,6 +134,13 @@ def sign_document(
     if not is_assignable_practitioner(current_user, employer_id):
         raise HTTPException(status_code=403, detail="Seul un praticien actif et approuvé peut signer")
 
+    expected_hash = doc.file_hash
+    try:
+        lock_archive_mutation(db, doc)
+    except ArchiveMutationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if doc.file_hash != expected_hash:
+        raise HTTPException(status_code=409, detail="Archive modifiée : relire avant signature")
     if doc.status != models.DocumentStatus.ACTIF:
         raise HTTPException(status_code=409, detail="Seul un document actif peut être signé")
 
