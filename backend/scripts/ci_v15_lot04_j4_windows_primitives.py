@@ -73,21 +73,35 @@ def deny(call, codes):
         raise AssertionError("Expected Win32 rejection")
 
 def child(mode, path, other):
-    code = """import os,sys
-from pathlib import Path
+    # Use native APIs for the competing operation so the rejection code is
+    # captured directly, not translated through the CRT's errno mapping.
+    code = """import ctypes as C,sys
+from ctypes import wintypes as W
 mode,p,q=sys.argv[1:]
-p,q=Path(p),Path(q)
-try:
-    if mode=='write':
-        with p.open('r+b') as f: f.write(b'ALTERED')
-    elif mode=='delete': p.unlink()
-    elif mode=='rename': p.rename(q)
-    elif mode=='link': os.link(p,q)
-    else: raise AssertionError(mode)
-except OSError as e:
-    print('DENIED',e.winerror)
+k=C.WinDLL('kernel32',use_last_error=True)
+k.CreateFileW.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,W.LPVOID,W.DWORD,W.DWORD,W.HANDLE]
+k.CreateFileW.restype=W.HANDLE
+k.CloseHandle.argtypes=[W.HANDLE]
+k.CloseHandle.restype=W.BOOL
+k.DeleteFileW.argtypes=[W.LPCWSTR]
+k.DeleteFileW.restype=W.BOOL
+k.MoveFileW.argtypes=[W.LPCWSTR,W.LPCWSTR]
+k.MoveFileW.restype=W.BOOL
+k.CreateHardLinkW.argtypes=[W.LPCWSTR,W.LPCWSTR,W.LPVOID]
+k.CreateHardLinkW.restype=W.BOOL
+if mode=='write':
+    h=k.CreateFileW(p,0x40000000,7,None,3,0x00200000,None)
+    if h==C.c_void_p(-1).value:
+        print('DENIED',C.get_last_error())
+    else:
+        assert k.CloseHandle(h)
+        print('APPLIED')
 else:
-    print('APPLIED')
+    if mode=='delete': ok=k.DeleteFileW(p)
+    elif mode=='rename': ok=k.MoveFileW(p,q)
+    elif mode=='link': ok=k.CreateHardLinkW(q,p,None)
+    else: raise AssertionError(mode)
+    print('APPLIED' if ok else 'DENIED '+str(C.get_last_error()))
 """
     proc = subprocess.run([sys.executable,"-I","-c",code,mode,str(path),str(other)],
                           capture_output=True,text=True,timeout=20)
