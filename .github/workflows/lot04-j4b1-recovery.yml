@@ -68,11 +68,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b1_recovery | tee "$DC_LAB_ROOT/j4b1.log"
-          test "$(grep -c '^J4B1_.*_PASS "$DC_LAB_ROOT/j4b1.log")" -eq 12
+          test "$(grep -c '^J4B1_.*_PASS$' "$DC_LAB_ROOT/j4b1.log")" -eq 12
           git diff --exit-code
           echo J4B1_12_OF_12_PASS
-          LAB
- "$DC_LAB_ROOT/j4b1.log")" -eq 10
-          git diff --exit-code
-          echo J4A_RECOVERED_SNAPSHOT_10_OF_10_PASS
           LAB
