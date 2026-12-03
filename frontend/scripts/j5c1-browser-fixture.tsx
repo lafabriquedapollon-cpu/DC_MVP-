@@ -18,7 +18,8 @@ async function boot(){
     const [kind,setKind]=useState<DeliveryKind>('libre');
     return <main className="mx-auto max-w-2xl p-4 space-y-3"><h1 className="text-xl font-bold text-text-main">Patient synthétique · LAB</h1><label className="block text-sm">Type documentaire<select className="block w-full min-h-11 border rounded-xl p-2" value={kind} onChange={e=>setKind(e.target.value as DeliveryKind)}>{DELIVERY_KINDS.map(k=><option key={k.kind} value={k.kind}>{k.label}</option>)}</select></label><FinalizedDeliveryLab key={kind} patientId={String(f!.patient)} kind={kind} audience="desktop"/></main>;
   }
-  createRoot(document.getElementById('root')!).render(f.audience==='desktop'?<Desktop/>:
-    <MobileQuickDocumentSheet patient={{id:f.patient,name:'Patient synthétique · LAB'}} onClose={()=>{document.getElementById('root')!.replaceChildren();}}/>);
+  const root=createRoot(document.getElementById('root')!);
+  root.render(f.audience==='desktop'?<Desktop/>:
+    <MobileQuickDocumentSheet patient={{id:f.patient,name:'Patient synthétique · LAB'}} onClose={()=>root.unmount()}/>);
 }
 void boot();

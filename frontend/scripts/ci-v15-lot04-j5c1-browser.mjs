@@ -47,7 +47,7 @@ try{
       const download=await pending;
       const data=fs.readFileSync(await download.path());
       assert.equal(crypto.createHash('sha256').update(data).digest('hex'),fixture.hashes.libre);
-      await panel.getByRole('status').getByText('PDF exact vérifié.',{exact:false}).waitFor();
+      await panel.getByRole('status').filter({hasText:'PDF exact vérifié.'}).waitFor();
       mark(audience+'_'+width+'_exact');
     }
     for(const kind of ['certificat','ordonnance','devis','honoraires']){
@@ -62,8 +62,8 @@ try{
       mark(audience+'_'+kind+'_exact');
     }
     await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
-    assert.equal(await panel.getByRole('button',{name:'Vérifier et télécharger'}).count(),0);
     await panel.getByRole('alert').waitFor();
+    assert.equal(await panel.getByRole('button',{name:'Vérifier et télécharger'}).count(),0);
     mark(audience+'_invalidation');
     await context.close();
   }
