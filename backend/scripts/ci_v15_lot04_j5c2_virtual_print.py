@@ -73,6 +73,17 @@ def main():
                 assert client.get(url,headers=auth).status_code==405
                 assert output_files()==out_before and not (root/"virtual-print-claims").exists()
                 mark("NO_CONFIRMATION_OR_WRONG_SCOPE_DENIED")
+                archive=next((j4.ROOT/"archives"/str(ids["patient"])).rglob("j4b-"+rid+".pdf"))
+                original=archive.read_bytes()
+                assert original==content
+                archive.write_bytes(b"SYNTHETIC TAMPER")
+                try:
+                    request(status=409)
+                    assert output_files()==out_before and not (root/"virtual-print-claims").exists()
+                finally:
+                    archive.write_bytes(original)
+                assert j5a.state()==before
+                mark("TAMPER_DENIED_BEFORE_SPOOL")
             response=request()
             assert response.json()==dict(outcome="VIRTUAL_SUBMITTED_UNVERIFIED",receipt_id=rid,sha256=proof["sha256"])
             assert response.headers["cache-control"]=="no-store, private"
@@ -84,7 +95,7 @@ def main():
             assert output_files()-out_before=={path}
             results.append(dict(kind=kind,input_sha256=proof["sha256"],spool_sha256=sha256(path.read_bytes()).hexdigest(),pages=1,text_exact=True))
             mark("EXACT_"+kind.upper()+"_VIRTUAL_OUTPUT")
-        # An altered archive is refused before any new spool attempt.
+        # A receipt from another document kind cannot be used.
         kind="libre"
         rid=receipt["receipt_id"] # honoraires receipt; wrong kind also refuses.
         assert client.post(f"{PREFIX}/{ids['patient']}/{kind}/receipts/{rid}/virtual-print",headers=auth,json=proof).status_code==404
