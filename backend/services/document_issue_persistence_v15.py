@@ -1,7 +1,7 @@
 """J4-B4 candidate: durable LAB transaction for the five synthetic PDF kinds.
 
 No routes or clinical authorization. No automatic replay, cleanup or adoption
-of orphan files. Current D4 context authority integration is a later gate.
+of orphan files. Revalidate D4 context inside the LAB effect boundary.
 """
 from datetime import datetime
 from hashlib import sha256
@@ -18,7 +18,10 @@ from backend.schemas import ConflictResolution
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services import document_issue_recovery_v15 as recovery
 from backend.services.archive_service import ArchiveService
-from backend.services.document_issuance_preflight_v15 import MAX_PDF_BYTES
+from backend.services.document_issuance_preflight_v15 import (
+    MAX_PDF_BYTES, ServerBinding, PreflightRejected, check_confirmed_preview,
+)
+from backend.services import document_validation_v15 as validation
 
 
 def _sync_archive(path, root):
@@ -45,8 +48,31 @@ def _sync_archive(path, root):
             os.close(directory)
 
 
+def _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root):
+    """No authority from a receipt alone; compare live server context and exact preview."""
+    row, request, context = validation.current(db, actor, patient_id, kind, actor.id, session_jti)
+    t = validation.table(db)
+    proof = db.execute(sa.select(t).where(t.c.id == proof_id,
+        t.c.employer_id == actor.get_employer_id(), t.c.actor_id == actor.id,
+        t.c.author_id == actor.id, t.c.patient_id == patient_id, t.c.kind == kind)).mappings().one_or_none()
+    if proof is None or row["revision"] != version:
+        raise HTTPException(409, "Current D4 evidence missing or stale")
+    binding = ServerBinding(id=proof_id, draft_id=row["id"], employer_id=actor.get_employer_id(),
+        actor_id=actor.id, author_id=actor.id, patient_id=patient_id, kind=kind,
+        revision=version, draft_sha256=row["payload_sha256"],
+        request_sha256=validation.digest(request.model_dump(mode="json")),
+        context_sha256=context, preview_sha256=sha256(content).hexdigest())
+    import time
+    try:
+        if validation._capture_pdf(root / "documents", proof["preview_path"]) != content:
+            raise PreflightRejected("Stored preview differs")
+        check_confirmed_preview(proof, binding, content, now=int(time.time()))
+    except PreflightRejected as exc:
+        raise HTTPException(409, "Current D4 evidence rejected") from exc
+
+
 def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version,
-                         intent_id, key, content, *, kind, _checkpoint=lambda stage: None):
+                         intent_id, key, session_jti, content, *, kind, _checkpoint=lambda stage: None):
     """Exercise a single newly reserved intent; all repeats return inspection.
 
     Private fault checkpoint for the isolated LAB harness, not a production API.
@@ -96,6 +122,7 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                 binding = ledger._proof_binding(db, identity, proof_id, kind, version, int(time.time()))
                 if binding["document_sha256"] != sha256(content).hexdigest() or binding["document_size"] != len(content):
                     raise HTTPException(409, "PDF binding mismatch")
+                _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
                 result = ledger.reserve_document_intent(
                     db, actor, workstation_id, patient_id, kind, proof_id, version, intent_id, key)
                 rid = result["receipt_id"]
@@ -111,6 +138,7 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                             or binding["document_sha256"] != sha256(content).hexdigest()
                             or binding["document_size"] != len(content)):
                         raise HTTPException(409, "Receipt changed")
+                    _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
                     filename = "j4b-" + rid + ".pdf"
                     today = datetime.now()
                     expected = root / "archives" / str(patient_id) / doc_type.value / str(today.year) / str(today.month) / filename
@@ -148,6 +176,7 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                         if not _verify_legacy(legacy, root, content):
                             raise RuntimeError("Legacy PDF verification failed")
                     _checkpoint("file_synced")
+                    _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
                     ledger.complete_with_existing_archive(db, actor, workstation_id,
                                                           patient_id, rid, archive.id)
                     _checkpoint("before_commit")
@@ -193,7 +222,7 @@ def _verify_legacy(path, root, content):
 
 
 def persist_lab_libre(actor_id, workstation_id, patient_id, proof_id, version,
-                      intent_id, key, content, *, _checkpoint=lambda stage: None):
+                      intent_id, key, session_jti, content, *, _checkpoint=lambda stage: None):
     """Keep the previously qualified libre harness interface."""
     return persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version,
-                                intent_id, key, content, kind="libre", _checkpoint=_checkpoint)
+                                intent_id, key, session_jti, content, kind="libre", _checkpoint=_checkpoint)
