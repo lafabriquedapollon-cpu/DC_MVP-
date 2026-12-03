@@ -37,6 +37,7 @@ def main():
     with database.SessionLocal() as db:
         owner = fixture._make_user(db, "j4b5-owner@example.test")
         actor = fixture._make_user(db, "j4b5-actor@example.test", owner.id)
+        actor.permissions = {"clinical": True}
         patient = fixture._make_patient(db, owner.id, "D4-CONTEXT")
         station = fixture._make_station(db, owner.id, "D4-CONTEXT")
         aid, pid, sid, eid = actor.id, patient.id, station.id, owner.id
