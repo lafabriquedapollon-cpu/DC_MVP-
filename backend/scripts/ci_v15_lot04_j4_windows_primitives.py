@@ -119,7 +119,8 @@ def main():
         target = parent/"synthetic.pdf"
         other = lab/"other"
         content = b"%PDF-1.4 synthetic Win32 primitive only\n"
-        with opened(parent, ATTR, SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as directory:
+        # Attribute-only opens do not reliably participate in share arbitration.
+        with opened(parent, READ, SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as directory:
             first = info(directory)
             assert first.attributes & DIRECTORY_ATTRIBUTE and not first.attributes & REPARSE_ATTRIBUTE
             print("J4WIN_DIRECTORY_IDENTITY_PASS",flush=True)
@@ -155,9 +156,24 @@ def main():
             if other.exists():
                 other.unlink()
             assert child("rename",parent,other).startswith("DENIED ")
-            with opened(parent,ATTR,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as again:
+            with opened(parent,READ,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as again:
                 assert identity(info(again)) == identity(first)
             print("J4WIN_PARENT_RENAME_DENIED_PASS",flush=True)
+        # Independent negative control: deliberately allow a directory rename,
+        # replace its old name, then reject the changed identity. This is a
+        # diagnostic of the fallback detection, not permission to continue I/O.
+        probe = lab/"mutable-parent"
+        displaced = lab/"displaced-parent"
+        probe.mkdir()
+        with opened(probe, READ, SHARE_READ|SHARE_WRITE|4,flags=REPARSE|BACKUP) as pinned:
+            original = identity(info(pinned))
+            assert child("rename",probe,displaced) == "APPLIED"
+            probe.mkdir()
+            with opened(probe,READ,SHARE_READ|SHARE_WRITE,flags=REPARSE|BACKUP) as replacement:
+                assert identity(info(replacement)) != original
+                assert identity(info(pinned)) == original
+            assert not list(probe.iterdir()) and not list(displaced.iterdir())
+            print("J4WIN_PARENT_SUBSTITUTION_IDENTITY_PASS",flush=True)
         # Collision: must be refused without changing existing bytes.
         def collide():
             with opened(target,READ|WRITE,0,CREATE_NEW,REPARSE|THROUGH):
