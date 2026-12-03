@@ -117,3 +117,12 @@ class PinnedPDF:
         for fd in reversed(self.dirs):
             os.fsync(fd)
         self.verify(size, digest)
+
+
+# Keep POSIX implementation unchanged; Windows uses native Win32 handles.
+if os.name == "nt":
+    from backend.services.document_issue_windows_filesystem_v15 import WindowsPinnedPDF as PinnedPDF
+
+
+def supported_platform():
+    return os.name == "nt" or (os.name == "posix" and hasattr(os, "O_NOFOLLOW"))
