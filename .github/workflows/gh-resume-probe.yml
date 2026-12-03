@@ -1,0 +1,21 @@
+name: GitHub runner availability probe
+on:
+  push:
+    branches: [ci/gh-resume-20261203]
+    paths: ['.github/workflows/gh-resume-probe.yml']
+permissions: {}
+jobs:
+  runner-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify runner process and temporary storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_OS}" = Linux
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf 'synthetic-probe\n' > "$tmp/probe.txt"
+          test "$(cat "$tmp/probe.txt")" = synthetic-probe
+          printf 'RUNNER_PROBE_OK\n'
