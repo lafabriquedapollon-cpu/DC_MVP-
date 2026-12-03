@@ -305,6 +305,15 @@ def _asset_state(root, relative):
         return ["missing", str(path.relative_to(root))]
     except OSError:
         raise HTTPException(409, "Ressource de rendu indisponible")
+    if os.name == "nt":
+        from backend.services.document_issue_windows_filesystem_v15 import read_verified_asset
+        try:
+            if not stat.S_ISREG(initial.st_mode) or initial.st_size > 20*1024*1024:
+                raise ValueError()
+            data, native = read_verified_asset(root, path)
+        except (OSError, ValueError, RuntimeError):
+            raise HTTPException(409, "Ressource de rendu modifiée ou invalide") from None
+        return ["present", str(path.relative_to(root)), list(native), sha256(data).hexdigest()]
     def identity(info):
         return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
     try:
