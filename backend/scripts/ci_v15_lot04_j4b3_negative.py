@@ -17,6 +17,7 @@ from reportlab.pdfgen import canvas
 
 from backend import database, models
 from backend.scripts import ci_v15_lot04_j4a_receipts as fixture
+from backend.scripts import ci_v15_lot04_j4b5_fixture as d4fixture
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services.document_issue_persistence_v15 import persist_lab_libre
 from backend.services.document_issue_recovery_v15 import inspect_receipt
@@ -43,6 +44,7 @@ def files(args):
 
 
 def child(label):
+    d4fixture.prepare_fonts()
     args = json.loads(os.environ["J4B3_ARGS"])
     data = (LAB / "race.pdf").read_bytes()
     (LAB / ("ready-" + label)).touch(exist_ok=False)
@@ -57,6 +59,7 @@ def child(label):
 
 def main():
     fixture._install_candidate_schema()
+    d4fixture.prepare_fonts()
     assert ROOT == LAB / "rehearsal-media" and ROOT.is_mount()
     fs = os.statvfs(ROOT)
     assert 0 < fs.f_blocks * fs.f_frsize <= 8 * 1024 * 1024
@@ -67,17 +70,14 @@ def main():
         for label in ("race", "full", "revoked", "expired", "mismatch"):
             station = fixture._make_station(db, owner.id, "J4B3-" + label)
             patient = fixture._make_patient(db, owner.id, "J4B3-" + label)
-            proof, _, _, _ = fixture._make_proof(db, actor, patient)
             out = BytesIO()
             pdf = canvas.Canvas(out)
             pdf.drawString(40, 700, "SYNTHETIC ONLY " + label)
             pdf.save()
             data = out.getvalue()
-            t = ledger._table(db, "document_validation_v15")
-            db.execute(t.update().where(t.c.id == proof).values(
-                preview_sha256=sha256(data).hexdigest(), preview_size=len(data)))
+            proof, session = d4fixture.confirmed(db, actor, patient, "libre", data)
             cases[label] = ([actor.id, station.id, patient.id, proof, 1,
-                             str(uuid4()), "j4b3-key-" + label], data)
+                             str(uuid4()), "j4b3-key-" + label, session], data)
         db.commit()
     database.engine.dispose()
     args, data = cases["race"]
