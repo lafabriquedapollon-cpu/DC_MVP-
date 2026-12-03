@@ -26,6 +26,15 @@ def child(label):
     data = (Path(os.environ["DC_LAB_ROOT"]) / ("fixture-" + label + ".pdf")).read_bytes()
     def checkpoint(stage):
         if stage == label:
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes
+                k = ctypes.WinDLL("kernel32", use_last_error=True)
+                k.GetCurrentProcess.restype = wintypes.HANDLE
+                k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+                k.TerminateProcess.restype = wintypes.BOOL
+                k.TerminateProcess(k.GetCurrentProcess(), 77)
+                raise RuntimeError("TerminateProcess unexpectedly returned")
             os.kill(os.getpid(), signal.SIGKILL)
     result = persist_lab_libre(*args, data, _checkpoint=checkpoint)
     print(json.dumps(result), flush=True)
@@ -61,7 +70,7 @@ def main():
         if label == "normal":
             assert child_run.returncode == 0, child_run.stderr[-3000:]
         else:
-            assert child_run.returncode == -signal.SIGKILL, child_run.stderr[-3000:]
+            assert child_run.returncode == (77 if os.name == "nt" else -signal.SIGKILL), child_run.stderr[-3000:]
         database.engine.dispose()
         with database.SessionLocal() as db:
             t = ledger._table(db, ledger.TABLE_NAME)
