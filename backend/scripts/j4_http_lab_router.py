@@ -1,0 +1,97 @@
+"""J4 HTTP integration boundary: disposable LAB only, never mounted by backend.main.
+
+No production authority, no client-supplied actor, workstation, session or PDF.
+The caller supplies a confirmed proof reference and an idempotent intent.
+"""
+from pathlib import Path
+import os
+from typing import Literal
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictBool, Field
+from backend import database, models
+from backend.routers.auth import get_current_user
+from backend.routers.documents import require_document_permission, _validation_session_jti
+from backend.routers.workstation_mode import _find_workstation, WORKSTATION_COOKIE
+from backend.services import document_issue_receipts_v15 as ledger
+from backend.services import document_validation_v15 as validation
+from backend.services.document_issue_persistence_v15 import persist_lab_document
+from backend.services.document_issue_recovery_v15 import inspect_receipt
+from backend.core.media_paths import get_media_root
+
+PREFIX="/api/documents/j4-lab"
+UUID_PATTERN=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+Kind=Literal["libre","certificat","ordonnance","devis","honoraires"]
+
+class IssueRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    proof_id: str=Field(pattern=UUID_PATTERN)
+    revision: StrictInt=Field(gt=0)
+    intent_id: str=Field(pattern=UUID_PATTERN)
+    confirm: StrictBool
+
+def _guard(db, request):
+    ledger._require_lab(db)
+    root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if (root.parent!=runner or get_media_root()!=root/"rehearsal-media"
+            or Path(database.engine.url.database).resolve()!=root/"fresh-rehearsal.db"
+            or request.client is None or request.client.host!="127.0.0.1"):
+        raise HTTPException(503,"LAB boundary rejected")
+    # No cookie-only mutation or ambiguous precedence. No browser deployment.
+    if request.cookies.get("access_token") or not request.headers.get("authorization","").startswith("Bearer "):
+        raise HTTPException(401,"Explicit bearer required")
+    return _validation_session_jti(request)
+
+def _scope(db,request,actor,patient,kind):
+    jti=_guard(db,request)
+    require_document_permission(kind,actor)
+    station=_find_workstation(request,db,actor.get_employer_id())
+    if station is None or station.default_experience=="station":
+        raise HTTPException(423,"Desktop workstation required")
+    identity=ledger._identity(db,actor,station.id,patient)
+    return identity,jti
+
+def make_router():
+    # Never create this router outside the explicitly isolated test process.
+    with database.SessionLocal() as db:
+        ledger._require_lab(db)
+    router=APIRouter(prefix=PREFIX,include_in_schema=False)
+
+    @router.post("/{patient_id}/{kind}/issue")
+    def issue(patient_id:int,kind:Kind,body:IssueRequest,request:Request,
+              db=Depends(database.get_db),actor=Depends(get_current_user)):
+        identity,jti=_scope(db,request,actor,patient_id,kind)
+        if body.confirm is not True:
+            raise HTTPException(422,"Explicit confirmation required")
+        key=request.headers.get("Idempotency-Key","")
+        if not 16<=len(key)<=128 or not key.isascii() or not all(c.isalnum() or c in "-_" for c in key):
+            raise HTTPException(422,"Invalid idempotency key")
+        t=validation.table(db)
+        proof=db.execute(sa.select(t).where(t.c.id==body.proof_id,
+             t.c.employer_id==identity[0],t.c.actor_id==identity[1],
+             t.c.author_id==identity[1],t.c.patient_id==patient_id,t.c.kind==kind)).mappings().one_or_none()
+        if proof is None:
+            raise HTTPException(404,"Proof not found")
+        content=validation._capture_pdf(get_media_root()/"documents",proof["preview_path"])
+        # Independent connection owns the reservation and archive transaction.
+        db.rollback()
+        result=persist_lab_document(identity[1],identity[2],patient_id,body.proof_id,
+              body.revision,body.intent_id,key,jti,content,kind=kind)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+
+    @router.get("/{patient_id}/{kind}/receipts/{receipt_id}")
+    def receipt(patient_id:int,kind:Kind,receipt_id:str,request:Request,
+                db=Depends(database.get_db),actor=Depends(get_current_user)):
+        identity,jti=_scope(db,request,actor,patient_id,kind)
+        t=ledger._table(db,ledger.TABLE_NAME)
+        row=db.execute(sa.select(t.c.id).where(t.c.id==receipt_id,t.c.employer_id==identity[0],
+               t.c.actor_id==identity[1],t.c.workstation_id==identity[2],
+               t.c.patient_id==patient_id,t.c.document_kind==kind)).first()
+        if row is None:
+            raise HTTPException(404,"Receipt not found")
+        db.rollback()
+        return JSONResponse(inspect_receipt(identity[1],identity[2],patient_id,receipt_id),
+                            headers={"Cache-Control":"no-store"})
+    return router
