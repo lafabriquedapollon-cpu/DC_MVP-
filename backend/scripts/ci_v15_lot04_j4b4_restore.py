@@ -17,6 +17,7 @@ from backend import database, models
 from backend.core.media_paths import get_media_root
 from backend.core.runtime_safety import database_target_fingerprint
 from backend.scripts import ci_v15_lot04_j4a_receipts as fixture
+from backend.scripts import ci_v15_lot04_j4b5_fixture as d4fixture
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services.document_issue_persistence_v15 import persist_lab_document
 from backend.services.document_issue_recovery_v15 import inspect_receipt
@@ -57,6 +58,7 @@ def restore_check():
 
 def main():
     fixture._install_candidate_schema()
+    d4fixture.prepare_fonts()
     cases = []
     kinds = ("libre", "certificat", "ordonnance", "devis", "honoraires")
     with database.SessionLocal() as db:
@@ -65,17 +67,14 @@ def main():
         station = fixture._make_station(db, owner.id, "J4B4")
         for label, kind in [(k, k) for k in kinds] + [("hold", "certificat")]:
             patient = fixture._make_patient(db, owner.id, "J4B4-" + label)
-            proof, _, _, _ = fixture._make_proof(db, actor, patient, kind=kind)
             out = BytesIO()
             pdf = canvas.Canvas(out)
             pdf.drawString(40, 700, "SYNTHETIC ONLY " + label)
             pdf.save()
             data = out.getvalue()
-            t = ledger._table(db, "document_validation_v15")
-            db.execute(t.update().where(t.c.id == proof).values(
-                preview_sha256=sha256(data).hexdigest(), preview_size=len(data)))
+            proof, session = d4fixture.confirmed(db, actor, patient, kind, data)
             cases.append((label, kind, [actor.id, station.id, patient.id, proof, 1,
-                          str(uuid4()), "j4b4-key-" + label], data))
+                          str(uuid4()), "j4b4-key-" + label, session], data))
         db.commit()
     business = ("actes", "payments", "installment_plans", "installments")
     initial = snapshot()
