@@ -1,6 +1,6 @@
 """J4-B1 LAB read-only recovery inspection; never emits or returns PDF bytes.
 
-Linux descriptor-relative checks only; unsupported platforms fail closed.
+Native platform-specific pinned checks; unsupported platforms fail closed.
 A verified snapshot is not a permission to issue, print, link or mutate.
 """
 import os
@@ -13,7 +13,7 @@ from backend import database, models
 from backend.core.media_paths import get_media_root
 from backend.services import document_issue_receipts_v15 as ledger
 from backend.services.document_issuance_preflight_v15 import MAX_PDF_BYTES
-from backend.services.document_issue_filesystem_v15 import PinnedPDF
+from backend.services.document_issue_filesystem_v15 import PinnedPDF, supported_platform
 
 
 def _check_file(row, archive):
@@ -23,7 +23,7 @@ def _check_file(row, archive):
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     if lab.parent != runner or root != lab / "rehearsal-media":
         return False
-    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
+    if not supported_platform():
         return False
     raw = archive["file_path"]
     if not isinstance(raw, str) or "\\" in raw or any(ord(c) < 32 for c in raw):
