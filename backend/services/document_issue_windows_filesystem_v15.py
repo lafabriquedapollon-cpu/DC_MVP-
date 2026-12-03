@@ -208,3 +208,31 @@ class WindowsPinnedPDF:
             finally:
                 _close(h)
         self.verify(size,digest)
+
+
+def read_verified_asset(root, path, limit=20*1024*1024):
+    """Read immutable renderer resources with native identity on the same handle.
+
+    No writes. Hold directory and file handles through the final verification.
+    The returned state includes native creation/last-write timestamps.
+    """
+    with WindowsPinnedPDF(root, path) as pinned:
+        pinned.open_existing()
+        native = msvcrt.get_osfhandle(pinned.fd)
+        before = _state(_info(native))
+        size = pinned.initial[-1]
+        if size < 0 or size > limit:
+            raise ValueError("Resource size invalid")
+        data = bytearray()
+        while len(data) <= size:
+            chunk = os.read(pinned.fd, min(65536,size+1-len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) != size:
+            raise RuntimeError("Resource size changed")
+        digest = sha256(data).hexdigest()
+        pinned.verify(size,digest)
+        if _state(_info(native)) != before:
+            raise RuntimeError("Resource identity changed")
+        return bytes(data), before
