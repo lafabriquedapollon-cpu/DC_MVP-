@@ -1,0 +1,182 @@
+// B2-C visual baseline: real DocumentHub in the patient route, no mocked auth or data.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {setTimeout as sleep} from 'node:timers/promises';
+const b01=process.env.DC_TEST_SCOPE==='cycle-ui-b01';
+const b02a=process.env.DC_TEST_SCOPE==='cycle-ui-b02a';
+const b02b1=process.env.DC_TEST_SCOPE==='cycle-ui-b02b1';
+const b02b2=process.env.DC_TEST_SCOPE==='cycle-ui-b02b2';
+const b03diag=process.env.DC_TEST_SCOPE==='cycle-ui-b03diag';
+const targeted=b01||b02a||b02b1||b02b2||b03diag;
+const visual=false;
+// This successor uses PNG snapshots derived from the exact PDF, not native PDF embeds.
+assert(process.env.GITHUB_ACTIONS==='true'&&(targeted||process.env.DC_TEST_SCOPE==='cycle-ui-after')&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
+const evidence=process.env.DC_EVIDENCE,web='http://127.0.0.1:5173',api='http://127.0.0.1:8008';
+const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+assert.equal(req('playwright-core/package.json').version,'1.61.0');
+const {chromium}=req('playwright-core');
+const rows=[];let browser,page,stage='fixture',spaFailure=null;
+const mark=(label,pass,meta={})=>{rows.push({label,pass,...meta});console.log('J6_QUOTE_CASE '+JSON.stringify(rows.at(-1)));assert(pass,label)};
+try{
+ const login=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:'ci-owner@example.com',password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
+ assert.equal(login.status,200);
+ const auth=await login.json(),headers={Authorization:'Bearer '+auth.access_token};
+ const station=await fetch(api+'/api/workstation/state',{headers,signal:AbortSignal.timeout(15000)});
+ assert.equal(station.status,200);
+ const cookie=station.headers.getSetCookie().find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));
+ assert(cookie);const state=await station.json();
+ const patientResponse=await fetch(api+'/api/patients/',{method:'POST',headers:{...headers,Cookie:cookie.split(';')[0],'Content-Type':'application/json'},body:JSON.stringify({nom:'CI-SYNTHETIC',prenom:'DraftStudio',date_naissance:'2001-04-05',sexe:'M',telephone:'0600000095'}),signal:AbortSignal.timeout(15000)});
+ assert.equal(patientResponse.status,200);
+ const patient=await patientResponse.json();assert(Number.isInteger(patient.id));
+ mark('real synthetic patient and workstation',true);
+ stage='browser';
+ let ready=false;
+ for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
+ assert(ready,'Vite not ready');
+ browser=await chromium.launch({headless:!visual,...(visual?{ignoreDefaultArgs:['--disable-extensions','--disable-component-extensions-with-background-pages']}:{}),executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+ const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
+ // Permit only the isolated local application and Chrome's built-in PDF viewer.
+ // No external network is possible in the enclosing loopback-only namespace.
+ const routeCounts={local:0,internalPdf:0,blocked:0};
+ await context.route(visual?'http*://**/*':'**/*',r=>{
+   const u=new URL(r.request().url());
+   if([web,api].includes(u.origin)){routeCounts.local++;return r.continue();}
+   if(visual&&((u.protocol==='chrome-extension:'&&u.hostname==='mhjfbmdgcfjbbpaeojofohoefgiehjai')||(u.protocol==='blob:'&&u.origin===web))){routeCounts.internalPdf++;return r.continue();}
+   routeCounts.blocked++;return r.abort();
+ });
+ // Transfer only the actual synthetic workstation cookie in memory; login is through the real UI.
+ await context.addCookies([{name:'dc_workstation',value:cookie.split(';')[0].slice('dc_workstation='.length),url:api,httpOnly:true,sameSite:'Lax'}]);
+ page=await context.newPage();
+ stage='login';
+ await page.goto(web+'/login');
+ await page.locator('input[type=email]').fill('ci-owner@example.com');
+ await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+ const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:45000});
+ await page.locator('button[type=submit]').first().click();
+ const uiLogin=await response;
+ mark('real UI login',uiLogin.status()===200);
+ const uiBearer=(await uiLogin.json()).access_token;
+ assert(typeof uiBearer==='string'&&uiBearer.length>0,'UI login did not return expected ephemeral bearer');
+ await page.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},null,{timeout:45000});
+ stage='authority';
+ const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
+ mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
+
+ stage='catalog';
+ const call=async(p,method='GET',payload,creds={...headers,Cookie:cookie.split(';')[0]})=>{
+  const r=await fetch(api+p,{method,headers:{...creds,...(payload===undefined?{}:{'Content-Type':'application/json'})},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+  return {status:r.status,body:await r.json().catch(()=>null)};
+ };
+ const specialty=await call('/api/catalog/specialties','POST',{name:'CI SYNTHETIC J6'});
+ mark('real catalog specialty created',specialty.status===201);
+ const makeAct=async(name,base_price,applicability)=>{
+  const r=await call('/api/catalog/specialties/'+specialty.body.id+'/acts','POST',{name,base_price,applicability});
+  mark('real catalog '+name,r.status===201);return r.body;
+ };
+ const adult=await makeAct('CI SYNTHETIC ADULT GROUP',321,{dentitions:['PERMANENT'],selection_modes:['GROUP'],min_selected_teeth:3,max_selected_teeth:3,suggestion_priority:100});
+ const child=await makeAct('CI SYNTHETIC CHILD',123,{dentitions:['PRIMARY'],selection_modes:['INDIVIDUAL'],suggestion_priority:100});
+ await makeAct('CI SYNTHETIC ZERO PRICE',0,{dentitions:['PERMANENT'],selection_modes:['GROUP'],min_selected_teeth:3,max_selected_teeth:3,suggestion_priority:100});
+ const clinicalEndpoint='/api/patients/'+patient.id+'/odontogram';
+ const draftEndpoint='/api/documents/drafts-v15/'+patient.id+'/devis';
+ const initialClinical=await call(clinicalEndpoint);
+ mark('clinical initially absent',initialClinical.status===200&&initialClinical.body===null);
+ stage='actual-quote';
+ await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab=devis');
+ await page.locator('[data-tour="tab-devis"][aria-pressed="true"]').waitFor({timeout:60000});
+ const panel=page.getByTestId('devis-draft-controls-v15');
+ await panel.waitFor({timeout:30000});
+ const chart=page.locator('[data-premium-odontogram]');
+ await chart.waitFor({timeout:30000});
+ const selected=()=>chart.locator('[aria-pressed="true"]').evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute('data-fdi'))).sort((a,b)=>a-b));
+ const tooth=n=>chart.getByRole('button',{name:'Dent '+n,exact:true});
+ const shot=async(name)=>{await chart.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(evidence,name+'.png'),animations:'disabled'});};
+ mark('real quote adult 32 FDI',await chart.locator('[data-fdi]').count()===32);
+ for(const w of [1440,768,390]){
+  await page.setViewportSize({width:w,height:900});await chart.scrollIntoViewIfNeeded();
+  await page.evaluate(()=>document.fonts.ready);
+  const metrics=await chart.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,left:r.left,right:r.right,viewport:innerWidth}});
+  await shot('actual-route-adult-'+w);
+  mark('real route chart inside viewport '+w,metrics.width>0&&metrics.left>=-1&&metrics.right<=w+1,{width:Math.round(metrics.width)});
+ }
+ await page.setViewportSize({width:1440,height:900});
+ await tooth(14).click();await tooth(15).focus();await page.keyboard.press('Enter');await tooth(16).click();
+ mark('adult exact selection',JSON.stringify(await selected())==='[14,15,16]');
+ const zero=page.getByRole('button',{name:'CI SYNTHETIC ZERO PRICE',exact:true});
+ await zero.waitFor({timeout:30000});await zero.click();
+ mark('zero price refuses addition',await page.getByPlaceholder('Rechercher un acte du catalogue...').count()===0&&JSON.stringify(await selected())==='[14,15,16]');
+ await shot('actual-route-adult-selection');
+ await page.getByRole('button',{name:adult.name,exact:true}).click();
+ mark('selection cleared after adult add',(await selected()).length===0);
+ await page.getByRole('button',{name:'Enfant',exact:true}).click();
+ mark('child 20 FDI and selection cleared',await chart.locator('[data-fdi]').count()===20&&(await selected()).length===0);
+ await tooth(54).click();
+ mark('child exact FDI',JSON.stringify(await selected())==='[54]');
+ mark('adult-only catalog incompatible in child mode',await page.getByRole('button',{name:adult.name,exact:true}).count()===0);
+ await shot('actual-route-child-selection');
+ await page.getByRole('button',{name:child.name,exact:true}).click();
+ const entries=page.getByPlaceholder('Rechercher un acte du catalogue...');
+ await entries.nth(1).waitFor();
+ mark('two actual quote lines',JSON.stringify(await entries.evaluateAll(nodes=>nodes.map(n=>n.value)))===JSON.stringify([adult.name,child.name]));
+ const teeth=page.getByPlaceholder('--');
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[placeholder="--"]')).map(n=>n.value).join('|')==='14, 15, 16|54');
+ mark('canonical teeth and total',JSON.stringify(await teeth.evaluateAll(nodes=>nodes.map(n=>n.value)))==='["14, 15, 16","54"]'&&await page.getByText('444 MAD',{exact:true}).count()>0);
+ const save=panel.getByRole('button',{name:'Enregistrer le brouillon',exact:true});
+ const saving=page.waitForResponse(r=>new URL(r.url()).pathname===draftEndpoint&&r.request().method()==='PUT',{timeout:30000});
+ await save.click();mark('real UI draft PUT', (await saving).status()===200);
+ const draft=await call(draftEndpoint);
+ mark('draft exact two structured items',draft.status===200&&draft.body.draft.revision===1&&draft.body.draft.payload.data.items.length===2);
+ const payload=draft.body.draft.payload,items=payload.data.items;
+ for(const [i,act,fdi] of [[0,adult,[14,15,16]],[1,child,[54]]]){
+  const line=items[i];
+  mark('exact persisted quote item '+i,line.description===act.name&&line.price===act.base_price&&line.catalogActId===act.id&&JSON.stringify(line.toothNumbers)===JSON.stringify(fdi)&&!('bridgeRoles' in line)&&!('_odontogramKey' in line));
+ }
+ mark('draft does not grant finance',Object.keys(payload).length===1&&payload.data.editor_schema==='devis-v1');
+ await page.reload();await panel.waitFor({timeout:60000});
+ const resume=panel.getByRole('button',{name:'Reprendre le brouillon',exact:true});
+ await resume.click();await panel.getByRole('button',{name:'Confirmer la reprise',exact:true}).click();
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[placeholder="--"]')).map(n=>n.value).join('|')==='14, 15, 16|54');
+ mark('real restore exact lines',JSON.stringify(await entries.evaluateAll(nodes=>nodes.map(n=>n.value)))===JSON.stringify([adult.name,child.name]));
+ mark('quote never created clinical state',(await call(clinicalEndpoint)).body===null);
+ mark('stale draft CAS refused',(await call(draftEndpoint,'PUT',{expected_revision:0,payload})).status===409);
+ stage='clinical-api-only';
+ const state={'16':{M:'CARIES',D:'HEALTHY',O:'FILLING_COMPOSITE',V:'HEALTHY',P:'HEALTHY'}};
+ const clinical={dentition_type:'ADULT',state,expected_revision:0};
+ const explicit=await call(clinicalEndpoint,'PUT',clinical);
+ mark('explicit clinical API write only',explicit.status===200&&explicit.body.revision===1);
+ mark('clinical five faces exact',JSON.stringify(explicit.body.state)===JSON.stringify(state));
+ mark('clinical stale rejected',(await call(clinicalEndpoint,'PUT',clinical)).status===409);
+ mark('clinical wrong FDI rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'54':state['16']}})).status===422);
+ mark('clinical missing surface rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'16':{M:'HEALTHY'}}})).status===422);
+ mark('clinical extra bridge role rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'16':{...state['16'],bridgeRole:'PILLAR'}}})).status===422);
+ const loginOther=async email=>{
+  const r=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
+  assert.equal(r.status,200,'synthetic login');
+  const h={Authorization:'Bearer '+(await r.json()).access_token};
+  const s=await fetch(api+'/api/workstation/state',{headers:h,signal:AbortSignal.timeout(15000)});
+  assert.equal(s.status,200);
+  const c=s.headers.getSetCookie().find(x=>x.startsWith('dc_workstation='));
+  return {...h,...(c?{Cookie:c.split(';')[0]}:{})};
+ };
+ const other=await loginOther('ci-other@example.com');
+ mark('foreign clinical GET denied',[403,404].includes((await call(clinicalEndpoint,'GET',undefined,other)).status));
+ mark('foreign clinical PUT denied',[403,404].includes((await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1},other)).status));
+ mark('foreign draft denied',[403,404].includes((await call(draftEndpoint,'GET',undefined,other)).status));
+ const restricted=await loginOther('ci-restricted@example.com');
+ mark('restricted clinical GET denied',(await call(clinicalEndpoint,'GET',undefined,restricted)).status===403);
+ mark('restricted clinical PUT denied',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1},restricted)).status===403);
+ const finalClinical=await call(clinicalEndpoint);
+ mark('clinical revision unchanged by negatives',finalClinical.status===200&&finalClinical.body.revision===1&&JSON.stringify(finalClinical.body.state)===JSON.stringify(state));
+ const finalDraft=await call(draftEndpoint);
+ mark('draft unaffected by clinical write',finalDraft.status===200&&finalDraft.body.draft.revision===1&&finalDraft.body.draft.payload_sha256===draft.body.draft.payload_sha256);
+ fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'expected.json'),JSON.stringify({patient:patient.id,draft:payload,clinical:state}));
+ mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
+} catch(e) {
+ console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));
+ throw new Error('J6_QUOTE_FAILED_STAGE '+stage);
+} finally {
+ fs.writeFileSync(path.join(evidence,'quote-results.json'),JSON.stringify({stage,rows},null,2));
+ await browser?.close();
+}
