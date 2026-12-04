@@ -404,15 +404,29 @@ try{
  await face('V').selectOption('CARIES');
  mark('pending clinical edit blocks save',await clinicalSave.isDisabled());
  const exams=page.getByRole('button',{name:'Examens',exact:true});
- await exams.click();
- // Either navigation is blocked and input remains, or returning restores the same pending edit.
- if(await editor.count()===0)await page.getByRole('button',{name:'Odontogramme',exact:true}).click();
- await editor.waitFor({timeout:15000});
- const pendingPreserved=await face('V').count()===1&&await face('V').inputValue()==='CARIES'&&await editor.getByRole('button',{name:'Annuler la modification',exact:true}).count()===1&&await clinicalSave.isDisabled();
+ mark('pending exams navigation natively disabled',await exams.isDisabled()&&await exams.getAttribute('aria-describedby')==='clinical-view-lock-reason');
+ mark('pending navigation reason visible',await page.locator('#clinical-view-lock-reason').isVisible());
+ const pendingPreserved=await editor.isVisible()&&await face('V').isVisible()&&await face('V').inputValue()==='CARIES'&&await editor.getByRole('button',{name:'Annuler la modification',exact:true}).isVisible()&&await clinicalSave.isDisabled();
  await editor.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(evidence,'clinical-child-pending-navigation.png'),animations:'disabled'});
  mark('navigation preserves pending edit or blocks leaving',pendingPreserved);
  await editor.getByRole('button',{name:'Annuler la modification',exact:true}).click();
+ mark('cancel unlocks exams without write',!await exams.isDisabled()&&childWrites===beforeFailure);
+ await exams.click();
+ await editor.waitFor({state:'detached',timeout:15000});
+ await page.getByRole('button',{name:'Odontogramme',exact:true}).click();
+ await editor.waitFor({timeout:15000});
+ mark('pristine exams roundtrip works',await editor.isVisible()&&await clinicalSave.isDisabled()&&childWrites===beforeFailure);
+ await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+ mark('roundtrip exact persisted faces',(await Promise.all(['M','D','O','V','P'].map(async f=>await face(f).inputValue()===concurrent['54'][f]))).every(Boolean));
+ await face('V').selectOption('CARIES');
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ mark('applied unsaved edit also blocks exams',await exams.isDisabled()&&!await clinicalSave.isDisabled()&&childWrites===beforeFailure);
+ // Explicitly reverse the local change; save only the exact known server state.
+ await face('V').selectOption(concurrent['54'].V);
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ mark('local revert no implicit write',childWrites===beforeFailure);
+ // No further save: final SQLCipher oracle must remain at revision 2.
  const finalChild=await call(childEndpoint),finalAdult=await call(clinicalEndpoint),finalQuote=await call(draftEndpoint);
  mark('child final exact state no extra writes',childWrites===beforeFailure&&finalChild.body.revision===2&&JSON.stringify(finalChild.body.state)===JSON.stringify(concurrent));
  mark('adult patient and quote unchanged by child',finalAdult.body.revision===2&&JSON.stringify(finalAdult.body.state)===JSON.stringify(expectedClinical)&&finalQuote.body.draft.payload_sha256===draft.body.draft.payload_sha256);

@@ -147,6 +147,8 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
   const [odontogramSaving, setOdontogramSaving] = useState(false);
   const [odontogramSourceReady, setOdontogramSourceReady] = useState(false);
   const [odontogramPending, setOdontogramPending] = useState(false);
+  // The editor owns pending face values and would lose them if unmounted.
+  const clinicalViewLocked = odontogramPending || odontogramDirty || odontogramSaving;
 
   const [lastProposal, setLastProposal] = useState<LastProposal | null>(null);
   const [conclusionDraft, setConclusionDraft] = useState('');
@@ -386,10 +388,13 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
             <h3 className="text-xs font-black uppercase tracking-[0.18em] text-text-muted">Dossier clinique</h3>
             <div className="flex max-w-full overflow-x-auto rounded-xl bg-input-field p-1 dark:bg-slate-800">
               <button onClick={() => setViewMode('ODONTOGRAM')} className={cn('min-h-10 shrink-0 rounded-lg px-3 text-[10px] font-black uppercase tracking-wider', viewMode === 'ODONTOGRAM' ? 'bg-card text-primary shadow-sm dark:bg-slate-700' : 'text-text-muted')}>Odontogramme</button>
-              <button onClick={() => setViewMode('EXAMS')} className={cn('min-h-10 shrink-0 rounded-lg px-3 text-[10px] font-black uppercase tracking-wider', viewMode === 'EXAMS' ? 'bg-card text-primary shadow-sm dark:bg-slate-700' : 'text-text-muted')}>Examens</button>
+              <button disabled={clinicalViewLocked} aria-describedby={clinicalViewLocked ? 'clinical-view-lock-reason' : undefined} onClick={() => { if (!clinicalViewLocked) setViewMode('EXAMS'); }} className={cn('min-h-10 shrink-0 rounded-lg px-3 text-[10px] font-black uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-50', viewMode === 'EXAMS' ? 'bg-card text-primary shadow-sm dark:bg-slate-700' : 'text-text-muted')}>Examens</button>
             </div>
           </div>
 
+          {viewMode === 'ODONTOGRAM' && clinicalViewLocked && (
+            <p id="clinical-view-lock-reason" role="status" className="text-xs font-semibold text-text-muted">Terminez ou annulez la saisie en cours, puis enregistrez les modifications avant de passer aux examens.</p>
+          )}
           {viewMode === 'ODONTOGRAM' ? (
             <section className="min-w-0 rounded-3xl border border-border-main bg-card-bg/80 p-3 shadow-sm sm:p-5">
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

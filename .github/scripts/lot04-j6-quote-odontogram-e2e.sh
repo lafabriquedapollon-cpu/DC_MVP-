@@ -60,8 +60,8 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = '3f54efd8f192de1368bd7184099377a8514e603a'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
+test "$(git rev-parse HEAD^)" = '7825a98524635285100d26a6eeed8770941746a2'
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs frontend/src/features/patients/components/ClinicalHubCore.tsx | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
 echo LAB_ISOLATED_VETH
