@@ -1,4 +1,4 @@
-name: LOT04 J6 offline notice document layout R3
+name: LOT04 J6 offline notice document layout R4
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "484a61a7ffd934828500fd5c248425c6984a5fd5"
+          test "$(git rev-parse HEAD^)" = "59584c87e7882af7624e3769a634966024177fa5"
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir -p "$RUNNER_TEMP/dc-product-browser" "$RUNNER_TEMP/dc-product-evidence"
           npm install --prefix "$RUNNER_TEMP/dc-product-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
@@ -53,7 +53,7 @@ jobs:
           sudo ip netns exec "$ns" ip -j link show > "$RUNNER_TEMP/dc-product-evidence/netns-links.json"
           sudo ip netns exec "$ns" ip -j -4 route show table all > "$RUNNER_TEMP/dc-product-evidence/netns-routes-v4.json"
           sudo ip netns exec "$ns" ip -j -6 route show table all > "$RUNNER_TEMP/dc-product-evidence/netns-routes-v6.json"
-          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"dc-product-evidence"; links=json.loads((p/"netns-links.json").read_text()); assert {x["ifname"] for x in links}=={"lo","dcqa0","dcqa1"}; peers={x["ifname"]:x for x in links}; assert peers["dcqa0"]["link_index"]==peers["dcqa1"]["ifindex"] and peers["dcqa1"]["link_index"]==peers["dcqa0"]["ifindex"]; assert all("link_netnsid" not in x for x in links); assert all(x.get("dst")!="default" for v in ("v4","v6") for x in json.loads((p/f"netns-routes-{v}.json").read_text())); print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")'
+          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"dc-product-evidence"; links=json.loads((p/"netns-links.json").read_text()); assert {x["ifname"] for x in links}=={"lo","dcqa0","dcqa1"}; peers={x["ifname"]:x for x in links}; assert all((("link_index" in peers[a] or "link" in peers[a]) and ("link_index" not in peers[a] or peers[a]["link_index"]==peers[b]["ifindex"]) and ("link" not in peers[a] or peers[a]["link"]==b)) for a,b in (("dcqa0","dcqa1"),("dcqa1","dcqa0"))); assert all("link_netnsid" not in x for x in links); assert all(x.get("dst")!="default" for v in ("v4","v6") for x in json.loads((p/f"netns-routes-{v}.json").read_text())); print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")'
           run_browser frontend/labs/odontogram-offline-layout/connectivity-probe.mjs
           run_browser frontend/labs/odontogram-offline-layout/test.mjs
       - uses: actions/upload-artifact@v4
