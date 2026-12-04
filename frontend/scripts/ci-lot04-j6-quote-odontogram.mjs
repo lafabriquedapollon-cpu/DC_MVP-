@@ -103,33 +103,6 @@ try{
   mark('instruction does not overlap summary '+w,layout);
   mark('real route chart inside viewport '+w,metrics.width>=(w===1440?700:w===768?400:240)&&metrics.left>=-1&&metrics.right<=w+1,{width:Math.round(metrics.width)});
  }
- stage='actual-route-connectivity';
- const notice=page.locator('[data-offline-queue-viewer]');
- await page.waitForFunction(()=>navigator.onLine===true,null,{timeout:10000});
- await notice.waitFor({state:'detached',timeout:15000});
- mark('real route online empty notice absent',await notice.count()===0);
- await page.evaluate(()=>{window.__j6NetworkEvents=[];for(const kind of ['offline','online'])window.addEventListener(kind,()=>window.__j6NetworkEvents.push({kind,online:navigator.onLine}));});
- await context.setOffline(true);
- await page.waitForFunction(()=>navigator.onLine===false&&window.__j6NetworkEvents.at(-1)?.kind==='offline',null,{timeout:10000});
- await notice.waitFor({timeout:15000});
- mark('real route offline inline notice unique',await notice.count()===1&&await notice.getAttribute('data-offline-queue-inline')==='true');
- for(const w of [1440,768,390]){
-  await page.setViewportSize({width:w,height:900});
-  for(const expanded of [false,true]){
-   if(expanded)await notice.getByRole('button',{name:'Afficher le statut hors-ligne'}).click();
-   await notice.scrollIntoViewIfNeeded();
-   const a=await notice.boundingBox(),b=await chart.boundingBox();
-   mark('real route offline notice non-overlap '+w+' '+expanded,!!a&&!!b&&a.y+a.height<=b.y+1&&a.x>=-1&&a.x+a.width<=w+1);
-   await page.screenshot({path:path.join(evidence,'actual-route-offline-'+w+'-'+expanded+'.png'),animations:'disabled'});
-   if(expanded)await notice.getByRole('button',{name:'Réduire le bandeau hors-ligne'}).click();
-  }
- }
- await context.setOffline(false);
- await page.waitForFunction(()=>navigator.onLine===true&&window.__j6NetworkEvents.at(-1)?.kind==='online',null,{timeout:10000});
- mark('real route exact offline online events',await page.evaluate(()=>JSON.stringify(window.__j6NetworkEvents)===JSON.stringify([{kind:'offline',online:false},{kind:'online',online:true}])));
- await notice.waitFor({state:'detached',timeout:30000});
- mark('real route restored empty notice absent',await notice.count()===0);
- await shot('actual-route-online-restored-390');
  stage='actual-quote';
  await page.setViewportSize({width:1440,height:900});
  await tooth(14).click();await tooth(15).focus();await page.keyboard.press('Enter');await tooth(16).click();
@@ -226,6 +199,61 @@ try{
  const finalDraft=await call(draftEndpoint);
  mark('draft unaffected by clinical write',finalDraft.status===200&&finalDraft.body.draft.revision===1&&finalDraft.body.draft.payload_sha256===draft.body.draft.payload_sha256);
  fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'expected.json'),JSON.stringify({patient:patient.id,draft:payload,clinical:state}));
+ mark('business and RBAC checks completed before offline UI',true);
+ stage='actual-route-connectivity';
+ const notice=page.locator('[data-offline-queue-viewer]');
+ // Revisit the real document route only after business and RBAC assertions have passed.
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(web+'/patients/'+patient.id+'?tab=admin&documentTab=devis');
+ await chart.waitFor({timeout:30000});
+ const toggle=async (expanded,w)=>{
+  const action=expanded?'expand':'collapse';
+  stage='actual-route-connectivity-'+action+'-'+w;
+  const control=notice.getByRole('button',{name:expanded?'Afficher le statut hors-ligne':'Réduire le bandeau hors-ligne',exact:true});
+  await control.waitFor({state:'visible',timeout:10000});
+  try{
+   await control.click({timeout:10000});
+  }catch(e){
+   const detail=await control.evaluate(el=>{
+    const r=el.getBoundingClientRect(),target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+    return {visible:r.width>0&&r.height>0,hit:!!target&&el.contains(target),targetTag:target?.tagName||null,role:target?.getAttribute('role')||null,pointerEvents:getComputedStyle(el).pointerEvents,disabled:el.disabled,expanded:el.getAttribute('aria-expanded')};
+   }).catch(()=>({detached:true}));
+   fs.writeFileSync(path.join(evidence,'offline-toggle-diagnostic.json'),JSON.stringify({stage,detail,errorType:e.name},null,2));
+   await page.screenshot({path:path.join(evidence,'offline-toggle-failure.png'),animations:'disabled',timeout:5000}).catch(()=>{});
+   throw e;
+  }
+  const next=notice.getByRole('button',{name:expanded?'Réduire le bandeau hors-ligne':'Afficher le statut hors-ligne',exact:true});
+  await next.waitFor({state:'visible',timeout:10000});
+  mark('real route '+action+' '+w,await next.getAttribute('aria-expanded')===(expanded?'true':'false'));
+ };
+ await page.waitForFunction(()=>navigator.onLine===true,null,{timeout:10000});
+ await notice.waitFor({state:'detached',timeout:15000});
+ mark('real route online empty notice absent',await notice.count()===0);
+ await page.evaluate(()=>{window.__j6NetworkEvents=[];for(const kind of ['offline','online'])window.addEventListener(kind,()=>window.__j6NetworkEvents.push({kind,online:navigator.onLine}));});
+ await context.setOffline(true);
+ await page.waitForFunction(()=>navigator.onLine===false&&window.__j6NetworkEvents.at(-1)?.kind==='offline',null,{timeout:10000});
+ await notice.waitFor({timeout:15000});
+ mark('real route offline inline notice unique',await notice.count()===1&&await notice.getAttribute('data-offline-queue-inline')==='true');
+ for(const w of [1440,768,390]){
+  await page.setViewportSize({width:w,height:900});
+  for(const expanded of [false,true]){
+   if(expanded)await toggle(true,w);
+   await notice.scrollIntoViewIfNeeded();
+   const a=await notice.boundingBox(),b=await chart.boundingBox();
+   mark('real route offline notice non-overlap '+w+' '+expanded,!!a&&!!b&&a.y+a.height<=b.y+1&&a.x>=-1&&a.x+a.width<=w+1);
+   await page.screenshot({path:path.join(evidence,'actual-route-offline-'+w+'-'+expanded+'.png'),animations:'disabled'});
+   if(expanded)await toggle(false,w);
+  }
+ }
+ stage='actual-route-connectivity-restore';
+ await context.setOffline(false);
+ await page.waitForFunction(()=>navigator.onLine===true&&window.__j6NetworkEvents.at(-1)?.kind==='online',null,{timeout:10000});
+ mark('real route exact offline online events',await page.evaluate(()=>JSON.stringify(window.__j6NetworkEvents)===JSON.stringify([{kind:'offline',online:false},{kind:'online',online:true}])));
+ await notice.waitFor({state:'detached',timeout:30000});
+ mark('real route restored empty notice absent',await notice.count()===0);
+ await shot('actual-route-online-restored-390');
+
+ stage='complete';
  mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
 } catch(e) {
  console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));

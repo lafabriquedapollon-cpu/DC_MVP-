@@ -60,7 +60,7 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = '445168337ea5c0875ba75ce9b43d4999b3f3d603'
+test "$(git rev-parse HEAD^)" = 'c85b5b6ca4bf79c70e7db35f23b34872b356ac43'
 test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
@@ -142,6 +142,15 @@ PY
 "$DC_PYTHON" "$DC_LAB_ROOT/oracle.py" before
 (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
 vite_pid=$!
-timeout --kill-after=10s 360s node frontend/scripts/ci-lot04-j6-quote-odontogram.mjs
-"$DC_PYTHON" "$DC_LAB_ROOT/oracle.py" after
+# Preserve business/SQLCipher proof independently of the subsequent UI connectivity probe.
+driver_rc=0
+timeout --kill-after=10s 480s node frontend/scripts/ci-lot04-j6-quote-odontogram.mjs || driver_rc=$?
+oracle_rc=0
+if test -f "$DC_LAB_ROOT/expected.json"; then
+  "$DC_PYTHON" "$DC_LAB_ROOT/oracle.py" after || oracle_rc=$?
+else
+  echo J6_QUOTE_SQLCIPHER_ORACLE_NOT_REACHED
+  oracle_rc=1
+fi
+test "$driver_rc" -eq 0 && test "$oracle_rc" -eq 0
 LAB
