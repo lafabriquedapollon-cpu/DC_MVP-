@@ -572,35 +572,38 @@ try{
  mark('real browser forward cancellation preserves exact draft',new URL(page.url()).searchParams.get('tab')==='clinical'&&await preserved());
  await editor.getByRole('button',{name:'Annuler la modification',exact:true}).click();
 
- stage='clinical-exit-r2-save-in-flight';
- // Real backend PUT; hold the actual response after persistence, not a fabricated success.
+ stage='clinical-exit-r3-save-in-flight';
+ // R3: hold the browser's original request before transport, then let the
+ // actual request/response travel untouched. R2 proved post-commit guard
+ // but timed out with route.fetch/fulfill; do not hide that limitation.
  const state3={'54':{...concurrent['54'],V:'CARIES'}};
  await enterPending();
  await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
- let releaseResponse, backendDone, backendFailed;
- const holdResponse=new Promise(resolve=>{releaseResponse=resolve});
- const actualBackend=new Promise((resolve,reject)=>{backendDone=resolve;backendFailed=reject});
- actualBackend.catch(()=>{});
+ let releaseRequest, requestSeen, transportDone, transportFailed;
+ const holdRequest=new Promise(resolve=>{releaseRequest=resolve});
+ const interceptedRequest=new Promise(resolve=>{requestSeen=resolve});
+ const transport=new Promise((resolve,reject)=>{transportDone=resolve;transportFailed=reject});
+ transport.catch(()=>{});
  let intercepted=0;
  const holdActual=async route=>{
    if(route.request().method()!=='PUT')return route.continue();
    intercepted++;
-   try {
-     const actual=await route.fetch({timeout:30000});
-     const body=await actual.json();
-     backendDone({status:actual.status(),body});
-     await holdResponse;
-     await route.fulfill({response:actual});
-   }catch(e){backendFailed(e);await route.abort('failed').catch(()=>{});}
+   requestSeen();
+   try{
+     await holdRequest;
+     await route.continue();
+     transportDone();
+   }catch(e){transportFailed(e);throw e;}
  };
  await page.route(onlyChildRead,holdActual);
  const beforeSave=childWrites;
+ const realResponse=page.waitForResponse(r=>new URL(r.url()).pathname===childEndpoint&&r.request().method()==='PUT',{timeout:45000});
+ realResponse.catch(()=>{});
  try{
    await clinicalSave.click();
-   const actual=await Promise.race([actualBackend,sleep(30000).then(()=>{throw Error('real save not observed')})]);
-   // If an assertion fails after this write the independent oracle still checks the actual intended state.
-   if(actual.status===200&&actual.body.revision===3)checkpoint(3,state3);
-   mark('held actual backend save persisted exact revision and faces',actual.status===200&&actual.body.revision===3&&JSON.stringify(actual.body.state)===JSON.stringify(state3)&&intercepted===1);
+   await Promise.race([interceptedRequest,sleep(10000).then(()=>{throw Error('original browser request not intercepted')})]);
+   const unsent=await call(childEndpoint);
+   mark('held original request leaves persisted revision 2 unchanged',unsent.status===200&&unsent.body.revision===2&&JSON.stringify(unsent.body.state)===JSON.stringify(concurrent)&&intercepted===1);
    mark('save still in flight disables internal exits and save',await exams.isDisabled()&&await clinicalSection.getByRole('button',{name:'Enregistrement…',exact:true}).isDisabled());
    await returnButton.click();
    const savingDialog=page.getByRole('alertdialog');
@@ -615,11 +618,26 @@ try{
    const savingNative=await page.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});return !window.dispatchEvent(e)&&e.defaultPrevented});
    mark('saving state registers native exit prevention',savingNative);
    await savingDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+   stage='clinical-exit-r3-original-transport';
+   releaseRequest();
+   await transport;
+   const actual=await realResponse;
+   const actualBody=await actual.json();
+   // Checkpoint before further UI checks: independent DB oracle remains meaningful.
+   if(actual.status()===200&&actualBody.revision===3)checkpoint(3,state3);
+   mark('unmodified browser PUT response confirms exact persisted revision and faces',actual.status()===200&&actualBody.revision===3&&JSON.stringify(actualBody.state)===JSON.stringify(state3)&&intercepted===1);
+   stage='clinical-exit-r3-ui-acknowledgement';
+   try{
+     await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:15000});
+   }catch(e){
+     console.log('J6_R3_ACK_DIAGNOSTIC '+JSON.stringify({saving:await clinicalSection.getByRole('button',{name:'Enregistrement…',exact:true}).count(),unsaved:await clinicalSection.getByText('Modifications non enregistrées.',{exact:true}).count(),error:await clinicalSection.getByText("L'odontogramme n'a pas été enregistré.",{exact:true}).count(),conflict:await clinicalSection.getByText("L'odontogramme a été modifié ailleurs. Rechargez avant d'enregistrer.",{exact:true}).count()}));
+     throw e;
+   }
  }finally{
-   releaseResponse();
+   releaseRequest();
+   // Remove the handler only after original transport completes.
    await page.unroute(onlyChildRead,holdActual);
  }
- await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
  mark('successful response unlocks clean clinical editor',await clinicalSave.isDisabled()&&!await exams.isDisabled()&&childWrites===beforeSave+1&&intercepted===1);
  await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
  mark('saved state exact after held response',(await Promise.all(['M','D','O','V','P'].map(async f=>await face(f).inputValue()===state3['54'][f]))).every(Boolean));
