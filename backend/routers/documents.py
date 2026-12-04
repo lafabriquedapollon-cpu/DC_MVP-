@@ -169,6 +169,20 @@ async def validation_preview_v15(patient_id: int, kind: str, request: Validation
     return JSONResponse(proof,headers={"Cache-Control":"no-store"})
 
 
+@router.get("/validation-v15/{patient_id}/{kind}/review/{proof_id}")
+def validation_review_v15(patient_id: int, kind: str, proof_id: str, http_request: Request,
+                         db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    import re
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",proof_id):
+        raise HTTPException(404,"Preuve introuvable")
+    result = validation.review_pages(db,current_user,patient_id,kind,proof_id,DOCS_DIR,
+                                     _validation_session_jti(http_request))
+    return JSONResponse(result,headers={"Cache-Control":"no-store, private","Pragma":"no-cache",
+                                        "Referrer-Policy":"no-referrer"})
+
+
 @router.post("/validation-v15/{patient_id}/{kind}/confirm")
 def validation_confirm_v15(patient_id: int, kind: str, request: ValidationConfirmV15, http_request: Request,
                            db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):

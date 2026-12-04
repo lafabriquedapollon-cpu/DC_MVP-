@@ -133,6 +133,7 @@ type ValidationProof = {
   proof_id: string; revision: number; draft_sha256: string; preview_sha256: string;
   preview_size: number; pdf_url: string; expires_at: number; issuance_authorized: false;
 };
+type ReviewPage = {url:string; text:string; sha256:string};
 const shaPattern = /^[a-f0-9]{64}$/;
 const proofPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const previewPathPattern = /^static\/documents\/cycle-previews-v1\/preview-[a-z0-9_]+\/[0-9]{4}\/(?:0[1-9]|1[0-2])\/[^\/\\:?#%\x00-\x1f]+\.pdf\?preview_token=[0-9]+\.[a-f0-9]{64}$/;
@@ -157,10 +158,12 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
   current.current = {eligible,actor,author};
   const request = useRef<AbortController|null>(null);
   const blobRef = useRef<string|null>(null);
+  const reviewPagesRef = useRef<ReviewPage[]>([]);
   const proofRef = useRef<ValidationProof|null>(null);
   const tokenRef = useRef<string|null>(null);
   const [proof,setProof] = useState<ValidationProof|null>(null);
   const [blob,setBlob] = useState<string|null>(null);
+  const [reviewPages,setReviewPages] = useState<ReviewPage[]>([]);
   const [loaded,setLoaded] = useState(false);
   const [reviewed,setReviewed] = useState(false);
   const [confirmed,setConfirmed] = useState(false);
@@ -201,11 +204,12 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     if(readerRef.current&&document.fullscreenElement===readerRef.current)
       void document.exitFullscreen().catch(()=>{});
     request.current?.abort(); request.current=null;
-    if(blobRef.current) URL.revokeObjectURL(blobRef.current);
+    for(const page of reviewPagesRef.current) URL.revokeObjectURL(page.url);
+    reviewPagesRef.current=[];
     blobRef.current=null; proofRef.current=null; tokenRef.current=null;
   }
   function reset(reason:string,problem=false) {
-    release();setProof(null);setBlob(null);setLoaded(false);setReviewed(false);
+    release();setProof(null);setBlob(null);setReviewPages([]);setLoaded(false);setReviewed(false);
     setConfirmed(false);setBusy(false);setMessage(reason);setError(problem);setExpanded(false);setReaderError('');
   }
   useEffect(()=>{
@@ -228,7 +232,13 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     const disconnected=()=>{if(proofRef.current||request.current)reset('Connexion modifiée. Recommencez la validation.',true);};
     window.addEventListener('offline',disconnected);
     window.addEventListener('focus',guard);
-    return ()=>{window.clearInterval(timer);window.removeEventListener('storage',guard);window.removeEventListener('offline',disconnected);window.removeEventListener('focus',guard);};
+    const blockPrint=(event:KeyboardEvent)=>{
+      if(proofRef.current&&reviewPagesRef.current.length&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='p'){
+        event.preventDefault();event.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown',blockPrint,true);
+    return ()=>{window.clearInterval(timer);window.removeEventListener('storage',guard);window.removeEventListener('offline',disconnected);window.removeEventListener('focus',guard);window.removeEventListener('keydown',blockPrint,true);};
   },[]);
 
   const stillCurrent=(controller:AbortController)=>request.current===controller&&!controller.signal.aborted&&
@@ -260,8 +270,37 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
       if(!stillCurrent(controller))return;
       if(hash!==p.preview_sha256||p.expires_at<=Date.now()/1000){reset('Octets du PDF ou délai incompatibles. Recommencez.',true);return;}
-      const local=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
-      blobRef.current=local;proofRef.current=p;setBlob(local);setProof(p);
+      // The original PDF is verified in memory but never mounted as a PDF blob,
+      // iframe, object, embed or native viewer. Read-only raster is bound to the same proof.
+      const review=await api.get(endpoint+'/review/'+p.proof_id,options);
+      if(!stillCurrent(controller))return;
+      const manifest=review.data;
+      if(review.status!==200||manifest?.proof_id!==p.proof_id||manifest.revision!==p.revision||
+        manifest.preview_sha256!==hash||manifest.preview_size!==bytes.byteLength||manifest.issuance_authorized!==false||
+        !Array.isArray(manifest.pages)||manifest.pages.length<1||manifest.pages.length>20){
+        reset('Lecture sécurisée indisponible. Aucun PDF validable.',true);return;
+      }
+      const local:ReviewPage[]=[];
+      let byteCount=0,textCount=0,committed=false;
+      try{
+        for(const [index,page] of manifest.pages.entries()){
+          if(!page||page.page!==index+1||typeof page.png!=='string'||page.png.length>16*1024*1024||
+             typeof page.text!=='string'||typeof page.sha256!=='string'||!shaPattern.test(page.sha256))throw Error('page');
+          const png=Uint8Array.from(atob(page.png),c=>c.charCodeAt(0));
+          byteCount+=png.byteLength;textCount+=page.text.length;
+          if(byteCount>12*1024*1024||textCount>200000||png.byteLength<8||
+             ![137,80,78,71,13,10,26,10].every((b,i)=>png[i]===b))throw Error('page limits');
+          const pageHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',png)),b=>b.toString(16).padStart(2,'0')).join('');
+          if(pageHash!==page.sha256||!stillCurrent(controller))throw Error('page hash');
+          const url=URL.createObjectURL(new Blob([png],{type:'image/png'}));
+          local.push({url,text:page.text,sha256:pageHash});
+          const image=new Image();image.src=url;await image.decode();
+          if(!image.naturalWidth||!image.naturalHeight||!stillCurrent(controller))throw Error('decode');
+        }
+        if(!stillCurrent(controller)||p.expires_at<=Date.now()/1000)throw Error('expired');
+        reviewPagesRef.current=local;blobRef.current=local[0].url;proofRef.current=p;
+        setReviewPages(local);setBlob(local[0].url);setProof(p);setLoaded(true);committed=true;
+      }finally{if(!committed)for(const page of local)URL.revokeObjectURL(page.url);}
       setMessage('PDF de la version exacte vérifié. Relisez-le intégralement avant de confirmer.');
     }catch{if(stillCurrent(controller))reset('Impossible de vérifier le PDF. Aucun résultat confirmé.',true);}
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
@@ -296,7 +335,7 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     {proof&&blob&&eligible&&<div className="space-y-3 min-w-0">
       <OfflineQueueReviewSlot />
       <p className="text-xs text-text-muted break-all">SHA-256 du PDF : {proof.preview_sha256}</p>
-      <p className="text-xs text-text-main">Aperçu ajusté à la largeur. Agrandissez le PDF si nécessaire et vérifiez toutes ses pages avant de confirmer.</p>
+      <p className="text-xs text-text-main">Aperçu ajusté à la largeur, sans commande d’impression. Agrandissez le lecteur si nécessaire et vérifiez toutes ses pages avant de confirmer.</p>
       <div ref={readerRef} data-pdf-review-reader className={expanded?'flex h-full w-full flex-col gap-2 bg-background p-2':'space-y-2 min-w-0'}>
         <div className="flex flex-wrap items-center gap-2">
           <button ref={readerButton} type="button" aria-expanded={expanded} disabled={busy} onClick={()=>void toggleReader()} className="min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-40">
@@ -304,8 +343,20 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
           </button>
           {readerError&&<span role="status" className="text-xs text-text-main">{readerError}</span>}
         </div>
-      <iframe src={blob+'#view=FitH&navpanes=0'} title="PDF exact à relire" onLoad={()=>setLoaded(true)} onError={()=>reset('Lecteur PDF indisponible.',true)}
-        className={expanded?'w-full min-h-0 flex-1 rounded-lg border border-border-main bg-white':'w-full h-[420px] rounded-lg border border-border-main bg-white'}/>
+      <style>{'@media print { body:has([data-dc-preview-review]), body:has([data-dc-preview-review]) * { visibility: hidden !important; } }'}</style>
+      <div data-dc-preview-review data-pdf-source-sha256={proof.preview_sha256} data-pdf-source-size={proof.preview_size}
+        aria-label="Lecteur du PDF exact, sans impression" tabIndex={0}
+        className={expanded?'w-full min-h-0 flex-1 overflow-auto rounded-lg border border-border-main bg-white p-1':'w-full h-[420px] overflow-auto rounded-lg border border-border-main bg-white p-1'}>
+        {reviewPages.map((page,index)=><figure key={page.url} className="mx-auto max-w-[1000px] pb-3">
+          <figcaption className="bg-white text-slate-700 text-xs p-2">Page {index+1} / {reviewPages.length} · Aperçu non émis</figcaption>
+          <img src={page.url} alt={'Page '+(index+1)+' du PDF à relire'} data-review-page={index+1} data-page-sha256={page.sha256}
+            className="block w-full h-auto" draggable={false} onError={()=>reset('Lecteur PDF indisponible.',true)}/>
+          <details className="bg-white text-slate-900 text-sm p-2">
+            <summary className="min-h-11 cursor-pointer">Texte extrait de la page (sans mise en page)</summary>
+            <p className="whitespace-pre-wrap break-words">{page.text||'Aucun texte extractible. Consulter le rendu visuel.'}</p>
+          </details>
+        </figure>)}
+      </div>
       </div>
       {!confirmed&&<label className="flex items-start gap-2 text-sm text-text-main min-h-11">
         <input type="checkbox" checked={reviewed} disabled={!loaded||busy} onChange={e=>setReviewed(e.target.checked)} className="mt-1 h-5 w-5 shrink-0"/>
