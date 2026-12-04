@@ -1,12 +1,17 @@
-name: LOT04 J6 odontogram React synthetic LAB
+name: LOT04 J6 odontogram React LAB
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
-    paths: ['.github/workflows/lot04-j6-odontogram-react-lab.yml']
+    paths: ['.github/workflows/lot04-j6-odontogram-react-lab.yml', 'frontend/labs/odontogram-j6/**']
 permissions:
   contents: read
 jobs:
-  synthetic-react:
+  react-qualification:
+    name: react-${{ matrix.geometry }}
+    strategy:
+      fail-fast: false
+      matrix:
+        geometry: [synthetic, anatomical]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -14,7 +19,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -24,15 +29,26 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "0a493ba2d4dc2f68fedd7d9b4028b38005997856"
+          test "$(git rev-parse HEAD^)" = "2d49c6fbac9b1d747c194f5daf28aa2d7c7e5b85"
           git cat-file -e 8bf9da78e71ad102dae47af27aaa22587d7936a4^{commit}
           test "$(git diff --name-only 8bf9da78e71ad102dae47af27aaa22587d7936a4 HEAD | grep -vE '^frontend/labs/odontogram-j6/|^\.github/workflows/lot04-j6-odontogram-react-lab\.yml$' | wc -l)" = 0
           test "$(git diff --name-only HEAD^ HEAD | grep -vE '^frontend/labs/odontogram-j6/|^\.github/workflows/lot04-j6-odontogram-react-lab\.yml$' | wc -l)" = 0
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir -p "$RUNNER_TEMP/dc-odonto-browser" "$RUNNER_TEMP/dc-odonto-evidence"
           npm install --prefix "$RUNNER_TEMP/dc-odonto-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
-          node labs/odontogram-j6/prepare.mjs
+          if [ "${{ matrix.geometry }}" = anatomical ]; then
+            node labs/odontogram-j6/prepare.mjs --anatomical
+          else
+            node labs/odontogram-j6/prepare.mjs
+          fi
           node node_modules/vite/bin/vite.js build --config labs/odontogram-j6/vite.config.mjs
+          if [ "${{ matrix.geometry }}" = anatomical ]; then
+            for f in adult.json child.json manifest.json; do
+              cmp "labs/odontogram-j6/fixtures/anatomical/$f" "labs/odontogram-j6/dist/$f"
+            done
+          fi
+          printf '%s\n' "${{ matrix.geometry }}" > "$RUNNER_TEMP/dc-odonto-evidence/geometry.txt"
+          (cd labs/odontogram-j6/dist && sha256sum adult.json child.json manifest.json) > "$RUNNER_TEMP/dc-odonto-evidence/input-hashes.txt"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/dc-odonto-evidence/head.txt"
           printf '%s\n' "8bf9da78e71ad102dae47af27aaa22587d7936a4" > "$RUNNER_TEMP/dc-odonto-evidence/product-parent.txt"
       - name: Real React browser in isolated loopback network
@@ -46,11 +62,11 @@ jobs:
           trap 'sudo ip netns del "$ns"' EXIT
           sudo ip netns exec "$ns" ip link set lo up
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true DC_EVIDENCE="$RUNNER_TEMP/dc-odonto-evidence" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-odonto-browser" DC_CHROME="$(command -v google-chrome || command -v chromium)" xvfb-run -a -s '-screen 0 1600x1200x24' node frontend/labs/odontogram-j6/test.mjs
-      - name: Archive synthetic build and evidence only
+      - name: Archive LAB build and evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lot04-j6-odontogram-react-synthetic
+          name: lot04-j6-odontogram-react-${{ matrix.geometry }}
           path: |
             ${{ runner.temp }}/dc-odonto-evidence/
             frontend/labs/odontogram-j6/dist/

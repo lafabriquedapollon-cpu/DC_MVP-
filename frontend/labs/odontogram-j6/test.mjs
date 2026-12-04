@@ -60,10 +60,19 @@ try{
    const p=await page.locator('.chart').evaluate((el,c)=>{const q=new DOMPoint(...c).matrixTransform(el.getScreenCTM());return [q.x,q.y]},[(a[0]+b[0])/2,(a[1]+b[1])/2]);
    await page.mouse.click(...p);check(kind+' neutral '+row[i-1]+' '+row[i],await page.locator('[data-fdi][aria-pressed=true]').count()===0);
   }
+  await page.getByRole('button',{name:'Effacer',exact:true}).click();
+  await page.screenshot({path:path.join(evidence,kind+'-anatomy.png'),animations:'disabled'});
  }
  await page.getByRole('button',{name:'Adulte · 32 dents'}).click();await page.locator('[data-fdi="14"]').waitFor();await page.getByRole('button',{name:'Sélection bridge'}).click();
- for(const id of [14,16])await page.locator('[data-fdi="'+id+'"]').click();
- await page.getByRole('button',{name:'Intermédiaire',exact:true}).click();await page.locator('[data-fdi="15"]').click();
+ const adultModel=JSON.parse(fs.readFileSync(path.join(dist,'adult.json'),'utf8'));
+ async function clickCrown(id){
+  const target=page.locator('[data-fdi="'+id+'"]'),center=adultModel.zones.find(z=>z.fdi===id).center;
+  await target.scrollIntoViewIfNeeded();
+  const point=await target.evaluate((el,c)=>{const q=new DOMPoint(...c).matrixTransform(el.getScreenCTM());return [q.x,q.y]},center);
+  await page.mouse.click(...point);
+ }
+ for(const id of [14,16])await clickCrown(id);
+ await page.getByRole('button',{name:'Intermédiaire',exact:true}).click();await clickCrown(15);
  check('bridge roles explicit',await page.locator('[data-fdi="14"]').getAttribute('data-selection')==='pillar'&&await page.locator('[data-fdi="16"]').getAttribute('data-selection')==='pillar'&&await page.locator('[data-fdi="15"]').getAttribute('data-selection')==='pontic'&&await page.locator('[data-link]').count()===2);
  for(const theme of ['default','emerald','rose','prestige','ocean','graphite','dark','high-contrast']){
   await page.getByLabel('Thème').selectOption(theme);
@@ -106,5 +115,7 @@ try{
  try{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});const control=page.getByRole('button',{name:'Effacer',exact:true});await control.scrollIntoViewIfNeeded();await control.focus();check('real browser zoom 200 and focus',await control.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return document.activeElement===el&&!!h&&(h===el||el.contains(h))}));await page.screenshot({path:path.join(evidence,'zoom200.png'),animations:'disabled'})}finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'])}
  for(const failure of ['missing','corrupt','invalid']){scenario=failure;await page.reload();await page.getByText('Référence indisponible ou invalide. Sélection bloquée.',{exact:true}).waitFor();check('fail closed '+failure,await page.locator('[data-fdi]').count()===0&&await page.getByRole('button',{name:/^M ·/}).isDisabled())}
  check('no external browser requests',external===0);check('no storage mutation',await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0));check('real local HTTP received both inputs',requests.includes('/adult.json')&&requests.includes('/child.json'));
+ assert.equal(cases.length,453,'Expected complete qualification campaign');
+ assert.equal(new Set(cases.map(x=>x.label)).size,453,'Duplicate assertion labels');
  await context.close();
 }finally{if(browser)await browser.close();server.close();fs.writeFileSync(path.join(evidence,'test-results.json'),JSON.stringify(cases,null,2))}
