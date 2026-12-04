@@ -69,8 +69,38 @@ try{
   await page.getByLabel('Thème').selectOption(theme);
   await page.waitForFunction(t=>document.documentElement.dataset.theme===t,theme);
   const matches=await page.locator('[data-fdi="14"]').evaluate(el=>{const probe=document.createElement('span');probe.style.color='var(--primary)';document.body.append(probe);const expected=getComputedStyle(probe).color;probe.remove();return getComputedStyle(el).stroke===expected});
-  check('theme '+theme,matches);await page.screenshot({path:path.join(evidence,'bridge-'+theme+'.png'),animations:'disabled'});
+  check('theme '+theme,matches);
+  const bridgePaint=await page.evaluate(()=>{
+   const a=document.querySelector('[data-fdi="14"]'),b=document.querySelector('[data-fdi="15"]'),c=document.querySelector('[data-fdi="16"]');
+   const probe=document.createElementNS('http://www.w3.org/2000/svg','rect');
+   a.parentNode.append(probe);
+   try{
+    probe.style.fill='color-mix(in srgb,var(--primary) 25%,transparent)';const strong=getComputedStyle(probe).fill;
+    probe.style.fill='color-mix(in srgb,var(--primary) 12%,transparent)';const soft=getComputedStyle(probe).fill;
+    const x=getComputedStyle(a),y=getComputedStyle(b),z=getComputedStyle(c);
+    return strong!==soft&&x.fill===strong&&z.fill===strong&&y.fill===soft&&x.stroke===y.stroke&&x.stroke===z.stroke&&x.strokeDasharray==='none'&&y.strokeDasharray!=='none'&&z.strokeDasharray==='none';
+   }finally{probe.remove()}
+  });
+  check('bridge token intensity '+theme,bridgePaint);
+  check('bridge labels '+theme,(await page.locator('[data-summary]').textContent()).includes('14 · Pilier')&&(await page.locator('[data-summary]').textContent()).includes('15 · Intermédiaire')&&(await page.locator('[data-summary]').textContent()).includes('16 · Pilier'));
+  await page.screenshot({path:path.join(evidence,'bridge-'+theme+'.png'),animations:'disabled'});
  }
+ const dynamic=await page.evaluate(()=>{
+  const root=document.documentElement,a=document.querySelector('[data-fdi="14"]'),b=document.querySelector('[data-fdi="15"]'),before=getComputedStyle(a).stroke;
+  const probe=document.createElementNS('http://www.w3.org/2000/svg','rect');a.parentNode.append(probe);
+  try{
+   root.style.setProperty('--primary','rgb(17, 99, 171)');
+   probe.style.fill='color-mix(in srgb,var(--primary) 25%,transparent)';const strong=getComputedStyle(probe).fill;
+   probe.style.fill='color-mix(in srgb,var(--primary) 12%,transparent)';const soft=getComputedStyle(probe).fill;
+   const x=getComputedStyle(a),y=getComputedStyle(b);
+   return x.stroke!==before&&x.stroke==='rgb(17, 99, 171)'&&x.stroke===y.stroke&&x.fill===strong&&y.fill===soft&&strong!==soft;
+  }finally{root.style.removeProperty('--primary');probe.remove()}
+ });
+ check('bridge dynamic primary token',dynamic);
+ await page.getByRole('button',{name:'Intermédiaire',exact:true}).click();await page.locator('[data-fdi="15"]').focus();await page.keyboard.press('Space');
+ check('bridge keyboard remove intermediate',await page.locator('[data-fdi="15"]').getAttribute('data-selection')==='none'&&await page.locator('[data-link]').count()===0);
+ await page.locator('[data-fdi="15"]').focus();await page.keyboard.press('Enter');
+ check('bridge keyboard restore intermediate',await page.locator('[data-fdi="15"]').getAttribute('data-selection')==='pontic'&&await page.locator('[data-link]').count()===2);
  for(const width of [390,430,768,1280,1440]){await page.setViewportSize({width,height:900});check('reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))}
  await page.bringToFront();const base=await page.evaluate(()=>({width:innerWidth,dpr:devicePixelRatio}));
  try{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});const control=page.getByRole('button',{name:'Effacer',exact:true});await control.scrollIntoViewIfNeeded();await control.focus();check('real browser zoom 200 and focus',await control.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return document.activeElement===el&&!!h&&(h===el||el.contains(h))}));await page.screenshot({path:path.join(evidence,'zoom200.png'),animations:'disabled'})}finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'])}
