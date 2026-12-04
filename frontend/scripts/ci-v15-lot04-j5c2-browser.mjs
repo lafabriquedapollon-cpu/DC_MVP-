@@ -52,7 +52,7 @@ try{
     await confirm.focus();await page.keyboard.press('Enter');
     const accepted=await response;
     assert.equal(accepted.status(),202);
-    assert.deepEqual(accepted.request().postDataJSON(),{confirm:true,revision:1,size:accepted.request().postDataJSON().size,sha256:f.hashes[kind]});
+    assert.deepEqual(accepted.request().postDataJSON(),{confirm:true,revision:1,size:f.sizes[kind],sha256:f.hashes[kind]});
     assert(accepted.request().url().endsWith('/'+f.receipts[kind]+'/virtual-print'));
     await panel.getByRole('status').filter({hasText:'Sortie non attestée'}).waitFor();
     assert.equal(posts.length,i+1);assert(await print.isDisabled());

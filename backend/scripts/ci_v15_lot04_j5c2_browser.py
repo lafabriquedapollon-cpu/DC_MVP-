@@ -30,6 +30,7 @@ def main():
         paired=j5b.pair(client,ids["actor"])
         hashes={}
         receipts={}
+        sizes={}
         for kind in ("libre","certificat","ordonnance","devis","honoraires"):
             body,content=j4.make_proof(client,ids,ids["patient"],kind)
             result=j4.check(client.post(j4.issue_url(ids["patient"],kind),
@@ -37,10 +38,11 @@ def main():
             assert result["outcome"]=="VERIFIED_COMPLETED_SNAPSHOT"
             hashes[kind]=sha256(content).hexdigest()
             receipts[kind]=result["receipt_id"]
+            sizes[kind]=len(content)
         root=Path(os.environ["DC_LAB_ROOT"])
         fixture=root/"j5c1-browser.json"
         fixture.write_text(json.dumps(dict(patient=ids["patient"],cookieName=WORKSTATION_COOKIE,
-            station=ids["raw"],apiBase=base,desktopToken=ids["tok"],hashes=hashes,receipts=receipts,
+            station=ids["raw"],apiBase=base,desktopToken=ids["tok"],hashes=hashes,receipts=receipts,sizes=sizes,
             mobile=dict(publicId="0123456789abcdef",masterKey=mobile_pairing_key_hex(),
                 access_token=paired["access_token"],refresh_token=paired["refresh_token"],
                 device_id=paired["device_id"],api_base_url=base))))
