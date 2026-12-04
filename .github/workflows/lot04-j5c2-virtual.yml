@@ -1,4 +1,4 @@
-name: LOT04 J5-C2-A exact synthetic archive to isolated virtual spool
+name: LOT04 J5-C2-A R2 exact synthetic archive to isolated virtual spool
 on:
   push:
     branches: [recovery/lot04-j4b-20261203]
@@ -47,7 +47,10 @@ jobs:
           lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
           ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           cups_pid=
+          stage=stop_host_scheduler
           cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then printf 'J5C2_LAB_FAILURE stage=%s exit=%s\n' "$stage" "$status"; fi
             if [ -n "$cups_pid" ]; then sudo kill "$cups_pid" 2>/dev/null || true; wait "$cups_pid" 2>/dev/null || true; fi
             sudo ip netns del "$ns" 2>/dev/null || true
             rm -rf -- "$lab"
@@ -55,9 +58,11 @@ jobs:
           trap cleanup EXIT
           sudo systemctl stop cups-browsed.service cups.service cups.socket cups.path 2>/dev/null || true
           mkdir -p "$RUNNER_TEMP/dc-integration-evidence"
+          stage=namespace
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
           # No physical/network printer: scheduler itself runs in the loopback-only namespace.
+          stage=isolated_scheduler
           sudo ip netns exec "$ns" /usr/sbin/cupsd -f > "$lab/cupsd.log" 2>&1 &
           cups_pid=$!
           for attempt in $(seq 1 40); do
@@ -66,13 +71,38 @@ jobs:
             sleep .5
           done
           lpstat -h /run/cups/cups.sock -r | grep -q 'scheduler is running'
-          # Fail closed if the fresh hosted runner has any pre-existing destination.
-          test -z "$(lpstat -h /run/cups/cups.sock -v 2>/dev/null || true)"
-          model="$(sudo lpinfo -h /run/cups/cups.sock -m | awk '$1 ~ /CUPS-PDF_opt[.]ppd$/ {print $1}')"
+          # Prove the scheduler itself is in this namespace, not the host daemon.
+          sudo ip netns exec "$ns" ss -xlpn | grep -F /run/cups/cups.sock | grep -q cupsd
+          echo J5C2_LAB_ISOLATED_SCHEDULER_READY
+          stage=initial_destinations
+          set +e
+          initial="$(lpstat -h /run/cups/cups.sock -v 2>&1)"
+          initial_status=$?
+          set -e
+          if [ "$initial_status" -eq 0 ] && [ -z "$initial" ]; then
+            echo J5C2_LAB_NO_INITIAL_DESTINATIONS
+          elif [ "$initial_status" -eq 1 ] && [ "$initial" = "lpstat: No destinations added." ]; then
+            echo J5C2_LAB_NO_INITIAL_DESTINATIONS
+          elif [ "$initial_status" -eq 0 ] && [ "$initial" = "device for PDF: cups-pdf:/" ]; then
+            # Debian/Ubuntu package can provision its own virtual PDF queue.
+            # Only this exact synthetic hosted-runner destination may be removed.
+            sudo lpadmin -h /run/cups/cups.sock -x PDF
+            echo J5C2_LAB_PACKAGE_VIRTUAL_QUEUE_REMOVED
+          else
+            echo J5C2_LAB_UNEXPECTED_DESTINATIONS_FAIL_CLOSED
+            exit 1
+          fi
+          stage=virtual_driver
+          models="$(sudo lpinfo -h /run/cups/cups.sock -m)"
+          model="$(printf '%s\n' "$models" | awk 'tolower($1) ~ /(^|\/)cups-pdf_opt[.]ppd([.]gz)?$/ {print $1}')"
           test -n "$model"
           test "$(printf '%s\n' "$model" | wc -l)" -eq 1
+          echo J5C2_LAB_EXACT_VIRTUAL_DRIVER_READY
+          stage=virtual_queue
           sudo lpadmin -h /run/cups/cups.sock -p DC_VIRTUAL_PDF -v cups-pdf:/ -m "$model" -E
           test "$(lpstat -h /run/cups/cups.sock -v)" = "device for DC_VIRTUAL_PDF: cups-pdf:/"
+          echo J5C2_LAB_SOLE_VIRTUAL_DESTINATION_READY
+          stage=sqlcipher_and_http
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_SYNTHETIC_VIRTUAL_SPOOL_LAB=1 DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence" bash -s <<'LAB'
           set -euo pipefail
           umask 077
@@ -96,6 +126,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           test "$DC_SCOPE" = virtual
+          echo J5C2_LAB_HTTP_TEST_START
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c2_virtual_print | tee "$DC_LAB_ROOT/check.log"
           test "$(grep -c '^J5C2_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 10
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
