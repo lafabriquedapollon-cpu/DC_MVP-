@@ -39,7 +39,7 @@ try{
  browser=await chromium.launch({headless:!visual,...(visual?{ignoreDefaultArgs:['--disable-extensions','--disable-component-extensions-with-background-pages']}:{}),executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  // Permit only the isolated local application and Chrome's built-in PDF viewer.
- // No external network is possible in the enclosing loopback-only namespace.
+ // No external network is possible in the enclosing internally paired namespace.
  const routeCounts={local:0,internalPdf:0,blocked:0};
  await context.route(visual?'http*://**/*':'**/*',r=>{
    const u=new URL(r.request().url());
@@ -103,6 +103,34 @@ try{
   mark('instruction does not overlap summary '+w,layout);
   mark('real route chart inside viewport '+w,metrics.width>=(w===1440?700:w===768?400:240)&&metrics.left>=-1&&metrics.right<=w+1,{width:Math.round(metrics.width)});
  }
+ stage='actual-route-connectivity';
+ const notice=page.locator('[data-offline-queue-viewer]');
+ await page.waitForFunction(()=>navigator.onLine===true,null,{timeout:10000});
+ await notice.waitFor({state:'detached',timeout:15000});
+ mark('real route online empty notice absent',await notice.count()===0);
+ await page.evaluate(()=>{window.__j6NetworkEvents=[];for(const kind of ['offline','online'])window.addEventListener(kind,()=>window.__j6NetworkEvents.push({kind,online:navigator.onLine}));});
+ await context.setOffline(true);
+ await page.waitForFunction(()=>navigator.onLine===false&&window.__j6NetworkEvents.at(-1)?.kind==='offline',null,{timeout:10000});
+ await notice.waitFor({timeout:15000});
+ mark('real route offline inline notice unique',await notice.count()===1&&await notice.getAttribute('data-offline-queue-inline')==='true');
+ for(const w of [1440,768,390]){
+  await page.setViewportSize({width:w,height:900});
+  for(const expanded of [false,true]){
+   if(expanded)await notice.getByRole('button',{name:'Afficher le statut hors-ligne'}).click();
+   await notice.scrollIntoViewIfNeeded();
+   const a=await notice.boundingBox(),b=await chart.boundingBox();
+   mark('real route offline notice non-overlap '+w+' '+expanded,!!a&&!!b&&a.y+a.height<=b.y+1&&a.x>=-1&&a.x+a.width<=w+1);
+   await page.screenshot({path:path.join(evidence,'actual-route-offline-'+w+'-'+expanded+'.png'),animations:'disabled'});
+   if(expanded)await notice.getByRole('button',{name:'Réduire le bandeau hors-ligne'}).click();
+  }
+ }
+ await context.setOffline(false);
+ await page.waitForFunction(()=>navigator.onLine===true&&window.__j6NetworkEvents.at(-1)?.kind==='online',null,{timeout:10000});
+ mark('real route exact offline online events',await page.evaluate(()=>JSON.stringify(window.__j6NetworkEvents)===JSON.stringify([{kind:'offline',online:false},{kind:'online',online:true}])));
+ await notice.waitFor({state:'detached',timeout:30000});
+ mark('real route restored empty notice absent',await notice.count()===0);
+ await shot('actual-route-online-restored-390');
+ stage='actual-quote';
  await page.setViewportSize({width:1440,height:900});
  await tooth(14).click();await tooth(15).focus();await page.keyboard.press('Enter');await tooth(16).click();
  mark('adult exact selection',JSON.stringify(await selected())==='[14,15,16]');
@@ -153,22 +181,46 @@ try{
  mark('clinical wrong FDI rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'54':state['16']}})).status===422);
  mark('clinical missing surface rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'16':{M:'HEALTHY'}}})).status===422);
  mark('clinical extra bridge role rejected',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1,state:{'16':{...state['16'],bridgeRole:'PILLAR'}}})).status===422);
- const loginOther=async email=>{
-  const r=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
-  assert.equal(r.status,200,'synthetic login');
-  const h={Authorization:'Bearer '+(await r.json()).access_token};
+ const loginOther=async (email,label,sameCabinet=false)=>{
+  stage='negative-session-'+label;
+  const attempt=()=>fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:email,password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(15000)});
+  let r=await attempt();
+  if(r.status===429){
+   const raw=r.headers.get('retry-after'),seconds=Number(raw);
+   mark(label+' bounded real login throttle',raw!==null&&/^\d+$/.test(raw)&&Number.isInteger(seconds)&&seconds>=1&&seconds<=180);
+   await r.arrayBuffer();await sleep((seconds+2)*1000);r=await attempt();
+  }
+  mark(label+' real synthetic login',r.status===200,{status:r.status});
+  const token=(await r.json()).access_token;
+  mark(label+' real access token received',typeof token==='string'&&token.length>0);
+  const h={Authorization:'Bearer '+token};
+  if(sameCabinet){
+   const absent=await call('/api/workstation/state','GET',undefined,h);
+   mark(label+' unenrolled workstation denied',absent.status===423,{status:absent.status});
+   const authorized={...h,Cookie:cookie.split(';')[0]};
+   const s=await call('/api/workstation/state','GET',undefined,authorized);
+   mark(label+' same enrolled workstation and unlocked',s.status===200&&s.body.workstationId===stationState.workstationId&&s.body.stationLocked===false,{status:s.status});
+   const me=await call('/api/auth/me','GET',undefined,authorized);
+   mark(label+' genuine same cabinet restricted role',me.status===200&&me.body.role==='SECRETAIRE'&&me.body.employer_id===patient.employer_id&&me.body.permissions?.patients===false&&me.body.permissions?.clinical!==true,{status:me.status});
+   return authorized;
+  }
   const s=await fetch(api+'/api/workstation/state',{headers:h,signal:AbortSignal.timeout(15000)});
-  assert.equal(s.status,200);
-  const c=s.headers.getSetCookie().find(x=>x.startsWith('dc_workstation='));
-  return {...h,...(c?{Cookie:c.split(';')[0]}:{})};
+  mark(label+' separate cabinet workstation',s.status===200,{status:s.status});
+  const c=s.headers.getSetCookie().find(x=>x.startsWith('dc_workstation=')&&/httponly/i.test(x));
+  const v=await s.json();
+  mark(label+' distinct registered workstation',!!c&&v.workstationId!==stationState.workstationId&&v.stationLocked===false);
+  return {...h,Cookie:c.split(';')[0]};
  };
- const other=await loginOther('ci-other@example.com');
+ const other=await loginOther('ci-other@example.com','foreign');
+ stage='foreign-rbac';
  mark('foreign clinical GET denied',[403,404].includes((await call(clinicalEndpoint,'GET',undefined,other)).status));
  mark('foreign clinical PUT denied',[403,404].includes((await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1},other)).status));
  mark('foreign draft denied',[403,404].includes((await call(draftEndpoint,'GET',undefined,other)).status));
- const restricted=await loginOther('ci-restricted@example.com');
+ const restricted=await loginOther('ci-restricted@example.com','restricted',true);
+ stage='restricted-rbac';
  mark('restricted clinical GET denied',(await call(clinicalEndpoint,'GET',undefined,restricted)).status===403);
  mark('restricted clinical PUT denied',(await call(clinicalEndpoint,'PUT',{...clinical,expected_revision:1},restricted)).status===403);
+ stage='post-negative-integrity';
  const finalClinical=await call(clinicalEndpoint);
  mark('clinical revision unchanged by negatives',finalClinical.status===200&&finalClinical.body.revision===1&&JSON.stringify(finalClinical.body.state)===JSON.stringify(state));
  const finalDraft=await call(draftEndpoint);

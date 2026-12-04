@@ -11,6 +11,11 @@ ns="dc-rehearsal-$GITHUB_RUN_ID"
 trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
 sudo ip netns add "$ns"
 sudo ip netns exec "$ns" ip link set lo up
+# Both virtual endpoints are created inside the isolated namespace.
+sudo ip netns exec "$ns" ip link add dcqa0 type veth peer name dcqa1
+sudo ip netns exec "$ns" ip addr add 192.0.2.1/32 dev dcqa0
+sudo ip netns exec "$ns" ip link set dcqa0 up
+sudo ip netns exec "$ns" ip link set dcqa1 up
 export DC_LAB_ROOT="$lab"
 export DC_PYTHON="$(command -v python)"
 export DC_CHECKOUT="$GITHUB_WORKSPACE"
@@ -38,14 +43,30 @@ export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
 export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
 export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
 test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
-test "$(ip -o link show | wc -l)" -eq 1
+test "$(ip -o link show | wc -l)" -eq 3
+ip -j link show > "$DC_EVIDENCE/netns-links.json"
+ip -j -4 route show table all > "$DC_EVIDENCE/netns-routes-v4.json"
+ip -j -6 route show table all > "$DC_EVIDENCE/netns-routes-v6.json"
+"$DC_PYTHON" - <<'NET'
+import json,os,pathlib
+p=pathlib.Path(os.environ["DC_EVIDENCE"])
+links=json.loads((p/"netns-links.json").read_text())
+assert {x["ifname"] for x in links}=={"lo","dcqa0","dcqa1"}
+peers={x["ifname"]:x for x in links}
+assert all((("link_index" in peers[a] or "link" in peers[a]) and ("link_index" not in peers[a] or peers[a]["link_index"]==peers[b]["ifindex"]) and ("link" not in peers[a] or peers[a]["link"]==b)) for a,b in (("dcqa0","dcqa1"),("dcqa1","dcqa0")))
+assert all("link_netnsid" not in x for x in links)
+assert all(x.get("dst")!="default" for v in ("v4","v6") for x in json.loads((p/f"netns-routes-{v}.json").read_text()))
+print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
+NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = '43196dda9b06af307dff641427f7374fa6d428b8'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs frontend/src/features/admin/AccountingStudioLegacy.tsx | sort)"
+test "$(git rev-parse HEAD^)" = '445168337ea5c0875ba75ce9b43d4999b3f3d603'
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
-echo LAB_LOOPBACK_ONLY
+echo LAB_ISOLATED_VETH
+# Reuse the previously qualified independent browser oracle before application tests.
+xvfb-run -a -s '-screen 0 1600x1200x24' node frontend/labs/odontogram-offline-layout/connectivity-probe.mjs
 "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
 "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
 "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed

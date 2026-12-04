@@ -1,4 +1,4 @@
-name: LOT04 J6 quote anatomical odontogram real route R3 visual correction
+name: LOT04 J6 quote anatomical odontogram real route R4 session and offline qualification
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
