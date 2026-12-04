@@ -719,6 +719,24 @@ try{
  await page.getByTitle('Déconnexion',{exact:true}).click();
  await page.getByRole('button',{name:'Annuler',exact:true}).click();
  mark('logout confirmation cancel retains pending clinical face',await face('V').inputValue()==='HEALTHY'&&new URL(page.url()).pathname==='/patients/'+childId);
+ // R7: exercise the same real logout in two simultaneously dirty tabs.
+ // This removes a redundant login rather than bypassing the real rate limiter.
+ stage='clinical-exit-r7-broadcast-setup';
+ const otherPage=await context.newPage();
+ let otherClinicalWrites=0, broadcastPrompt=false;
+ otherPage.on('request',r=>{if(/\/api\/patients\/\d+\/odontogram$/.test(new URL(r.url()).pathname)&&r.method()==='PUT')otherClinicalWrites++});
+ const remotePromptHandler=async dialog=>{broadcastPrompt=true;await dialog.accept()};
+ otherPage.on('dialog',remotePromptHandler);
+ await otherPage.goto(childURL);
+ const otherClinicalSection=otherPage.locator('section').filter({has:otherPage.getByRole('heading',{name:'Odontogramme enregistré',exact:true})});
+ const otherEditor=otherClinicalSection.locator('[data-clinical-anatomical-editor]');
+ await otherClinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
+ await otherEditor.locator('[data-premium-odontogram]').getByRole('button',{name:'Dent 54',exact:true}).click();
+ const otherFace=otherEditor.getByLabel('Face V',{exact:true});
+ mark('second tab persisted face exact before editing',await otherFace.inputValue()===state3['54'].V);
+ await otherFace.selectOption('HEALTHY');
+ mark('second tab independently dirty with protected local face',await otherFace.inputValue()==='HEALTHY'&&await otherPage.getByRole('button',{name:'Examens',exact:true}).isDisabled());
+ stage='clinical-exit-r7-local-and-broadcast-logout';
  await page.getByTitle('Déconnexion',{exact:true}).click();
  let logoutPrompt=false;
  const logoutDialogHandler=async dialog=>{logoutPrompt=true;await dialog.accept()};
@@ -750,7 +768,8 @@ try{
    await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
    const loginResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:45000});
    await page.locator('button[type=submit]').first().click();
-   assert((await loginResponse).ok(),'real synthetic re-login must succeed');
+   const actualLogin=await loginResponse;
+   mark('bounded real UI re-login succeeds',actualLogin.ok(),{status:actualLogin.status()});
    await page.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},null,{timeout:45000});
    await page.waitForURL(u=>u.pathname!=='/login',{timeout:45000});
  };
@@ -764,31 +783,20 @@ try{
    await page.goto(childURL);
    await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
    await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
-   assert(await face('V').inputValue()===state3['54'].V&&await clinicalSave.isDisabled());
+   mark('re-login restores exact persisted child before new draft',await face('V').inputValue()===state3['54'].V&&await clinicalSave.isDisabled());
    await face('V').selectOption('HEALTHY');
-   assert(await face('V').inputValue()==='HEALTHY'&&await exams.isDisabled());
+   mark('re-login dirty editor registered before remote revoke',await face('V').inputValue()==='HEALTHY'&&await exams.isDisabled());
  };
- stage='clinical-exit-r6-broadcast';
- await freshLogin();
- await openChildPending();
- // Actual second tab, shared browser context, real confirmed logout.
- const otherPage=await context.newPage();
- await otherPage.goto(adultURL);
- await otherPage.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
- let broadcastPrompt=false;
- const remotePromptHandler=async dialog=>{broadcastPrompt=true;await dialog.accept()};
- page.on('dialog',remotePromptHandler);
- await otherPage.getByTitle('Déconnexion',{exact:true}).click();
- const otherLogout=otherPage.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST',{timeout:30000});
- await otherPage.getByRole('button',{name:'Confirmer',exact:true}).click();
- mark('other tab real logout endpoint success',(await otherLogout).ok());
- await Promise.all([page.waitForURL(u=>u.pathname==='/login',{timeout:30000}),otherPage.waitForURL(u=>u.pathname==='/login',{timeout:30000})]);
- await page.locator('input[type=email]').waitFor({timeout:30000});
- page.off('dialog',remotePromptHandler);
- mark('real logout broadcast removes dirty editor without veto',!broadcastPrompt&&await editor.count()===0&&await localIdentityCleared(page));
+ stage='clinical-exit-r7-broadcast-assert';
+ // The already confirmed R5 logout is the actual cross-tab trigger.
+ await otherPage.waitForURL(u=>u.pathname==='/login',{timeout:30000});
+ await otherPage.locator('input[type=email]').waitFor({timeout:30000});
+ otherPage.off('dialog',remotePromptHandler);
+ mark('other tab observes real logout endpoint success',logoutResponse.ok());
+ mark('real logout broadcast removes dirty editor without veto',!broadcastPrompt&&await otherEditor.count()===0&&await localIdentityCleared(otherPage)&&otherClinicalWrites===0);
  await otherPage.close();
 
- stage='clinical-exit-r6-exhausted-refresh';
+ stage='clinical-exit-r7-exhausted-refresh';
  await freshLogin();
  await openChildPending();
  // Revoke the real current synthetic access/refresh pair on the server,

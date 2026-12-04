@@ -1,4 +1,4 @@
-name: LOT04 J6 clinical exit qualification R10 R6
+name: LOT04 J6 clinical exit qualification R10 R7
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
