@@ -253,6 +253,60 @@ try{
  mark('real route restored empty notice absent',await notice.count()===0);
  await shot('actual-route-online-restored-390');
 
+ // BEFORE: characterize the existing clinical editor, without changing clinical schema or renderer.
+ stage='clinical-ui-before-load';
+ await page.setViewportSize({width:1440,height:900});
+ let uiClinicalWrites=0;
+ page.on('request',r=>{if(new URL(r.url()).pathname===clinicalEndpoint&&r.method()==='PUT')uiClinicalWrites++});
+ await page.goto(web+'/patients/'+patient.id+'?tab=clinical');
+ const clinicalTitle=page.getByRole('heading',{name:'Odontogramme enregistré',exact:true});
+ await clinicalTitle.waitFor({timeout:30000});
+ const clinicalSection=page.locator('section').filter({has:clinicalTitle});
+ const legacy=clinicalSection.getByRole('button',{name:/^Dent 16(?:,|$)/});
+ await legacy.waitFor({timeout:30000});
+ const clinicalSave=clinicalSection.getByRole('button',{name:'Enregistrer',exact:true});
+ const before=(await call(clinicalEndpoint)).body;
+ mark('clinical BEFORE exact backend revision loaded',before.revision===1&&JSON.stringify(before.state)===JSON.stringify(state));
+ const summary=clinicalSection.getByText(/Source backend · révision 1/);
+ await summary.waitFor({timeout:15000});
+ for(const width of [1440,768,390]){
+  await page.setViewportSize({width,height:900});
+  await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(evidence,'clinical-before-'+width+'.png'),animations:'disabled'});
+  mark('clinical BEFORE legacy tooth controls '+width,await clinicalSection.getByRole('button',{name:/^Dent \d+(?:,|$)/}).count()===32);
+ }
+ mark('clinical BEFORE load no implicit clinical write',uiClinicalWrites===0);
+ mark('clinical BEFORE pristine save disabled',await clinicalSave.isDisabled());
+ stage='clinical-ui-before-explicit-edit';
+ await page.setViewportSize({width:1440,height:900});
+ await clinicalSection.getByRole('button',{name:'Carie',exact:true}).click();
+ await legacy.focus();
+ await page.keyboard.press('Enter');
+ const dirty=clinicalSection.getByText('Modifications non enregistrées.',{exact:true});
+ await dirty.waitFor({timeout:10000});
+ const unsaved=(await call(clinicalEndpoint)).body;
+ mark('clinical UI edit stays local until explicit save',uiClinicalWrites===0&&unsaved.revision===1&&JSON.stringify(unsaved.state)===JSON.stringify(state));
+ await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,'clinical-before-explicit-edit.png'),animations:'disabled'});
+ stage='clinical-ui-before-save';
+ const clinicalSaving=page.waitForResponse(r=>new URL(r.url()).pathname===clinicalEndpoint&&r.request().method()==='PUT',{timeout:30000});
+ await clinicalSave.click();
+ const savedResponse=await clinicalSaving;
+ mark('clinical explicit UI PUT succeeds',savedResponse.status()===200,{status:savedResponse.status()});
+ const expectedClinical={'16':{...state['16'],O:'CARIES'}};
+ const savedBody=await savedResponse.json();
+ mark('clinical UI one exact O-face change and revision',savedBody.revision===2&&savedBody.dentition_type==='ADULT'&&JSON.stringify(savedBody.state)===JSON.stringify(expectedClinical)&&uiClinicalWrites===1);
+ fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'expected.json'),JSON.stringify({patient:patient.id,draft:payload,clinical:expectedClinical,clinical_revision:2}));
+ stage='clinical-ui-before-reload';
+ await page.reload();await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ await legacy.waitFor({timeout:30000});
+ mark('clinical reload does not write',uiClinicalWrites===1&&await clinicalSave.isDisabled());
+ const finalUIClinical=await call(clinicalEndpoint);
+ mark('clinical UI reload exact persisted state',finalUIClinical.status===200&&finalUIClinical.body.revision===2&&JSON.stringify(finalUIClinical.body.state)===JSON.stringify(expectedClinical));
+ const unchangedQuote=await call(draftEndpoint);
+ mark('clinical UI save never changes quote',unchangedQuote.status===200&&unchangedQuote.body.draft.revision===1&&unchangedQuote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
+ await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,'clinical-before-reload.png'),animations:'disabled'});
  stage='complete';
  mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
 } catch(e) {

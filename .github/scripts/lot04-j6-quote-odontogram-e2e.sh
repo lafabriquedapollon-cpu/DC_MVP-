@@ -60,7 +60,7 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = 'c85b5b6ca4bf79c70e7db35f23b34872b356ac43'
+test "$(git rev-parse HEAD^)" = 'ce6cce648f300877758cb1ff1eb614209e0f3b84'
 test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
@@ -132,7 +132,7 @@ with database.SessionLocal() as db:
         assert json.loads(row['payload_json'])==expected['draft']
         from backend.models_clinical_p3 import PatientOdontogram
         clinical=db.query(PatientOdontogram).all()
-        assert len(clinical)==1 and clinical[0].patient_id==expected['patient'] and clinical[0].revision==1
+        assert len(clinical)==1 and clinical[0].patient_id==expected['patient'] and clinical[0].revision==expected.get('clinical_revision',1)
         assert clinical[0].state==expected['clinical']
         assert db.connection().exec_driver_sql('PRAGMA integrity_check').scalar_one()=='ok'
         assert not db.connection().exec_driver_sql('PRAGMA foreign_key_check').fetchall()
