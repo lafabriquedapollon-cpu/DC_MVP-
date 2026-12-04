@@ -34,7 +34,8 @@ export const PremiumOdontogramSVG: React.FC<PremiumOdontogramSVGProps> = ({
         <div className="dc-premium-anatomy-summary" aria-live="polite" data-odontogram-summary>
           {selected.length ? <>Dents sélectionnées : {selected.join(' · ')}</> : 'Aucune dent sélectionnée'}
         </div>
-        <svg viewBox="0 0 1000 750" className="dc-premium-anatomy-chart" role="group"
+        {/* Source coordinates remain unchanged; display-only crop includes both dentitions and FDI labels. */}
+        <svg viewBox="0 180 1000 440" className="dc-premium-anatomy-chart" role="group"
           aria-label={kind==='adult'?'Odontogramme adulte':'Odontogramme enfant'} preserveAspectRatio="xMidYMid meet">
           {reference.paths.map((d,i)=><path key={i} d={d} fillRule="evenodd"
             className={i===0?'dc-premium-anatomy-fill':'dc-premium-anatomy-line'} pointerEvents="none"/>)}

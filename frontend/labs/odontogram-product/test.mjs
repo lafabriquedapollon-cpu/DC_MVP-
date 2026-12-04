@@ -62,6 +62,13 @@ try{
   for(const w of [390,430,768,1280,1440]){
    await page.setViewportSize({width:w,height:900});
    check(kind+' reflow '+w,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+   const bounds=await page.locator('.dc-premium-anatomy-chart').evaluate(svg=>{
+    const box=svg.getBBox(),view=svg.viewBox.baseVal,rect=svg.getBoundingClientRect(),anatomy=svg.querySelector('path').getBoundingClientRect();
+    return {inside:box.x>=view.x+5&&box.y>=view.y+5&&box.x+box.width<=view.x+view.width-5&&box.y+box.height<=view.y+view.height-5,coverage:anatomy.width/rect.width,ratio:rect.height/rect.width};
+   });
+   check(kind+' no clipping '+w,bounds.inside);
+   check(kind+' useful anatomical width '+w,bounds.coverage>=.90);
+   check(kind+' compact aspect '+w,bounds.ratio<=.445);
   }
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:900});

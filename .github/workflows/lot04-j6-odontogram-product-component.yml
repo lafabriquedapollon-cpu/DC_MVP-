@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "c461d1825c8ed38d29b3cec74f9df61bdb2d0727"
+          test "$(git rev-parse HEAD^)" = "69a1dff69f469860cef3d356c0ec50b8be663bed"
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir -p "$RUNNER_TEMP/dc-product-browser" "$RUNNER_TEMP/dc-product-evidence"
           npm install --prefix "$RUNNER_TEMP/dc-product-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0

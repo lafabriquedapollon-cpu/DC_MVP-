@@ -1,6 +1,6 @@
 .dc-premium-anatomy{color:var(--text-main);background:var(--card-bg);border:1px solid var(--border-color);min-width:0;padding:6px;border-radius:16px}
 .dc-premium-anatomy-summary{font-size:.875rem;line-height:1.4;overflow-wrap:anywhere;padding:4px 8px;color:var(--text-main)}
-.dc-premium-anatomy-chart{display:block;width:100%;height:auto;max-height:min(50vh,420px);margin:auto;overflow:visible}
+.dc-premium-anatomy-chart{display:block;width:100%;height:auto;margin:auto;overflow:visible}
 .dc-premium-anatomy-fill{fill:var(--card-bg)}
 .dc-premium-anatomy-line,.dc-premium-anatomy-fdi{fill:var(--text-main)}
 .dc-premium-anatomy-fdi{font-size:22px;font-weight:700}
