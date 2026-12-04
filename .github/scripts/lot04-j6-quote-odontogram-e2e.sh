@@ -41,7 +41,7 @@ test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
 test "$(ip -o link show | wc -l)" -eq 1
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = '9a63bbb873857ebe4b763c3ff56ae3942d6af340'
+test "$(git rev-parse HEAD^)" = '7d1d7f432c3e985ab61f2581019f6187ff744335'
 test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS

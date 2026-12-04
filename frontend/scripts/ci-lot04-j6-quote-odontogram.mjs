@@ -27,7 +27,7 @@ try{
  const station=await fetch(api+'/api/workstation/state',{headers,signal:AbortSignal.timeout(15000)});
  assert.equal(station.status,200);
  const cookie=station.headers.getSetCookie().find(c=>c.startsWith('dc_workstation=')&&/httponly/i.test(c));
- assert(cookie);const state=await station.json();
+ assert(cookie);const stationState=await station.json();
  const patientResponse=await fetch(api+'/api/patients/',{method:'POST',headers:{...headers,Cookie:cookie.split(';')[0],'Content-Type':'application/json'},body:JSON.stringify({nom:'CI-SYNTHETIC',prenom:'DraftStudio',date_naissance:'2001-04-05',sexe:'M',telephone:'0600000095'}),signal:AbortSignal.timeout(15000)});
  assert.equal(patientResponse.status,200);
  const patient=await patientResponse.json();assert(Number.isInteger(patient.id));
@@ -63,7 +63,7 @@ try{
  await page.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},null,{timeout:45000});
  stage='authority';
  const authority=await page.evaluate(async api=>{const r=await fetch(api+'/api/workstation/state',{credentials:'include'});const x=await r.json().catch(()=>({}));return {status:r.status,id:x.workstationId,locked:x.stationLocked}},api);
- mark('browser same registered workstation',authority.status===200&&authority.id===state.workstationId&&authority.locked===false);
+ mark('browser same registered workstation',authority.status===200&&authority.id===stationState.workstationId&&authority.locked===false);
 
  stage='catalog';
  const call=async(p,method='GET',payload,creds={...headers,Cookie:cookie.split(';')[0]})=>{
