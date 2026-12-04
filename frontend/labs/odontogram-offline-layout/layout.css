@@ -1,0 +1,4 @@
+@import "tailwindcss";
+@source "../../src/components/mobile/OfflineQueueViewer.tsx";
+@source "../../src/components/odontogram/PremiumOdontogramSVG.tsx";
+@source "./main.jsx";

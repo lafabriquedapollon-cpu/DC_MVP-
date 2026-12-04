@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useLayoutEffect } from 'react';
 import { cn } from '../../utils/cn';
+import { OfflineQueueDocumentSlot } from '../../components/mobile/OfflineQueueViewer';
 
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
@@ -303,6 +304,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
         />
 
         <StudioTabs data-tour="document-tabs" activeTab={activeTab} onTabChange={handleTabChange} allowedTabs={allowedTabs} />
+        <OfflineQueueDocumentSlot />
 
         <DocumentHubContent
           draftControls={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'libre' && patientId && user && allowedTabs.includes('libre') ? (

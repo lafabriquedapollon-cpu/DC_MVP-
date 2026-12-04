@@ -6,14 +6,20 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 
 // The review slot belongs to the current route tree, never to persisted state.
-const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void } | null>(null);
+const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void; documentTarget: HTMLDivElement | null; setDocumentTarget: (target: HTMLDivElement | null) => void } | null>(null);
 export const OfflineQueueReviewProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
-  return <ReviewQueueContext.Provider value={{ target, setTarget }}>{children}</ReviewQueueContext.Provider>;
+  const [documentTarget, setDocumentTarget] = useState<HTMLDivElement | null>(null);
+  return <ReviewQueueContext.Provider value={{ target, setTarget, documentTarget, setDocumentTarget }}>{children}</ReviewQueueContext.Provider>;
 };
 export const OfflineQueueReviewSlot: React.FC = () => {
   const placement = useContext(ReviewQueueContext);
   return <div ref={placement?.setTarget} data-offline-queue-review-slot className="min-w-0 empty:hidden" />;
+};
+
+export const OfflineQueueDocumentSlot: React.FC = () => {
+  const placement = useContext(ReviewQueueContext);
+  return <div ref={placement?.setDocumentTarget} data-offline-queue-document-slot className="min-w-0 shrink-0 empty:hidden" />;
 };
 
 const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean }> = ({ compactable = false, inline = false }) => {
@@ -123,10 +129,13 @@ export const OfflineQueueViewer: React.FC = () => {
   if (publicPaths.has(pathname)) return <PublicConnectionNotice />;
   if (pathname === '/hub' || pathname === '/control-center'
     || pathname === '/station' || pathname.startsWith('/station/')) return null;
-  const documentLab = import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && /^\/patients\/\d+$/.test(pathname) && new URLSearchParams(location.search).get('tab') === 'admin';
-  const target = documentLab && placement?.target?.isConnected ? placement.target : null;
-  // Exactly one queue viewer. Review content participates in normal scroll flow;
-  // on proof removal or route change the existing floating status returns.
-  if (target) return createPortal(<OfflineQueueViewerContent key="document-review" compactable inline />, target);
+  const documentRoute = /^\/patients\/\d+$/.test(pathname) && new URLSearchParams(location.search).get('tab') === 'admin';
+  const documentLab = import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && documentRoute;
+  const reviewTarget = documentLab && placement?.target?.isConnected ? placement.target : null;
+  const documentTarget = documentRoute && placement?.documentTarget?.isConnected ? placement.documentTarget : null;
+  // Keep a single notice in normal document flow; review placement has priority.
+  // No change to queue storage, sync, visibility conditions or protected routes.
+  if (reviewTarget) return createPortal(<OfflineQueueViewerContent key="document-review" compactable inline />, reviewTarget);
+  if (documentTarget) return createPortal(<OfflineQueueViewerContent key="document-inline" compactable inline />, documentTarget);
   return <OfflineQueueViewerContent key={documentLab ? 'document-lab' : 'standard'} compactable={documentLab} />;
 };
