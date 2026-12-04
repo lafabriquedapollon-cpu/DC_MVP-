@@ -1,0 +1,11 @@
+.dc-premium-anatomy{color:var(--text-main);background:var(--card-bg);border:1px solid var(--border-color);min-width:0;padding:6px;border-radius:16px}
+.dc-premium-anatomy-summary{font-size:.875rem;line-height:1.4;overflow-wrap:anywhere;padding:4px 8px;color:var(--text-main)}
+.dc-premium-anatomy-chart{display:block;width:100%;height:auto;max-height:min(50vh,420px);margin:auto;overflow:visible}
+.dc-premium-anatomy-fill{fill:var(--card-bg)}
+.dc-premium-anatomy-line,.dc-premium-anatomy-fdi{fill:var(--text-main)}
+.dc-premium-anatomy-fdi{font-size:22px;font-weight:700}
+.dc-premium-anatomy-zone{fill:transparent;stroke:transparent;stroke-width:2;pointer-events:fill}
+.dc-premium-anatomy-zone[data-interactive=true]{cursor:pointer}
+.dc-premium-anatomy-zone[data-interactive=true]:hover{fill:color-mix(in srgb,var(--primary) 12%,transparent)}
+.dc-premium-anatomy-zone[data-selection=single]{fill:color-mix(in srgb,var(--primary) 25%,transparent);stroke:var(--primary);stroke-width:3}
+.dc-premium-anatomy-zone:focus-visible{outline:none;stroke:var(--primary-ink);stroke-width:4;stroke-dasharray:2 3}
