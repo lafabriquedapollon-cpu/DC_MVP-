@@ -4,6 +4,7 @@ No production authority, no client-supplied actor, workstation, session or PDF.
 The caller supplies a confirmed proof reference and an idempotent intent.
 """
 from pathlib import Path
+from hmac import compare_digest
 import os
 from typing import Literal
 import sqlalchemy as sa
@@ -42,9 +43,28 @@ def _lab_boundary(db, request):
 
 def _guard(db, request):
     _lab_boundary(db,request)
-    # No cookie-only mutation or ambiguous precedence. No browser deployment.
-    if request.cookies.get("access_token") or not request.headers.get("authorization","").startswith("Bearer "):
+    # The existing Desktop UI sends its access JWT both as HttpOnly cookie and
+    # explicit Authorization. Accept only byte-identical credentials, never
+    # silently select one of two sessions. No cookie-only access, even for GET.
+    # Authorization is a non-simple browser header (CORS preflight); pin the
+    # exact loopback Vite Origin as an independent CSRF check. No production mount.
+    auth = request.headers.getlist("authorization")
+    if len(auth) != 1 or not auth[0].startswith("Bearer ") or not auth[0][7:]:
         raise HTTPException(401,"Explicit bearer required")
+    token = auth[0][7:]
+    raw_names = [part.split("=",1)[0].strip()
+                 for field in request.headers.getlist("cookie")
+                 for part in field.split(";") if "=" in part]
+    if raw_names.count("access_token") > 1 or raw_names.count(WORKSTATION_COOKIE) > 1:
+        raise HTTPException(401,"Ambiguous LAB credentials")
+    access_cookie = request.cookies.get("access_token")
+    if "access_token" in raw_names or access_cookie is not None:
+        if not access_cookie or not compare_digest(access_cookie.encode("utf-8"),token.encode("utf-8")):
+            raise HTTPException(401,"Ambiguous LAB credentials")
+        if request.headers.getlist("origin") != ["http://127.0.0.1:5173"]:
+            raise HTTPException(403,"LAB browser origin required")
+    elif request.headers.getlist("origin") not in ([],["http://127.0.0.1:5173"]):
+        raise HTTPException(403,"LAB browser origin rejected")
     return _validation_session_jti(request)
 
 def _scope(db,request,actor,patient,kind):
