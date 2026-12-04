@@ -60,8 +60,8 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = '6ddc79ae2b94b201d9918edf6411fe26e2b9b577'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs frontend/src/services/api.ts frontend/src/services/auth.ts frontend/src/features/patients/PatientDetails.tsx frontend/src/components/Header.tsx | sort)"
+test "$(git rev-parse HEAD^)" = '1c115094efcd07c413b224d018fec0220234aaed'
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
 echo LAB_ISOLATED_VETH

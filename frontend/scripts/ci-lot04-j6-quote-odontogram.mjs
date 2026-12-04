@@ -743,6 +743,84 @@ try{
      !stored?.user&&!stored?.isAuthenticated;
  });
  mark('confirmed logout clears local desktop authority and identity',clearedAuth);
+
+ const freshLogin=async()=>{
+   await page.goto(web+'/login');
+   await page.locator('input[type=email]').fill('ci-owner@example.com');
+   await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+   const loginResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST',{timeout:45000});
+   await page.locator('button[type=submit]').first().click();
+   assert((await loginResponse).ok(),'real synthetic re-login must succeed');
+   await page.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},null,{timeout:45000});
+   await page.waitForURL(u=>u.pathname!=='/login',{timeout:45000});
+ };
+ const localIdentityCleared=async p=>p.evaluate(()=>{
+   const stored=JSON.parse(localStorage.getItem('auth-storage')||'null')?.state;
+   return !localStorage.getItem('token')&&!localStorage.getItem('refresh_token')&&
+     !sessionStorage.getItem('token')&&!sessionStorage.getItem('refresh_token')&&
+     !stored?.user&&!stored?.isAuthenticated;
+ });
+ const openChildPending=async()=>{
+   await page.goto(childURL);
+   await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
+   await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+   assert(await face('V').inputValue()===state3['54'].V&&await clinicalSave.isDisabled());
+   await face('V').selectOption('HEALTHY');
+   assert(await face('V').inputValue()==='HEALTHY'&&await exams.isDisabled());
+ };
+ stage='clinical-exit-r6-broadcast';
+ await freshLogin();
+ await openChildPending();
+ // Actual second tab, shared browser context, real confirmed logout.
+ const otherPage=await context.newPage();
+ await otherPage.goto(adultURL);
+ await otherPage.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ let broadcastPrompt=false;
+ const remotePromptHandler=async dialog=>{broadcastPrompt=true;await dialog.accept()};
+ page.on('dialog',remotePromptHandler);
+ await otherPage.getByTitle('Déconnexion',{exact:true}).click();
+ const otherLogout=otherPage.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST',{timeout:30000});
+ await otherPage.getByRole('button',{name:'Confirmer',exact:true}).click();
+ mark('other tab real logout endpoint success',(await otherLogout).ok());
+ await Promise.all([page.waitForURL(u=>u.pathname==='/login',{timeout:30000}),otherPage.waitForURL(u=>u.pathname==='/login',{timeout:30000})]);
+ await page.locator('input[type=email]').waitFor({timeout:30000});
+ page.off('dialog',remotePromptHandler);
+ mark('real logout broadcast removes dirty editor without veto',!broadcastPrompt&&await editor.count()===0&&await localIdentityCleared(page));
+ await otherPage.close();
+
+ stage='clinical-exit-r6-exhausted-refresh';
+ await freshLogin();
+ await openChildPending();
+ // Revoke the real current synthetic access/refresh pair on the server,
+ // bypassing only the frontend logout helper so the dirty editor remains.
+ // Do not log, export or return credential values.
+ const serverLogout=await page.evaluate(async origin=>{
+   const token=localStorage.getItem('token'),refresh=localStorage.getItem('refresh_token');
+   if(!token||!refresh)return 0;
+   const r=await fetch(origin+'/api/auth/logout',{method:'POST',credentials:'include',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:refresh})});
+   return r.status;
+ },api);
+ mark('server revokes actual current synthetic session',serverLogout===204);
+ mark('remote revocation leaves local pending edit until next protected request',await face('V').inputValue()==='HEALTHY'&&await editor.isVisible());
+ let expiredPrompt=false;
+ const expiryHandler=async dialog=>{expiredPrompt=true;await dialog.accept()};
+ page.on('dialog',expiryHandler);
+ const rejectedRead=page.waitForResponse(r=>new URL(r.url()).pathname===childEndpoint&&r.request().method()==='GET',{timeout:30000});
+ const rejectedRefresh=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/refresh'&&r.request().method()==='POST',{timeout:30000});
+ // Call the same Vite-loaded application Axios singleton, read-only. Real
+ // backend 401s, not fake HTTP responses, and no direct calls to exit helper.
+ await page.evaluate(endpoint=>{
+   void import('/src/services/api.ts').then(({api})=>api.get(endpoint.replace(/^\/api/,''))).catch(()=>{});
+ },childEndpoint);
+ const [read401,refresh401]=await Promise.all([rejectedRead,rejectedRefresh]);
+ mark('real protected read rejects revoked access token',read401.status()===401);
+ mark('real refresh rejects revoked refresh token',refresh401.status()===401);
+ await page.waitForURL(u=>u.pathname==='/login',{timeout:30000});
+ await page.locator('input[type=email]').waitFor({timeout:30000});
+ page.off('dialog',expiryHandler);
+ mark('exhausted real refresh exits without native veto and clears identity',!expiredPrompt&&await editor.count()===0&&await localIdentityCleared(page));
+ const r6Child=await call(childEndpoint),r6Adult=await call(clinicalEndpoint),r6Quote=await call(draftEndpoint);
+ mark('R6 exact patient data and no additional clinical writes',childWrites===beforeSave+1&&r6Child.body.revision===3&&JSON.stringify(r6Child.body.state)===JSON.stringify(state3)&&r6Adult.body.revision===2&&JSON.stringify(r6Adult.body.state)===JSON.stringify(expectedClinical)&&r6Quote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
  stage='complete';
 } catch(e) {
  console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));
