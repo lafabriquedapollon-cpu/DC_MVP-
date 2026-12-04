@@ -10,7 +10,7 @@ import {
   type PersistedOdontogram,
 } from '../../../services/patientClinicalPersistence';
 import { cn } from '../../../utils/cn';
-import { Odontogram } from '../../../components/odontogram/Odontogram';
+import { ClinicalAnatomicalEditor } from '../../../components/odontogram/ClinicalAnatomicalEditor';
 import type { OdontogramType, ToothSurfaceState } from '../../../components/odontogram/types';
 import { AssistantParo } from './wizards/AssistantParo';
 import { AssistantEndo } from './wizards/AssistantEndo';
@@ -123,11 +123,6 @@ const mapPersistedPlan = (data: any): TreatmentStep[] => {
   }));
 };
 
-const inferDentitionType = (state: Record<number, ToothSurfaceState>): OdontogramType => {
-  const toothNumbers = Object.keys(state).map(Number);
-  return toothNumbers.some((tooth) => tooth >= 50) ? 'PEDIATRIC' : 'ADULT';
-};
-
 const formatClinicalDate = (value?: string | null) => {
   if (!value) return 'Date indisponible';
   const date = new Date(value);
@@ -150,7 +145,8 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
   const [odontogramError, setOdontogramError] = useState<string | null>(null);
   const [odontogramDirty, setOdontogramDirty] = useState(false);
   const [odontogramSaving, setOdontogramSaving] = useState(false);
-  const suppressNextOdontogramChange = useRef(true);
+  const [odontogramSourceReady, setOdontogramSourceReady] = useState(false);
+  const [odontogramPending, setOdontogramPending] = useState(false);
 
   const [lastProposal, setLastProposal] = useState<LastProposal | null>(null);
   const [conclusionDraft, setConclusionDraft] = useState('');
@@ -181,14 +177,16 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
 
   const loadOdontogram = async () => {
     setOdontogramLoading(true);
+    setOdontogramSourceReady(false);
+    setOdontogramPending(false);
     setOdontogramError(null);
     try {
       const persisted = await patientClinicalPersistence.getOdontogram(patientId);
       setOdontogram(persisted);
-      setOdontogramDraft(persisted?.state ?? undefined);
+      setOdontogramDraft(persisted?.state ?? {});
       setOdontogramType(persisted?.dentition_type ?? 'ADULT');
       setOdontogramDirty(false);
-      suppressNextOdontogramChange.current = true;
+      setOdontogramSourceReady(true);
     } catch (error) {
       console.error('Erreur chargement odontogramme:', error);
       setOdontogram(null);
@@ -247,7 +245,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
   }, [activeAssistant]);
 
   const saveOdontogram = async () => {
-    if (!odontogramDraft) return;
+    if (!odontogramSourceReady || !odontogramDraft || !odontogramDirty || odontogramPending || odontogramSaving) return;
     setOdontogramSaving(true);
     setOdontogramError(null);
     try {
@@ -260,7 +258,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
       setOdontogramDraft(saved.state);
       setOdontogramType(saved.dentition_type);
       setOdontogramDirty(false);
-      suppressNextOdontogramChange.current = true;
+      setOdontogramPending(false);
       toast.success(`Odontogramme enregistré · révision ${saved.revision}.`);
     } catch (error: any) {
       if (error?.response?.status === 409) {
@@ -407,7 +405,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
                   {odontogramError && <button onClick={() => void loadOdontogram()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-border-main bg-card px-3 text-xs font-black text-text-main"><RefreshCcw size={14} /> Recharger</button>}
                   <button
                     onClick={() => void saveOdontogram()}
-                    disabled={odontogramLoading || odontogramSaving || !odontogramDraft || !odontogramDirty}
+                    disabled={odontogramLoading || odontogramSaving || !odontogramSourceReady || odontogramPending || !odontogramDraft || !odontogramDirty}
                     className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-black text-white disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Save size={14} /> {odontogramSaving ? 'Enregistrement…' : 'Enregistrer'}
@@ -419,24 +417,19 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
               {odontogramLoading ? (
                 <div className="flex min-h-48 items-center justify-center text-sm font-bold text-text-muted">Chargement de l’odontogramme…</div>
               ) : (
-                <Odontogram
+                odontogramSourceReady && odontogramDraft ? <ClinicalAnatomicalEditor
                   key={`${patientId}-${odontogram?.revision ?? 0}-${odontogramType}`}
-                  patientId={patientId}
-                  mode="EDIT_STATUS"
-                  defaultType={odontogramType}
-                  initialData={odontogramDraft}
-                  showLegend={false}
-                  diagramClassName="mx-auto w-full max-w-[640px]"
-                  onStatusChange={(state) => {
+                  type={odontogramType}
+                  state={odontogramDraft}
+                  disabled={odontogramSaving}
+                  canChooseDentition={!odontogram && !odontogramDirty}
+                  onTypeChange={setOdontogramType}
+                  onPendingChange={setOdontogramPending}
+                  onChange={(state) => {
                     setOdontogramDraft(state);
-                    setOdontogramType(inferDentitionType(state));
-                    if (suppressNextOdontogramChange.current) {
-                      suppressNextOdontogramChange.current = false;
-                      return;
-                    }
                     setOdontogramDirty(true);
                   }}
-                />
+                /> : null
               )}
             </section>
           ) : (

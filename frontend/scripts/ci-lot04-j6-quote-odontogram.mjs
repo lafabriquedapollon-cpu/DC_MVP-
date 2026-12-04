@@ -253,8 +253,8 @@ try{
  mark('real route restored empty notice absent',await notice.count()===0);
  await shot('actual-route-online-restored-390');
 
- // BEFORE: characterize the existing clinical editor, without changing clinical schema or renderer.
- stage='clinical-ui-before-load';
+ // AFTER: real clinical route, same three viewports as R6 BEFORE.
+ stage='clinical-ui-after-load';
  await page.setViewportSize({width:1440,height:900});
  let uiClinicalWrites=0;
  page.on('request',r=>{if(new URL(r.url()).pathname===clinicalEndpoint&&r.method()==='PUT')uiClinicalWrites++});
@@ -262,33 +262,47 @@ try{
  const clinicalTitle=page.getByRole('heading',{name:'Odontogramme enregistré',exact:true});
  await clinicalTitle.waitFor({timeout:30000});
  const clinicalSection=page.locator('section').filter({has:clinicalTitle});
- const legacy=clinicalSection.getByRole('button',{name:/^Dent 16(?:,|$)/});
- await legacy.waitFor({timeout:30000});
+ const editor=clinicalSection.locator('[data-clinical-anatomical-editor]');
+ const diagram=editor.locator('[data-premium-odontogram]');
+ await diagram.waitFor({timeout:30000});
+ const tooth16=diagram.getByRole('button',{name:'Dent 16',exact:true});
  const clinicalSave=clinicalSection.getByRole('button',{name:'Enregistrer',exact:true});
  const before=(await call(clinicalEndpoint)).body;
- mark('clinical BEFORE exact backend revision loaded',before.revision===1&&JSON.stringify(before.state)===JSON.stringify(state));
- const summary=clinicalSection.getByText(/Source backend · révision 1/);
- await summary.waitFor({timeout:15000});
+ mark('clinical AFTER exact backend revision loaded',before.revision===1&&JSON.stringify(before.state)===JSON.stringify(state));
+ await clinicalSection.getByText(/Source backend · révision 1/).waitFor({timeout:15000});
  for(const width of [1440,768,390]){
   await page.setViewportSize({width,height:900});
-  await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
-  await page.screenshot({path:path.join(evidence,'clinical-before-'+width+'.png'),animations:'disabled'});
-  mark('clinical BEFORE legacy tooth controls '+width,await clinicalSection.getByRole('button',{name:/^Dent \d+(?:,|$)/}).count()===32);
+  await diagram.scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(evidence,'clinical-after-'+width+'.png'),animations:'disabled'});
+  mark('clinical AFTER anatomical exact tooth controls '+width,await diagram.locator('[data-fdi]').count()===32&&await diagram.getByRole('button',{name:/^Dent \d+$/}).count()===32);
+  const bounds=await diagram.boundingBox();
+  mark('clinical AFTER chart within viewport '+width,!!bounds&&bounds.x>=-1&&bounds.x+bounds.width<=width+1&&bounds.width>100);
  }
- mark('clinical BEFORE load no implicit clinical write',uiClinicalWrites===0);
- mark('clinical BEFORE pristine save disabled',await clinicalSave.isDisabled());
- stage='clinical-ui-before-explicit-edit';
+ mark('clinical AFTER load no implicit clinical write',uiClinicalWrites===0);
+ mark('clinical AFTER pristine save disabled',await clinicalSave.isDisabled());
+ mark('clinical AFTER no false dirty notice',await clinicalSection.getByText('Modifications non enregistrées.',{exact:true}).count()===0);
  await page.setViewportSize({width:1440,height:900});
- await clinicalSection.getByRole('button',{name:'Carie',exact:true}).click();
- await legacy.focus();
- await page.keyboard.press('Enter');
- const dirty=clinicalSection.getByText('Modifications non enregistrées.',{exact:true});
- await dirty.waitFor({timeout:10000});
+ // Unrecorded teeth must not fabricate healthy states or enable saving.
+ await diagram.getByRole('button',{name:'Dent 17',exact:true}).click();
+ const face=(f)=>editor.getByLabel('Face '+f,{exact:true});
+ mark('unrecorded tooth shows five unset faces', (await Promise.all(['M','D','O','V','P'].map(f=>face(f).inputValue()))).every(v=>v===''));
+ await face('M').selectOption('CARIES');
+ mark('partial new tooth cannot apply or save',await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).isDisabled()&&await clinicalSave.isDisabled());
+ await editor.getByRole('button',{name:'Annuler la modification',exact:true}).click();
+ mark('cancel leaves unrecorded tooth absent and no write',uiClinicalWrites===0&&!(await call(clinicalEndpoint)).body.state['17']);
+ stage='clinical-ui-after-explicit-edit';
+ await tooth16.focus();await page.keyboard.press('Enter');
+ mark('clinical keyboard selected exact FDI',await tooth16.getAttribute('aria-pressed')==='true');
+ for(const f of ['M','D','O','V','P'])mark('clinical persisted face '+f,await face(f).inputValue()===state['16'][f]);
+ await face('O').selectOption('CARIES');
+ mark('pending face cannot save before apply',await clinicalSave.isDisabled());
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ await clinicalSection.getByText('Modifications non enregistrées.',{exact:true}).waitFor({timeout:10000});
  const unsaved=(await call(clinicalEndpoint)).body;
  mark('clinical UI edit stays local until explicit save',uiClinicalWrites===0&&unsaved.revision===1&&JSON.stringify(unsaved.state)===JSON.stringify(state));
- await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
- await page.screenshot({path:path.join(evidence,'clinical-before-explicit-edit.png'),animations:'disabled'});
- stage='clinical-ui-before-save';
+ await diagram.scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,'clinical-after-explicit-edit.png'),animations:'disabled'});
+ stage='clinical-ui-after-save';
  const clinicalSaving=page.waitForResponse(r=>new URL(r.url()).pathname===clinicalEndpoint&&r.request().method()==='PUT',{timeout:30000});
  await clinicalSave.click();
  const savedResponse=await clinicalSaving;
@@ -297,16 +311,18 @@ try{
  const savedBody=await savedResponse.json();
  mark('clinical UI one exact O-face change and revision',savedBody.revision===2&&savedBody.dentition_type==='ADULT'&&JSON.stringify(savedBody.state)===JSON.stringify(expectedClinical)&&uiClinicalWrites===1);
  fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'expected.json'),JSON.stringify({patient:patient.id,draft:payload,clinical:expectedClinical,clinical_revision:2}));
- stage='clinical-ui-before-reload';
+ stage='clinical-ui-after-reload';
  await page.reload();await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
- await legacy.waitFor({timeout:30000});
+ await tooth16.waitFor({timeout:30000});
  mark('clinical reload does not write',uiClinicalWrites===1&&await clinicalSave.isDisabled());
+ await tooth16.click();
+ for(const f of ['M','D','O','V','P'])mark('clinical restored face '+f,await face(f).inputValue()===expectedClinical['16'][f]);
  const finalUIClinical=await call(clinicalEndpoint);
  mark('clinical UI reload exact persisted state',finalUIClinical.status===200&&finalUIClinical.body.revision===2&&JSON.stringify(finalUIClinical.body.state)===JSON.stringify(expectedClinical));
  const unchangedQuote=await call(draftEndpoint);
  mark('clinical UI save never changes quote',unchangedQuote.status===200&&unchangedQuote.body.draft.revision===1&&unchangedQuote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
- await clinicalSection.getByAltText('Schéma dentaire adulte').scrollIntoViewIfNeeded();
- await page.screenshot({path:path.join(evidence,'clinical-before-reload.png'),animations:'disabled'});
+ await diagram.scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,'clinical-after-reload.png'),animations:'disabled'});
  stage='complete';
  mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
 } catch(e) {
