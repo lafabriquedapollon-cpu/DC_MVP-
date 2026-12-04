@@ -395,7 +395,7 @@ export const AccountingStudio: React.FC<AccountingStudioProps> = ({
   const labelClass = "text-[9px] font-black text-text-muted uppercase tracking-[0.2em] block mb-1.5 ml-1";
 
   return (
-    <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20 max-w-[95rem] mx-auto">
+    <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20 w-full min-w-0 max-w-[95rem] mx-auto">
       {(validationErrors.length > 0 || coherenceWarnings.length > 0) && (
         <div className="space-y-2 px-2 mb-6">
           {validationErrors.map((err, idx) => (
@@ -485,7 +485,7 @@ export const AccountingStudio: React.FC<AccountingStudioProps> = ({
         </div>
 
         {showOdontoPanoramique && (
-          <div data-testid="document-plan-of-care" className="bg-card rounded-2xl sm:rounded-[2.5rem] border border-border-main shadow-sm overflow-hidden group">
+          <div data-testid="document-plan-of-care" className="w-full min-w-0 bg-card rounded-2xl sm:rounded-[2.5rem] border border-border-main shadow-sm overflow-hidden group">
             <button 
               type="button"
               onClick={() => setIsOdontoOpen(!isOdontoOpen)}
@@ -561,13 +561,13 @@ export const AccountingStudio: React.FC<AccountingStudioProps> = ({
                     </div>
 
                     <div className="relative flex min-w-0 flex-col overflow-hidden bg-background/20 p-2 sm:p-4">
-                      <div className="relative sm:absolute sm:top-4 sm:left-1/2 sm:-translate-x-1/2 z-30 mb-2 sm:mb-0 px-1 sm:px-0">
+                      <div data-odontogram-instruction className="relative flex justify-center mb-3 px-1 sm:px-0">
                         <div className="w-full sm:w-auto px-3 sm:px-5 py-2 sm:py-2.5 bg-primary/5 backdrop-blur-md text-primary rounded-xl sm:rounded-2xl text-[9px] sm:text-[10px] font-black uppercase tracking-normal sm:tracking-widest flex items-center justify-center gap-2 sm:gap-3 border border-primary/20 shadow-sm text-center">
                           Sélectionnez une ou plusieurs dents
                         </div>
                       </div>
 
-                      <div className="relative flex min-w-0 flex-col items-center justify-start pt-1 sm:pt-10">
+                      <div className="relative flex min-w-0 flex-col items-center justify-start pt-1">
                         <div className="flex w-full min-w-0 items-center justify-center">
                           <PremiumOdontogramSVG
                             type={odontogramType}

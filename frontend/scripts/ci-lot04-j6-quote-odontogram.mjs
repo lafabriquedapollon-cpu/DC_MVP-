@@ -99,7 +99,9 @@ try{
   await page.evaluate(()=>document.fonts.ready);
   const metrics=await chart.evaluate(el=>{const r=el.getBoundingClientRect();return {width:r.width,left:r.left,right:r.right,viewport:innerWidth}});
   await shot('actual-route-adult-'+w);
-  mark('real route chart inside viewport '+w,metrics.width>0&&metrics.left>=-1&&metrics.right<=w+1,{width:Math.round(metrics.width)});
+  const layout=await chart.evaluate(el=>{const summary=el.querySelector('[data-odontogram-summary]');const instruction=el.closest('[data-testid="document-plan-of-care"]')?.querySelector('[data-odontogram-instruction]');return !!summary&&!!instruction&&instruction.getBoundingClientRect().bottom<=summary.getBoundingClientRect().top;});
+  mark('instruction does not overlap summary '+w,layout);
+  mark('real route chart inside viewport '+w,metrics.width>=(w===1440?700:w===768?400:240)&&metrics.left>=-1&&metrics.right<=w+1,{width:Math.round(metrics.width)});
  }
  await page.setViewportSize({width:1440,height:900});
  await tooth(14).click();await tooth(15).focus();await page.keyboard.press('Enter');await tooth(16).click();
