@@ -82,6 +82,22 @@ def make_router():
         ledger._require_lab(db)
     router=APIRouter(prefix=PREFIX,include_in_schema=False)
 
+    @router.get("/{patient_id}/{kind}/issue-state/{revision}")
+    def issue_state(patient_id:int,kind:Kind,revision:int,request:Request,
+                    db=Depends(database.get_db),actor=Depends(get_current_user)):
+        identity,_jti=_scope(db,request,actor,patient_id,kind)
+        if revision <= 0:
+            raise HTTPException(422,"Revision invalid")
+        t=ledger._table(db,ledger.TABLE_NAME)
+        # Same durable uniqueness scope as reserve_document_intent, including
+        # pending/HOLD reservations and attempts on other authorized stations.
+        reserved=db.execute(sa.select(t.c.id).where(
+            t.c.employer_id==identity[0],t.c.actor_id==identity[1],
+            t.c.patient_id==identity[3],t.c.document_kind==kind,
+            t.c.document_version==revision)).first() is not None
+        return JSONResponse({"revision":revision,"reserved":reserved},
+                            headers={"Cache-Control":"no-store, private"})
+
     @router.post("/{patient_id}/{kind}/issue")
     def issue(patient_id:int,kind:Kind,body:IssueRequest,request:Request,
               db=Depends(database.get_db),actor=Depends(get_current_user)):

@@ -140,6 +140,8 @@ const issueLabEnabled = deliveryLabEnabled && import.meta.env.DEV &&
   import.meta.env.VITE_DOCUMENT_ISSUE_LAB === 'true' &&
   typeof window !== 'undefined' && window.location.origin === 'http://127.0.0.1:5173' &&
   API_BASE === 'http://127.0.0.1:8008';
+// Memory-only fence across component remounts; the server is authoritative after reload.
+const labAttemptedIssues=new Set<string>();
 const proofPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const previewPathPattern = /^static\/documents\/cycle-previews-v1\/preview-[a-z0-9_]+\/[0-9]{4}\/(?:0[1-9]|1[0-2])\/[^\/\\:?#%\x00-\x1f]+\.pdf\?preview_token=[0-9]+\.[a-f0-9]{64}$/;
 const validProof = (x: unknown, revision: number, hash: string): x is ValidationProof => {
@@ -173,10 +175,8 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
   const [reviewed,setReviewed] = useState(false);
   const [confirmed,setConfirmed] = useState(false);
   const [issueReview,setIssueReview]=useState(false);
-  const [issueState,setIssueState]=useState<'idle'|'pending'|'verified'|'hold'>('idle');
-  // Once attempted, never retry automatically or issue a new intent for this revision.
-  const attemptedIssues=useRef(new Set<string>());
-  const issueScope=patientId+':'+kind+':'+record.revision;
+  const [issueState,setIssueState]=useState<'checking'|'idle'|'pending'|'verified'|'hold'>('checking');
+  const issueScope=actor+':'+patientId+':'+kind+':'+record.revision;
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('Générez le PDF de cette version enregistrée.');
   const [error,setError] = useState(false);
@@ -221,7 +221,7 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
   function reset(reason:string,problem=false) {
     release();setProof(null);setBlob(null);setReviewPages([]);setLoaded(false);setReviewed(false);
     setConfirmed(false);setIssueReview(false);
-    setIssueState(attemptedIssues.current.has(issueScope)?'hold':'idle');
+    setIssueState(labAttemptedIssues.has(issueScope)?'hold':'checking');
     setBusy(false);setMessage(reason);setError(problem);setExpanded(false);setReaderError('');
   }
   useEffect(()=>{
@@ -334,19 +334,34 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
         reset('Réponse non confirmée. Aucune émission.',true);return;
       }
       setConfirmed(true);setMessage('Version validée par le serveur. Document non émis.');setError(false);
+      if(issueLabEnabled){
+        if(labAttemptedIssues.has(issueScope)){setIssueState('hold');return;}
+        setIssueState('checking');
+        try{
+          const token=getRuntimeAuthToken();
+          if(!token||token!==tokenRef.current)throw Error('session');
+          const state=await fetch(API_BASE+'/api/documents/j4-lab/'+encodeURIComponent(patientId)+'/'+kind+'/issue-state/'+p.revision,{
+            headers:{Authorization:'Bearer '+token},credentials:'include',cache:'no-store',redirect:'error',signal:controller.signal
+          });
+          const gate=await state.json();
+          if(!stillCurrent(controller))return;
+          if(state.status!==200||!state.headers.get('cache-control')?.includes('no-store')||gate?.revision!==p.revision||typeof gate.reserved!=='boolean')throw Error('gate');
+          setIssueState(gate.reserved||labAttemptedIssues.has(issueScope)?'hold':'idle');
+        }catch{if(stillCurrent(controller))setIssueState('hold');}
+      }
     }catch{if(stillCurrent(controller))reset('Confirmation incertaine. Ne présumez pas de sa réussite. Aucune émission.',true);}
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
   };
   const issueConfirmedLab=async()=>{
     const p=proofRef.current,token=getRuntimeAuthToken();
-    if(!issueLabEnabled||!eligible||!p||!confirmed||!issueReview||busy||request.current||expanded||
-      attemptedIssues.current.has(issueScope)||!token||token!==tokenRef.current||
+    if(!issueLabEnabled||!eligible||!p||!confirmed||!issueReview||issueState!=='idle'||busy||request.current||expanded||
+      labAttemptedIssues.has(issueScope)||!token||token!==tokenRef.current||
       p.expires_at<=Date.now()/1000||getDocumentAuthorPractitionerId()!==actor||
       p.revision!==record.revision||p.draft_sha256!==record.hash||
       !['libre','certificat','ordonnance','devis','honoraires'].includes(kind)||!/^\d+$/.test(patientId))return;
     const controller=new AbortController();request.current=controller;
     // Synchronous fence before awaiting network, including double click.
-    attemptedIssues.current.add(issueScope);setIssueState('pending');setIssueReview(false);setBusy(true);
+    labAttemptedIssues.add(issueScope);setIssueState('pending');setIssueReview(false);setBusy(true);
     const key=crypto.randomUUID(),intent=crypto.randomUUID();
     try{
       const response=await fetch(API_BASE+'/api/documents/j4-lab/'+encodeURIComponent(patientId)+'/'+kind+'/issue',{
@@ -409,13 +424,14 @@ function ValidationPanelV15({patientId,kind,record}: {patientId:string;kind:stri
     {issueLabEnabled&&eligible&&confirmed&&proof&&<section aria-label="Émission synthétique LAB" data-issue-lab="true" className="rounded-xl border border-border-main p-3 space-y-2">
       <h3 className="text-sm font-bold text-text-main">Émission distincte · LAB uniquement</h3>
       <p className="text-xs text-text-muted">Archive synthétique de la version validée. Aucun encaissement ni impression.</p>
-      {issueState==='idle'&&!attemptedIssues.current.has(issueScope)&&<>
+      {issueState==='idle'&&!labAttemptedIssues.has(issueScope)&&<>
         <label className="flex gap-2 items-start min-h-11 text-sm text-text-main"><input type="checkbox" checked={issueReview} disabled={busy} onChange={e=>setIssueReview(e.target.checked)}/><span>Je confirme l’émission synthétique de ce PDF exact.</span></label>
         <button type="button" disabled={!issueReview||busy||expanded} onClick={()=>void issueConfirmedLab()} className="min-h-11 rounded-xl bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary">Émettre le document LAB</button>
       </>}
+      {issueState==='checking'&&<p role="status">Vérification du registre LAB…</p>}
       {issueState==='pending'&&<p role="status">Émission en cours…</p>}
       {issueState==='verified'&&<p role="status">Archive LAB vérifiée par le serveur.</p>}
-      {(issueState==='hold'||(issueState==='idle'&&attemptedIssues.current.has(issueScope)))&&<p role="status">Tentative engagée. Contrôle manuel des références requis.</p>}
+      {(issueState==='hold'||(issueState==='idle'&&labAttemptedIssues.has(issueScope)))&&<p role="status">Émission non disponible ou déjà réservée. Contrôle manuel des références requis.</p>}
     </section>}
     {deliveryLabEnabled&&eligible&&<FinalizedDeliveryLab key={patientId+kind+actor} patientId={patientId} kind={kind as DeliveryKind} audience="desktop"/>}
   </section>;
