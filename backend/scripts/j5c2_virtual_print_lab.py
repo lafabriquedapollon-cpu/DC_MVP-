@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import tempfile
 from hashlib import sha256
 from pathlib import Path
 import fitz
@@ -17,6 +18,7 @@ from backend.scripts.j4_http_lab_router import Kind, PREFIX, UUID_PATTERN, _scop
 QUEUE = "DC_VIRTUAL_PDF"
 SOCKET = "/run/cups/cups.sock"
 MARKER = "SYNTHETIC HTTP LAB ONLY"
+JOB_PATTERN = re.compile(rb"request id is (DC_VIRTUAL_PDF-[0-9]+) \(1 file\(s\)\)\s*")
 
 class ConfirmPrint(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -100,12 +102,32 @@ def make_router():
         assert_synthetic(content)
         verify_queue()
         fence(root,receipt_id,body.sha256)
+        # Named single-file submission, matching the earlier proven CUPS contract.
+        # Never retry stdin or select another destination if the outcome is ambiguous.
         try:
-            result=command("lp","-h",SOCKET,"-d",QUEUE,"-t","DC_J5C2_"+receipt_id,
-                           "-o","job-sheets=none","-",content=content)
-            if not re.fullmatch(rb"request id is DC_VIRTUAL_PDF-[0-9]+ \(1 file\)\s*",result.stdout):
-                raise ValueError("ambiguous CUPS response")
-        except (OSError,subprocess.SubprocessError,ValueError):
+            with tempfile.TemporaryDirectory(prefix="virtual-input-",dir=root) as tmp:
+                source=Path(tmp)/"definitive.pdf"
+                with source.open("xb") as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if sha256(source.read_bytes()).hexdigest()!=body.sha256:
+                    raise ValueError("input integrity")
+                result=command("lp","-h",SOCKET,"-d",QUEUE,"-t","DC_J5C2_"+receipt_id,
+                               "-o","job-sheets=none",str(source))
+                job=JOB_PATTERN.fullmatch(result.stdout)
+                if job is None:
+                    # Log only response classification, never arbitrary stdout/stderr.
+                    print("J5C2_SPOOL_DIAGNOSTIC unexpected_acknowledgement",flush=True)
+                    raise ValueError("ambiguous CUPS response")
+                print("J5C2_SPOOL_DIAGNOSTIC accepted_named_file",flush=True)
+        except subprocess.CalledProcessError as error:
+            print("J5C2_SPOOL_DIAGNOSTIC command_failed exit="+str(error.returncode),flush=True)
+            raise HTTPException(503,"Virtual attempt uncertain; no retry")
+        except subprocess.TimeoutExpired:
+            print("J5C2_SPOOL_DIAGNOSTIC timeout",flush=True)
+            raise HTTPException(503,"Virtual attempt uncertain; no retry")
+        except (OSError,ValueError):
             raise HTTPException(503,"Virtual attempt uncertain; no retry")
         return JSONResponse({"outcome":"VIRTUAL_SUBMITTED_UNVERIFIED",
             "receipt_id":receipt_id,"sha256":body.sha256},status_code=202,

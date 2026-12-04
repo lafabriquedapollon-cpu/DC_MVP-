@@ -9,7 +9,7 @@ from backend.scripts import ci_v15_lot04_j4_http as j4
 from backend.scripts import ci_v15_lot04_j5a_delivery as j5a
 from backend.scripts import ci_v15_lot04_j5b_pocket as j5b
 from backend.scripts.j4_http_lab_router import make_router as delivery,PREFIX
-from backend.scripts.j5c2_virtual_print_lab import make_router,verify_queue,MARKER,QUEUE,SOCKET,command
+from backend.scripts.j5c2_virtual_print_lab import make_router,verify_queue,MARKER,QUEUE,SOCKET,command,JOB_PATTERN
 
 
 def mark(name):
@@ -39,6 +39,11 @@ def await_output(before):
 
 
 def main():
+    assert JOB_PATTERN.fullmatch(b"request id is DC_VIRTUAL_PDF-42 (1 file(s))\n")
+    assert not JOB_PATTERN.fullmatch(b"request id is OTHER-42 (1 file(s))\n")
+    assert not JOB_PATTERN.fullmatch(b"request id is DC_VIRTUAL_PDF-42 (2 file(s))\n")
+    assert not JOB_PATTERN.fullmatch(b"request id is DC_VIRTUAL_PDF-42 (0 file(s))\n")
+    mark("STRICT_CUPS_ACK_CONTRACT")
     verify_queue()
     assert not any("virtual-print" in str(getattr(r,"path","")) for r in j4.app.routes)
     j4.fixture._install_candidate_schema();j4.d4.prepare_fonts()
@@ -61,7 +66,7 @@ def main():
             before=j5a.state();out_before=output_files()
             def request(headers=auth,payload=proof,status=202):
                 response=client.post(url,headers=headers,json=payload)
-                assert response.status_code==status,(response.status_code,status)
+                assert response.status_code==status,(response.status_code,status,response.json().get("detail") if response.status_code>=400 else "unexpected success")
                 return response
             if kind=="libre":
                 request(payload=dict(proof,confirm=False),status=422)
