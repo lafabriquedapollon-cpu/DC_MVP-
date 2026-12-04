@@ -1,4 +1,4 @@
-name: LOT04 J5-C2-A R2 exact synthetic archive to isolated virtual spool
+name: LOT04 J5-C2-A R3 exact synthetic archive to isolated virtual spool
 on:
   push:
     branches: [recovery/lot04-j4b-20261203]
@@ -16,13 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 5854c608c95533e5d4846d0d879fae6bcba0adbb
+          ref: 6ef1bb028e3f31a14948b96324e6d41103e23e5e
           persist-credentials: false
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 5854c608c95533e5d4846d0d879fae6bcba0adbb
+          test "$(git rev-parse HEAD)" = 6ef1bb028e3f31a14948b96324e6d41103e23e5e
           git diff --exit-code
           echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
       - uses: actions/setup-python@v5
@@ -128,10 +128,10 @@ jobs:
           test "$DC_SCOPE" = virtual
           echo J5C2_LAB_HTTP_TEST_START
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c2_virtual_print | tee "$DC_LAB_ROOT/check.log"
-          test "$(grep -c '^J5C2_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 10
+          test "$(grep -c '^J5C2_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 11
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           git diff --exit-code
-          echo J5C2_10_OF_10_PASS
+          echo J5C2_11_OF_11_PASS
           LAB
       - name: Upload synthetic virtual proof metadata only
         uses: actions/upload-artifact@v4
