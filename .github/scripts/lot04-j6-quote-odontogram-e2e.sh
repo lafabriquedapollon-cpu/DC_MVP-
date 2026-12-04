@@ -60,8 +60,8 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = 'e7ccb4b44c43eb2a5ae21ba0b203986a7e6cb604'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs frontend/src/components/odontogram/ClinicalAnatomicalEditor.tsx frontend/src/features/patients/components/ClinicalHubCore.tsx | sort)"
+test "$(git rev-parse HEAD^)" = '3f54efd8f192de1368bd7184099377a8514e603a'
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
 echo LAB_ISOLATED_VETH
@@ -132,8 +132,12 @@ with database.SessionLocal() as db:
         assert json.loads(row['payload_json'])==expected['draft']
         from backend.models_clinical_p3 import PatientOdontogram
         clinical=db.query(PatientOdontogram).all()
-        assert len(clinical)==1 and clinical[0].patient_id==expected['patient'] and clinical[0].revision==expected.get('clinical_revision',1)
-        assert clinical[0].state==expected['clinical']
+        expected_rows={expected['patient']:(expected.get('clinical_revision',1),'ADULT',expected['clinical'])}
+        if 'child' in expected:
+            child=expected['child']
+            expected_rows[child['patient']]=(child['revision'],'PEDIATRIC',child['state'])
+        assert len(clinical)==len(expected_rows)
+        assert {r.patient_id:(r.revision,r.dentition_type,r.state) for r in clinical}==expected_rows
         assert db.connection().exec_driver_sql('PRAGMA integrity_check').scalar_one()=='ok'
         assert not db.connection().exec_driver_sql('PRAGMA foreign_key_check').fetchall()
         (Path(os.environ['DC_EVIDENCE'])/'db-proof.json').write_text(json.dumps({'sqlcipher':True,'draft_exact':True,'clinical_exact':True,'business_unchanged':True,'integrity_ok':True}))
