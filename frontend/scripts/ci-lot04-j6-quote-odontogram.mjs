@@ -554,6 +554,96 @@ try{
  mark('adult patient and quote unchanged by child',finalAdult.body.revision===2&&JSON.stringify(finalAdult.body.state)===JSON.stringify(expectedClinical)&&finalQuote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
  mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
  assert(exitDiagnosticPass,'R10 clinical exit diagnostic found an unprotected path');
+ stage='clinical-exit-r2-forward';
+ // Build real SPA history cleanly, then try forward with a pending face.
+ await otherTab.click();
+ await tabRail.getByRole('button',{name:'Clinique',exact:true}).click();
+ await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ await otherTab.click();
+ await editor.waitFor({state:'detached',timeout:15000});
+ await page.evaluate(()=>history.back());
+ await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+ await enterPending();
+ await page.evaluate(()=>history.forward());
+ const forwardDialog=page.getByRole('alertdialog');
+ await forwardDialog.waitFor({timeout:10000});
+ await forwardDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ mark('real browser forward cancellation preserves exact draft',new URL(page.url()).searchParams.get('tab')==='clinical'&&await preserved());
+ await editor.getByRole('button',{name:'Annuler la modification',exact:true}).click();
+
+ stage='clinical-exit-r2-save-in-flight';
+ // Real backend PUT; hold the actual response after persistence, not a fabricated success.
+ const state3={'54':{...concurrent['54'],V:'CARIES'}};
+ await enterPending();
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ let releaseResponse, backendDone, backendFailed;
+ const holdResponse=new Promise(resolve=>{releaseResponse=resolve});
+ const actualBackend=new Promise((resolve,reject)=>{backendDone=resolve;backendFailed=reject});
+ actualBackend.catch(()=>{});
+ let intercepted=0;
+ const holdActual=async route=>{
+   if(route.request().method()!=='PUT')return route.continue();
+   intercepted++;
+   try {
+     const actual=await route.fetch({timeout:30000});
+     const body=await actual.json();
+     backendDone({status:actual.status(),body});
+     await holdResponse;
+     await route.fulfill({response:actual});
+   }catch(e){backendFailed(e);await route.abort('failed').catch(()=>{});}
+ };
+ await page.route(onlyChildRead,holdActual);
+ const beforeSave=childWrites;
+ try{
+   await clinicalSave.click();
+   const actual=await Promise.race([actualBackend,sleep(30000).then(()=>{throw Error('real save not observed')})]);
+   // If an assertion fails after this write the independent oracle still checks the actual intended state.
+   if(actual.status===200&&actual.body.revision===3)checkpoint(3,state3);
+   mark('held actual backend save persisted exact revision and faces',actual.status===200&&actual.body.revision===3&&JSON.stringify(actual.body.state)===JSON.stringify(state3)&&intercepted===1);
+   mark('save still in flight disables internal exits and save',await exams.isDisabled()&&await clinicalSection.getByRole('button',{name:'Enregistrement…',exact:true}).isDisabled());
+   await returnButton.click();
+   const savingDialog=page.getByRole('alertdialog');
+   await savingDialog.waitFor({timeout:10000});
+   mark('saving route guard refuses discard',await savingDialog.getByRole('button',{name:'Quitter sans sauvegarder',exact:true}).isDisabled()&&await savingDialog.getByText(/Un enregistrement clinique est en cours/).isVisible());
+   await page.screenshot({path:path.join(evidence,'r10-r2-saving-guard.png'),animations:'disabled'});
+   await savingDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+   mark('stay during save preserves mounted patient',new URL(page.url()).pathname==='/patients/'+childId&&await editor.isVisible());
+   await otherTab.click();
+   await savingDialog.waitFor({timeout:10000});
+   mark('saving tab guard refuses discard',await savingDialog.getByRole('button',{name:'Quitter sans sauvegarder',exact:true}).isDisabled());
+   const savingNative=await page.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});return !window.dispatchEvent(e)&&e.defaultPrevented});
+   mark('saving state registers native exit prevention',savingNative);
+   await savingDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ }finally{
+   releaseResponse();
+   await page.unroute(onlyChildRead,holdActual);
+ }
+ await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
+ mark('successful response unlocks clean clinical editor',await clinicalSave.isDisabled()&&!await exams.isDisabled()&&childWrites===beforeSave+1&&intercepted===1);
+ await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+ mark('saved state exact after held response',(await Promise.all(['M','D','O','V','P'].map(async f=>await face(f).inputValue()===state3['54'][f]))).every(Boolean));
+ // Actual native cross-document patient navigation: stay, then explicitly leave.
+ stage='clinical-exit-r2-native-patient-switch';
+ const adultURL=web+'/patients/'+patient.id+'?tab=clinical';
+ await face('V').selectOption('HEALTHY');
+ const nativeStay=page.waitForEvent('dialog',{timeout:10000});
+ await page.evaluate(url=>{setTimeout(()=>location.assign(url),0)},adultURL);
+ const stayPrompt=await nativeStay;const stayType=stayPrompt.type();
+ await stayPrompt.dismiss();
+ mark('native patient switch cancellation preserves child draft',stayType==='beforeunload'&&new URL(page.url()).pathname==='/patients/'+childId&&await face('V').inputValue()==='HEALTHY');
+ const nativeLeave=page.waitForEvent('dialog',{timeout:10000});
+ await page.evaluate(url=>{setTimeout(()=>location.assign(url),0)},adultURL);
+ const leavePrompt=await nativeLeave;const leaveType=leavePrompt.type();await leavePrompt.accept();
+ await page.waitForURL(u=>u.pathname==='/patients/'+patient.id,{timeout:30000});
+ await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ mark('native confirmed patient switch clean adult editor',leaveType==='beforeunload'&&await clinicalSave.isDisabled()&&!await exams.isDisabled());
+ await page.goto(childURL);
+ await clinicalSection.getByText(/Source backend · révision 3/).waitFor({timeout:30000});
+ await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+ mark('child draft discarded only after confirmation; persisted faces exact',(await Promise.all(['M','D','O','V','P'].map(async f=>await face(f).inputValue()===state3['54'][f]))).every(Boolean)&&await clinicalSave.isDisabled());
+ const r2Child=await call(childEndpoint),r2Adult=await call(clinicalEndpoint),r2Quote=await call(draftEndpoint);
+ mark('R2 exactly one additional clinical write, adult and quote untouched',childWrites===beforeSave+1&&r2Child.body.revision===3&&JSON.stringify(r2Child.body.state)===JSON.stringify(state3)&&r2Adult.body.revision===2&&JSON.stringify(r2Adult.body.state)===JSON.stringify(expectedClinical)&&r2Quote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
  stage='complete';
 } catch(e) {
  console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));
