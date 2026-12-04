@@ -1247,7 +1247,7 @@ try{
  const refused=page.waitForResponse(r=>new URL(r.url()).pathname===vp+'/confirm'&&r.request().method()==='POST');
  await panel.getByRole('button',{name:'Confirmer la validation',exact:true}).click();
  check('concurrent server draft refuses stale UI confirmation',(await refused).status()===409);
- await panel.getByRole('alert').waitFor();
+ await panel.locator(':scope > p[role="alert"]').waitFor();
  check('stale confirmation removes exact PDF and cannot show success',await panel.locator('[data-dc-preview-review]').count()===0&&await panel.getByText('Version validée par le serveur. Document non émis.').count()===0);
  proofs.push({kind:k,id:stale.proof_id,revision:stale.revision,hash:stale.preview_sha256,patientId:patient.id,stale:true});
  }

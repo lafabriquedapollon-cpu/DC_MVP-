@@ -1,4 +1,4 @@
-name: LOT04 J6-B shell authentication diagnostic (negative only)
+name: LOT04 J6-B shell authentication diagnostic R2 (negative only)
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]

@@ -42,8 +42,9 @@ test "$(ip -o link show | wc -l)" -eq 1
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
 # J6-B diagnostic: product tree is byte-identical to the proven J6-A parent.
-test "$(git rev-parse HEAD^)" = '90dae36ca14ba5781885bfa21a7d47025a33d393'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/scripts/lot04-j6b-shell-auth-diagnostic.sh .github/workflows/lot04-j6b-shell-auth-diagnostic.yml frontend/scripts/ci-v15-lot04-j6b-shell-auth-diagnostic.mjs | sort)"
+test "$(git rev-parse HEAD^)" = '31cf8c38def874d360bfefb0d53a79a14b42f135'
+test "$(git rev-parse HEAD^^)" = '90dae36ca14ba5781885bfa21a7d47025a33d393'
+test "$(git diff --name-only '90dae36ca14ba5781885bfa21a7d47025a33d393' HEAD | sort)" = "$(printf '%s\n' .github/scripts/lot04-j6b-shell-auth-diagnostic.sh .github/workflows/lot04-j6b-shell-auth-diagnostic.yml frontend/scripts/ci-v15-lot04-j6b-shell-auth-diagnostic.mjs | sort)"
 test "$(git rev-parse HEAD:frontend/scripts/ci-v15-lot04-j3-raster-review.mjs)" = 'd9685f1d59f677ccf5765d7400851ef70b5c39cc'
 git diff --exit-code
 printf '%s\n' '90dae36ca14ba5781885bfa21a7d47025a33d393' > "$DC_EVIDENCE/j6a-parent.txt"
