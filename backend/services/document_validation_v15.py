@@ -519,6 +519,62 @@ def register_preview(db, actor, patient_id, kind, author_id, before, pdf_url, do
             "issuance_authorized":False}
 
 
+def review_pages(db, actor, patient_id, kind, proof_id, documents_dir, session_jti):
+    """Read-only raster of the exact current proof. No issuance or printing."""
+    import base64
+    import math
+    import fitz
+
+    t = table(db)
+    row, req, context = current(db, actor, patient_id, kind, actor.id, session_jti)
+    proof = db.execute(sa.select(t).where(
+        t.c.id == proof_id, t.c.employer_id == actor.get_employer_id(),
+        t.c.actor_id == actor.id, t.c.author_id == actor.id,
+        t.c.patient_id == patient_id, t.c.kind == kind,
+    )).mappings().one_or_none()
+    if proof is None:
+        raise HTTPException(404, "Preuve introuvable")
+    if (proof["confirmed_at"] is not None or proof["expires_at"] <= int(time.time())
+            or proof["revision"] != row["revision"] or proof["draft_id"] != row["id"]
+            or proof["draft_sha256"] != row["payload_sha256"]
+            or proof["context_sha256"] != context
+            or proof["request_sha256"] != digest(req.model_dump(mode="json"))):
+        raise HTTPException(409, "Preuve obsolète ou incompatible")
+    content = _capture_pdf(documents_dir, proof["preview_path"])
+    if (sha256(content).hexdigest(), len(content)) != (proof["preview_sha256"], proof["preview_size"]):
+        raise HTTPException(409, "Octets de l’aperçu modifiés")
+    pages = []
+    pixels = total_bytes = total_text = 0
+    try:
+        with fitz.open(stream=content, filetype="pdf") as document:
+            if (not 1 <= document.page_count <= 20 or document.needs_pass
+                    or document.is_repaired or document.xref_get_key(-1, "Encrypt")[0] != "null"):
+                raise ValueError()
+            for index, page in enumerate(document, 1):
+                width, height = page.rect.width, page.rect.height
+                if not (math.isfinite(width) and math.isfinite(height) and min(width,height)>0):
+                    raise ValueError()
+                scale = min(2.0, 2048 / max(width,height))
+                pixels += (math.ceil(width*scale)+2)*(math.ceil(height*scale)+2)
+                if pixels > 40_000_000:
+                    raise ValueError()
+                png = page.get_pixmap(matrix=fitz.Matrix(scale,scale), colorspace=fitz.csRGB, alpha=False).tobytes("png")
+                text = page.get_text()
+                total_bytes += len(png)
+                total_text += len(text)
+                if total_bytes > 12*1024*1024 or total_text > 200_000:
+                    raise ValueError()
+                pages.append({"page":index,"png":base64.b64encode(png).decode("ascii"),
+                              "sha256":sha256(png).hexdigest(),"text":text})
+    except (ValueError, RuntimeError, OverflowError):
+        raise HTTPException(409, "Lecture sécurisée indisponible pour cet aperçu")
+    if proof["expires_at"] <= int(time.time()):
+        raise HTTPException(409, "Preuve expirée")
+    return {"proof_id":proof_id,"revision":proof["revision"],
+            "preview_sha256":proof["preview_sha256"],"preview_size":proof["preview_size"],
+            "pages":pages,"issuance_authorized":False}
+
+
 def confirm(db, actor, patient_id, kind, proof_id, revision, pdf_hash, documents_dir, session_jti):
     t = table(db)
     row, req, context = current(db,actor,patient_id,kind,actor.id,session_jti)
