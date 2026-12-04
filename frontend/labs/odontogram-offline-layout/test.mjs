@@ -26,7 +26,16 @@ try{
  page.on('pageerror',()=>errors.push('pageerror'));
  await page.route('**/*',route=>{if(new URL(route.request().url()).origin===url)return route.continue();external.push('external');return route.abort()});
  await page.goto(url);await page.locator('[data-fdi]').first().waitFor();
- await context.setOffline(true);
+ // Explicit Chromium connectivity emulation; the OS namespace remains isolated.
+ const cdp=await context.newCDPSession(page);
+ await page.evaluate(()=>{window.__networkEvents=[];for(const kind of ['online','offline'])window.addEventListener(kind,()=>window.__networkEvents.push({kind,online:navigator.onLine}));});
+ const connectivity=async offline=>{
+  await cdp.send('Network.overrideNetworkState',{offline,latency:0,downloadThroughput:-1,uploadThroughput:-1,connectionType:offline?'none':'ethernet'});
+  await page.waitForFunction(expected=>navigator.onLine===expected,!offline,{timeout:10000});
+ };
+ await connectivity(false);
+ await connectivity(true);
+ check('browser reports emulated offline',await page.evaluate(()=>navigator.onLine===false&&window.__networkEvents.some(e=>e.kind==='offline'&&!e.online)));
  const notice=page.locator('[data-offline-queue-document-slot] [data-offline-queue-viewer]');
  await notice.waitFor();
  check('single inline offline notice',await page.locator('[data-offline-queue-viewer]').count()===1&&await notice.getAttribute('data-offline-queue-inline')==='true');
@@ -54,7 +63,10 @@ try{
  check('public route retains advisory only',await page.locator('[data-offline-queue-viewer]').count()===0);
  await page.getByRole('link',{name:'Document'}).click();
  await notice.waitFor();check('document return restores inline notice',await page.locator('[data-offline-queue-viewer]').count()===1);
- await context.setOffline(false);
+ await connectivity(false);
+ check('browser reports emulated online',await page.evaluate(()=>navigator.onLine===true));
+ await page.waitForFunction(()=>window.__networkEvents.some(e=>e.kind==='online'&&e.online));
+ check('browser online event delivered',await page.evaluate(()=>window.__networkEvents.at(-1)?.kind==='online'));
  await notice.waitFor({state:'detached'});check('online empty queue hides notice',await page.locator('[data-offline-queue-viewer]').count()===0);
  check('no external requests or browser errors',external.length===0&&errors.length===0);
 } finally {

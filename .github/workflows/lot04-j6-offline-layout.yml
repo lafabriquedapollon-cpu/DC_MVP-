@@ -1,4 +1,4 @@
-name: LOT04 J6 offline notice document layout qualification
+name: LOT04 J6 offline notice document layout R2
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "7907f62df03b82a207680f7686af3f31e1c8f883"
+          test "$(git rev-parse HEAD^)" = "5ef5cb810e964d9fa112826089aebbfc005d0fd0"
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir -p "$RUNNER_TEMP/dc-product-browser" "$RUNNER_TEMP/dc-product-evidence"
           npm install --prefix "$RUNNER_TEMP/dc-product-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
