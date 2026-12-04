@@ -106,7 +106,7 @@ def make_router():
         # Never retry stdin or select another destination if the outcome is ambiguous.
         try:
             with tempfile.TemporaryDirectory(prefix="virtual-input-",dir=root) as tmp:
-                source=Path(tmp)/"definitive.pdf"
+                source=Path(tmp)/("DC_J5C2_"+receipt_id+".pdf")
                 with source.open("xb") as stream:
                     stream.write(content)
                     stream.flush()
