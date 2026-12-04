@@ -736,6 +736,13 @@ try{
  const r4Child=await call(childEndpoint),r4Adult=await call(clinicalEndpoint),r4Quote=await call(draftEndpoint);
  mark('R4 no additional writes and exact clinical data',childWrites===beforeSave+1&&r4Child.body.revision===3&&JSON.stringify(r4Child.body.state)===JSON.stringify(state3)&&r4Adult.body.revision===2&&JSON.stringify(r4Adult.body.state)===JSON.stringify(expectedClinical)&&r4Quote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
  mark('confirmed logout does not present a second native draft veto',!logoutPrompt);
+ const clearedAuth=await page.evaluate(()=>{
+   const stored=JSON.parse(localStorage.getItem('auth-storage')||'null')?.state;
+   return !localStorage.getItem('token')&&!localStorage.getItem('refresh_token')&&
+     !sessionStorage.getItem('token')&&!sessionStorage.getItem('refresh_token')&&
+     !stored?.user&&!stored?.isAuthenticated;
+ });
+ mark('confirmed logout clears local desktop authority and identity',clearedAuth);
  stage='complete';
 } catch(e) {
  console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));

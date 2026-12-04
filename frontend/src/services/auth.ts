@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { API_BASE } from './api';
+import { API_BASE, completeDesktopSessionExit } from './api';
 import { workstationModeService } from './workstationMode';
 
 const API_URL = `${API_BASE}/api`;
@@ -51,9 +51,14 @@ export const authService = {
         }
       );
     } catch { /* logout best-effort */ }
-    localStorage.removeItem('token');
-    localStorage.removeItem('refresh_token');
-    window.location.href = '/login';
+    if (window.location.pathname.startsWith('/mobile')) {
+      // Keep the existing mobile session path unchanged.
+      localStorage.removeItem('token');
+      localStorage.removeItem('refresh_token');
+      window.location.href = '/login';
+    } else {
+      completeDesktopSessionExit();
+    }
   },
 
   /**
