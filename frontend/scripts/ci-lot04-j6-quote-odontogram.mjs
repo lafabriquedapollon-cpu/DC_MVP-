@@ -426,12 +426,94 @@ try{
  await face('V').selectOption(concurrent['54'].V);
  await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
  mark('local revert no implicit write',childWrites===beforeFailure);
+
+ // R10: collect independent observations before asserting, so one exit defect
+ // does not prevent the other synthetic scenarios or the SQLCipher oracle.
+ stage='clinical-exit-diagnostic';
+ const observations=[];
+ const observe=(label,pass)=>{observations.push({label,pass:Boolean(pass)});console.log('J6_R10_OBSERVATION '+JSON.stringify(observations.at(-1)))};
+ const exactFaces=async()=> (await Promise.all(['M','D','O','V','P'].map(async f=>await face(f).inputValue()===concurrent['54'][f]))).every(Boolean);
+ observe('revert to server snapshot unlocks save and exams',await clinicalSave.isDisabled()&&!await exams.isDisabled());
+ const resetClinical=async()=>{
+   await page.goto(childURL);
+   await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+   await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+   assert(await exactFaces(),'diagnostic reset must recover exact server snapshot');
+ };
+ const enterPending=async()=>{await face('V').selectOption('CARIES');assert(await clinicalSave.isDisabled());};
+ const preserved=async()=>await editor.isVisible()&&await face('V').count()===1&&await face('V').inputValue()==='CARIES';
+ const restoreAfterProbe=async()=>{
+   const dialog=page.getByRole('alertdialog');
+   if(await dialog.isVisible())await dialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+   // Explicitly discard only synthetic local draft to separate diagnostic cases.
+   await page.goto('about:blank');
+   await resetClinical();
+ };
+ await restoreAfterProbe();
+ await enterPending();
+ const beforeUnloadPrevented=await page.evaluate(()=>{
+   const e=new Event('beforeunload',{cancelable:true});
+   return !window.dispatchEvent(e)&&e.defaultPrevented;
+ });
+ observe('pending edit registers beforeunload prevention',beforeUnloadPrevented);
+ const tabRail=page.locator('[data-tour="patient-tabs"]');
+ const otherTab=tabRail.getByRole('button',{name:'Imagerie',exact:true});
+ if(!await otherTab.isDisabled())await otherTab.click();
+ await sleep(700);
+ const tabDialog=page.getByRole('alertdialog');
+ if(await tabDialog.isVisible()){
+   await page.screenshot({path:path.join(evidence,'r10-main-tab-guard.png'),animations:'disabled'});
+   await tabDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ }
+ observe('pending main tab exit retains input after stay',new URL(page.url()).searchParams.get('tab')==='clinical'&&await preserved());
+ await page.screenshot({path:path.join(evidence,'r10-main-tab-result.png'),animations:'disabled'});
+ await restoreAfterProbe();
+ await enterPending();
+ const returnButton=page.getByRole('button',{name:'Retourner à la liste des patients',exact:true});
+ if(!await returnButton.isDisabled())await returnButton.click();
+ await sleep(700);
+ const routeDialog=page.getByRole('alertdialog');
+ if(await routeDialog.isVisible()){
+   await page.screenshot({path:path.join(evidence,'r10-route-guard.png'),animations:'disabled'});
+   await routeDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ }
+ observe('pending route exit retains exact patient and input after stay',new URL(page.url()).pathname==='/patients/'+childId&&await preserved());
+ await page.screenshot({path:path.join(evidence,'r10-route-result.png'),animations:'disabled'});
+ await restoreAfterProbe();
+ await enterPending();
+ const catalog=page.getByRole('region',{name:'Catalogue du cabinet vers plan de traitement'});
+ await catalog.getByLabel('Acte du catalogue').fill('CI SYNTHETIC CHILD');
+ await catalog.getByRole('button',{name:/CI SYNTHETIC CHILD/}).click();
+ const addPlan=catalog.getByRole('button',{name:'Ajouter au plan',exact:true});
+ const planPath='/api/patients/'+childId+'/master-plan';
+ const planBefore=await call(planPath);
+ assert(planBefore.status===200);
+ if(!await addPlan.isDisabled()){
+   const result=page.waitForResponse(r=>new URL(r.url()).pathname===planPath&&r.request().method()==='PUT',{timeout:12000}).catch(()=>null);
+   await addPlan.click();
+   const planResponse=await result;
+   if(planResponse)await sleep(700);
+ }
+ const planAfter=await call(planPath);
+ assert(planAfter.status===200);
+ const countSteps=v=>Array.isArray(v.body?.steps)?v.body.steps.length:0;
+ const planDelta=countSteps(planAfter)-countSteps(planBefore);
+ observe('catalog action retains pending edit or blocks remount',await preserved());
+ observe('catalog action no duplicate plan addition',planDelta===0||planDelta===1);
+ await page.screenshot({path:path.join(evidence,'r10-catalog-result.png'),animations:'disabled'});
+ await restoreAfterProbe();
+ observe('all synthetic diagnostic exits leave clinical writes unchanged',childWrites===beforeFailure);
+ fs.writeFileSync(path.join(evidence,'r10-exit-observations.json'),JSON.stringify(observations,null,2));
+ // No additional clinical writes are allowed; fail only after all observations.
+ for(const o of observations){rows.push(o);console.log('J6_QUOTE_CASE '+JSON.stringify(o))}
+ const exitDiagnosticPass=observations.every(o=>o.pass);
  // No further save: final SQLCipher oracle must remain at revision 2.
  const finalChild=await call(childEndpoint),finalAdult=await call(clinicalEndpoint),finalQuote=await call(draftEndpoint);
  mark('child final exact state no extra writes',childWrites===beforeFailure&&finalChild.body.revision===2&&JSON.stringify(finalChild.body.state)===JSON.stringify(concurrent));
  mark('adult patient and quote unchanged by child',finalAdult.body.revision===2&&JSON.stringify(finalAdult.body.state)===JSON.stringify(expectedClinical)&&finalQuote.body.draft.payload_sha256===draft.body.draft.payload_sha256);
- stage='complete';
  mark('isolated browser external traffic blocked by network namespace',true,{blockedAttempts:routeCounts.blocked});
+ assert(exitDiagnosticPass,'R10 clinical exit diagnostic found an unprotected path');
+ stage='complete';
 } catch(e) {
  console.error('J6_QUOTE_FAILED_STAGE '+stage+' '+(e?.name||'Error'));
  throw new Error('J6_QUOTE_FAILED_STAGE '+stage);
