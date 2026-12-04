@@ -1,0 +1,81 @@
+name: LOT04 J6-B shell authentication diagnostic (negative only)
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6b-shell-auth-diagnostic.yml']
+permissions:
+  contents: read
+concurrency:
+  group: lot04-j6b-shell-auth-diagnostic
+  cancel-in-progress: false
+jobs:
+  desktop-integration:
+    name: Shell auth diagnostic (negative only)
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [cycle-ui-b02a]
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.scope == 'stock-session' && 40 || startsWith(matrix.scope, 'cycle-ui-') && 20 || 12 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        if: matrix.scope == 'stock-session' || startsWith(matrix.scope, 'cycle-ui-')
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install isolated browser tooling
+        if: startsWith(matrix.scope, 'cycle-ui-')
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-after.mjs
+          node --check frontend/scripts/ci-v15-lot04-j6b-shell-auth-diagnostic.mjs
+      - name: Validate integration driver syntax
+        run: |
+          bash -n .github/scripts/lot04-j6b-shell-auth-diagnostic.sh
+          node --check frontend/scripts/ci-v15-lot04-j2-authority.mjs
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Create fresh encrypted LAB and run actual FastAPI without external network
+        shell: bash
+        env:
+          DC_TEST_SCOPE: ${{ matrix.scope }}
+        run: bash .github/scripts/lot04-j6b-shell-auth-diagnostic.sh
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j6b-auth-${{ matrix.scope }}-synthetic
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: error
+          retention-days: 3
