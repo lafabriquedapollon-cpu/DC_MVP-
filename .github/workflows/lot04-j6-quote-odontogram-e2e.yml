@@ -1,4 +1,4 @@
-name: LOT04 J6 clinical exit diagnostic R10
+name: LOT04 J6 clinical exit correction R10 R1
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]

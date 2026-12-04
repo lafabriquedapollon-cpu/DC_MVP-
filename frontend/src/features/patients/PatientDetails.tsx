@@ -5,7 +5,7 @@ import '../../components/Layout/patientDossierResponsive.css';
 import { PatientDetails as PatientDetailsInner } from './PatientDetailsInner';
 import { PatientPractitionerContextPortal } from './components/PatientPractitionerContextPortal';
 import {
-  hasUnsavedPatientDocumentDraft,
+  hasUnsavedPatientDraft,
   resetPatientDocumentBoundary,
 } from './patientDocumentBoundary';
 
@@ -31,7 +31,7 @@ export const PatientDetails = () => {
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedPatientDocumentDraft()) return;
+      if (!hasUnsavedPatientDraft()) return;
       event.preventDefault();
       event.returnValue = '';
     };

@@ -178,7 +178,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
         )}
       </section>
 
-      <ClinicalHubCore key={`${patientId}-${coreRevision}`} patientId={patientId} />
+      <ClinicalHubCore key={patientId} patientId={patientId} planRevision={coreRevision} />
     </div>
   );
 };

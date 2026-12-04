@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Activity, Baby, ChevronRight, Clock, Diamond, HeartPulse, History, Microscope, RefreshCcw, Save, Scissors, ShieldCheck, Smile, Sparkles, Stethoscope, Trash2, Zap } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -10,6 +10,7 @@ import {
   type PersistedOdontogram,
 } from '../../../services/patientClinicalPersistence';
 import { cn } from '../../../utils/cn';
+import { setClinicalDraftBoundary } from '../patientDocumentBoundary';
 import { ClinicalAnatomicalEditor } from '../../../components/odontogram/ClinicalAnatomicalEditor';
 import type { OdontogramType, ToothSurfaceState } from '../../../components/odontogram/types';
 import { AssistantParo } from './wizards/AssistantParo';
@@ -24,6 +25,7 @@ import { AssistantPatho } from './wizards/AssistantPatho';
 
 interface ClinicalHubProps {
   patientId: number;
+  planRevision?: number;
 }
 
 type PlanStatus = 'pending' | 'done' | 'postponed';
@@ -129,7 +131,16 @@ const formatClinicalDate = (value?: string | null) => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('fr-FR');
 };
 
-export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
+// Compare explicit FDI keys and every face; object insertion order is not clinical state.
+const sameOdontogram = (a: Record<number, ToothSurfaceState>, b: Record<number, ToothSurfaceState>) =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.keys(a).every(key => {
+    const n = Number(key);
+    const x = a[n], y = b[n];
+    return !!y && x.M === y.M && x.D === y.D && x.O === y.O && x.V === y.V && x.P === y.P;
+  });
+
+export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevision = 0 }) => {
   const [activeAssistant, setActiveAssistant] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'EXAMS' | 'ODONTOGRAM'>('ODONTOGRAM');
   const wizardRef = useRef<HTMLDivElement>(null);
@@ -143,12 +154,22 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
   const [odontogramType, setOdontogramType] = useState<OdontogramType>('ADULT');
   const [odontogramLoading, setOdontogramLoading] = useState(true);
   const [odontogramError, setOdontogramError] = useState<string | null>(null);
-  const [odontogramDirty, setOdontogramDirty] = useState(false);
+  // Selecting an empty dentition is not a recorded clinical modification.
+  const odontogramDirty = !!odontogramDraft && (
+    !sameOdontogram(odontogramDraft, odontogram?.state ?? {}) ||
+    (!!odontogram && odontogramType !== odontogram.dentition_type)
+  );
   const [odontogramSaving, setOdontogramSaving] = useState(false);
   const [odontogramSourceReady, setOdontogramSourceReady] = useState(false);
   const [odontogramPending, setOdontogramPending] = useState(false);
   // The editor owns pending face values and would lose them if unmounted.
   const clinicalViewLocked = odontogramPending || odontogramDirty || odontogramSaving;
+  const clinicalBoundaryOwner = useRef(Symbol('clinical-odontogram'));
+  useLayoutEffect(() => {
+    const owner = clinicalBoundaryOwner.current;
+    setClinicalDraftBoundary(owner, clinicalViewLocked, odontogramSaving);
+    return () => setClinicalDraftBoundary(owner, false, false);
+  }, [clinicalViewLocked, odontogramSaving]);
 
   const [lastProposal, setLastProposal] = useState<LastProposal | null>(null);
   const [conclusionDraft, setConclusionDraft] = useState('');
@@ -187,7 +208,6 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
       setOdontogram(persisted);
       setOdontogramDraft(persisted?.state ?? {});
       setOdontogramType(persisted?.dentition_type ?? 'ADULT');
-      setOdontogramDirty(false);
       setOdontogramSourceReady(true);
     } catch (error) {
       console.error('Erreur chargement odontogramme:', error);
@@ -237,8 +257,12 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
     void loadMedicalSource();
     void loadOdontogram();
     void loadConclusions();
-    void loadPlan();
   }, [patientId]);
+
+  // Refresh only the plan after catalog mutation; never remount the editor.
+  useEffect(() => {
+    void loadPlan();
+  }, [patientId, planRevision]);
 
   useEffect(() => {
     if (activeAssistant && wizardRef.current) {
@@ -259,7 +283,6 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
       setOdontogram(saved);
       setOdontogramDraft(saved.state);
       setOdontogramType(saved.dentition_type);
-      setOdontogramDirty(false);
       setOdontogramPending(false);
       toast.success(`Odontogramme enregistré · révision ${saved.revision}.`);
     } catch (error: any) {
@@ -407,7 +430,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {odontogramError && <button onClick={() => void loadOdontogram()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-border-main bg-card px-3 text-xs font-black text-text-main"><RefreshCcw size={14} /> Recharger</button>}
+                  {odontogramError && <button disabled={odontogramSaving} onClick={() => void loadOdontogram()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-border-main bg-card px-3 text-xs font-black text-text-main"><RefreshCcw size={14} /> Recharger</button>}
                   <button
                     onClick={() => void saveOdontogram()}
                     disabled={odontogramLoading || odontogramSaving || !odontogramSourceReady || odontogramPending || !odontogramDraft || !odontogramDirty}
@@ -432,7 +455,6 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
                   onPendingChange={setOdontogramPending}
                   onChange={(state) => {
                     setOdontogramDraft(state);
-                    setOdontogramDirty(true);
                   }}
                 /> : null
               )}

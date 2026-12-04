@@ -445,8 +445,10 @@ try{
  const restoreAfterProbe=async()=>{
    const dialog=page.getByRole('alertdialog');
    if(await dialog.isVisible())await dialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
-   // Explicitly discard only synthetic local draft to separate diagnostic cases.
-   await page.goto('about:blank');
+   const cancel=editor.getByRole('button',{name:'Annuler la modification',exact:true});
+   if(await cancel.isVisible())await cancel.click();
+   // Corrected product must be clean here; never hard-discard a dirty draft.
+   assert(await clinicalSave.isDisabled(),'synthetic diagnostic must be clean before reset');
    await resetClinical();
  };
  await restoreAfterProbe();
@@ -499,9 +501,48 @@ try{
  const countSteps=v=>Array.isArray(v.body?.steps)?v.body.steps.length:0;
  const planDelta=countSteps(planAfter)-countSteps(planBefore);
  observe('catalog action retains pending edit or blocks remount',await preserved());
- observe('catalog action no duplicate plan addition',planDelta===0||planDelta===1);
+ observe('catalog action no duplicate plan addition',planDelta===1);
  await page.screenshot({path:path.join(evidence,'r10-catalog-result.png'),animations:'disabled'});
  await restoreAfterProbe();
+ // Applied (not just pending) edits use the same guard and can be reverted.
+ await enterPending();
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ await returnButton.click();
+ const appliedDialog=page.getByRole('alertdialog');
+ await appliedDialog.waitFor({timeout:10000});
+ await appliedDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ observe('applied edit retained after route cancellation',await preserved()&&!await clinicalSave.isDisabled());
+ await face('V').selectOption(concurrent['54'].V);
+ await editor.getByRole('button',{name:'Appliquer à la dent',exact:true}).click();
+ observe('applied edit reversion clean without write',await exactFaces()&&await clinicalSave.isDisabled()&&!await exams.isDisabled());
+ // Real browser history (POP) must use the same route blocker.
+ await otherTab.click();
+ await tabRail.getByRole('button',{name:'Clinique',exact:true}).click();
+ await clinicalSection.getByText(/Source backend · révision 2/).waitFor({timeout:30000});
+ await diagram.getByRole('button',{name:'Dent 54',exact:true}).click();
+ await enterPending();
+ await page.evaluate(()=>history.back());
+ const historyDialog=page.getByRole('alertdialog');
+ await historyDialog.waitFor({timeout:10000});
+ await historyDialog.getByRole('button',{name:'Rester sur ce dossier',exact:true}).click();
+ observe('browser back cancellation retains exact patient and input',new URL(page.url()).searchParams.get('tab')==='clinical'&&await preserved());
+ // Explicit discard is the only tested path that may remove the local draft.
+ await returnButton.click();
+ const discardDialog=page.getByRole('alertdialog');
+ await discardDialog.waitFor({timeout:10000});
+ await discardDialog.getByRole('button',{name:'Quitter sans sauvegarder',exact:true}).click();
+ await page.waitForURL(u=>u.pathname==='/patients',{timeout:15000});
+ await resetClinical();
+ observe('explicit discard leaves exact persisted faces and clean editor',await exactFaces()&&await clinicalSave.isDisabled()&&!await exams.isDisabled());
+ // Real beforeunload dialog, with a genuine user interaction before reload.
+ await enterPending();
+ const reloadDialog=page.waitForEvent('dialog',{timeout:10000});
+ await page.evaluate(()=>{setTimeout(()=>location.reload(),0)});
+ const reloadPrompt=await reloadDialog;
+ const isBeforeUnload=reloadPrompt.type()==='beforeunload';
+ await reloadPrompt.dismiss();
+ observe('actual reload cancellation retains input',isBeforeUnload&&await preserved());
+ await editor.getByRole('button',{name:'Annuler la modification',exact:true}).click();
  observe('all synthetic diagnostic exits leave clinical writes unchanged',childWrites===beforeFailure);
  fs.writeFileSync(path.join(evidence,'r10-exit-observations.json'),JSON.stringify(observations,null,2));
  // No additional clinical writes are allowed; fail only after all observations.

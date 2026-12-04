@@ -60,8 +60,8 @@ print("ISOLATED_VETH_NO_DEFAULT_ROUTE_PASS")
 NET
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-test "$(git rev-parse HEAD^)" = 'bd890801b4e2db28163b7d7d9bfed65489d0e07c'
-test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs | sort)"
+test "$(git rev-parse HEAD^)" = '34263e81555f7fc4b4eea37c744fe96af993f53b'
+test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot04-j6-quote-odontogram-e2e.yml .github/scripts/lot04-j6-quote-odontogram-e2e.sh frontend/scripts/ci-lot04-j6-quote-odontogram.mjs frontend/src/features/patients/components/ClinicalHubCore.tsx frontend/src/features/patients/components/ClinicalHub.tsx frontend/src/features/patients/patientDocumentBoundary.ts frontend/src/features/patients/patientDraftNavigationGate.ts frontend/src/features/patients/PatientDraftRouteGuard.tsx frontend/src/features/patients/PatientDetails.tsx | sort)"
 git diff --exit-code
 echo J6_QUOTE_EXACT_SCOPE_PASS
 echo LAB_ISOLATED_VETH

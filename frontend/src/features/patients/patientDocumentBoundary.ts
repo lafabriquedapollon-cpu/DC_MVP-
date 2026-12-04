@@ -39,6 +39,26 @@ export const hasUnsavedPatientDocumentDraft = () =>
   isLibreDirty() ||
   isP7Dirty();
 
+// Only lifecycle flags, never patient data or a draft, cross the editor boundary.
+// A token prevents an old unmount from clearing a different mounted editor.
+const clinicalDrafts = new Map<symbol, boolean>();
+const clinicalListeners = new Set<() => void>();
+const notifyClinical = () => clinicalListeners.forEach(listener => listener());
+export const subscribeClinicalDraft = (listener: () => void) => {
+  clinicalListeners.add(listener);
+  return () => { clinicalListeners.delete(listener); };
+};
+export const isClinicalSaveInFlight = () => [...clinicalDrafts.values()].some(Boolean);
+export const setClinicalDraftBoundary = (owner: symbol, locked: boolean, saving: boolean) => {
+  if (locked) {
+    if (clinicalDrafts.has(owner) && clinicalDrafts.get(owner) === saving) return;
+    clinicalDrafts.set(owner, saving);
+  } else if (!clinicalDrafts.delete(owner)) return;
+  notifyClinical();
+};
+export const hasUnsavedPatientDraft = () =>
+  hasUnsavedPatientDocumentDraft() || clinicalDrafts.size > 0;
+
 export const clearPatientDocumentDraftBoundary = () => {
   setPrescriptionDirty(false);
   setCertificateDirty(false);
@@ -55,5 +75,7 @@ export const clearPatientDocumentDraftBoundary = () => {
  * is invalidated.
  */
 export const resetPatientDocumentBoundary = () => {
+  clinicalDrafts.clear();
+  notifyClinical();
   clearPatientDocumentDraftBoundary();
 };
