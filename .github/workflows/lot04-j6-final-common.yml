@@ -1,4 +1,4 @@
-name: LOT04 J6-FINAL common Documents + Bridge qualification
+name: LOT04 J6-FINAL R2 common Documents + Bridge qualification
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
