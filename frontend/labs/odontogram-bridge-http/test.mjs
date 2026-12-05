@@ -43,6 +43,15 @@ try{
    return rects.every((r,i)=>{const l=children[i].getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1&&r.left>=l.left-1&&r.right<=l.right+1&&r.height>=44&&rects.every((s,j)=>i===j||r.right<=s.left+1||s.right<=r.left+1||r.bottom<=s.top+1||s.bottom<=r.top+1)});
   }));
   check('FDI legible chart width and accessible scroll '+width,await page.locator('.anatomy-scroll').evaluate(el=>el.querySelector('svg').getBoundingClientRect().width>=640&&el.tabIndex===0&&(el.clientWidth>=660||el.scrollWidth>el.clientWidth)));
+  check('group role labels full width without clipping '+width,await page.locator('.group').evaluateAll(groups=>groups.every(g=>{
+    const box=g.getBoundingClientRect(),labels=g.querySelector('.group-roles'),b=labels.getBoundingClientRect();
+    return b.width>=box.width*.95&&[...labels.querySelectorAll('.role-chip')].every(chip=>{const r=chip.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1&&chip.scrollWidth<=chip.clientWidth+1});
+  })));
+  for(const n of [0,1]){
+   await page.locator('.group button[aria-pressed]').nth(n).click();
+   await page.waitForFunction(()=>{const el=document.querySelector('.anatomy-scroll'),b=el.getBoundingClientRect(),nodes=[...el.querySelectorAll('[data-bridge-role]')];return nodes.length===3&&nodes.every(n=>{const r=n.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1;});});
+  }
+  check('both active groups automatically centered '+width,await page.locator('.active-roles').evaluate(e=>e.scrollWidth<=e.clientWidth+1&&e.textContent.includes('Intermédiaire')));
   await page.screenshot({path:path.join(evidence,'after-candidate-'+width+'.png'),fullPage:true,animations:'disabled'});
  }
  await page.setViewportSize({width:1440,height:900});await page.bringToFront();

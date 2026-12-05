@@ -15,3 +15,12 @@
 @media(min-width:720px){.bridge-editor .fields{grid-template-columns:repeat(3,minmax(0,1fr))}.bridge-editor .mobile-hint{display:none}}
 @media(min-width:1050px){.bridge-editor{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr)}.bridge-editor .group-panel,.bridge-editor .editor-panel{align-self:start}.bridge-editor .fields{grid-template-columns:minmax(0,1fr)}.bridge-editor .anatomy-scroll .dc-premium-anatomy{max-width:950px;margin:auto}}
 @media(max-width:480px){.bridge-editor .actions{align-items:stretch;flex-direction:column}.bridge-editor .actions button{width:100%}.bridge-editor .panel{padding:12px}}
+
+/* Keep clinical labels outside the scrolling anatomy; do not compress role text. */
+.bridge-editor .active-roles{font-size:.9rem;font-weight:600;margin:0 0 10px;overflow-wrap:anywhere}
+.bridge-editor .anatomy-scroll .dc-premium-anatomy-summary{display:none}
+.bridge-editor .group{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;align-items:start}
+.bridge-editor .group>button:first-child{text-align:left;min-width:0}
+.bridge-editor .group>button:last-child{grid-column:2;grid-row:1}
+.bridge-editor .group>.group-roles{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.bridge-editor .group .role-chip{flex:none;min-width:0;white-space:nowrap;border:1px solid var(--border-color);border-radius:6px;padding:3px 7px;font-size:.875rem;color:var(--text-main)}

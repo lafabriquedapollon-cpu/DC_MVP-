@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {PremiumOdontogramSVG} from '../../src/components/odontogram/PremiumOdontogramSVG';
 import '../odontogram-j6/theme.generated.css';
@@ -50,13 +50,28 @@ function App(){
  }
  function changePatient(id){setBusy(true);setSaved(null);setGroups([]);setEdit(blank());setActive(null);setMessage('Chargement…');setPatient(id);}
  const displayed=groups.find(g=>g.group_id===active);
+ const anatomyRef=useRef(null);
+ useLayoutEffect(()=>{
+  const el=anatomyRef.current;
+  if(!el)return;
+  const center=()=>{
+   const nodes=[...el.querySelectorAll('[data-bridge-role]')];
+   if(!nodes.length){el.scrollLeft=0;return;}
+   const box=el.getBoundingClientRect(),rects=nodes.map(n=>n.getBoundingClientRect());
+   const left=Math.min(...rects.map(r=>r.left)),right=Math.max(...rects.map(r=>r.right));
+   el.scrollLeft=Math.max(0,el.scrollLeft+(left+right)/2-box.left-el.clientWidth/2);
+  };
+  center();
+  const observer=new ResizeObserver(center);observer.observe(el);
+  return ()=>observer.disconnect();
+ },[active,patient,locked,displayed]);
  return <main className="bridge-editor"><header><div className="eyebrow">LAB · DONNÉES SYNTHÉTIQUES</div><h1>Bridges dentaires</h1><p>Groupes adultes de trois éléments. Rôles explicitement renseignés ; aucune indication de traitement automatique.</p></header>
  <section className="panel context"><label>Dossier synthétique <select aria-label="Dossier synthétique" value={patient} disabled={busy||dirty} onChange={e=>changePatient(Number(e.target.value))}>{lab.patients.map((p,i)=><option key={p} value={p}>Dossier {i+1}</option>)}</select></label>
  <div className="meta"><span>Révision {saved?.revision??0}</span><span>{dirty?'Brouillon non enregistré':'Aucune modification en attente'}</span></div></section>
  <p role="status" data-status>{message}</p>
  {locked?<section className="panel"><button onClick={()=>setReload(n=>n+1)} disabled={busy}>Recharger</button></section>:<>
- <section className="panel anatomy"><h2>Aperçu anatomique du groupe sélectionné</h2><div className="anatomy-scroll" role="region" aria-label="Odontogramme défilable horizontalement" tabIndex={0}><PremiumOdontogramSVG type="ADULT" bridgePreviewRoles={roles(displayed)} readOnly/></div><p className="muted mobile-hint">Faites défiler horizontalement pour lire les numéros FDI.</p><p className="muted">Un seul groupe à la fois ; les autres groupes restent distincts dans la liste.</p></section>
- <section className="panel group-panel"><h2>Groupes du dossier ({groups.length})</h2>{groups.length===0?<p className="muted">Aucun bridge renseigné.</p>:<div className="groups">{groups.map((g,i)=><div className="group" key={g.group_id}><button type="button" aria-pressed={active===g.group_id} onClick={()=>setActive(g.group_id)} disabled={busy}>Groupe {i+1} · {g.members.map(m=>m.fdi).join(' – ')}</button><span>{g.members.map(m=>m.fdi+' '+(m.role==='pillar'?'pilier':'intermédiaire')).join(' · ')}</span><button disabled={busy} aria-label={'Retirer groupe '+(i+1)} onClick={()=>{setGroups(groups.filter(x=>x.group_id!==g.group_id));if(active===g.group_id)setActive(null);setMessage('Retrait en brouillon');}}>Retirer</button></div>)}</div>}</section>
+ <section className="panel anatomy"><h2>Aperçu anatomique du groupe sélectionné</h2><p className="active-roles" aria-live="polite">{displayed?displayed.members.map(m=>m.fdi+' · '+(m.role==='pillar'?'Pilier':'Intermédiaire')).join(' / '):'Aucun groupe sélectionné'}</p><div ref={anatomyRef} className="anatomy-scroll" role="region" aria-label="Odontogramme défilable horizontalement" tabIndex={0}><PremiumOdontogramSVG type="ADULT" bridgePreviewRoles={roles(displayed)} readOnly/></div><p className="muted mobile-hint">Faites défiler horizontalement pour lire les numéros FDI.</p><p className="muted">Un seul groupe à la fois ; les autres groupes restent distincts dans la liste.</p></section>
+ <section className="panel group-panel"><h2>Groupes du dossier ({groups.length})</h2>{groups.length===0?<p className="muted">Aucun bridge renseigné.</p>:<div className="groups">{groups.map((g,i)=><div className="group" key={g.group_id}><button type="button" aria-pressed={active===g.group_id} onClick={()=>setActive(g.group_id)} disabled={busy}>Groupe {i+1} · {g.members.map(m=>m.fdi).join(' – ')}</button><span className="group-roles">{g.members.map(m=><span key={m.fdi} className="role-chip">{m.fdi} {m.role==='pillar'?'pilier':'intermédiaire'}</span>)}</span><button disabled={busy} aria-label={'Retirer groupe '+(i+1)} onClick={()=>{setGroups(groups.filter(x=>x.group_id!==g.group_id));if(active===g.group_id)setActive(null);setMessage('Retrait en brouillon');}}>Retirer</button></div>)}</div>}</section>
  <section className="panel editor-panel"><h2>Ajouter un groupe</h2><div className="fields">{['Pilier 1','Intermédiaire','Pilier 2'].map((label,i)=><label key={label}>{label}<select aria-label={label} value={edit[i]} disabled={busy} onChange={e=>setEdit(edit.map((x,j)=>i===j?e.target.value:x))}><option value="">Choisir une dent</option>{teeth.map(n=><option key={n} value={n}>{n}</option>)}</select></label>)}</div><p className="muted">{pending&&!valid?'Trois dents adultes contiguës, un intermédiaire central, sans chevauchement.':'Sélection explicite des trois rôles.'}</p><button disabled={busy||!valid} onClick={add}>Ajouter au brouillon</button></section>
  <section className="panel actions"><button disabled={busy||!changed||pending||needsReload} className="primary" onClick={save}>Enregistrer les bridges</button><button disabled={busy||!dirty} onClick={discard}>Abandonner le brouillon</button><button disabled={busy} onClick={()=>{if(!dirty||window.confirm('Abandonner le brouillon et recharger ?'))setReload(n=>n+1)}}>Recharger le dossier</button></section>
  </>}
