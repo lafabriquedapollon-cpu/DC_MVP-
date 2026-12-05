@@ -87,8 +87,10 @@ const ContextualToaster = () => {
 
   // Public wall must never inherit staff/application transient chrome.
   if (location.pathname === '/station/wall') return null;
-  // The clinical shell owns the single in-flow notification region.
-  if (/^\/patients\/\d+\/?$/.test(location.pathname) && new URLSearchParams(location.search).get('tab') === 'clinical') return null;
+  // The clinical and document shells own their single in-flow notification region.
+  const patientTab = new URLSearchParams(location.search).get('tab');
+  if ((/^\/patients\/\d+\/?$/.test(location.pathname) && patientTab === 'clinical')
+      || (/^\/patients\/\d+$/.test(location.pathname) && patientTab === 'admin')) return null;
 
   return (
     <Toaster
