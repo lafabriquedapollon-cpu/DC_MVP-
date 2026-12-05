@@ -46,14 +46,40 @@ def files(args):
 def child(label):
     d4fixture.prepare_fonts()
     args = json.loads(os.environ["J4B3_ARGS"])
-    data = (LAB / "race.pdf").read_bytes()
+    round_name, worker = label.rsplit("-", 1)
+    data = (LAB / (round_name + ".pdf")).read_bytes()
     (LAB / ("ready-" + label)).touch(exist_ok=False)
-    deadline = time.monotonic() + 30
-    while not (LAB / "start-race").exists():
-        if time.monotonic() > deadline:
-            raise RuntimeError("Race barrier timeout")
-        time.sleep(.01)
+
+    def await_marker(name):
+        deadline = time.monotonic() + 30
+        while not (LAB / name).exists():
+            if time.monotonic() > deadline:
+                raise RuntimeError("Race barrier timeout: " + name)
+            time.sleep(.01)
+
+    await_marker("start-" + round_name)
+    ordered = round_name == "race-ordered"
+    observed = False
+    if ordered and worker == "b":
+        # Real SQLCipher interleaving: pause before the version lookup.
+        def before_version_lookup(conn, cursor, statement, parameters, context, executemany):
+            nonlocal observed
+            if (not observed and statement.lstrip().upper().startswith("SELECT")
+                    and "FROM document_issue_receipts_v15" in statement
+                    and "document_issue_receipts_v15.document_version =" in statement
+                    and "document_issue_receipts_v15.employer_id =" in statement):
+                observed = True
+                (LAB / "ordered-at-version").touch(exist_ok=False)
+                await_marker("ordered-winner-complete")
+        sa.event.listen(database.engine, "before_cursor_execute", before_version_lookup)
+    if ordered and worker == "a":
+        await_marker("ordered-at-version")
     result = persist_lab_libre(*args, data)
+    if ordered and worker == "a":
+        assert result["outcome"] == GOOD
+        (LAB / "ordered-winner-complete").touch(exist_ok=False)
+    if ordered and worker == "b":
+        assert observed and result["outcome"] == GOOD
     print(json.dumps(result), flush=True)
 
 
@@ -67,7 +93,7 @@ def main():
     with database.SessionLocal() as db:
         owner = fixture._make_user(db, "j4b3-owner@example.test")
         actor = fixture._make_user(db, "j4b3-actor@example.test", owner.id)
-        for label in ("race", "full", "revoked", "expired", "mismatch"):
+        for label in ("race", "race-ordered", "full", "revoked", "expired", "mismatch"):
             station = fixture._make_station(db, owner.id, "J4B3-" + label)
             patient = fixture._make_patient(db, owner.id, "J4B3-" + label)
             out = BytesIO()
@@ -80,39 +106,40 @@ def main():
                              str(uuid4()), "j4b3-key-" + label, session], data)
         db.commit()
     database.engine.dispose()
-    args, data = cases["race"]
-    (LAB / "race.pdf").write_bytes(data)
-    children = []
-    try:
-        for label in ("a", "b"):
-            other = list(args)
-            other[6] += "-" + label
-            children.append(subprocess.Popen(
-                [sys.executable, "-m", "backend.scripts.ci_v15_lot04_j4b3_negative", "--child", label],
-                env=dict(os.environ, J4B3_ARGS=json.dumps(other)),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
-        deadline = time.monotonic() + 30
-        while not all((LAB / ("ready-" + k)).exists() for k in ("a", "b")):
-            assert time.monotonic() < deadline and all(p.poll() is None for p in children)
-            time.sleep(.02)
-        (LAB / "start-race").touch(exist_ok=False)
-        for proc in children:
-            stdout, stderr = proc.communicate(timeout=60)
-            assert proc.returncode == 0, stderr[-3000:]
-            assert json.loads(stdout.splitlines()[-1])["outcome"] in (GOOD, HOLD)
-    finally:
-        for proc in children:
-            if proc.poll() is None:
-                proc.kill()
-                proc.communicate()
-    database.engine.dispose()
-    rid, state, count = status(args)
-    assert state == "COMPLETED" and count == 1 and len(files(args)) == 1
-    assert inspect_receipt(args[0], args[1], args[2], rid)["outcome"] == GOOD
-    with database.SessionLocal() as db:
-        t = ledger._table(db, ledger.KEY_TABLE_NAME)
-        assert db.execute(sa.select(sa.func.count()).select_from(t).where(t.c.receipt_id == rid)).scalar_one() == 2
-    print("J4B3_TWO_PROCESS_TWO_KEYS_PASS", flush=True)
+    for round_name in ("race", "race-ordered"):
+        args, data = cases[round_name]
+        (LAB / (round_name + ".pdf")).write_bytes(data)
+        children = []
+        try:
+            for label in ("a", "b"):
+                other = list(args)
+                other[6] += "-" + label
+                children.append(subprocess.Popen(
+                    [sys.executable, "-m", "backend.scripts.ci_v15_lot04_j4b3_negative", "--child", round_name + "-" + label],
+                    env=dict(os.environ, J4B3_ARGS=json.dumps(other)),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            deadline = time.monotonic() + 30
+            while not all((LAB / ("ready-" + round_name + "-" + k)).exists() for k in ("a", "b")):
+                assert time.monotonic() < deadline and all(p.poll() is None for p in children)
+                time.sleep(.02)
+            (LAB / ("start-" + round_name)).touch(exist_ok=False)
+            for proc in children:
+                stdout, stderr = proc.communicate(timeout=60)
+                assert proc.returncode == 0, stderr[-3000:]
+                assert json.loads(stdout.splitlines()[-1])["outcome"] in (GOOD, HOLD)
+        finally:
+            for proc in children:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+        database.engine.dispose()
+        rid, state, count = status(args)
+        assert state == "COMPLETED" and count == 1 and len(files(args)) == 1
+        assert inspect_receipt(args[0], args[1], args[2], rid)["outcome"] == GOOD
+        with database.SessionLocal() as db:
+            t = ledger._table(db, ledger.KEY_TABLE_NAME)
+            assert db.execute(sa.select(sa.func.count()).select_from(t).where(t.c.receipt_id == rid)).scalar_one() == 2
+        print("J4B3_TWO_PROCESS_TWO_KEYS_PASS" if round_name == "race" else "J4B3_ORDERED_VERSION_RACE_PASS", flush=True)
     args, data = cases["full"]
     filler = ROOT / "synthetic-fill.bin"
     try:
