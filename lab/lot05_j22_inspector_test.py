@@ -6,7 +6,17 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from backend.services import legacy_sql_inspector_v15 as mod
+# Load exact service source and its real relative helper without executing
+# backend/__init__.py, which imports ORM and unrelated application runtime.
+# This is a service-level contract, not an application integration test.
+import importlib
+import sys
+import types
+services = Path(__file__).resolve().parents[1] / "backend" / "services"
+package = types.ModuleType("dc_inspector_contract")
+package.__path__ = [str(services)]
+sys.modules[package.__name__] = package
+mod = importlib.import_module(package.__name__ + ".legacy_sql_inspector_v15")
 
 
 class InspectorContract(unittest.TestCase):
