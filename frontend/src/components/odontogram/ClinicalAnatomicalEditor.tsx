@@ -14,6 +14,7 @@ type Props = {
  state: Record<number,ToothSurfaceState>;
  disabled?: boolean;
  canChooseDentition: boolean;
+ readableChart?: boolean;
  onTypeChange: (type:OdontogramType)=>void;
  onChange: (state:Record<number,ToothSurfaceState>)=>void;
  onPendingChange: (pending:boolean)=>void;
@@ -21,7 +22,7 @@ type Props = {
 
 // A tooth is a selection, never a diagnosis. Existing five-face records are
 // preserved verbatim. A previously unrecorded tooth has no implicit healthy faces.
-export const ClinicalAnatomicalEditor: React.FC<Props> = ({type,state,disabled=false,canChooseDentition,onTypeChange,onChange,onPendingChange})=>{
+export const ClinicalAnatomicalEditor: React.FC<Props> = ({type,state,disabled=false,canChooseDentition,readableChart=false,onTypeChange,onChange,onPendingChange})=>{
  const [selected,setSelected]=useState<number|null>(null);
  const [pending,setPending]=useState<Partial<ToothSurfaceState>|null>(null);
  const recorded=selected===null?undefined:state[selected];
@@ -43,6 +44,7 @@ export const ClinicalAnatomicalEditor: React.FC<Props> = ({type,state,disabled=f
   if(blocked||!canChooseDentition||Object.keys(state).length||type===next)return;
   setSelected(null);onTypeChange(next);
  };
+ const chart=<PremiumOdontogramSVG type={type} selectedTooth={selected} readOnly={blocked} onToothClick={n=>{if(!blocked)setSelected(n)}}/>;
  return <div data-clinical-anatomical-editor className="min-w-0 space-y-3">
   <div className="flex flex-wrap gap-2">
    {(['ADULT','PEDIATRIC'] as const).map(t=><button key={t} type="button" aria-pressed={type===t}
@@ -51,7 +53,7 @@ export const ClinicalAnatomicalEditor: React.FC<Props> = ({type,state,disabled=f
     onClick={()=>changeType(t)}>{t==='ADULT'?'Adulte':'Enfant'}</button>)}
   </div>
   <p className="text-xs text-text-muted">Les dents non renseignées ne sont pas déclarées saines. Choisir une dent, puis renseigner explicitement ses cinq faces.</p>
-  <PremiumOdontogramSVG type={type} selectedTooth={selected} readOnly={blocked} onToothClick={n=>{if(!blocked)setSelected(n)}}/>
+  {readableChart?<><div className="dc-clinical-chart-scroll" role="region" aria-label="Odontogramme clinique cinq faces défilable" tabIndex={0}>{chart}</div><p className="text-xs text-text-muted">Faites défiler le schéma si nécessaire pour lire les numéros FDI.</p></>:chart}
   <p className="text-xs text-text-muted" data-clinical-recorded-teeth>Dents renseignées : {Object.keys(state).length?Object.keys(state).map(Number).sort((a,b)=>a-b).join(', '):'Aucune'}</p>
   {selected!==null&&<section aria-label={'Faces de la dent '+selected} className="min-w-0 space-y-3 rounded-xl border border-border-main p-3">
    <h5 className="font-semibold text-text-main">Dent {selected} · {recorded?'État renseigné':'Non renseignée'}</h5>
