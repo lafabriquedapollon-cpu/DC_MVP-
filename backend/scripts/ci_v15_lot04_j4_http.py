@@ -85,14 +85,14 @@ def server():
         sock.close()
         assert not worker.is_alive(),"HTTP shutdown failed"
 
-def seed():
+def seed(*, email_domain="example.test"):
     with database.SessionLocal() as db:
-        owner=fixture._make_user(db,"http-owner@example.test")
-        actor=fixture._make_user(db,"http-actor@example.test",owner.id)
+        owner=fixture._make_user(db,f"http-owner@{email_domain}")
+        actor=fixture._make_user(db,f"http-actor@{email_domain}",owner.id)
         actor.permissions={"clinical":True,"patients":True,"prescriptions":True,"accounting":True}
-        denied=fixture._make_user(db,"http-denied@example.test",owner.id)
+        denied=fixture._make_user(db,f"http-denied@{email_domain}",owner.id)
         denied.permissions={"clinical":False,"patients":True}
-        other=fixture._make_user(db,"http-other@example.test")
+        other=fixture._make_user(db,f"http-other@{email_domain}")
         patient=fixture._make_patient(db,owner.id,"HTTP-1")
         second=fixture._make_patient(db,owner.id,"HTTP-2")
         foreign=fixture._make_patient(db,other.id,"HTTP-OTHER")
