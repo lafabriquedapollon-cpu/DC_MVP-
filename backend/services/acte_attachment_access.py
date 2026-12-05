@@ -23,7 +23,7 @@ def attachment_act_id(filename: str) -> int:
     return int(match.group(1))
 
 
-def authorize_attachment(db, current_user, filename: str) -> None:
+def authorize_attachment(db, current_user, filename: str) -> tuple[int, int, int]:
     from backend.routers.auth import has_permission
     aid = attachment_act_id(filename)
     # Agenda alone must not authorize clinical attachment content.
@@ -56,6 +56,7 @@ def authorize_attachment(db, current_user, filename: str) -> None:
             or (employer or practitioner) != owner
             or owner != current_user.get_employer_id()):
         raise HTTPException(403, "Accès refusé")
+    return int(owner), int(patient_id), int(act_id)
 
 
 def legacy_attachment_path(upload_dir: str, filename: str) -> Path:

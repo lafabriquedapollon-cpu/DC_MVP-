@@ -1073,10 +1073,15 @@ async def serve_acte_attachment(
 ):
     from backend.services.acte_attachment_access import authorize_attachment, legacy_attachment_path
 
-    authorize_attachment(db, current_user, filename)
-    path = legacy_attachment_path(UPLOAD_DIR, filename)
-    # Authorization is complete; the legacy root is unchanged in this pass.
-    response = FileResponse(str(path), headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+    binding = authorize_attachment(db, current_user, filename)
+    from backend.services.acte_attachment_storage import is_canonical, read_attachment
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
+    if is_canonical(filename):
+        content, mime = read_attachment(binding, filename)
+        response = Response(content=content, media_type=mime, headers=headers)
+    else:
+        path = legacy_attachment_path(UPLOAD_DIR, filename)
+        response = FileResponse(str(path), headers=headers)
     db.close()
     return response
 
