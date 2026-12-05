@@ -114,7 +114,8 @@ try{
  await page.goto(url+'/bridge-ui/?clinical=1');await loaded();
  await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();
  check('dirty bridge before actual server revocation',await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
- const logout=await context.request.post(url+'/api/auth/logout',{headers,data:{refresh_token:''}});
+ assert.ok(typeof fixture.refresh==='string'&&fixture.refresh.length>0,'synthetic refresh fixture required');
+ const logout=await context.request.post(url+'/api/auth/logout',{headers,data:{refresh_token:fixture.refresh}});
  check('real server logout revokes token',logout.status()===204&&(await context.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers})).status()===401);
  await button('Enregistrer les bridges').click();
  await page.getByText('Accès indisponible — données masquées.',{exact:true}).waitFor();
