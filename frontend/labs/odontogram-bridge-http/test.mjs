@@ -463,7 +463,8 @@ try{
  await fp.setViewportSize({width:1440,height:900});
  await fp.evaluate(()=>window.__dcFueDismiss());await fb('Abandonner le brouillon').click();
  check('FUE geometry exercises never save clinical draft',!(await fp.evaluate(()=>window.__dcBridgeBoundary().dirty))&&await fp.getByText('Révision 1',{exact:true}).isVisible()&&await queueExact());
- await fb('Document').click();
+ // Distinguish the document navigation tab from the patient quick action.
+ await fb('Document').filter({hasText:/Docs\s*Documents/}).click();
  await fp.locator('[data-offline-queue-document-slot] [data-offline-queue-viewer]').waitFor({timeout:20000});
  check('FUE actual document route retains single inline queue',await fv.count()===1&&await fp.locator('[data-offline-queue-clinical-slot]').count()===0&&await fv.getAttribute('data-offline-queue-inline')==='true'&&await queueExact());
  await fb('Vue d’ensemble').click();
