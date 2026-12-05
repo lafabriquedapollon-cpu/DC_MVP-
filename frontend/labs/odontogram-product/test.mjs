@@ -99,6 +99,40 @@ try{
   await page.getByRole('button',{name:'Numéros'}).click();
   if(kind==='adult')await page.getByRole('button',{name:'Dentition'}).click();
  }
+ // Product renderer only: owner-approved explicit role preview. No persistence.
+ await page.getByRole('button',{name:'Dentition',exact:true}).click();
+ await page.getByRole('button',{name:'Aperçu bridge',exact:true}).click();
+ const tooth=n=>page.locator('[data-fdi="'+n+'"]');
+ const keyTooth=async n=>{await tooth(n).focus();await page.keyboard.press('Space')};
+ check('normal selection has no inferred bridge roles',await page.locator('[data-bridge-role]').count()===0);
+ await keyTooth(14);await keyTooth(16);
+ check('gap does not create connector',await page.locator('[data-bridge-link]').count()===0);
+ await page.getByRole('button',{name:'Intermédiaire',exact:true}).click();await keyTooth(15);
+ check('explicit roles 14 15 16',await tooth(14).getAttribute('data-bridge-role')==='pillar'&&await tooth(15).getAttribute('data-bridge-role')==='pontic'&&await tooth(16).getAttribute('data-bridge-role')==='pillar');
+ check('two adjacent connectors only',await page.locator('[data-bridge-link]').count()===2);
+ check('role text not color only',(await page.locator('[data-odontogram-summary]').textContent()).includes('15 · Intermédiaire')&&(await tooth(14).getAttribute('aria-label')).includes('Pilier'));
+ for(const theme of ['default','emerald','rose','prestige','ocean','graphite','dark','high-contrast']){
+   await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+   const style=await page.evaluate(()=>{
+     const p=document.querySelector('[data-fdi="14"]'),q=document.querySelector('[data-fdi="15"]'),l=document.querySelector('[data-bridge-link]');
+     const a=getComputedStyle(p),b=getComputedStyle(q),c=getComputedStyle(l);
+     const probe=document.createElementNS('http://www.w3.org/2000/svg','polygon');p.parentElement.append(probe);
+     const color=percent=>{probe.style.fill='color-mix(in srgb,var(--primary) '+percent+'%,transparent)';return getComputedStyle(probe).fill};
+     const exact=a.fill===color(25)&&b.fill===color(12);probe.remove();
+     return {exact,distinct:a.strokeDasharray==='none'&&b.strokeDasharray!=='none',linked:a.stroke===b.stroke&&a.stroke===c.stroke};
+   });
+   check('explicit bridge token and distinction '+theme,style.exact&&style.distinct&&style.linked);
+ }
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});for(const theme of ['default','dark']){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);check('bridge reflow '+width+' '+theme,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(evidence,'bridge-'+theme+'-'+width+'.png'),fullPage:true,animations:'disabled'});}}
+ await keyTooth(15);check('remove intermediary removes both connectors',await page.locator('[data-bridge-link]').count()===0&&await tooth(15).getAttribute('data-bridge-role')===null);
+ await keyTooth(15);check('reapply explicit intermediary restores connectors',await page.locator('[data-bridge-link]').count()===2);
+ await page.getByRole('button',{name:'Effacer aperçu',exact:true}).click();
+ await page.getByRole('button',{name:'Pilier',exact:true}).click();await keyTooth(28);await keyTooth(48);
+ check('arch boundary never connected',await page.locator('[data-bridge-link]').count()===0);
+ await page.getByRole('button',{name:'Fixture invalide',exact:true}).click();
+ check('unknown FDI refuses full preview',await page.getByRole('alert').isVisible()&&await page.locator('[data-bridge-role]').count()===0&&await page.locator('[data-bridge-link]').count()===0);
+ await page.getByRole('button',{name:'Dentition',exact:true}).click();
+ check('dentition change clears roles',await page.locator('[data-bridge-role]').count()===0);
  check('tampered reference refused',await page.evaluate(()=>window.checkTamper()));
  check('no page errors',errors.length===0);
  check('no external requests',external.length===0);

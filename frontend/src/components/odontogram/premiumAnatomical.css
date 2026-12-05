@@ -9,3 +9,7 @@
 .dc-premium-anatomy-zone[data-interactive=true]:hover{fill:color-mix(in srgb,var(--primary) 12%,transparent)}
 .dc-premium-anatomy-zone[data-selection=single]{fill:color-mix(in srgb,var(--primary) 25%,transparent);stroke:var(--primary);stroke-width:3}
 .dc-premium-anatomy-zone:focus-visible{outline:none;stroke:var(--primary-ink);stroke-width:4;stroke-dasharray:2 3}
+
+.dc-premium-anatomy-zone[data-selection=pillar]{fill:color-mix(in srgb,var(--primary) 25%,transparent);stroke:var(--primary);stroke-width:3}
+.dc-premium-anatomy-zone[data-selection=pontic]{fill:color-mix(in srgb,var(--primary) 12%,transparent);stroke:var(--primary);stroke-width:3;stroke-dasharray:5 3}
+.dc-premium-bridge-link{stroke:var(--primary);stroke-width:3;stroke-linecap:round;pointer-events:none}
