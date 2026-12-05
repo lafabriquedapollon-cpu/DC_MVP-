@@ -141,8 +141,15 @@ try{
    await capture('roles',controls[1]);await capture('actions',controls[4]);
   }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000})}
  }
+ // Exercise purge from an actually visible preview and a dirty unsaved role edit.
+ await button('Afficher l’aperçu anatomique').click();
+ await pick(11,12,13);
+ check('session-exit precondition visible group and dirty role edit',await page.locator('.bridge-editor [data-bridge-role]').count()===3&&await page.getByLabel('Intermédiaire',{exact:true}).inputValue()==='12'&&await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
  await page.evaluate(()=>window.dispatchEvent(new Event('digitalcrown:desktop-session-exit')));
- check('session-exit signal clears clinical bridge content',await page.getByText('Accès indisponible — données masquées.',{exact:true}).isVisible()&&await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
+ await page.getByText('Accès indisponible — données masquées.',{exact:true}).waitFor({state:'visible',timeout:3000});
+ const purged=await page.locator('.bridge-editor').evaluate(el=>!el.querySelector('[data-bridge-role],.group,.active-roles,.fields,.anatomy-scroll')&&el.querySelector('[data-status]')?.textContent==='Accès indisponible — données masquées.');
+ const boundaryAfterExit=await page.evaluate(()=>window.__dcBridgeBoundary());
+ check('session-exit signal clears clinical bridge content',purged&&!boundaryAfterExit.dirty&&!boundaryAfterExit.saving&&await button('Recharger').isDisabled());
  await page.setViewportSize({width:1440,height:900});
  await page.goto(url+'/bridge-ui/?clinical=1');await loaded();
  await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();
