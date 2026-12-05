@@ -99,3 +99,240 @@ jobs:
           print("LAB_LOT04_SEPARATE_REFERENCE_PASS tables=5 triggers=15")
           PY
           LAB
+  historical-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install declared dependency subset
+        run: |
+          set -eu
+          git merge-base --is-ancestor "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD
+          test "$(git diff --name-only 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot05-j111-baseline-lab.yml lab/lot05_j111_baseline.py | sort)"
+          python - <<'PY'
+          from pathlib import Path
+          names = {"pytest","sqlalchemy","passlib","bcrypt","python-dotenv","cryptography","pydantic","pydantic-settings","psutil","fastapi","python-jose","email-validator"}
+          lines = [l for l in Path("backend/requirements.txt").read_text().splitlines() if l.split("==")[0].lower() in names]
+          assert len(lines) == len(names)
+          Path("/tmp/dc-j1-requirements.txt").write_text("\n".join(lines)+"\n")
+          PY
+          python -m pip install --no-cache-dir -r /tmp/dc-j1-requirements.txt
+          python -m pip check
+      - name: Stage reviewed synthetic tests
+        run: |
+          set -eu
+          mkdir -p backend/tests
+          test ! -e backend/tests/test_j1_restore_db_contract.py
+          cat > backend/tests/test_j1_restore_db_contract.py <<'PYTEST_FIXTURE'
+          from pathlib import Path
+          
+          from backend.scripts.backup_db import _parse_postgres_url
+          
+          
+          def test_postgres_url_parser_preserves_port_and_decodes_credentials():
+              user, password, host, port, dbname = _parse_postgres_url(
+                  "postgresql://cabinet%40owner:p%40ss%3Aword@127.0.0.1:5544/digital%2Dcrown"
+              )
+          
+              assert user == "cabinet@owner"
+              assert password == "p@ss:word"
+              assert host == "127.0.0.1"
+              assert port == "5544"
+              assert dbname == "digital-crown"
+          
+          
+          def test_restore_reuses_canonical_parser_and_psql_port_contract():
+              source = (
+                  Path(__file__).resolve().parents[1] / "scripts" / "restore_db.py"
+              ).read_text(encoding="utf-8")
+          
+              assert "_parse_postgres_url(db_url)" in source
+              assert 'psql_cmd += ["-p", port]' in source
+              assert 'auth_part, host_part = db_url.replace' not in source
+          PYTEST_FIXTURE
+          test ! -e backend/tests/test_j1_sqlcipher_backup_contract.py
+          cat > backend/tests/test_j1_sqlcipher_backup_contract.py <<'PYTEST_FIXTURE'
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          
+          from cryptography.fernet import Fernet
+          
+          from backend.services.backup_service import BackupService
+          
+          
+          def _fake_sqlcipher_engine(db_path: Path, password: str = "cabinet-test-key"):
+              return SimpleNamespace(
+                  dialect=SimpleNamespace(name="sqlite"),
+                  driver="pysqlcipher",
+                  url=SimpleNamespace(database=str(db_path), password=password),
+              )
+          
+          
+          def test_on_disk_sqlcipher_routes_to_export_then_encryption(tmp_path):
+              source = tmp_path / "cabinet.db"
+              source.write_bytes(b"encrypted-source-placeholder")
+              fake_engine = _fake_sqlcipher_engine(source)
+              cipher = Fernet(Fernet.generate_key())
+          
+              def fake_export(source_db, snapshot_db, passphrase):
+                  assert source_db == source
+                  assert passphrase == "cabinet-test-key"
+                  snapshot_db.write_bytes(b"coherent-sqlcipher-snapshot")
+          
+              with patch("backend.database.engine", fake_engine), \
+                   patch.object(BackupService, "_get_or_create_key", return_value=cipher), \
+                   patch.object(BackupService, "_export_sqlcipher_snapshot", side_effect=fake_export) as export:
+                  result = BackupService._backup_sqlite_family(tmp_path, "20260817_020000", "pysqlcipher")
+          
+              export.assert_called_once()
+              assert result["status"] == "SUCCESS"
+              output = tmp_path / result["backup_filename"]
+              assert output.exists()
+              assert cipher.decrypt(output.read_bytes()) == b"coherent-sqlcipher-snapshot"
+              assert not list(tmp_path.glob(".tmp_*sqlcipher_snapshot.db"))
+          
+          
+          def test_sqlcipher_backup_fails_closed_when_key_missing(tmp_path, monkeypatch):
+              source = tmp_path / "cabinet.db"
+              source.write_bytes(b"encrypted-source-placeholder")
+              fake_engine = _fake_sqlcipher_engine(source, password=None)
+              monkeypatch.delenv("CABINET_MASTER_KEY_HEX", raising=False)
+              monkeypatch.delenv("SECRET_KEY", raising=False)
+          
+              with patch("backend.database.engine", fake_engine), \
+                   patch.object(BackupService, "_get_or_create_key", return_value=Fernet(Fernet.generate_key())):
+                  result = BackupService._backup_sqlite_family(tmp_path, "20260817_020001", "pysqlcipher")
+          
+              assert result["status"] == "FAILED"
+              assert result["error_code"] == "MISSING_SQLCIPHER_KEY"
+              assert result["backup_filename"] is None
+          
+          
+          def test_restore_verifies_before_atomic_publish(tmp_path):
+              cipher = Fernet(Fernet.generate_key())
+              encrypted = tmp_path / "backup.db.enc"
+              encrypted.write_bytes(cipher.encrypt(b"sqlcipher-snapshot"))
+              restored = tmp_path / "restored.db"
+          
+              with patch.object(BackupService, "_get_or_create_key", return_value=cipher), \
+                   patch.object(BackupService, "_verify_sqlcipher_file") as verify:
+                  BackupService.restore_backup(
+                      encrypted,
+                      restored,
+                      verify_sqlcipher=True,
+                      passphrase="cabinet-test-key",
+                  )
+          
+              verify.assert_called_once()
+              assert restored.read_bytes() == b"sqlcipher-snapshot"
+              assert not list(tmp_path.glob(".tmp_*restored.db"))
+          PYTEST_FIXTURE
+          test ! -e backend/tests/test_j1_sqlcipher_fail_closed.py
+          cat > backend/tests/test_j1_sqlcipher_fail_closed.py <<'PYTEST_FIXTURE'
+          import os
+          import secrets
+          import sqlite3
+          import subprocess
+          import sys
+          from pathlib import Path
+          
+          
+          REPO_ROOT = Path(__file__).resolve().parents[2]
+          
+          
+          def _run_database_import(database_url: str, environment: str) -> subprocess.CompletedProcess[str]:
+              code = r'''
+          import builtins
+          
+          _real_import = builtins.__import__
+          
+          def _blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+              if name == "sqlcipher3" or name.startswith("sqlcipher3."):
+                  raise ImportError("forced missing sqlcipher3 for P0-3 test")
+              return _real_import(name, globals, locals, fromlist, level)
+          
+          builtins.__import__ = _blocked_import
+          import backend.database  # noqa: F401
+          print("DATABASE_IMPORT_OK")
+          '''
+              env = os.environ.copy()
+              env.update(
+                  {
+                      "DATABASE_URL": database_url,
+                      "ENVIRONMENT": environment,
+                      "SECRET_KEY": secrets.token_hex(32),
+                      "CABINET_MASTER_KEY_HEX": secrets.token_hex(32),
+                  }
+              )
+              return subprocess.run(
+                  [sys.executable, "-c", code],
+                  cwd=REPO_ROOT,
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+          
+          
+          def test_cabinet_disk_sqlite_refuses_startup_without_sqlcipher(tmp_path):
+              db_path = tmp_path / "cabinet.db"
+          
+              result = _run_database_import(f"sqlite:///{db_path}", "cabinet")
+              output = result.stdout + result.stderr
+          
+              assert result.returncode != 0
+              assert "SQLCipher requis en mode cabinet" in output
+              assert "Démarrage refusé" in output
+              assert "DATABASE_IMPORT_OK" not in output
+          
+          
+          def test_cabinet_plaintext_migration_failure_restores_db_and_refuses_startup(tmp_path):
+              db_path = tmp_path / "cabinet-existing.db"
+              with sqlite3.connect(db_path) as conn:
+                  conn.execute("CREATE TABLE sentinel (id INTEGER PRIMARY KEY, value TEXT)")
+                  conn.execute("INSERT INTO sentinel(value) VALUES ('preserve-me')")
+                  conn.commit()
+          
+              result = _run_database_import(f"sqlite:///{db_path}", "cabinet")
+              output = result.stdout + result.stderr
+          
+              assert result.returncode != 0
+              assert "base SQLite non chiffrée détectée" in output
+              assert "aucune mutation n'est effectuée" in output
+              assert db_path.exists()
+              assert not Path(str(db_path) + ".unencrypted.tmp").exists()
+              with sqlite3.connect(db_path) as conn:
+                  value = conn.execute("SELECT value FROM sentinel").fetchone()[0]
+              assert value == "preserve-me"
+          
+          
+          def test_development_disk_sqlite_can_fallback_without_sqlcipher(tmp_path):
+              db_path = tmp_path / "development.db"
+          
+              result = _run_database_import(f"sqlite:///{db_path}", "development")
+              output = result.stdout + result.stderr
+          
+              assert result.returncode == 0, output
+              assert "DATABASE_IMPORT_OK" in output
+          PYTEST_FIXTURE
+      - name: Run isolated with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j1.XXXXXXXX")
+          ns="dc-j1-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"; rm -f backend/tests/test_j1_restore_db_contract.py backend/tests/test_j1_sqlcipher_backup_contract.py backend/tests/test_j1_sqlcipher_fail_closed.py' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          mkdir -p "$lab/home" "$lab/media" "$lab/tmp"
+          touch "$lab/empty.env"
+          py="$(command -v python)"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$lab/home" TMPDIR="$lab/tmp" XDG_CONFIG_HOME="$lab/home/config" XDG_DATA_HOME="$lab/home/data" XDG_RUNTIME_DIR="$lab/home/runtime" DIGITALCROWN_ENV_FILE="$lab/empty.env" ENVIRONMENT=development DATABASE_URL="sqlite:///:memory:" MEDIA_ROOT="$lab/media" DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false GITHUB_ACTIONS=true PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$GITHUB_WORKSPACE" "$py" -m pytest -q --confcutdir=backend/tests backend/tests/test_j1_restore_db_contract.py backend/tests/test_j1_sqlcipher_backup_contract.py backend/tests/test_j1_sqlcipher_fail_closed.py
