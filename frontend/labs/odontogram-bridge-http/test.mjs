@@ -264,6 +264,48 @@ try{
    fs.writeFileSync(path.join(evidence,'app-viewport-'+width+'-'+label+'.png'),Buffer.from(shot.data,'base64'));
   }
   check('real App viewport critical targets visible '+width,visible&&await sp.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  // Real isolated browser reports offline; do not change navigator.onLine or the queue.
+  const notice=sp.locator('[data-offline-queue-clinical-slot] [data-offline-queue-viewer]');
+  const show=sb('Afficher le statut hors-ligne'),reduce=sb('Réduire le bandeau hors-ligne');
+  await show.waitFor();
+  const disjoint=()=>sp.evaluate(()=>{
+   const slot=document.querySelector('[data-offline-queue-clinical-slot]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]'),viewer=slot?.querySelector('[data-offline-queue-viewer]');
+   if(!slot||!workspace||!viewer)return false;
+   const a=slot.getBoundingClientRect(),b=workspace.getBoundingClientRect(),v=viewer.getBoundingClientRect();
+   return document.querySelectorAll('[data-offline-queue-viewer]').length===1&&v.width>0&&v.height>0&&a.bottom<=b.top+1&&a.left>=-1&&a.right<=innerWidth+1&&b.height>0&&getComputedStyle(viewer).position!=='fixed';
+  });
+  const fullHit=async target=>{
+   await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+   await sp.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   return target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    if(r.width<24||r.height<24||r.left<0||r.top<0||r.right>innerWidth+1||r.bottom>innerHeight+1)return false;
+    return [0.1,0.5,0.9].every(x=>[0.1,0.5,0.9].every(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));
+   });
+  };
+  check('offline compact status reserves nonoverlapping space '+width,await disjoint()&&await notice.getAttribute('data-offline-queue-inline')==='true'&&await show.getAttribute('aria-expanded')==='false'&&await show.innerText()==='Hors ligne · 0 action');
+  await show.focus();await sp.keyboard.press('Enter');await reduce.waitFor();
+  check('offline expand keyboard retains focus and reserves space '+width,await disjoint()&&await reduce.evaluate(el=>document.activeElement===el)&&await reduce.getAttribute('aria-expanded')==='true'&&await notice.getByText('Mode Hors-ligne',{exact:true}).isVisible());
+  await shellPick();
+  const fields=['Pilier 1','Intermédiaire','Pilier 2'].map(n=>sp.getByLabel(n,{exact:true}));
+  let complete=true;
+  for(const target of [...fields,sb('Ajouter au brouillon')])complete=(await fullHit(target))&&complete;
+  await sb('Ajouter au brouillon').click();
+  for(const target of [sb('Enregistrer les bridges'),sb('Abandonner le brouillon'),sb('Recharger le dossier')])complete=(await fullHit(target))&&complete&&!(await target.isDisabled());
+  await fullHit(sb('Enregistrer les bridges'));
+  const expandedShot=await shellCDP.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+  fs.writeFileSync(path.join(evidence,'offline-viewport-'+width+'-expanded.png'),Buffer.from(expandedShot.data,'base64'));
+  check('offline expanded all critical control rectangles unobscured '+width,complete&&await disjoint()&&await sp.evaluate(()=>window.__dcBridgeBoundary().dirty));
+  await reduce.focus();await sp.keyboard.press('Enter');await show.waitFor();
+  let keyboard=await show.evaluate(el=>document.activeElement===el)&&await disjoint();
+  await fields[0].focus();await sp.keyboard.press('Tab');keyboard=keyboard&&await fields[1].evaluate(el=>document.activeElement===el);
+  await sp.keyboard.press('Tab');keyboard=keyboard&&await fields[2].evaluate(el=>document.activeElement===el);
+  for(const target of [...fields,sb('Enregistrer les bridges'),sb('Abandonner le brouillon'),sb('Recharger le dossier')])keyboard=(await fullHit(target))&&keyboard;
+  await fullHit(sb('Enregistrer les bridges'));
+  const compactShot=await shellCDP.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+  fs.writeFileSync(path.join(evidence,'offline-viewport-'+width+'-compact.png'),Buffer.from(compactShot.data,'base64'));
+  await sb('Abandonner le brouillon').focus();await sp.keyboard.press('Enter');
+  check('offline collapse keyboard traversal and discard without write '+width,keyboard&&await sp.getByText('Révision 1',{exact:true}).isVisible()&&!(await sp.evaluate(()=>window.__dcBridgeBoundary().dirty))&&await show.isVisible());
  }
  await shellCDP.detach();await sp.setViewportSize({width:1440,height:900});await sb('Afficher l’aperçu anatomique').click();await shellPick();
  check('real App prelogout dirty visible group',await sp.locator('.bridge-editor [data-bridge-role]').count()===3&&await sp.evaluate(()=>window.__dcBridgeBoundary().dirty));
