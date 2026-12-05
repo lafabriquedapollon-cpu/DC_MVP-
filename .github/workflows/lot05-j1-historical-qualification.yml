@@ -14,6 +14,35 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Search authorized reachable history for missing migration sources
+        run: |
+          python - <<'PY'
+          import ast, subprocess
+          from pathlib import PurePosixPath
+          targets = {"cust02000015", "neo000000033"}
+          scope = "backend/alembic/versions"
+          commits = subprocess.check_output(["git","log","HEAD","--full-history","--format=%H","--",scope],text=True).splitlines()
+          found = set()
+          for commit in commits:
+              paths = subprocess.check_output(["git","ls-tree","-r","--name-only",commit,"--",scope],text=True).splitlines()
+              for p in paths:
+                  if not p.endswith(".py") or PurePosixPath(p).name == "__init__.py":
+                      continue
+                  blob = subprocess.check_output(["git","show",f"{commit}:{p}"])
+                  try:
+                      tree = ast.parse(blob)
+                  except SyntaxError:
+                      print("HISTORY_UNPARSEABLE",commit,p)
+                      continue
+                  for n in tree.body:
+                      names = [t.id for t in n.targets if isinstance(t,ast.Name)] if isinstance(n,ast.Assign) else [n.target.id] if isinstance(n,ast.AnnAssign) and isinstance(n.target,ast.Name) else []
+                      if "revision" in names and isinstance(n.value,ast.Constant) and n.value.value in targets:
+                          item = (n.value.value,commit,p)
+                          if item not in found:
+                              found.add(item)
+                              print("HISTORICAL_CANDIDATE",*item)
+          print("HISTORY_COMMITS_SCANNED",len(commits),"CANDIDATES",len(found),"UNRESOLVED",sorted(targets-{x[0] for x in found}))
+          PY
       - name: Exact base and static migration graph
         run: |
           set -eu
