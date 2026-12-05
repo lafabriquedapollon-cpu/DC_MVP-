@@ -63,7 +63,7 @@ try{
   const region=page.getByRole('region',{name:'Odontogramme défilable horizontalement'});
   await region.focus();
   check('native zoom 200 percent and keyboard scroll focus',await region.evaluate(el=>document.activeElement===el&&document.documentElement.scrollWidth<=innerWidth+1));
-  await page.screenshot({path:path.join(evidence,'after-zoom200.png'),fullPage:true});
+  await page.screenshot({path:path.join(evidence,'after-zoom200.png'),fullPage:false,scale:'css'});
  }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,zoomBase,{timeout:8000})}
  await page.reload();await loaded();check('reload preserves revision and groups',await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible()&&await page.getByText('Révision 1',{exact:true}).isVisible());
  await page.getByLabel('Dossier synthétique').selectOption(String(fixture.patients[1]));await loaded();
@@ -93,6 +93,7 @@ try{
   const grid=el.querySelector('[class*="xl:grid-cols-12"]');return !!grid&&getComputedStyle(grid).display==='grid'&&getComputedStyle(grid).gridTemplateColumns.split(' ').length===12;
  }));
  check('real ClinicalHub mount with recorded adult dentition',await page.locator('[data-integrated-hub] .bridge-editor').count()===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
+ check('embedded preview collapsed by default and one anatomical chart',await page.locator('[data-integrated-hub] .dc-premium-anatomy-chart').count()===1&&await button('Afficher l’aperçu anatomique').getAttribute('aria-expanded')==='false');
  await pick(14,15,16);
  check('bridge pending blocks clinical tabs and canonical boundary',await page.getByRole('button',{name:'Examens',exact:true}).isDisabled()&&await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
  await button('Ajouter au brouillon').click();
@@ -102,11 +103,43 @@ try{
  await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Enregistré — révision 1');
  const integrated=await (await context.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers})).json();
  check('integrated save exact and five-face revision preserved',integrated.revision===1&&integrated.snapshot.groups.length===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
+ check('collapsed bridge retains explicit FDI role summary',await page.locator('.bridge-editor .active-roles').innerText()==='16 · Pilier / 15 · Intermédiaire / 14 · Pilier'&&await page.locator('.bridge-editor .dc-premium-anatomy-chart').count()===0);
+ await button('Afficher l’aperçu anatomique').click();
+ check('on-demand anatomical preview preserves three explicit roles and two links',await page.locator('.bridge-editor [data-bridge-role]').count()===3&&await page.locator('.bridge-editor [data-bridge-link]').count()===2&&await button('Masquer l’aperçu anatomique').getAttribute('aria-expanded')==='true');
+ await button('Masquer l’aperçu anatomique').click();
+ check('collapsing preview leaves saved revision and boundary intact',await page.locator('.bridge-editor .dc-premium-anatomy-chart').count()===0&&await page.getByText('Révision 1',{exact:true}).isVisible()&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
  for(const width of [1440,390]){
   await page.setViewportSize({width,height:900});
   check('integrated clinical page reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  check('five-face chart readable and keyboard scrollable '+width,await page.getByRole('region',{name:'Odontogramme clinique cinq faces défilable'}).evaluate(el=>el.tabIndex===0&&el.querySelector('svg').getBoundingClientRect().width>=640&&(el.clientWidth>=660||el.scrollWidth>el.clientWidth)));
   await page.screenshot({path:path.join(evidence,'clinical-hub-'+width+'.png'),fullPage:true,animations:'disabled'});
   await page.locator('.bridge-editor').screenshot({path:path.join(evidence,'clinical-bridge-detail-'+width+'.png'),animations:'disabled'});
+ }
+ // Native zoom, not CSS transform. Capture separate viewport-sized critical task evidence.
+ for(const width of [1440,768]){
+  await page.setViewportSize({width,height:900});await page.bringToFront();
+  const base=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+  const capture=async(label,target)=>{await target.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(evidence,'clinical-zoom200-'+width+'-'+label+'.png'),fullPage:false,scale:'css',animations:'disabled'});};
+  try{
+   execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);
+   for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);
+   await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});
+   const chart=page.getByRole('region',{name:'Odontogramme clinique cinq faces défilable'});
+   await chart.focus();
+   check('integrated native zoom 200 and main chart focus '+width,await chart.evaluate(el=>document.activeElement===el&&document.documentElement.scrollWidth<=innerWidth+1&&el.querySelector('svg').getBoundingClientRect().width>=640));
+   await capture('five-faces',chart);
+   await button('Afficher l’aperçu anatomique').click();
+   const preview=page.locator('.bridge-editor .anatomy-scroll');
+   await page.waitForFunction(()=>{const el=document.querySelector('.bridge-editor .anatomy-scroll'),b=el.getBoundingClientRect(),nodes=[...el.querySelectorAll('[data-bridge-role]')];return nodes.length===3&&nodes.every(n=>{const r=n.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1});});
+   check('integrated zoom active group visible and no page overflow '+width,await preview.evaluate(el=>el.querySelectorAll('[data-bridge-link]').length===2&&document.documentElement.scrollWidth<=innerWidth+1));
+   await capture('preview',preview);
+   await button('Masquer l’aperçu anatomique').click();
+   const within=el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>=44&&r.left>=0&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1;};
+   const controls=[page.getByLabel('Pilier 1',{exact:true}),page.getByLabel('Intermédiaire',{exact:true}),page.getByLabel('Pilier 2',{exact:true}),button('Ajouter au brouillon'),button('Enregistrer les bridges'),button('Abandonner le brouillon')];
+   let reachable=true;for(const control of controls){await control.scrollIntoViewIfNeeded();reachable=reachable&&await control.evaluate(within);}
+   check('integrated zoom critical controls individually reachable '+width,reachable&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
+   await capture('roles',controls[1]);await capture('actions',controls[4]);
+  }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000})}
  }
  await page.evaluate(()=>window.dispatchEvent(new Event('digitalcrown:desktop-session-exit')));
  check('session-exit signal clears clinical bridge content',await page.getByText('Accès indisponible — données masquées.',{exact:true}).isVisible()&&await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
