@@ -1,12 +1,12 @@
-name: LOT05 J1.11 independent SQLCipher baseline LAB
+name: LOT05 J1.17 frozen baseline source candidate
 on:
   push:
-    branches: [lab/lot05-j1-11-baseline-20261205]
-    paths: ['.github/workflows/lot05-j111-baseline-lab.yml', 'lab/lot05_j111_baseline.py']
+    branches: [review/lot05-j117-frozen-baseline-20261205]
+    paths: ['.github/workflows/lot05-j111-baseline-lab.yml', 'lab/lot05_j111_baseline.py', 'backend/core/independent_baseline_candidate.py', 'backend/alembic_candidate_v1/env.py', 'backend/alembic_candidate_v1/versions/dc_baseline_v1_candidate.py', 'lab/lot05_j117_candidate.py', 'backend/alembic_candidate_v1/schema_manifest.json.zlib.b64']
 permissions:
   contents: read
 concurrency:
-  group: lot05-j111-baseline-lab
+  group: lot05-j117-frozen-baseline
   cancel-in-progress: true
 jobs:
   native-baseline:
@@ -23,11 +23,13 @@ jobs:
       - name: Validate all Python source syntax
         run: |
           git merge-base --is-ancestor 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD
-          test "$(git diff --name-only 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot05-j111-baseline-lab.yml lab/lot05_j111_baseline.py | sort)"
+          expected="$(printf '%s\n' .github/workflows/lot05-j111-baseline-lab.yml lab/lot05_j111_baseline.py backend/core/independent_baseline_candidate.py backend/alembic_candidate_v1/env.py backend/alembic_candidate_v1/versions/dc_baseline_v1_candidate.py lab/lot05_j117_candidate.py | sort)"
+          if test -f backend/alembic_candidate_v1/schema_manifest.json.zlib.b64; then expected="$(printf '%s\n' "$expected" backend/alembic_candidate_v1/schema_manifest.json.zlib.b64 | sort)"; fi
+          test "$(git diff --name-only 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD | sort)" = "$expected"
           python - <<'PY'
           import ast
           from pathlib import Path
-          files = sorted(Path('backend').rglob('*.py')) + [Path('lab/lot05_j111_baseline.py')]
+          files = sorted(Path('backend').rglob('*.py')) + [Path('lab/lot05_j111_baseline.py'), Path('lab/lot05_j117_candidate.py')]
           for p in files:
               ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
           print(f'BACKEND_AST_PASS files={len(files)}')
@@ -81,6 +83,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m lab.lot05_j111_baseline
+          "$DC_PYTHON" -m lab.lot05_j117_candidate
           # LOT04 candidate remains on the historical reference DB, separate from new lineage.
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4a_receipts | tee "$DC_LAB_ROOT/j4a.log"
           test "$(grep -c '^J4A_.*_PASS$' "$DC_LAB_ROOT/j4a.log")" -eq 10
@@ -114,7 +117,9 @@ jobs:
         run: |
           set -eu
           git merge-base --is-ancestor "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD
-          test "$(git diff --name-only 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot05-j111-baseline-lab.yml lab/lot05_j111_baseline.py | sort)"
+          expected="$(printf '%s\n' .github/workflows/lot05-j111-baseline-lab.yml lab/lot05_j111_baseline.py backend/core/independent_baseline_candidate.py backend/alembic_candidate_v1/env.py backend/alembic_candidate_v1/versions/dc_baseline_v1_candidate.py lab/lot05_j117_candidate.py | sort)"
+          if test -f backend/alembic_candidate_v1/schema_manifest.json.zlib.b64; then expected="$(printf '%s\n' "$expected" backend/alembic_candidate_v1/schema_manifest.json.zlib.b64 | sort)"; fi
+          test "$(git diff --name-only 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b HEAD | sort)" = "$expected"
           python - <<'PY'
           from pathlib import Path
           names = {"pytest","sqlalchemy","passlib","bcrypt","python-dotenv","cryptography","pydantic","pydantic-settings","psutil","fastapi","python-jose","email-validator"}
