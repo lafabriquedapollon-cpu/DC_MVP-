@@ -1,0 +1,66 @@
+name: LOT04 J8 qualified source delta export
+on:
+  push:
+    branches: [ci/lot04-j8-export-20261205]
+    paths: ['.github/workflows/lot04-j8-delta-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export reviewed exact delta only
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import subprocess as sp, pathlib, hashlib, json, zipfile, re
+          head='32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b'
+          base='b947e0d797e05651052d55ebbb65d727e9cc015c'
+          tree_sha='7cd885f6b8a731920e67b2883600182aef4e8204'
+          def cmd(*args): return sp.check_output(args)
+          assert cmd('git','rev-parse','HEAD').decode().strip()==head
+          assert cmd('git','rev-parse','HEAD^{tree}').decode().strip()==tree_sha
+          assert cmd('git','rev-parse',base+'^{tree}').decode().strip()=='eee26717cd3994a71e396b1df77f211cd3d09cb2'
+          def tree(ref):
+              out={}
+              for e in filter(None,cmd('git','ls-tree','-rz',ref).split(b'\0')):
+                  meta,p=e.split(b'\t',1); mode,kind,oid=meta.decode().split()
+                  out[p.decode()]=(mode,kind,oid)
+              return out
+          old,new=tree(base),tree(head)
+          delta=sorted(p for p in new if old.get(p)!=new[p])
+          assert len(new)==1590 and len(old)==1454+sum(p in old for p in delta)
+          assert len(delta)==136 and not (old.keys()-new.keys())
+          entries=[]; payload=[]
+          for p in delta:
+              mode,kind,oid=new[p]
+              path=pathlib.PurePosixPath(p)
+              assert not path.is_absolute() and '..' not in path.parts and '\\' not in p
+              assert kind=='blob' and mode in ('100644','100755')
+              assert path.suffix in {'.sh','.yml','.yaml','.py','.md','.html','.jsx','.css','.mjs','.json','.tsx','.ts','.mts'}
+              assert not re.search(r'(^|/)(\.env(?:\.|$)|(?:patient[_-]?data|uploads?|backups?|secrets?|credentials?)(?:/|$))',p,re.I)
+              data=cmd('git','cat-file','blob',oid)
+              data.decode('utf-8')
+              assert b'\x00' not in data
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==oid
+              assert not re.search(rb'-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9a-zA-Z]{16,})\b',data)
+              entries.append({'path':p,'mode':mode,'git_blob':oid,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()})
+              payload.append((p,data))
+          manifest={'head':head,'base':base,'tree':tree_sha,'review_runs':[47537191467,47537191356],'review_artifacts':[15940265427,15939469579],'delta':entries,'removed':[],'source_count':1590}
+          pathlib.Path('export').mkdir()
+          with zipfile.ZipFile('export/source-delta.zip','w',zipfile.ZIP_DEFLATED) as z:
+              z.writestr('DELTA_MANIFEST.json',json.dumps(manifest,indent=2))
+              for p,data in payload:z.writestr('source/'+p,data)
+          print('EXACT_DELTA_COUNT',len(entries),'SOURCE_TREE',tree_sha)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j8-qualified-delta
+          path: export/source-delta.zip
+          retention-days: 3
