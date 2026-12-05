@@ -44,29 +44,29 @@ def main():
         assert source == candidate.manifest(c)
     raw = json.dumps(source, sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(raw).hexdigest() == candidate.MANIFEST_SHA256
-    captured = base64.b64encode(zlib.compress(raw, level=9))
-    assert candidate.decode_snapshot(captured) == source
-    if candidate.SNAPSHOT.exists():
-        assert candidate.decode_snapshot(candidate.SNAPSHOT.read_bytes()) == source
-        encoded = None
-        print("J117_COMMITTED_SNAPSHOT_MATCH_PASS", flush=True)
-    else:
-        encoded = captured
-        # This output is the public-source schema only; no DB file or row data.
-        print("J117_SNAPSHOT_CAPTURE_BEGIN", len(captured), hashlib.sha256(captured).hexdigest(), flush=True)
-        for i in range(0, len(captured), 2048):
-            print(f"J117_SNAPSHOT_CHUNK {i//2048:04d} {captured[i:i+2048].decode('ascii')}", flush=True)
-        print("J117_SNAPSHOT_CAPTURE_END", flush=True)
+    # Release candidate must load the exact committed snapshot. No recapture or fallback.
+    assert candidate.SNAPSHOT.is_file()
+    snapshot_bytes = candidate.SNAPSHOT.read_bytes()
+    assert hashlib.sha256(snapshot_bytes).hexdigest() == "f7fcacfb9ff6e3258135643bb232527fe3c9d45b19b99933748a77813f1a0643"
+    assert candidate.decode_snapshot(snapshot_bytes) == source
+    print("J117_COMMITTED_SNAPSHOT_MATCH_PASS", flush=True)
 
     password = secrets.token_hex(32)
     def initialize(name, **kw):
-        return candidate.initialize(name, password, encoded_snapshot=encoded, **kw)
+        return candidate.initialize(name, password, **kw)
 
     # Reject altered content before creating or opening a target.
     bad = json.loads(raw)
     bad["ddl"].pop()
     bad_bytes = base64.b64encode(zlib.compress(json.dumps(bad, sort_keys=True, separators=(",", ":")).encode()))
-    denied(lambda: candidate.initialize("v1-tampered.db", password, encoded_snapshot=bad_bytes), RuntimeError, "SNAPSHOT_HASH_MISMATCH")
+    from unittest.mock import patch
+    tampered = root / "tampered-snapshot.b64"
+    tampered.write_bytes(bad_bytes)
+    with patch.object(candidate, "SNAPSHOT", tampered):
+        denied(lambda: initialize("v1-tampered.db"), RuntimeError, "SNAPSHOT_HASH_MISMATCH")
+    with patch.object(candidate, "SNAPSHOT", root / "missing-snapshot.b64"):
+        denied(lambda: initialize("v1-tampered.db"), FileNotFoundError)
+    print("J117_MISSING_SNAPSHOT_DENIED_PASS", flush=True)
     assert not (root / "v1-tampered.db").exists()
     denied(lambda: initialize("../escape.db"), RuntimeError, "CANDIDATE_ARGUMENT_INVALID")
     assert not (root.parent / "escape.db").exists()
