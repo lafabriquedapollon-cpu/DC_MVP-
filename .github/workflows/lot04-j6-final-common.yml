@@ -1,0 +1,1207 @@
+name: LOT04 J6-FINAL common Documents + Bridge qualification
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6-final-common.yml']
+permissions:
+  contents: read
+concurrency:
+  group: lot04-j6-final-common
+  cancel-in-progress: false
+jobs:
+  desktop-integration:
+    name: Integrated real shell + restore
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [cycle-ui-after]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        if: matrix.scope == 'stock-session' || startsWith(matrix.scope, 'cycle-ui-')
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install isolated browser tooling
+        if: startsWith(matrix.scope, 'cycle-ui-')
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-after.mjs
+          node --check frontend/scripts/ci-v15-lot04-j6b-final-shell.mjs
+      - name: Validate integration driver syntax
+        run: |
+          bash -n .github/scripts/lot04-j6-final-common-shell.sh
+          node --check frontend/scripts/ci-v15-lot04-j2-authority.mjs
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Create fresh encrypted LAB and run actual FastAPI without external network
+        shell: bash
+        env:
+          DC_TEST_SCOPE: ${{ matrix.scope }}
+        run: bash .github/scripts/lot04-j6-final-common-shell.sh
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j6b-final-shell-${{ matrix.scope }}-synthetic
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: error
+          retention-days: 3
+  j4a-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4A_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4a.XXXXXXXX")
+          ns="dc-j4a-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4a_receipts | tee "$DC_LAB_ROOT/j4a.log"
+          test "$(grep -c '^J4A_.*_PASS$' "$DC_LAB_ROOT/j4a.log")" -eq 10
+          git diff --exit-code
+          echo J4A_RECOVERED_SNAPSHOT_10_OF_10_PASS
+          LAB
+  j4b1-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B1 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B1_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b1.XXXXXXXX")
+          ns="dc-j4b1-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b1_recovery | tee "$DC_LAB_ROOT/j4b1.log"
+          test "$(grep -c '^J4B1_.*_PASS$' "$DC_LAB_ROOT/j4b1.log")" -eq 12
+          git diff --exit-code
+          echo J4B1_12_OF_12_PASS
+          LAB
+  j4b2-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B2 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B2_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b2.XXXXXXXX")
+          ns="dc-j4b2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b2_persistence | tee "$DC_LAB_ROOT/j4b2.log"
+          test "$(grep -c '^J4B2_.*_PASS$' "$DC_LAB_ROOT/j4b2.log")" -eq 7
+          git diff --exit-code
+          echo J4B2_7_OF_7_PASS
+          LAB
+  j4b3-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B3 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B3_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b3.XXXXXXXX")
+          ns="dc-j4b3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() {
+            sudo ip netns del "$ns" 2>/dev/null || true
+            if mountpoint -q "$lab/rehearsal-media"; then
+              sudo umount "$lab/rehearsal-media" || return 1
+            fi
+            rm -rf -- "$lab"
+          }
+          trap cleanup EXIT
+          mkdir "$lab/rehearsal-media"
+          sudo mount -t tmpfs -o "size=8m,mode=0700,uid=$(id -u),gid=$(id -g),nodev,nosuid,noexec" tmpfs "$lab/rehearsal-media"
+          test "$(findmnt -n -o FSTYPE --mountpoint "$lab/rehearsal-media")" = tmpfs
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b3_negative | tee "$DC_LAB_ROOT/j4b3.log"
+          test "$(grep -c '^J4B3_.*_PASS$' "$DC_LAB_ROOT/j4b3.log")" -eq 6
+          git diff --exit-code
+          echo J4B3_6_OF_6_PASS
+          LAB
+  j4b4-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B4 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B4_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b4.XXXXXXXX")
+          ns="dc-j4b4-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b4_restore | tee "$DC_LAB_ROOT/j4b4.log"
+          test "$(grep -c '^J4B4_.*_PASS$' "$DC_LAB_ROOT/j4b4.log")" -eq 9
+          git diff --exit-code
+          echo J4B4_9_OF_9_PASS
+          LAB
+  j4b5-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B5 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B5_QUALIFICATION_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b5.XXXXXXXX")
+          ns="dc-j4b5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b5_context_qualification | tee "$DC_LAB_ROOT/j4b5.log"
+          test "$(grep -c '^J4B5_.*_PASS$' "$DC_LAB_ROOT/j4b5.log")" -eq 10
+          git diff --exit-code
+          echo J4B5_10_OF_10_PASS
+          LAB
+  j4b6-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact J4-B5 candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4B6_QUALIFICATION_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real SQLCipher receipt qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4b6.XXXXXXXX")
+          ns="dc-j4b6-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b6_filesystem | tee "$DC_LAB_ROOT/j4b6.log"
+          test "$(grep -c '^J4B6_.*_PASS$' "$DC_LAB_ROOT/j4b6.log")" -eq 12
+          git diff --exit-code
+          echo J4B6_12_OF_12_PASS
+          LAB
+  windows-j4:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify candidate and install pinned runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+          Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+          $py = Join-Path $venv 'Scripts\python.exe'
+          "DC_W1_VENV=$venv" >> $env:GITHUB_ENV
+          "DC_W1_PYTHON=$py" >> $env:GITHUB_ENV
+          & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None; print('J4W1_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'RUNTIME_DEPENDENCIES_FAILED' }
+          & $py -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+          & $py -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_PROVISION_FAILED' }
+      - name: Full font qualification and native SQLCipher transaction campaigns
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_latin_fonts
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_QUALIFICATION_FAILED' }
+          foreach ($case in @('crash','restore','context','filesystem')) {
+            Write-Host "J4W1_CAMPAIGN_START $case"
+            & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_j4_windows_campaign $case
+            if ($LASTEXITCODE -ne 0) { throw "WINDOWS_J4_CAMPAIGN_FAILED $case" }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+      - name: Remove isolated test environment
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:DC_W1_VENV
+          if ($v) {
+            if ((Split-Path -Parent $v) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $v) -notmatch '^dc-j4w1-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP_PATH' }
+            if (Test-Path -LiteralPath $v) { Remove-Item -LiteralPath $v -Recurse -Force }
+            if (Test-Path -LiteralPath $v) { throw 'VENV_CLEANUP_FAILED' }
+            Write-Host 'J4W1_VENV_CLEANUP_PASS'
+          }
+  j4-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-j4http-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4_http | tee "$DC_LAB_ROOT/j4http.log"
+          test "$(grep -c '^J4HTTP_.*_PASS$' "$DC_LAB_ROOT/j4http.log")" -eq 21
+          git diff --exit-code
+          echo J4HTTP_21_OF_21_PASS
+          LAB
+  delivery-http:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [j5a, pocket, station, references]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - uses: actions/setup-node@v4
+        if: matrix.scope == 'chromium' || matrix.scope == 'webkit'
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies and validate TypeScript
+        if: matrix.scope == 'chromium' || matrix.scope == 'webkit'
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc -b
+          node --check scripts/ci-v15-lot04-j5c1-browser.mjs
+      - name: Install isolated browser tools
+        if: matrix.scope == 'chromium' || matrix.scope == 'webkit'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if [ "${{ matrix.scope }}" = webkit ]; then
+            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-browsers" "$RUNNER_TEMP/dc-ui-tools/node_modules/.bin/playwright-core" install --with-deps webkit
+          fi
+          mkdir -p "$RUNNER_TEMP/dc-integration-evidence"
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_BROWSER="${{ matrix.scope }}" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence" DC_CHROME="$(command -v google-chrome || command -v chromium || true)" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-browsers" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          case "$DC_SCOPE" in
+            j4) "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4_http | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J4HTTP_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 21 ;;
+            j5a) "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5a_delivery | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J5A_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 18 ;;
+            pocket) "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5b_pocket | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J5B_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 13 ;;
+            station) "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5b2_station | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J5B2_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 12 ;;
+            references) "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c1_delivery | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J5C1_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 10 ;;
+            chromium|webkit)
+                "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c1_browser | tee "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C1_BROWSER_18_OF_18_PASS$' "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C1_BROWSER_NO_MUTATION_PASS$' "$DC_LAB_ROOT/check.log"
+                printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt" ;;
+            *) exit 1 ;;
+          esac
+          git diff --exit-code
+          echo "QUALIFICATION_SCOPE_PASS $DC_SCOPE"
+          LAB
+      - name: Upload synthetic screenshots and proof only
+        if: always() && (matrix.scope == 'chromium' || matrix.scope == 'webkit')
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j5c1-${{ matrix.scope }}-synthetic
+          path: |
+            ${{ runner.temp }}/dc-integration-evidence/*.png
+            ${{ runner.temp }}/dc-integration-evidence/*-results.json
+            ${{ runner.temp }}/dc-integration-evidence/head.txt
+          if-no-files-found: warn
+          retention-days: 3
+  delivery-print:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [virtual, chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core cups cups-client printer-driver-cups-pdf
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - uses: actions/setup-node@v4
+        if: matrix.scope != 'virtual'
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies and validate TypeScript
+        if: matrix.scope != 'virtual'
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc -b
+          node --check scripts/ci-v15-lot04-j5c2-browser.mjs
+      - name: Install isolated browser tools
+        if: matrix.scope != 'virtual'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if [ "${{ matrix.scope }}" = webkit ]; then
+            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-browsers" "$RUNNER_TEMP/dc-ui-tools/node_modules/.bin/playwright-core" install --with-deps webkit
+          fi
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cups_pid=
+          stage=stop_host_scheduler
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then printf 'J5C2_LAB_FAILURE stage=%s exit=%s\n' "$stage" "$status"; fi
+            if [ -n "$cups_pid" ]; then sudo kill "$cups_pid" 2>/dev/null || true; wait "$cups_pid" 2>/dev/null || true; fi
+            sudo ip netns del "$ns" 2>/dev/null || true
+            rm -rf -- "$lab"
+          }
+          trap cleanup EXIT
+          sudo systemctl stop cups-browsed.service cups.service cups.socket cups.path 2>/dev/null || true
+          mkdir -p "$RUNNER_TEMP/dc-integration-evidence"
+          stage=namespace
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          # No physical/network printer: scheduler itself runs in the loopback-only namespace.
+          stage=isolated_scheduler
+          sudo ip netns exec "$ns" /usr/sbin/cupsd -f > "$lab/cupsd.log" 2>&1 &
+          cups_pid=$!
+          for attempt in $(seq 1 40); do
+            if lpstat -h /run/cups/cups.sock -r 2>/dev/null | grep -q 'scheduler is running'; then break; fi
+            kill -0 "$cups_pid"
+            sleep .5
+          done
+          lpstat -h /run/cups/cups.sock -r | grep -q 'scheduler is running'
+          # Prove the scheduler itself is in this namespace, not the host daemon.
+          sudo ip netns exec "$ns" ss -xlpn | grep -F /run/cups/cups.sock | grep -q cupsd
+          echo J5C2_LAB_ISOLATED_SCHEDULER_READY
+          stage=initial_destinations
+          set +e
+          initial="$(lpstat -h /run/cups/cups.sock -v 2>&1)"
+          initial_status=$?
+          set -e
+          if [ "$initial_status" -eq 0 ] && [ -z "$initial" ]; then
+            echo J5C2_LAB_NO_INITIAL_DESTINATIONS
+          elif [ "$initial_status" -eq 1 ] && [ "$initial" = "lpstat: No destinations added." ]; then
+            echo J5C2_LAB_NO_INITIAL_DESTINATIONS
+          elif [ "$initial_status" -eq 0 ] && [ "$initial" = "device for PDF: cups-pdf:/" ]; then
+            # Debian/Ubuntu package can provision its own virtual PDF queue.
+            # Only this exact synthetic hosted-runner destination may be removed.
+            sudo lpadmin -h /run/cups/cups.sock -x PDF
+            echo J5C2_LAB_PACKAGE_VIRTUAL_QUEUE_REMOVED
+          else
+            echo J5C2_LAB_UNEXPECTED_DESTINATIONS_FAIL_CLOSED
+            exit 1
+          fi
+          stage=virtual_driver
+          models="$(sudo lpinfo -h /run/cups/cups.sock -m)"
+          model="$(printf '%s\n' "$models" | awk 'tolower($1) ~ /(^|\/)cups-pdf_opt[.]ppd([.]gz)?$/ {print $1}')"
+          test -n "$model"
+          test "$(printf '%s\n' "$model" | wc -l)" -eq 1
+          echo J5C2_LAB_EXACT_VIRTUAL_DRIVER_READY
+          stage=virtual_queue
+          sudo lpadmin -h /run/cups/cups.sock -p DC_VIRTUAL_PDF -v cups-pdf:/ -m "$model" -E
+          test "$(lpstat -h /run/cups/cups.sock -v)" = "device for DC_VIRTUAL_PDF: cups-pdf:/"
+          echo J5C2_LAB_SOLE_VIRTUAL_DESTINATION_READY
+          stage=sqlcipher_and_http
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_BROWSER="${{ matrix.scope }}" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium || true)" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-browsers" DC_SYNTHETIC_VIRTUAL_SPOOL_LAB=1 DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          echo J5C2_LAB_HTTP_TEST_START
+          case "$DC_SCOPE" in
+            virtual)
+                "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c2_virtual_print | tee "$DC_LAB_ROOT/check.log"
+                test "$(grep -c '^J5C2_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 11 ;;
+            chromium|webkit)
+                "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j5c2_browser | tee "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C1_BROWSER_18_OF_18_PASS$' "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C1_BROWSER_NO_MUTATION_PASS$' "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C2B_BROWSER_9_OF_9_PASS$' "$DC_LAB_ROOT/check.log"
+                grep -q '^J5C2B_FIVE_OUTPUTS_NO_MUTATION_PASS$' "$DC_LAB_ROOT/check.log" ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
+          git diff --exit-code
+          echo J5C2B_SCOPE_PASS
+          LAB
+      - name: Upload synthetic virtual proof metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j6b-final-print-${{ matrix.scope }}-synthetic
+          path: |
+            ${{ runner.temp }}/dc-integration-evidence/*.json
+            ${{ runner.temp }}/dc-integration-evidence/*.png
+            ${{ runner.temp }}/dc-integration-evidence/head.txt
+          if-no-files-found: error
+          retention-days: 3
+  desktop-regression:
+    name: IAM LAB (${{ matrix.scope }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [cycle-ui-before, cycle-ui-after, cycle-ui-b02a, cycle-ui-b02b1, cycle-preview]
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.scope == 'stock-session' && 40 || startsWith(matrix.scope, 'cycle-ui-') && 20 || 12 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        if: matrix.scope == 'stock-session' || startsWith(matrix.scope, 'cycle-ui-')
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install isolated browser tooling
+        if: startsWith(matrix.scope, 'cycle-ui-')
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
+          node --check frontend/scripts/ci-v15-lot04-draft-ui-after.mjs
+          node --check frontend/scripts/ci-v15-lot04-j3-raster-review.mjs
+      - name: Validate integration driver syntax
+        run: |
+          bash -n .github/scripts/lot04-j6-final-common-regression.sh
+          node --check frontend/scripts/ci-v15-lot04-j2-authority.mjs
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Create fresh encrypted LAB and run actual FastAPI without external network
+        shell: bash
+        env:
+          DC_TEST_SCOPE: ${{ matrix.scope }}
+        run: bash .github/scripts/lot04-j6-final-common-regression.sh
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j6b-final-cycle-${{ matrix.scope }}-synthetic
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: error
+          retention-days: 3
+  d4c-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J3_D4C_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j3d4c.XXXXXXXX")
+          ns="dc-j3d4c-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j3_d4c_http | tee "$DC_LAB_ROOT/check.log"
+          test "$(grep -c '^J3HTTP_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 9
+          git diff --exit-code
+          echo J3_D4C_HTTP_9_OF_9_PASS
+          LAB
+  b4b-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo B4B_EXACT_HEAD_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact browser candidate
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/dc-b4b-browser"
+          npm install --prefix "$RUNNER_TEMP/dc-b4b-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node labs/odontogram-j6/prepare.mjs --anatomical
+          VITE_API_URL=http://127.0.0.1:5173 node node_modules/vite/bin/vite.js build --config labs/odontogram-bridge-http/vite.config.mjs
+      - name: Execute real browser bridge HTTP qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-b4b.XXXXXXXX")
+          ns="dc-b4b-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-b4b-browser" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_EVIDENCE="$RUNNER_TEMP/dc-b4b-evidence" GITHUB_SHA="$GITHUB_SHA" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          mkdir -p "$DC_EVIDENCE"
+          printf "%s\n" "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
+          # Every suite uses a distinct freshly bootstrapped encrypted database.
+          for suite in persistence http; do
+            (
+              export DC_LAB_ROOT="$(mktemp -d "$RUNNER_TEMP/dc-fue-$suite.XXXXXXXX")"
+              trap 'rm -rf -- "$DC_LAB_ROOT"' EXIT
+              export HOME="$DC_LAB_ROOT/home"
+              export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+              export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$MEDIA_ROOT"
+              export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+              "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+              "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+              "$DC_PYTHON" -B -m "backend.scripts.ci_lot04_j6_bridge_$suite"
+            )
+          done
+          xvfb-run -a -s '-screen 0 1600x1200x24' "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
+          git diff --exit-code
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":112,"bridge-persistence-results.json":27,"bridge-http-results.json":17}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("clinical-zoom200-*.png")); assert len(files)==8; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("ZOOM_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank or nearly blank zoom capture"'
+          echo FUE_G_COMMON_HEAD_156_OF_156_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("fue-viewport-*.png")); assert len(files)==11; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("FUE_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank FUE evidence"'
+          echo FUE_G_VIEWPORT_11_OF_11_NONBLANK_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("offline-viewport-*.png")); assert len(files)==4; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("OFFLINE_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank offline evidence"'
+          echo B4E_OFFLINE_VIEWPORT_4_OF_4_NONBLANK_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("app-viewport-*.png")); assert len(files)==8; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("APP_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank app evidence"'
+          echo B4E_APP_VIEWPORT_8_OF_8_NONBLANK_PASS
+          echo B4C_ZOOM_EVIDENCE_8_OF_8_NONBLANK_PASS
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot04-j6-bridge-ui
+          path: ${{ runner.temp }}/dc-b4b-evidence
+          retention-days: 3
+          if-no-files-found: error
