@@ -17,7 +17,7 @@ import sqlite3
 from typing import Mapping
 
 from .legacy_sql_inspector_v15 import (
-    UnsafeSource, _copy_path, _hash, inspect_staged_copy,
+    UnsafeSource, _inspect_staged_snapshot, _stable_snapshot, _state,
 )
 from .legacy_sql_mapping_v15 import (
     MappingDraft, MappingRejected, TargetSnapshot, revalidate_mapping_draft, _is_secret,
@@ -175,16 +175,20 @@ def assess_cold_sqlite_copy(
         raise OfflinePlanRefused("SOURCE_IDENTITIES_REQUIRED")
 
     try:
-        inspection = inspect_staged_copy(
+        inspection, snapshot = _inspect_staged_snapshot(
             source_path, staging_root,
             dialect=dialect, attested_offline_copy=True,
         )
         if inspection.source_format != "sqlite-copy":
             raise OfflinePlanRefused("NATIVE_ROW_ADAPTER_NOT_IMPLEMENTED")
+        source = Path(source_path)
+        identity = _state(source.stat())
         validation = revalidate_mapping_draft(draft, inspection, target_snapshot)
     except (UnsafeSource, MappingRejected) as exc:
         # Hide any sensitive file/path/source field details.
-        raise OfflinePlanRefused(str(exc)) from exc
+        raise OfflinePlanRefused(str(exc)) from None
+    except OSError:
+        raise OfflinePlanRefused("SOURCE_CHANGED_AFTER_INSPECTION") from None
     if not validation.exact_source_and_target or validation.import_permitted:
         raise OfflinePlanRefused("SOURCE_OR_TARGET_DRAFT_CHANGED")
 
@@ -223,19 +227,13 @@ def assess_cold_sqlite_copy(
         ):
             raise OfflinePlanRefused("PATIENT_APPOINTMENT_REFERENCE_REQUIRED")
 
-    source, size = _copy_path(Path(source_path), Path(staging_root), True)
-    stat = source.stat()
-    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    if size != inspection.file_size_bytes or _hash(source) != inspection.sha256:
-        raise OfflinePlanRefused("SOURCE_CHANGED_AFTER_INSPECTION")
     counts: dict[str, int] = {}
     keys: dict[str, set[str]] = {}
     duplicate = missing = orphan = reference_count = 0
     try:
-        with closing(sqlite3.connect(
-            source.as_uri() + "?mode=ro&immutable=1",
-            uri=True, timeout=1,
-        )) as connection:
+        # Schema, hash and row counts originate from the same immutable bytes.
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.deserialize(snapshot)
             connection.execute("PRAGMA query_only=ON")
             connection.execute("PRAGMA trusted_schema=OFF")
             for source_table, decision in sorted(chosen.items()):
@@ -255,12 +253,15 @@ def assess_cold_sqlite_copy(
                 orphan += bad
     except sqlite3.DatabaseError as exc:
         raise OfflinePlanRefused("COLD_SQLITE_READ_FAILED") from exc
-    # Compare source bytes and inode after row scan: a changed file is
-    # rejected, never presented as a reproducible evidence snapshot.
-    after = source.stat()
-    if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity
-            or _hash(source) != inspection.sha256):
-        raise OfflinePlanRefused("SOURCE_CHANGED_DURING_PLAN")
+    # A second verified read AFTER the scan only checks source stability;
+    # no data from this read is used in the inventory or row analysis.
+    try:
+        if (_state(source.stat()) != identity or
+                _stable_snapshot(source, Path(staging_root), True, True) != snapshot or
+                _state(source.stat()) != identity):
+            raise OfflinePlanRefused("SOURCE_CHANGED_DURING_PLAN")
+    except (UnsafeSource, OSError):
+        raise OfflinePlanRefused("SOURCE_CHANGED_DURING_PLAN") from None
 
     unmapped_tables = sum(d.target_table is None for d in draft.decisions)
     unmapped_columns = sum(

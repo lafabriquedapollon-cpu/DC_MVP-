@@ -241,5 +241,125 @@ class InspectorContract(unittest.TestCase):
         self.assertEqual(blocked,[True])
 
 
+class OfflinePlanContract(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory(prefix="dc-j23-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve(strict=True)
+        self.db = self.root / "fixture.db"
+        self.planner = importlib.import_module(package.__name__ + ".legacy_sql_offline_plan_v15")
+        m = importlib.import_module(package.__name__ + ".legacy_sql_mapping_v15")
+        with closing(sqlite3.connect(self.db)) as c:
+            with c:
+                c.execute("CREATE TABLE patients (id INTEGER, label TEXT)")
+                c.execute("CREATE TABLE appointments (id INTEGER, patient_ref INTEGER)")
+                c.executemany("INSERT INTO patients VALUES (?,?)", [(1,"SYNTHETIC_PRIVATE_MARKER"),(2,"fake")])
+                c.executemany("INSERT INTO appointments VALUES (?,?)", [(11,1),(12,2),(13,99)])
+        self.before = self.db.read_bytes()
+        self.target = m.TargetSnapshot("synthetic-v1", (
+            m.TargetTable("patients",("id","label")),
+            m.TargetTable("appointments",("id","patient_ref")),
+        ))
+        inspection = mod.inspect_staged_copy(self.db,self.root,dialect="sqlite",attested_offline_copy=True)
+        decisions = tuple(m.TableDecision(t.source_name,t.source_name,
+                          tuple(m.ColumnDecision(c.name,c.name) for c in t.columns))
+                          for t in inspection.tables)
+        self.draft = m.build_mapping_draft(inspection,self.target,decisions,
+                        source_software="synthetic",source_version=None,profile_version=1)
+
+    def assess(self, **overrides):
+        options = dict(draft=self.draft,target_snapshot=self.target,
+            source_id_columns={"patients":"id","appointments":"id"},
+            reference_rules=(self.planner.ReferenceRule("appointments","patient_ref","patients"),),
+            attested_offline_copy=True)
+        options.update(overrides)
+        return self.planner.assess_cold_sqlite_copy(self.db,self.root,**options)
+
+    def test_planner_memory_only(self):
+        calls = []
+        connect = sqlite3.connect
+        def memory_only(*args, **kwargs):
+            self.assertEqual(args[0],":memory:")
+            calls.append(args[0])
+            return connect(*args, **kwargs)
+        with patch.object(sqlite3,"connect",side_effect=memory_only):
+            r = self.assess()
+        self.assertEqual(len(calls),2)
+        self.assertEqual(r.source_sha256,hashlib.sha256(self.before).hexdigest())
+        self.assertEqual(r.counts_by_entity,{"patients":2,"appointments":3})
+        self.assertEqual((r.reference_count,r.orphan_references),(3,1))
+        self.assertEqual((r.duplicate_legacy_ids,r.missing_legacy_ids),(0,0))
+        self.assertEqual(r.target_rows_written,0)
+        self.assertFalse(r.import_permitted)
+        self.assertFalse(r.human_mapping_approved)
+        self.assertNotIn("SYNTHETIC_PRIVATE_MARKER",str(r.to_dict()))
+        self.assertEqual(self.before,self.db.read_bytes())
+        self.assertEqual([self.db],list(self.root.iterdir()))
+        self.assertEqual(r.plan_sha256,self.assess().plan_sha256)
+
+    def mutate(self):
+        with closing(sqlite3.connect(self.db)) as c:
+            with c:
+                c.execute("INSERT INTO patients VALUES (3,'fake')")
+
+    def test_planner_changed_source(self):
+        self.mutate()
+        with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"SOURCE_OR_TARGET_DRAFT_CHANGED"):
+            self.assess()
+
+    def test_planner_mutation_during_scan(self):
+        scan = self.planner._get_keys
+        changed = []
+        def change(connection,table,column):
+            if not changed:
+                self.mutate()
+                changed.append(True)
+            result = scan(connection,table,column)
+            if table == "patients":
+                self.assertEqual(result[1],2)
+            return result
+        with patch.object(self.planner,"_get_keys",side_effect=change):
+            with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"SOURCE_CHANGED_DURING_PLAN"):
+                self.assess()
+        self.assertTrue(changed)
+
+    def test_planner_replacement(self):
+        scan = self.planner._get_keys
+        changed = []
+        def change(connection,table,column):
+            if not changed:
+                replacement = self.root / "replacement.db"
+                replacement.write_bytes(self.before)
+                os.replace(replacement,self.db)
+                changed.append(True)
+            return scan(connection,table,column)
+        with patch.object(self.planner,"_get_keys",side_effect=change):
+            with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"SOURCE_CHANGED_DURING_PLAN"):
+                self.assess()
+        self.assertTrue(changed)
+
+    def test_planner_sidecar(self):
+        scan = self.planner._get_keys
+        def change(connection,table,column):
+            self.db.with_name(self.db.name+"-wal").write_bytes(b"synthetic")
+            return scan(connection,table,column)
+        with patch.object(self.planner,"_get_keys",side_effect=change):
+            with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"SOURCE_CHANGED_DURING_PLAN"):
+                self.assess()
+
+    def test_planner_no_attestation(self):
+        with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"OFFLINE_COPY_ATTESTATION_REQUIRED"):
+            self.assess(attested_offline_copy=False)
+
+    def test_planner_missing_reference(self):
+        with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"PATIENT_APPOINTMENT_REFERENCE_REQUIRED"):
+            self.assess(reference_rules=())
+
+    def test_planner_target_drift(self):
+        from dataclasses import replace
+        with self.assertRaisesRegex(self.planner.OfflinePlanRefused,"SOURCE_OR_TARGET_DRAFT_CHANGED"):
+            self.assess(target_snapshot=replace(self.target,schema_revision="changed"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

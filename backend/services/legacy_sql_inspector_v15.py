@@ -230,8 +230,6 @@ def _bounded_read(fd, size):
 
 
 def _stable_snapshot(path: Path, root: Path, attested: bool, sqlite_copy: bool) -> bytes:
-    # Legacy _copy_path/_hash remain for offline planner; that separate reader
-    # is not covered by this inspector's stable-snapshot assurance.
     if ".." in path.parts or ".." in root.parts:
         raise UnsafeSource("AMBIGUOUS_SOURCE_PATH")
     source, size = _copy_path(path, root, attested)
@@ -463,11 +461,11 @@ def _sql(text: str, dialect: str) -> tuple[tuple[TableInventory, ...], tuple[str
     return tuple(tables), warnings
 
 
-def inspect_staged_copy(
+def _inspect_staged_snapshot(
     source_path: Path, staging_root: Path, *, dialect: str,
     attested_offline_copy: bool = False, encoding: str = "utf-8",
-) -> InspectionReport:
-    """Only local metadata, never execute source SQL or persist source bytes."""
+) -> tuple[InspectionReport, bytes]:
+    """Internal-only inventory and exact immutable bytes it describes."""
     if dialect not in _DIALECTS:
         raise UnsafeSource("DIALECT_MUST_BE_EXPLICIT")
     path = Path(source_path)
@@ -497,4 +495,16 @@ def inspect_staged_copy(
             raise UnsafeSource("BINARY_INPUT_FORBIDDEN")
         tables,warnings = _sql(sql_text,dialect)
         fmt = "sql-text-ddl"
-    return InspectionReport(dialect,fmt,hashlib.sha256(data).hexdigest(),len(data),tables,warnings)
+    return InspectionReport(dialect,fmt,hashlib.sha256(data).hexdigest(),len(data),tables,warnings), data
+
+
+def inspect_staged_copy(
+    source_path: Path, staging_root: Path, *, dialect: str,
+    attested_offline_copy: bool = False, encoding: str = "utf-8",
+) -> InspectionReport:
+    """Only local metadata, never execute source SQL or persist source bytes."""
+    report, _ = _inspect_staged_snapshot(
+        source_path, staging_root, dialect=dialect,
+        attested_offline_copy=attested_offline_copy, encoding=encoding,
+    )
+    return report
