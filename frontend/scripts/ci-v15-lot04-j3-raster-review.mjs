@@ -765,8 +765,11 @@ try{
      oldUrl=await iframe.getAttribute('src');remember(proof,'close');
      await validation.getByRole('button',{name:'Fermer le PDF',exact:true}).click();
      await awaitGone('close revokes blob and confirmation',oldUrl);
-     check('closed review removes inline queue slot',await page.locator('[data-offline-queue-review-slot]').count()===0&&await page.locator('[data-offline-queue-inline]').count()===0);
-     if(await page.locator('[data-offline-queue-viewer]').isVisible())check('closed review restores floating status',await page.locator('[data-offline-queue-viewer]').evaluate(el=>getComputedStyle(el).position==='fixed'));
+     await page.locator('[data-offline-queue-review-slot]').waitFor({state:'detached'});
+     const closedQueue=page.locator('[data-offline-queue-viewer]');
+     const documentQueue=page.locator('[data-offline-queue-document-slot]');
+     check('closed review removes review slot and preserves unique document slot',await documentQueue.count()===1&&await page.locator('[data-offline-queue-review-slot]').count()===0&&await closedQueue.count()<=1&&await page.locator('[data-offline-queue-inline]').count()===await closedQueue.count());
+     if(await closedQueue.isVisible())check('closed review restores single in-flow document status',await closedQueue.evaluate(el=>!!el.closest('[data-offline-queue-document-slot]')&&!['fixed','absolute','sticky'].includes(getComputedStyle(el).position)));
      proof=await generateProof();
      // Clock advancement only in the browser: tests local expiry, not server time.
      stage='b02a-expiry';
