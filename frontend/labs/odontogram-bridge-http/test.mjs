@@ -119,7 +119,17 @@ try{
  for(const width of [1440,768]){
   await page.setViewportSize({width,height:900});await page.bringToFront();
   const base=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
-  const capture=async(label,target)=>{await target.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(evidence,'clinical-zoom200-'+width+'-'+label+'.png'),fullPage:false,scale:'css',animations:'disabled'});};
+  // Native Chrome compositor screenshot via CDP: Playwright's page screenshot at
+  // non-default browser zoom previously produced uniform/near-empty frames.
+  const cdp=await context.newCDPSession(page);
+  const capture=async(label,target)=>{
+   await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const geometry=await target.evaluate(el=>{const r=el.getBoundingClientRect();const x=Math.max(0,Math.min(innerWidth-1,(r.left+r.right)/2)),y=Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2));return {visible:el.contains(document.elementFromPoint(x,y)),dpr:devicePixelRatio,width:innerWidth,height:innerHeight}});
+   assert.ok(geometry.visible&&Math.abs(geometry.dpr/base.dpr-2)<.02,'zoom screenshot target not visible');
+   const shot=await cdp.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+   fs.writeFileSync(path.join(evidence,'clinical-zoom200-'+width+'-'+label+'.png'),Buffer.from(shot.data,'base64'));
+  };
   try{
    execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);
    for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);
@@ -139,7 +149,7 @@ try{
    let reachable=true;for(const control of controls){await control.scrollIntoViewIfNeeded();reachable=reachable&&await control.evaluate(within);}
    check('integrated zoom critical controls individually reachable '+width,reachable&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
    await capture('roles',controls[1]);await capture('actions',controls[4]);
-  }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000})}
+  }finally{await cdp.detach();execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000})}
  }
  // Exercise purge from an actually visible preview and a dirty unsaved role edit.
  await button('Afficher l’aperçu anatomique').click();
