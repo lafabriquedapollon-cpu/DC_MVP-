@@ -608,13 +608,25 @@ try{
          }
          const notices=[...document.querySelectorAll('[data-rht-toaster] > div,[data-offline-queue-viewer]')].filter(n=>{const b=n.getBoundingClientRect();return b.width>0&&b.height>0;}).map(n=>({kind:n.matches('[data-offline-queue-viewer]')?'queue':'toast',rect:rect(n),position:getComputedStyle(n).position}));
          const panels=sections.map(selector=>{const node=document.querySelector(selector);return {selector,rect:rect(node),scrollHeight:node?.scrollHeight??null};});
-         return {viewport,target:rect(el),enabled:!el.disabled,points,scrollers,notices,panels};
+         const toastSlot=document.querySelector('[data-document-toast-slot]');
+         const workspace=document.querySelector('[data-document-toast-workspace]');
+         const slotRect=rect(toastSlot),workspaceRect=rect(workspace);
+         const toastNodes=[...document.querySelectorAll('[data-rht-toaster]')];
+         const toastChildren=toastSlot?[...toastSlot.querySelectorAll('[data-rht-toaster] > div')].filter(n=>{const b=n.getBoundingClientRect();return b.width>0&&b.height>0;}):[];
+         const toastFlow={slotCount:document.querySelectorAll('[data-document-toast-slot]').length,
+           toasterCount:toastNodes.length,insideSlot:toastNodes.length===1&&!!toastSlot?.contains(toastNodes[0]),
+           visibleChildren:toastChildren.length,slot:slotRect,workspace:workspaceRect,
+           childrenInFlow:toastChildren.every(n=>!['fixed','absolute','sticky'].includes(getComputedStyle(n).position)),
+           separate:!!slotRect&&!!workspaceRect&&(slotRect.h===0||slotRect.bottom<=workspaceRect.y+1)};
+         return {viewport,target:rect(el),enabled:!el.disabled,points,scrollers,notices,panels,toastFlow};
        },sections);
        const row={kind,state,width,anchor,...metric};
        uxRows.push(row);
-       fs.writeFileSync(path.join(evidence,'j6-ux-baseline-metrics.json'),JSON.stringify(uxRows,null,2));
-       console.log('J6_UX_BASELINE '+JSON.stringify(row));
-       await page.screenshot({path:path.join(evidence,'ux-baseline-'+kind+'-'+state+'-'+width+'-'+anchor+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+       fs.writeFileSync(path.join(evidence,'j6-ux-after-metrics.json'),JSON.stringify(uxRows,null,2));
+       console.log('J6_UX_AFTER '+JSON.stringify(row));
+       await page.screenshot({path:path.join(evidence,'ux-after-'+kind+'-'+state+'-'+width+'-'+anchor+'.png'),animations:'disabled',mask:[page.locator('input[type=password]')]});
+       assert(metric.toastFlow.slotCount===1&&metric.toastFlow.toasterCount===1&&metric.toastFlow.insideSlot&&metric.toastFlow.childrenInFlow&&metric.toastFlow.separate,'document notification region must be unique, in flow and separate from workspace');
+       if(anchor==='action')assert(metric.points.every(p=>p.inside&&p.hit),'centered action must pass all nine hit tests');
      }
    }
    await page.setViewportSize({width:1440,height:900});
@@ -1406,7 +1418,8 @@ try{
 
  assert.equal(issued.length,5);
  assert.equal(uxRows.length,60);
- console.log('J6_UX_BASELINE_60_CAPTURES_PASS');
+ for(const width of [1440,390])assert(uxRows.some(r=>r.width===width&&r.toastFlow.visibleChildren>0),'actual toast must be observed at '+width);
+ console.log('J6_UX_AFTER_60_CAPTURES_PASS');
  await context.close();
  if(spaFailure){stage='devis-spa-gate';throw Error('J3_SPA_FAILED');}
 }catch(error){
