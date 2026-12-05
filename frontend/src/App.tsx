@@ -23,6 +23,7 @@ import { ActivateTrialPage } from './pages/ActivateTrialPage';
 import { authService } from './services/auth';
 import { CabinetAuthTransitionBoundary } from './components/Auth/CabinetAuthTransitionBoundary';
 import { PatientDraftRouteGuard } from './features/patients/PatientDraftRouteGuard';
+import type { BridgeTransport } from './components/odontogram/BridgeEditorCandidate';
 import { workstationModeService } from './services/workstationMode';
 import { applyRuntimeTheme } from './services/runtimeTheme';
 
@@ -300,7 +301,7 @@ const MobileProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 // ROUTES PROTÉGÉES (avec layout)
 // =============================================================================
 
-const ProtectedRoutes = () => {
+const ProtectedRoutes = ({bridgeTransport}: {bridgeTransport?: BridgeTransport}) => {
   const user = useAuthStore((state) => state.user);
   // A principal/tenant/permission transition must not reuse any mounted
   // dossier, editor, image viewer or async media subtree across identities.
@@ -324,7 +325,7 @@ const ProtectedRoutes = () => {
           <Route path="/accounting" element={<PermissionRoute permission="accounting"><AccountingPage /></PermissionRoute>} />
           <Route path="/patients" element={<PermissionRoute permission="patients"><PatientList /></PermissionRoute>} />
           <Route path="/patients/new" element={<PermissionRoute permission="patients"><AddPatientForm /></PermissionRoute>} />
-          <Route path="/patients/:id" element={<PermissionRoute permission="patients"><PatientDetails /></PermissionRoute>} />
+          <Route path="/patients/:id" element={<PermissionRoute permission="patients"><PatientDetails bridgeTransport={bridgeTransport} /></PermissionRoute>} />
           <Route path="/patients/:id/archives" element={<PermissionRoute permission="patients"><PatientDocuments /></PermissionRoute>} />
           <Route path="/patients/:id/edit" element={<PermissionRoute permission="patients"><EditPatientForm /></PermissionRoute>} />
           <Route path="/settings" element={<PermissionRoute permission="settings"><Settings /></PermissionRoute>} />
@@ -406,7 +407,7 @@ const SmartRootRouter = () => {
 
 import { OfflineQueueViewer, OfflineQueueReviewProvider } from './components/mobile/OfflineQueueViewer';
 
-function App() {
+function App({router}: {router?: ReturnType<typeof createBrowserRouter>} = {}) {
   const [, setAnimatedBg] = useState(() => safeStorage.get('app_background_animated') === 'true');
 
   // Application globale du thème (Persistance) et Paramètres IA
@@ -432,13 +433,13 @@ function App() {
   }, []);
 
   return (
-    <RouterProvider router={cabinetDataRouter} />
+    <RouterProvider router={router ?? (cabinetDataRouter ??= createCabinetDataRouter())} />
   );
 }
 
 // Keep the existing route table intact inside a single data-router root.
 // The draft exit guard must mount ABOVE nested Routes and MainLayout animations.
-function CabinetRouteTree() {
+function CabinetRouteTree({bridgeTransport}: {bridgeTransport?: BridgeTransport}) {
   const location = useLocation();
   useEffect(() => {
     if (['/login','/register','/landing','/download','/activate','/welcome','/terms','/privacy'].includes(location.pathname)) {
@@ -497,7 +498,7 @@ function CabinetRouteTree() {
                   <Route path="/terms" element={<LegalPage type="terms" />} />
                   <Route path="/privacy" element={<LegalPage type="privacy" />} />
                   <Route path="/setup" element={<SetupWizard />} />
-                  <Route path="/*" element={<WorkstationModeGate target="protected"><ProtectedRoutes /></WorkstationModeGate>} />
+                  <Route path="/*" element={<WorkstationModeGate target="protected"><ProtectedRoutes bridgeTransport={bridgeTransport} /></WorkstationModeGate>} />
                 </Routes>
               </Suspense>
             </ProtectedRoute>
@@ -509,8 +510,11 @@ function CabinetRouteTree() {
   );
 }
 
-const cabinetDataRouter = createBrowserRouter([
-  { path: '*', element: <CabinetRouteTree /> },
-]);
+// The normal application uses a single default router with no bridge transport.
+// Only the separately built isolated LAB supplies an explicit candidate transport.
+let cabinetDataRouter: ReturnType<typeof createBrowserRouter> | undefined;
+export function createCabinetDataRouter(bridgeTransport?: BridgeTransport) {
+  return createBrowserRouter([{path:'*',element:<CabinetRouteTree bridgeTransport={bridgeTransport} />}]);
+}
 
 export default App;
