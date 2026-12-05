@@ -13,3 +13,8 @@
 .dc-premium-anatomy-zone[data-selection=pillar]{fill:color-mix(in srgb,var(--primary) 25%,transparent);stroke:var(--primary);stroke-width:3}
 .dc-premium-anatomy-zone[data-selection=pontic]{fill:color-mix(in srgb,var(--primary) 12%,transparent);stroke:var(--primary);stroke-width:3;stroke-dasharray:5 3}
 .dc-premium-bridge-link{stroke:var(--primary);stroke-width:3;stroke-linecap:round;pointer-events:none}
+
+/* Scoped opt-in only for the integrated bridge candidate. */
+.dc-clinical-chart-scroll{max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-inline:contain;border-radius:16px}
+.dc-clinical-chart-scroll .dc-premium-anatomy{min-width:660px}
+.dc-clinical-chart-scroll:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
