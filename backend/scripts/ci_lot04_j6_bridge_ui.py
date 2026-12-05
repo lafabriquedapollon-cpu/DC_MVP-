@@ -54,8 +54,10 @@ def main():
             dossier_refresh=create_refresh_token(desktop_claims(db,actor))
             shell_token=token(db,actor)
             shell_refresh=create_refresh_token(desktop_claims(db,actor))
-        data=json.dumps(dict(token=ids['tok'],refresh=ids['refresh'],dossier_token=ids['fresh'],dossier_refresh=dossier_refresh,shell_token=shell_token,shell_refresh=shell_refresh,station=ids['raw'],cookie=WORKSTATION_COOKIE,patients=patients))
-        run=subprocess.run(["node","frontend/labs/odontogram-bridge-http/test.mjs"],input=data,text=True,timeout=420)
+            fue_token=token(db,actor)
+            fue_refresh=create_refresh_token(desktop_claims(db,actor))
+        data=json.dumps(dict(token=ids['tok'],refresh=ids['refresh'],dossier_token=ids['fresh'],dossier_refresh=dossier_refresh,shell_token=shell_token,shell_refresh=shell_refresh,fue_token=fue_token,fue_refresh=fue_refresh,denied_token=ids['denied_tok'],station=ids['raw'],cookie=WORKSTATION_COOKIE,patients=patients))
+        run=subprocess.run(["node","frontend/labs/odontogram-bridge-http/test.mjs"],input=data,text=True,timeout=600)
         assert run.returncode==0,"browser qualification failed"
     finally:
         server.should_exit=True
