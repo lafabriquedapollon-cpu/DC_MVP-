@@ -1064,34 +1064,21 @@ async def serve_documents(
     db.close()
     return response
 
-# Pièces jointes d'actes — AUTH + tenant requis (stockées dans uploads/actes/).
+# Pièces jointes d'actes — AUTH, permission clinique et référence exacte.
 @app.get("/api/static/uploads/actes/{filename}", include_in_schema=False)
 async def serve_acte_attachment(
     filename: str,
     current_user=Depends(get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    # Path traversal guard
-    safe = os.path.basename(filename)
-    if safe != filename or ".." in filename:
-        raise HTTPException(status_code=403, detail="Chemin non autorisé")
+    from backend.services.acte_attachment_access import authorize_attachment, legacy_attachment_path
 
-    # Retrouver le(s) patient(s) propriétaire(s) via la table Acte.
-    # Aucun fallback disque n'est autorisé si l'ownership DB est absente/ambiguë.
-    from sqlalchemy import cast, String
-    actes = (
-        db.query(models.Acte)
-        .filter(cast(models.Acte.attachments, String).like(f"%{safe}%"))
-        .join(models.Patient, models.Acte.patient_id == models.Patient.id)
-        .all()
-    )
-    if not actes:
-        raise HTTPException(status_code=404, detail="Fichier non référencé")
-    owner_ids = {acte.patient.employer_id for acte in actes}
-    if owner_ids != {current_user.get_employer_id()}:
-        raise HTTPException(status_code=403, detail="Accès refusé")
-
-    return _serve_protected_file(os.path.join(UPLOAD_DIR, "actes"), safe)
+    authorize_attachment(db, current_user, filename)
+    path = legacy_attachment_path(UPLOAD_DIR, filename)
+    # Authorization is complete; the legacy root is unchanged in this pass.
+    response = FileResponse(str(path), headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+    db.close()
+    return response
 
 # Branding cabinet (logos, en-têtes) — AUTH requise, pas de contrôle patient.
 @app.get("/api/static/uploads/clinics/{rel_path:path}", include_in_schema=False)
