@@ -1,0 +1,51 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const fixture=JSON.parse(fs.readFileSync(0,'utf8'));
+const {chromium}=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'))('playwright-core');
+const url='http://127.0.0.1:5173',evidence=process.env.DC_EVIDENCE,rows=[],errors=[],external=[];
+let browser;
+const check=(label,ok)=>{rows.push({label,pass:!!ok});console.log('BRIDGE_UI_CASE '+JSON.stringify(rows.at(-1)));assert.ok(ok,label)};
+try{
+ browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--no-sandbox','--disable-background-networking']});
+ const context=await browser.newContext({viewport:{width:1440,height:900}});
+ await context.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
+ await context.addInitScript(({token,patients})=>{window.__DC_BRIDGE_LAB__={token,patients}},{token:fixture.token,patients:fixture.patients});
+ await context.route('**/*',r=>{if(new URL(r.request().url()).origin===url)return r.continue();external.push('blocked');return r.abort()});
+ const page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));
+ const button=n=>page.getByRole('button',{name:n,exact:true}),status=page.locator('[data-status]');
+ const pick=async(a,b,c)=>{await page.getByLabel('Pilier 1',{exact:true}).selectOption(String(a));await page.getByLabel('Intermédiaire',{exact:true}).selectOption(String(b));await page.getByLabel('Pilier 2',{exact:true}).selectOption(String(c));};
+ const loaded=()=>page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Dossier chargé');
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});await page.goto(url+'/bridge-ui/?before=1');await page.locator('[data-bridge-role]').first().waitFor();await page.screenshot({path:path.join(evidence,'before-b1-'+width+'.png'),fullPage:true,animations:'disabled'});}
+ await page.setViewportSize({width:1440,height:900});await page.goto(url+'/bridge-ui/');await loaded();
+ check('initial real API load',await page.getByText('Aucun bridge renseigné.',{exact:true}).isVisible());
+ check('no implicit role',await page.locator('[data-bridge-role]').count()===0&&await button('Ajouter au brouillon').isDisabled());
+ await pick(14,16,15);check('misplaced pontic refused',await button('Ajouter au brouillon').isDisabled());
+ await pick(14,15,16);check('pending role edit blocks patient switch',await page.getByLabel('Dossier synthétique').isDisabled());
+ await button('Ajouter au brouillon').click();
+ check('explicit roles and two connectors',await page.locator('[data-fdi="15"]').getAttribute('data-bridge-role')==='pontic'&&await page.locator('[data-bridge-link]').count()===2);
+ const endpoint=url+'/api/patients/bridge-lab/'+fixture.patients[0],headers={Authorization:'Bearer '+fixture.token};
+ check('draft not persisted',await (await context.request.get(endpoint,{headers})).json()===null);
+ await pick(16,17,18);check('overlapping group rejected',await button('Ajouter au brouillon').isDisabled());
+ await pick(11,12,13);await button('Ajouter au brouillon').click();
+ check('adjacent distinct groups do not join',await page.locator('[data-bridge-link]').count()===2&&await page.locator('[data-bridge-role]').count()===3&&await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible());
+ await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Enregistré — révision 1');
+ const stored=await (await context.request.get(endpoint,{headers})).json();
+ check('server acknowledgment and exact two groups',stored.revision===1&&stored.snapshot.groups.length===2);
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});check('reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(evidence,'after-candidate-'+width+'.png'),fullPage:true,animations:'disabled'});}
+ await page.reload();await loaded();check('reload preserves revision and groups',await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible()&&await page.getByText('Révision 1',{exact:true}).isVisible());
+ await page.getByLabel('Dossier synthétique').selectOption(String(fixture.patients[1]));await loaded();
+ check('patient switch no leaked group',await page.getByText('Aucun bridge renseigné.',{exact:true}).isVisible()&&await page.locator('[data-bridge-role]').count()===0);
+ await page.getByLabel('Dossier synthétique').selectOption(String(fixture.patients[0]));await loaded();
+ await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();
+ const externalWrite=await context.request.put(endpoint,{headers,data:{...stored.snapshot,expected_revision:1}});assert.equal(externalWrite.status(),200);
+ await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent?.startsWith('Conflit de révision'));
+ check('stale write retains draft and blocks switch',await page.getByRole('heading',{name:'Groupes du dossier (1)'}).isVisible()&&await page.getByLabel('Dossier synthétique').isDisabled());
+ await button('Abandonner le brouillon').click();await button('Recharger le dossier').click();await loaded();
+ check('explicit reconciliation',await page.getByText('Révision 2',{exact:true}).isVisible()&&await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible());
+ await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Enregistré — révision 3');
+ const final=await (await context.request.get(endpoint,{headers})).json();
+ check('explicit removal persisted',final.revision===3&&final.snapshot.groups.length===0);
+ check('no external requests or JS errors',external.length===0&&errors.length===0);
+}finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}
