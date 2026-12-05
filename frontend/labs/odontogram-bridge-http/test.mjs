@@ -236,7 +236,7 @@ try{
  const beforeLegacy=await (await sc.request.get(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh})).json();
  const beforeBridge=await (await sc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:sh})).json();
  const conflict=await sc.request.put(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh,data:{dentition_type:'PEDIATRIC',state:{54:{M:'HEALTHY',D:'HEALTHY',O:'HEALTHY',V:'HEALTHY',P:'HEALTHY'}},expected_revision:beforeLegacy.revision}});
- check('legacy incompatible dentition rejected by real API', [400,409,422].includes(conflict.status()));
+ check('legacy incompatible dentition rejected by real API', conflict.status()===409&&(await conflict.json()).detail==='bridge_v1_dentition_conflict');
  const afterLegacy=await (await sc.request.get(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh})).json();
  const afterBridge=await (await sc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:sh})).json();
  check('legacy conflict preserves exact five faces and bridge revision',JSON.stringify(beforeLegacy)===JSON.stringify(afterLegacy)&&JSON.stringify(beforeBridge)===JSON.stringify(afterBridge));
