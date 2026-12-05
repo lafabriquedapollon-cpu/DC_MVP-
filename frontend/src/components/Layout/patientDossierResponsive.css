@@ -115,3 +115,29 @@
 .dc-clinical-toast-position { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
 .dc-clinical-toast-position > div { position: relative !important; inset: auto !important; transform: none !important; min-width: 0; }
 .dc-clinical-toast-position [role="status"] { min-width: 0; overflow-wrap: anywhere; }
+
+/* Short viewports (including native browser zoom): the two notice regions and
+ * clinical content share a single vertical scroll flow. Keep the same mounted
+ * queue and toaster when resizing, rather than consuming fixed workspace height
+ * or losing pending notices. Other routes keep their original layout. */
+.dc-clinical-scroll-frame { display: contents; }
+@media (max-height: 560px) {
+  .dc-clinical-scroll-frame[data-clinical-flow] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-height: 0;
+    min-width: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .dc-clinical-scroll-frame[data-clinical-flow] > [data-offline-queue-clinical-slot],
+  .dc-clinical-scroll-frame[data-clinical-flow] > [data-clinical-toast-slot] {
+    max-height: none;
+    overflow: visible;
+  }
+  .dc-clinical-scroll-frame[data-clinical-flow] > main {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
