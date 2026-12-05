@@ -404,8 +404,52 @@ try{
    execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);
    for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);
    await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});
-   let accessible=true;for(const control of critical)accessible=(await hit(control))&&accessible;
-   await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-zoom200-'+width);
+   // Native scroll and focus are the user-facing contract. A single scripted
+   // scrollIntoView immediately after resizing is not an accessibility oracle.
+   // Keep its original diagnostic, then exercise real wheel input if needed.
+   const userReach=async target=>{
+    const initiallyCentered=await hit(target);
+    let reached=initiallyCentered;
+    if(!reached){
+     for(let attempt=0;attempt<3&&!reached;attempt++){
+      const g=await target.evaluate(el=>{
+       const frame=el.closest('[data-clinical-flow]'),r=el.getBoundingClientRect();
+       if(!frame)return null;
+       const b=frame.getBoundingClientRect(),top=Math.max(0,b.top),bottom=Math.min(innerHeight,b.bottom);
+       return {x:(Math.max(0,b.left)+Math.min(innerWidth,b.right))/2,y:(top+bottom)/2,delta:(r.top+r.bottom)/2-(top+bottom)/2,scroll:frame.scrollTop};
+      });
+      if(!g||Math.abs(g.delta)<1)break;
+      await fp.mouse.move(g.x,g.y);
+      await fp.mouse.wheel(0,g.delta);
+      await fp.waitForFunction(old=>{const frame=document.querySelector('[data-clinical-flow]');return Math.abs(frame.scrollTop-old)>0.5;},g.scroll,{timeout:1500}).catch(()=>{});
+      // Observe final geometry without another scripted scroll.
+      const actual=await target.evaluate(el=>{
+       const r=el.getBoundingClientRect();
+       const points=[.1,.5,.9].flatMap(x=>[.1,.5,.9].map(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));
+       return {rect:[r.left,r.top,r.right,r.bottom],points,pass:r.width>=24&&r.height>=24&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1&&points.every(Boolean)};
+      });
+      console.log('FUE_REAL_WHEEL '+JSON.stringify({width,control:await target.evaluate(el=>el.getAttribute('aria-label')||el.textContent.trim()),attempt:attempt+1,before:g.scroll,delta:g.delta,...actual}));
+      reached=actual.pass;
+     }
+    }
+    return reached;
+   };
+   let accessible=true;for(const control of critical)accessible=(await userReach(control))&&accessible;
+   // Verify native Tab traversal from the first select, without refocusing
+   // the second and third controls or changing any field value.
+   const first=critical[0],second=critical[1],third=critical[2];
+   const focusVisible=async target=>target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&r.width>=24&&r.height>=24&&r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1&&[.1,.5,.9].every(x=>[.1,.5,.9].every(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));
+   });
+   await first.focus();await userReach(first);
+   let keyboard=await focusVisible(first);
+   await fp.keyboard.press('Tab');await userReach(second);keyboard=(await focusVisible(second))&&keyboard;
+   await fp.keyboard.press('Tab');await userReach(third);keyboard=(await focusVisible(third))&&keyboard;
+   check('FUE native zoom keyboard role traversal '+width,keyboard);
+   const saveReachable=await userReach(fb('Enregistrer les bridges'));
+   accessible=accessible&&saveReachable;
+   await captureFue('queue-toast-zoom200-'+width);
    const notificationReachable=await toastReachable();
    await captureFue('notification-zoom200-'+width);
    const queueReachable=await hit(freduce);
