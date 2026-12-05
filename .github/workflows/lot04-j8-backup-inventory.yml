@@ -1,0 +1,46 @@
+name: LOT04 J8 source inventory
+on:
+  push:
+    branches: [ci/lot04-j8-backup-20261205]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b
+          persist-credentials: false
+      - name: Verify exact tree and inventory without exporting contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b
+          test "$(git rev-parse HEAD^{tree})" = 7cd885f6b8a731920e67b2883600182aef4e8204
+          python - <<'PY'
+          import subprocess, hashlib, json, re, pathlib
+          entries = subprocess.check_output(['git','ls-tree','-rz','HEAD']).split(b'\0')
+          rows=[]; flagged=0
+          for entry in filter(None, entries):
+              meta, path = entry.split(b'\t',1)
+              mode, kind, oid = meta.decode().split()
+              name=path.decode('utf-8')
+              if kind!='blob' or mode=='120000':
+                  flagged+=1
+                  continue
+              data=subprocess.check_output(['git','cat-file','blob',oid])
+              risky=bool(re.search(r'(^|/)(\.env($|\.)|[^/]+\.(db|sqlite3?|sqlcipher|pem|key|p12|pfx|zip|bak))$',name,re.I))
+              risky |= bool(re.search(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[A-Z0-9]{16}',data))
+              if risky: flagged+=1
+              rows.append({'path_sha256':hashlib.sha256(path).hexdigest(),'blob':oid,'size':len(data),'sha256':hashlib.sha256(data).hexdigest(),'flagged':risky})
+          pathlib.Path('inventory').mkdir()
+          pathlib.Path('inventory/manifest.json').write_text(json.dumps({'head':'32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b','tree':'7cd885f6b8a731920e67b2883600182aef4e8204','entries':rows,'flagged':flagged},indent=2))
+          print('INVENTORY_COUNT',len(rows),'REVIEW_REQUIRED',flagged)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j8-inventory-only
+          path: inventory/manifest.json
+          retention-days: 3
