@@ -43,10 +43,11 @@ export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoun
  useLayoutEffect(()=>{onBoundaryChange?.(dirty||needsReload,writeController.current!==null&&busy);return()=>onBoundaryChange?.(false,false)},[dirty,needsReload,busy,onBoundaryChange]);
  function failure(e:unknown){
   const status=(e as {status?:number}|null)?.status;
-  if([401,403,423,404].includes(status)){setLocked(true);setGroups([]);setSaved(null);setEdit(blank());setActive(null);setMessage('Accès indisponible — données masquées.')}
+  if(status!==undefined&&[401,403,423,404].includes(status)){setNeedsReload(false);setLocked(true);setGroups([]);setSaved(null);setEdit(blank());setActive(null);setMessage('Accès indisponible — données masquées.')}
   else {setNeedsReload(true);setMessage(status===409?'Conflit de révision — brouillon conservé. Rechargez explicitement.':'Enregistrement ou lecture non confirmé. Rechargez avant de réessayer.');}
  }
  useEffect(()=>{
+  if(sessionEnded.current)return;
   const controller=new AbortController();readController.current=controller;setBusy(true);setLocked(false);setNeedsReload(false);setSaved(null);setGroups([]);setEdit(blank());setActive(null);setMessage('Chargement…');
   transport(patient,undefined,controller.signal).then(value=>{if(controller.signal.aborted||sessionEnded.current)return;setSaved(value);setGroups(value?.snapshot.groups??[]);setActive(value?.snapshot.groups?.[0]?.group_id??null);setMessage('Dossier chargé');setBusy(false)}).catch(e=>{if(controller.signal.aborted)return;failure(e);setLocked(true);setBusy(false)});
   return ()=>{controller.abort();if(readController.current===controller)readController.current=null;};

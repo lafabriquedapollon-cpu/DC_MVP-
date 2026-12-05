@@ -4,10 +4,12 @@ import {PremiumOdontogramSVG} from '../../src/components/odontogram/PremiumOdont
 import {BridgeEditorCandidate} from '../../src/components/odontogram/BridgeEditorCandidate';
 import {ClinicalHub} from '../../src/features/patients/components/ClinicalHub';
 import {hasUnsavedPatientDraft,isClinicalSaveInFlight} from '../../src/features/patients/patientDocumentBoundary';
-import '../odontogram-j6/theme.generated.css';
+import '../../src/index.css';
 import './style.css';
 // Explicit isolated fixture bootstrap. Ephemeral synthetic token only, no production route.
 const lab=window.__DC_BRIDGE_LAB__;
+const params=new URLSearchParams(location.search);
+document.body.classList.add(params.has('clinical')||params.has('default')?'lab-clinical':'lab-isolated');
 if(lab?.token)sessionStorage.setItem('token',lab.token);
 window.__dcBridgeBoundary=()=>({dirty:hasUnsavedPatientDraft(),saving:isClinicalSaveInFlight()});
 async function api(id,body,signal){

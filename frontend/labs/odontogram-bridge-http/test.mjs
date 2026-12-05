@@ -83,7 +83,15 @@ try{
  await page.getByRole('heading',{name:'Odontogramme enregistré'}).waitFor();
  await page.getByText('Dents renseignées : 14',{exact:true}).waitFor();
  check('normal ClinicalHub has no candidate mount',await page.locator('.bridge-editor').count()===0);
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});
+  await page.screenshot({path:path.join(evidence,'before-clinical-'+width+'.png'),fullPage:true,animations:'disabled'});
+ }
+ await page.setViewportSize({width:1440,height:900});
  await page.goto(url+'/bridge-ui/?clinical=1');await loaded();
+ check('actual product Tailwind clinical grid styles',await page.locator('[data-integrated-hub]').evaluate(el=>{
+  const grid=el.querySelector('[class*="xl:grid-cols-12"]');return !!grid&&getComputedStyle(grid).display==='grid'&&getComputedStyle(grid).gridTemplateColumns.split(' ').length===12;
+ }));
  check('real ClinicalHub mount with recorded adult dentition',await page.locator('[data-integrated-hub] .bridge-editor').count()===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
  await pick(14,15,16);
  check('bridge pending blocks clinical tabs and canonical boundary',await page.getByRole('button',{name:'Examens',exact:true}).isDisabled()&&await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
@@ -94,8 +102,22 @@ try{
  await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Enregistré — révision 1');
  const integrated=await (await context.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers})).json();
  check('integrated save exact and five-face revision preserved',integrated.revision===1&&integrated.snapshot.groups.length===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
- await page.screenshot({path:path.join(evidence,'clinical-hub-1440.png'),fullPage:true,animations:'disabled'});
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});
+  check('integrated clinical page reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:path.join(evidence,'clinical-hub-'+width+'.png'),fullPage:true,animations:'disabled'});
+  await page.locator('.bridge-editor').screenshot({path:path.join(evidence,'clinical-bridge-detail-'+width+'.png'),animations:'disabled'});
+ }
  await page.evaluate(()=>window.dispatchEvent(new Event('digitalcrown:desktop-session-exit')));
  check('session-exit signal clears clinical bridge content',await page.getByText('Accès indisponible — données masquées.',{exact:true}).isVisible()&&await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(url+'/bridge-ui/?clinical=1');await loaded();
+ await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();
+ check('dirty bridge before actual server revocation',await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ const logout=await context.request.post(url+'/api/auth/logout',{headers,data:{refresh_token:''}});
+ check('real server logout revokes token',logout.status()===204&&(await context.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers})).status()===401);
+ await button('Enregistrer les bridges').click();
+ await page.getByText('Accès indisponible — données masquées.',{exact:true}).waitFor();
+ check('revoked session write clears draft and releases boundary',await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty))&&!(await button('Recharger').isDisabled()));
  check('no external requests or JS errors',external.length===0&&errors.length===0);
 }finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}

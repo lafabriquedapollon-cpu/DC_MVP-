@@ -1,4 +1,4 @@
-name: LOT04 J6 B4-C isolated ClinicalHub integration candidate
+name: LOT04 J6 B4-C R2 product CSS and real revocation
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
@@ -84,8 +84,8 @@ jobs:
           printf "%s\n" "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
           xvfb-run -a -s '-screen 0 1600x1200x24' "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
           git diff --exit-code
-          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":38}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
-          echo B4C_BROWSER_38_OF_38_PASS
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":44}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          echo B4C_BROWSER_44_OF_44_PASS
           LAB
       - uses: actions/upload-artifact@v4
         if: always()
