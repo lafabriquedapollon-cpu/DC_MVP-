@@ -49,3 +49,14 @@
 .bridge-editor--embedded{max-width:100%;padding:0;grid-template-columns:minmax(0,1fr)}
 .bridge-editor--embedded .fields{grid-template-columns:minmax(0,1fr)}
 .bridge-editor--embedded .mobile-hint{display:block}
+
+/* Candidate embedding: keep roles and editing visible; the duplicate full chart is opt-in. */
+.bridge-editor--embedded{gap:8px;margin-top:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+.bridge-editor--embedded header{padding:0}
+.bridge-editor--embedded .bridge-title{font-size:1.25rem;margin:0}
+.bridge-editor--embedded .panel{padding:12px}
+.bridge-editor--embedded .context{padding:8px 12px}
+.bridge-editor--embedded .anatomy-scroll{margin-top:8px}
+.bridge-editor--embedded .anatomy>button{max-width:100%;text-align:left}
+.bridge-editor--embedded .group-panel,.bridge-editor--embedded .editor-panel{align-self:start}
+.bridge-editor--embedded .group .role-chip{white-space:normal;overflow-wrap:anywhere}
