@@ -6,6 +6,7 @@ import { useParams } from 'react-router-dom';
 import { DigitalCrownLoader } from '../../components/DigitalCrownLoader';
 import '../../components/Layout/patientDossierResponsive.css';
 import { PatientDetails as PatientDetailsInner } from './PatientDetailsInner';
+import type { BridgeTransport } from '../../components/odontogram/BridgeEditorCandidate';
 import { PatientPractitionerContextPortal } from './components/PatientPractitionerContextPortal';
 import {
   hasUnsavedPatientDraft,
@@ -19,7 +20,8 @@ import {
  * We therefore block rendering until all patient-scoped shared document state has
  * been reset, then mount a fresh patient tree keyed by the current id.
  */
-export const PatientDetails = () => {
+// Optional injected candidate transport; production route supplies no transport.
+export const PatientDetails = ({bridgeTransport}: {bridgeTransport?: BridgeTransport} = {}) => {
   const { id } = useParams();
   const [readyPatientId, setReadyPatientId] = useState<string | null>(null);
   const [sessionExiting, setSessionExiting] = useState(false);
@@ -69,7 +71,7 @@ export const PatientDetails = () => {
   return (
     <>
       {Number.isFinite(patientId) && <PatientPractitionerContextPortal patientId={patientId} />}
-      <PatientDetailsInner key={id} />
+      <PatientDetailsInner key={id} bridgeTransport={bridgeTransport} />
     </>
   );
 };
