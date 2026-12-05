@@ -12,6 +12,8 @@ import {PatientDetails} from '../../src/features/patients/PatientDetails';
 import {PatientDraftRouteGuard} from '../../src/features/patients/PatientDraftRouteGuard';
 import {authService} from '../../src/services/auth';
 import {useAuthStore} from '../../src/stores/useAuthStore';
+import {MobileStorage} from '../../src/services/zka/MobileStorage';
+import toast from 'react-hot-toast';
 // Explicit isolated fixture bootstrap. Ephemeral synthetic token only, no production route.
 const lab=window.__DC_BRIDGE_LAB__;
 const params=new URLSearchParams(location.search);
@@ -47,6 +49,22 @@ async function mountDossier(){
  root.render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}})}><RouterProvider router={router}/></QueryClientProvider>);
 }
 async function mountShell(){
+ // Dedicated disposable browser context. Exercise the actual IndexedDB queue,
+ // with non-authoritative synthetic pairing metadata; never replay these entries.
+ if(lab.fueQueue&&lab.token&&lab.refresh){
+  const restoreDesktop=()=>{localStorage.setItem('token',lab.token);localStorage.setItem('refresh_token',lab.refresh);};
+  if(!sessionStorage.getItem('dc-fue-queue-seeded')){
+   const key=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+   await MobileStorage.saveCredentials({publicId:'f0e0000000000001',masterKey:key,access_token:'LAB_NOT_AUTHORITY',refresh_token:'LAB_NOT_AUTHORITY',device_id:'synthetic-fue-device',api_base_url:location.origin});
+   for(let i=1;i<=4;i++)await MobileStorage.enqueueAction(location.origin+'/api/mobile/appointments/'+(900000+i)+'/status','PATCH',{status:'CONFIRMED'},'synthetic-fue-'+i);
+   restoreDesktop();sessionStorage.setItem('dc-fue-queue-seeded','1');
+  }
+  window.__dcFueQueueRead=async()=> (await MobileStorage.getActionQueue()).map(a=>({id:a.id,method:a.method}));
+  window.__dcFueQueueClear=()=>MobileStorage.clearActionQueue();
+  window.__dcFueQueueCleanup=async()=>{await MobileStorage.clearAll();restoreDesktop();};
+  window.__dcFueToast=()=>toast('Notification synthétique de qualification',{id:'dc-fue-toast',duration:Infinity});
+  window.__dcFueDismiss=()=>toast.dismiss('dc-fue-toast');
+ }
  const {default:RealApp,createCabinetDataRouter}=await import('../../src/App');
  const router=createCabinetDataRouter(lab.candidate&&lab.token?api:undefined);
  // Expose only a navigation command in this separately built synthetic harness.
