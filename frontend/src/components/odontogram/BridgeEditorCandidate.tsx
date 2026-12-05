@@ -60,7 +60,7 @@ export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoun
   window.addEventListener('digitalcrown:desktop-session-exit',end);
   return()=>{window.removeEventListener('digitalcrown:desktop-session-exit',end);readController.current?.abort();writeController.current?.abort();};
  },[]);
- useEffect(()=>{const guard=e=>{if(dirty||busy){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard)},[dirty,busy]);
+ useEffect(()=>{const guard=(e:BeforeUnloadEvent)=>{if(dirty||busy){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard)},[dirty,busy]);
  function discard(){setGroups(saved?.snapshot.groups??[]);setEdit(blank());setActive(saved?.snapshot.groups?.[0]?.group_id??null);setMessage('Brouillon abandonné');}
  function add(){if(!valid||blocked||sessionEnded.current)return;const group={group_id:crypto.randomUUID(),members:valid};setGroups([...groups,group]);setActive(group.group_id);setEdit(blank());setMessage('Brouillon non enregistré');}
  async function save(){
