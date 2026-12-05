@@ -200,6 +200,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           onToggleCrownBot={isPatientRoute ? () => setIsBotOpen(value => !value) : undefined}
         />
         <VoluntaryTutorialPanel />
+        <div className="dc-clinical-scroll-frame" data-clinical-flow={isClinicalDossier || undefined}>
         {isClinicalDossier && <>
           <OfflineQueueClinicalSlot />
           <section aria-label="Notifications cliniques" data-clinical-toast-slot tabIndex={0} className="dc-clinical-toast-slot shrink-0 min-w-0 overflow-y-auto px-3 sm:px-4 lg:px-8">
@@ -240,6 +241,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
             </motion.div>
           </AnimatePresence>
         </main>
+        </div>
       </div>
 
       {associateSidecarEnabled && isBotOpen && !isCommandCabinetLab && (
