@@ -1,0 +1,4 @@
+/* LAB shell only; all ClinicalHub styles come from product index.css. */
+body.lab-isolated,body.lab-clinical{margin:0;background:var(--bg-medical-pearl);color:var(--text-main);min-width:0}
+body.lab-isolated> #root>main{max-width:1000px;margin:auto;padding:clamp(12px,3vw,28px)}
+body.lab-clinical> #root>main{max-width:1440px;margin:auto;padding:clamp(12px,2vw,24px);min-width:0}

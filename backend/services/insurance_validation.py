@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from backend import models
+from backend.services.practitioner_policy import is_assignable_practitioner
 from backend.schemas.insurance_submission import (
     InsuranceDraftStatus,
     InsuranceOrganization,
@@ -82,12 +83,18 @@ def validate_insurance_draft_by_practitioner(
     validated_at: datetime | None = None,
 ) -> InsuranceSubmissionDraft:
     """Rebuild all authoritative gates and return a newly validated immutable snapshot."""
+    # Resolve eligibility independently of HTTP permissions and client provenance.
+    patient = db.query(models.Patient).filter(
+        models.Patient.id == int(draft.patient_id),
+        models.Patient.deleted_at.is_(None),
+    ).first()
+    practitioner = db.query(models.User).filter(models.User.id == int(practitioner_id)).first()
+    if patient is None or practitioner is None or not is_assignable_practitioner(practitioner, int(patient.employer_id)):
+        raise ValueError("INSURANCE_PRACTITIONER_REQUIRED")
+
     source = assert_draft_matches_honoraires_source(db, draft=draft)
     if int(practitioner_id) != int(source.practitioner_id):
         raise ValueError("Only the source Honoraires practitioner can validate this submission")
-    practitioner = db.query(models.User).filter(models.User.id == int(practitioner_id), models.User.is_active.is_(True)).first()
-    if practitioner is None:
-        raise ValueError("Validation practitioner is unavailable")
 
     reference_version = str(draft.reference.ngap_reference_version or "").strip()
     if not reference_version:

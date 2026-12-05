@@ -42,6 +42,7 @@ from backend.services.insurance_template_registry import (
     LockedInsuranceTemplate,
 )
 from backend.services.insurance_validation import validate_insurance_draft_by_practitioner
+from backend.services.practitioner_policy import is_assignable_practitioner
 from backend.services.ngap_reference import DENTAL_NGAP_PRIMARY_PENDING
 from backend.utils.access_control import assert_patient_access
 
@@ -169,6 +170,8 @@ def validate_insurance_submission(
     current_user: models.User = Depends(require_permission("accounting")),
 ):
     assert_patient_access(draft.patient_id, current_user, db)
+    if not is_assignable_practitioner(current_user, int(current_user.get_employer_id())):
+        raise HTTPException(status_code=403, detail="INSURANCE_PRACTITIONER_REQUIRED")
     try:
         return validate_insurance_draft_by_practitioner(
             db,
@@ -187,6 +190,8 @@ def finalize_insurance_submission(
     current_user: models.User = Depends(require_permission("accounting")),
 ):
     assert_patient_access(draft.patient_id, current_user, db)
+    if not is_assignable_practitioner(current_user, int(current_user.get_employer_id())):
+        raise HTTPException(status_code=403, detail="INSURANCE_PRACTITIONER_REQUIRED")
     if draft.validated_by_practitioner_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

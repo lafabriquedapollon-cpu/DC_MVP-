@@ -1,6 +1,7 @@
 import asyncio
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictBool, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, and_, or_
 from typing import List, Optional, Dict
@@ -15,7 +16,7 @@ from backend import models, schemas, database
 from backend.routers.auth import get_current_user, has_permission, is_superadmin_user
 from backend.utils.access_control import assert_patient_access
 from backend.services.document_factory import DocumentFactory
-from backend.services.archive_service import get_archive_service, ReferencedArchiveDeletionDenied
+from backend.services.archive_service import get_archive_service, ReferencedArchiveDeletionDenied, ArchiveMutationConflict
 from backend.services.far_ordonnance_archive_service import archive_far_ordonnance_from_source
 from backend.services.far_ordonnance_bridge import patient_requires_far_ordonnance
 from backend.services.generators.report_gen import ReportGenerator
@@ -77,6 +78,121 @@ def require_document_permission(doc_type: str, current_user: models.User) -> Non
         )
     if not has_permission(current_user, permission):
         raise HTTPException(status_code=403, detail=f"Accès refusé. Permission requise : {permission}.")
+
+class DraftWriteV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: StrictInt
+    payload: Dict
+
+
+def _require_draft_lab_schema(db: Session) -> None:
+    # Candidate routes remain inert outside the explicitly isolated SQLCipher LAB.
+    # Never infer migration readiness from the historical Alembic stamp.
+    from backend.config import settings
+    from backend.core.runtime_safety import is_explicitly_isolated
+    from backend.services.document_draft_store_v15 import TABLE_NAME
+    from sqlalchemy import inspect
+
+    if (settings.ENVIRONMENT != "e2e_install_rehearsal"
+            or os.environ.get("GITHUB_ACTIONS") != "true"
+            or database.engine.dialect.driver != "pysqlcipher"
+            or not is_explicitly_isolated(str(settings.DATABASE_URL))
+            or not inspect(db.connection()).has_table(TABLE_NAME)):
+        raise HTTPException(503, "Brouillons indisponibles : schéma non qualifié")
+
+
+@router.get("/drafts-v15/{patient_id}/{kind}")
+def get_draft_v15(patient_id: int, kind: str, db: Session = Depends(database.get_db),
+                  current_user: models.User = Depends(get_current_user)):
+    from backend.services.document_draft_store_v15 import read_draft
+
+    _require_draft_lab_schema(db)
+    return JSONResponse({"draft": read_draft(db, current_user, patient_id, kind)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.put("/drafts-v15/{patient_id}/{kind}")
+def put_draft_v15(patient_id: int, kind: str, request: DraftWriteV15,
+                  db: Session = Depends(database.get_db),
+                  current_user: models.User = Depends(get_current_user)):
+    from backend.services.document_draft_store_v15 import save_draft
+
+    _require_draft_lab_schema(db)
+    result = save_draft(db, current_user, patient_id, kind, request.expected_revision, request.payload)
+    return JSONResponse({"draft": result}, headers={"Cache-Control": "no-store"})
+
+
+class ValidationPreviewV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: StrictInt
+    author_practitioner_id: StrictInt
+
+
+class ValidationConfirmV15(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proof_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    expected_revision: StrictInt
+    preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirm: StrictBool
+
+
+def _require_validation_lab_schema(db):
+    _require_draft_lab_schema(db)
+    from sqlalchemy import inspect
+    from backend.services.document_validation_v15 import TABLE_NAME
+    if not inspect(db.connection()).has_table(TABLE_NAME):
+        raise HTTPException(503, "Validation indisponible : schéma non qualifié")
+
+
+def _validation_session_jti(http_request: Request) -> str:
+    jti = getattr(http_request.state, "authenticated_access_jti", None)
+    if not isinstance(jti, str) or not jti or len(jti) > 128:
+        raise HTTPException(401, "Session de validation non qualifiée")
+    return jti
+
+
+@router.post("/validation-v15/{patient_id}/{kind}/preview")
+async def validation_preview_v15(patient_id: int, kind: str, request: ValidationPreviewV15, http_request: Request,
+                                db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    session_jti = _validation_session_jti(http_request)
+    row, req, context = validation.current(db,current_user,patient_id,kind,request.author_practitioner_id,session_jti)
+    if row["revision"] != request.expected_revision:
+        raise HTTPException(409,"Révision obsolète")
+    before = (row["id"],row["revision"],row["payload_sha256"],context)
+    # Release read transaction before real PDF generation in its separate session.
+    db.rollback()
+    result = await generate_document(req, archive=False, preview=True, force=False, db=db, current_user=current_user)
+    db.rollback()
+    proof = validation.register_preview(db,current_user,patient_id,kind,request.author_practitioner_id,before,result["pdf_url"],DOCS_DIR,session_jti)
+    return JSONResponse(proof,headers={"Cache-Control":"no-store"})
+
+
+@router.get("/validation-v15/{patient_id}/{kind}/review/{proof_id}")
+def validation_review_v15(patient_id: int, kind: str, proof_id: str, http_request: Request,
+                         db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    import re
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",proof_id):
+        raise HTTPException(404,"Preuve introuvable")
+    result = validation.review_pages(db,current_user,patient_id,kind,proof_id,DOCS_DIR,
+                                     _validation_session_jti(http_request))
+    return JSONResponse(result,headers={"Cache-Control":"no-store, private","Pragma":"no-cache",
+                                        "Referrer-Policy":"no-referrer"})
+
+
+@router.post("/validation-v15/{patient_id}/{kind}/confirm")
+def validation_confirm_v15(patient_id: int, kind: str, request: ValidationConfirmV15, http_request: Request,
+                           db: Session = Depends(database.get_db), current_user: models.User = Depends(get_current_user)):
+    from backend.services import document_validation_v15 as validation
+    _require_validation_lab_schema(db)
+    if request.confirm is not True:
+        raise HTTPException(422,"Confirmation explicite requise")
+    proof = validation.confirm(db,current_user,patient_id,kind,request.proof_id,request.expected_revision,request.preview_sha256,DOCS_DIR,_validation_session_jti(http_request))
+    return JSONResponse(proof,headers={"Cache-Control":"no-store"})
+
 
 def can_read_historic_bilan(patient: models.Patient, actor: models.User) -> bool:
     """DEC-R2-01: dedicated R entitlement, never a general archive CRUD grant.
@@ -210,16 +326,23 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
     def _generate_pdf_in_thread() -> str:
         with database.SessionLocal() as thread_db:
             thread_patient = thread_db.query(models.Patient).filter(models.Patient.id == patient_id).first()
+            # Allocate a private render directory per preview. A tenant-bound
+            # token must not reference bytes another render can overwrite.
+            factory = doc_factory
+            if preview and req.type in {"ordonnance", "certificat", "devis", "honoraires", "note", "libre", "lettre"}:
+                from backend.services.cycle_preview_retention import allocate_preview
+                preview_dir = allocate_preview(DOCS_DIR)
+                factory = DocumentFactory(output_dir=preview_dir, static_dir=STATIC_DIR)
             if req.type == "ordonnance":
-                return doc_factory.create_ordonnance(thread_patient, schemas.OrdonnanceData(**req.data), thread_db, user_id)
+                return factory.create_ordonnance(thread_patient, schemas.OrdonnanceData(**req.data), thread_db, user_id)
             elif req.type == "certificat":
-                return doc_factory.create_certificat(thread_patient, schemas.CertificatData(**req.data), thread_db, user_id)
+                return factory.create_certificat(thread_patient, schemas.CertificatData(**req.data), thread_db, user_id)
             elif req.type == "devis":
-                return doc_factory.create_devis(thread_patient, schemas.DevisData(**req.data), thread_db, user_id)
+                return factory.create_devis(thread_patient, schemas.DevisData(**req.data), thread_db, user_id)
             elif req.type in ["honoraires", "note"]:
-                return doc_factory.create_note_honoraires(thread_patient, schemas.HonorairesData(**req.data), thread_db, user_id)
+                return factory.create_note_honoraires(thread_patient, schemas.HonorairesData(**req.data), thread_db, user_id)
             elif req.type in ["libre", "lettre"]:
-                return doc_factory.create_document_libre(thread_patient, schemas.LibreData(**req.data), thread_db, user_id)
+                return factory.create_document_libre(thread_patient, schemas.LibreData(**req.data), thread_db, user_id)
             elif req.type == "echeancier":
                 if req.data.get("plan_id"):
                     return doc_factory.create_installment_plan(
@@ -470,9 +593,14 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
             from backend.services.document_preview_token import create_document_preview_token
 
             rel_preview_path = pdf_url[len("static/documents/"):]
+            issued = int(time.time())
+            if req.type in {"ordonnance", "certificat", "devis", "honoraires", "note", "libre", "lettre"}:
+                from backend.services.cycle_preview_retention import complete_preview
+                complete_preview(DOCS_DIR, pdf_path, issued)
             preview_token = create_document_preview_token(
                 current_user.get_employer_id(),
                 rel_preview_path,
+                now=issued,
             )
             pdf_url = f"{pdf_url}?preview_token={preview_token}"
 
@@ -530,6 +658,8 @@ async def generate_document(req: schemas.DocumentRequest, archive: bool = False,
         db.rollback()
         _restore_financial_edit_files()
         msg = str(e)
+        if isinstance(e, ArchiveMutationConflict):
+            raise HTTPException(status_code=409, detail=msg) from e
         if msg.startswith("DOUBLE_DETECTED:"):
             raise HTTPException(status_code=409, detail={"code": "DOUBLE_DETECTED", "message": msg[len("DOUBLE_DETECTED:"):].strip()})
         logger.error(f"Erreur Génération (ValueError) : {e}")
@@ -627,7 +757,7 @@ async def archive_document(patient_id: int, doc_type: schemas.DocumentType, file
         # safe, explicit HTTP refusals, not unhandled internal server errors.
         detail = str(exc)
         raise HTTPException(
-            status_code=409 if "céphalométrique officielle" in detail else 400,
+            status_code=409 if isinstance(exc, ArchiveMutationConflict) or "céphalométrique officielle" in detail else 400,
             detail=detail,
         ) from exc
     doc_dict = {c.key: getattr(doc, c.key) for c in doc.__table__.columns}

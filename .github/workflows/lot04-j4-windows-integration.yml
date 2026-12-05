@@ -1,0 +1,67 @@
+name: LOT04 J4-W1 R4 canonical font fixture and native campaigns LAB
+on:
+  push:
+    branches: [recovery/lot04-j4b-20261203]
+    paths: ['.github/workflows/lot04-j4-windows-integration.yml']
+permissions:
+  contents: read
+jobs:
+  windows-j4:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3d6b175fca2d859f4ec8596477c68308a0983a67
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify candidate and install pinned runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne '3d6b175fca2d859f4ec8596477c68308a0983a67') { throw 'HEAD_MISMATCH' }
+          Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+          $py = Join-Path $venv 'Scripts\python.exe'
+          "DC_W1_VENV=$venv" >> $env:GITHUB_ENV
+          "DC_W1_PYTHON=$py" >> $env:GITHUB_ENV
+          & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None; print('J4W1_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'RUNTIME_DEPENDENCIES_FAILED' }
+          & $py -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+          & $py -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_PROVISION_FAILED' }
+      - name: Full font qualification and native SQLCipher transaction campaigns
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_latin_fonts
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_QUALIFICATION_FAILED' }
+          foreach ($case in @('crash','restore','context','filesystem')) {
+            Write-Host "J4W1_CAMPAIGN_START $case"
+            & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_j4_windows_campaign $case
+            if ($LASTEXITCODE -ne 0) { throw "WINDOWS_J4_CAMPAIGN_FAILED $case" }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+      - name: Remove isolated test environment
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:DC_W1_VENV
+          if ($v) {
+            if ((Split-Path -Parent $v) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $v) -notmatch '^dc-j4w1-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP_PATH' }
+            if (Test-Path -LiteralPath $v) { Remove-Item -LiteralPath $v -Recurse -Force }
+            if (Test-Path -LiteralPath $v) { throw 'VENV_CLEANUP_FAILED' }
+            Write-Host 'J4W1_VENV_CLEANUP_PASS'
+          }

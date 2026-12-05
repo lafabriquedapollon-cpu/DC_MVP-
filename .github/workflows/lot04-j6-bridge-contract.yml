@@ -1,0 +1,53 @@
+name: LOT04 J6 B2 explicit bridge contract candidate
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6-bridge-contract.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact candidate and pinned contract dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "604633346e3baafa9e228181a7932a5e14ff7480"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot04-j6-bridge-contract.yml"
+          test "$(git rev-parse HEAD:backend/schemas/odontogram_bridges.py)" = "$(git rev-parse HEAD^:backend/schemas/odontogram_bridges.py)"
+          test "$(git rev-parse HEAD:backend/scripts/ci_lot04_j6_bridge_contract.py)" = "87d4db334275208b3077ae1d196bf0ab263d2d7d"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          mkdir -p "$RUNNER_TEMP/dc-bridge-contract"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/dc-bridge-contract/head.txt"
+      - name: Offline synthetic contract validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ns="dc-bridge-contract-$GITHUB_RUN_ID"
+          sudo ip netns add "$ns"
+          trap 'sudo ip netns del "$ns"' EXIT
+          sudo ip netns exec "$ns" ip link set lo up
+          test "$(sudo ip netns exec "$ns" ip -o link show | wc -l)" -eq 1
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$RUNNER_TEMP" ENVIRONMENT=schema-rehearsal DC_EVIDENCE="$RUNNER_TEMP/dc-bridge-contract" python -B -m backend.scripts.ci_lot04_j6_bridge_contract
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot04-j6-bridge-contract
+          path: ${{ runner.temp }}/dc-bridge-contract/
+          if-no-files-found: error
+          retention-days: 3

@@ -36,10 +36,15 @@ if (_authChannel) {
       // Cookies HttpOnly posés par le backend — pas d'écriture localStorage ici
     } else if (e.data?.type === 'LOGOUT') {
       // Un autre onglet a déclenché le logout — on coupe aussi ici
-      _authFailed = true;
-      localStorage.removeItem('token');
-      localStorage.removeItem('refresh_token');
-      if (window.location.pathname !== '/login') window.location.href = '/login';
+      if (window.location.pathname.startsWith('/mobile')) {
+        // Preserve the existing mobile logout path; this boundary is desktop-only.
+        _authFailed = true;
+        localStorage.removeItem('token');
+        localStorage.removeItem('refresh_token');
+        window.location.href = '/login';
+      } else {
+        completeDesktopSessionExit(false);
+      }
     }
   };
 }
@@ -48,6 +53,22 @@ let _refreshing: Promise<boolean> | null = null;
 // Coupe-circuit : dès qu'un logout est déclenché, toutes les requêtes suivantes
 // sont annulées immédiatement sans toucher le serveur.
 let _authFailed = false;
+
+// Internal, synchronous lifecycle signal: never carries patient data or tokens.
+// Only confirmed logout / exhausted authentication / an existing logout broadcast
+// invoke this path. Ordinary patient navigation retains its draft veto.
+export const DESKTOP_SESSION_EXIT_EVENT = 'digitalcrown:desktop-session-exit';
+export function completeDesktopSessionExit(broadcast = true): void {
+  _authFailed = true;
+  window.dispatchEvent(new Event(DESKTOP_SESSION_EXIT_EVENT));
+  localStorage.removeItem('token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('auth-storage');
+  sessionStorage.removeItem('token');
+  sessionStorage.removeItem('refresh_token');
+  if (broadcast) _authChannel?.postMessage({ type: 'LOGOUT' });
+  if (window.location.pathname !== '/login') window.location.replace('/login');
+}
 
 export function resetAuthState() {
   _authFailed = false;
@@ -245,11 +266,7 @@ api.interceptors.response.use(
       if (window.location.pathname.startsWith('/mobile')) {
         return Promise.reject(error);
       }
-      _authFailed = true;
-      localStorage.removeItem('token');
-      localStorage.removeItem('refresh_token');
-      _authChannel?.postMessage({ type: 'LOGOUT' });
-      if (window.location.pathname !== '/login') window.location.href = '/login';
+      completeDesktopSessionExit();
     } else if (status === 402) {
       // Licence expirée ou invalide (Soft-Lock) — ne pas interrompre la session mobile
       if (window.location.pathname !== '/login' && !(window as any)._isRedirecting402 && !window.location.pathname.startsWith('/mobile')) {

@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { hasUnsavedPatientDocumentDraft, resetPatientDocumentBoundary } from './patientDocumentBoundary';
+import { hasUnsavedPatientDraft, isClinicalSaveInFlight, subscribeClinicalDraft, resetPatientDocumentBoundary } from './patientDocumentBoundary';
 import { usePatientDraftExitBlocker } from './patientDraftNavigationGate';
 
 /**
@@ -18,13 +18,14 @@ export function PatientDraftRouteGuard({ children }: { children: ReactNode }) {
     : null;
   const previousScope = useRef<string | null>(null);
   const stayButton = useRef<HTMLButtonElement>(null);
+  const clinicalSaving = useSyncExternalStore(subscribeClinicalDraft, isClinicalSaveInFlight);
 
   useEffect(() => {
     const previous = previousScope.current;
     // Invalidation is not an undoable patient switch. Never retain sensitive
     // in-progress document stores across logout, role change or account switch.
     const identityChanged = Boolean(previous && previous !== scope);
-    if (identityChanged || (!scope && hasUnsavedPatientDocumentDraft())) {
+    if (identityChanged || (!scope && hasUnsavedPatientDraft())) {
       resetPatientDocumentBoundary();
     }
     previousScope.current = scope;
@@ -67,7 +68,7 @@ export function PatientDraftRouteGuard({ children }: { children: ReactNode }) {
             </h2>
             <p id="patient-draft-exit-description" className="mt-2 text-sm text-slate-700">
               Vous avez des modifications non enregistrées dans ce dossier.
-              Voulez-vous rester pour les conserver ou quitter sans sauvegarder ?
+              {clinicalSaving ? 'Un enregistrement clinique est en cours. Restez sur ce dossier jusqu’à la réponse du serveur.' : 'Voulez-vous rester pour les conserver ou quitter sans sauvegarder ?'}
             </p>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
               <button
@@ -81,7 +82,8 @@ export function PatientDraftRouteGuard({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={discardAndProceed}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
+                disabled={clinicalSaving}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Quitter sans sauvegarder
               </button>

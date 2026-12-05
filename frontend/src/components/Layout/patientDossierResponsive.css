@@ -4,7 +4,7 @@
  */
 
 @media (max-width: 1023px) {
-  body:has([data-flow-patient-surface]) [data-rht-toaster] {
+  body:has([data-flow-patient-surface]) [data-rht-toaster]:not(.dc-clinical-toast-position) {
     /* Detail-mode notifications stay below patient identity and safe areas. */
     top: auto !important;
     bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
@@ -12,8 +12,8 @@
     pointer-events: none !important;
   }
 
-  body:has([data-flow-patient-surface]) [data-rht-toaster] > div,
-  body:has([data-flow-patient-surface]) [data-rht-toaster] [role="status"] {
+  body:has([data-flow-patient-surface]) [data-rht-toaster]:not(.dc-clinical-toast-position) > div,
+  body:has([data-flow-patient-surface]) [data-rht-toaster]:not(.dc-clinical-toast-position) [role="status"] {
     pointer-events: none !important;
   }
 }
@@ -103,5 +103,42 @@
 
   body:has([data-flow-patient-surface]) [aria-label="Modalités d’imagerie"] > button {
     justify-content: center !important;
+  }
+}
+
+/* Clinical-only: preserve all toast content and expiry, with no floating layer
+ * above clinical controls, including at native 200% zoom. Bounded, separately
+ * scrollable space leaves the clinical workspace available. */
+.dc-clinical-toast-slot { max-height: 18dvh; padding-block: 0.25rem; }
+.dc-clinical-toast-slot:not(:has([data-rht-toaster] > div)) { display: none; }
+.dc-clinical-toast-slot:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.dc-clinical-toast-position { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.dc-clinical-toast-position > div { position: relative !important; inset: auto !important; transform: none !important; min-width: 0; }
+.dc-clinical-toast-position [role="status"] { min-width: 0; overflow-wrap: anywhere; }
+
+/* Short viewports (including native browser zoom): the two notice regions and
+ * clinical content share a single vertical scroll flow. Keep the same mounted
+ * queue and toaster when resizing, rather than consuming fixed workspace height
+ * or losing pending notices. Other routes keep their original layout. */
+.dc-clinical-scroll-frame { display: contents; }
+@media (max-height: 560px) {
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-height: 0;
+    min-width: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > [data-offline-queue-clinical-slot],
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > [data-clinical-toast-slot],
+  .dc-clinical-scroll-frame[data-document-flow] > [data-document-toast-slot] {
+    max-height: none;
+    overflow: visible;
+  }
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > main {
+    flex: 0 0 auto;
+    overflow: visible;
   }
 }

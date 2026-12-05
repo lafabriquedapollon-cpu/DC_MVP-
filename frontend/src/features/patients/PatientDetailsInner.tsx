@@ -38,6 +38,7 @@ import { PanoramicStudio } from '../panoramic/PanoramicStudio';
 import { DocumentHub } from '../admin/DocumentHub';
 import { PatientDocuments } from './PatientDocuments';
 import { ClinicalHub } from './components/ClinicalHub';
+import type { BridgeTransport } from '../../components/odontogram/BridgeEditorCandidate';
 import { PatientJourney } from './components/PatientJourney';
 import { PatientFinances } from './components/PatientFinances';
 import { PatientRvgPanel } from './components/PatientRvgPanel';
@@ -88,7 +89,7 @@ const userRoleValue = (role: unknown): string => {
   return '';
 };
 
-export const PatientDetails = () => {
+export const PatientDetails = ({bridgeTransport}: {bridgeTransport?: BridgeTransport} = {}) => {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -537,7 +538,7 @@ export const PatientDetails = () => {
               <PatientJourney patientId={Number(id)} />
             </>
           )}
-          {activeTab === 'clinical' && <ClinicalHub patientId={Number(id)} />}
+          {activeTab === 'clinical' && <ClinicalHub patientId={Number(id)} bridgeTransport={bridgeTransport} />}
 
           {isDocuments && (
             <div className="h-full min-h-0 flex flex-col gap-3">

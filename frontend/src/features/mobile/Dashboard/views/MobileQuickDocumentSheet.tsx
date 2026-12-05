@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, FileText, Loader2
 import { MobileStorage } from '../../../../services/zka/MobileStorage';
 import { mobileFetch } from '../../../../services/zka/mobileFetch';
 import { CryptoService } from '../../../../services/zka/CryptoService';
+import { FinalizedDeliveryLab, deliveryLabEnabled, DELIVERY_KINDS, type DeliveryKind } from '../../../documents/FinalizedDeliveryLab';
 
 export type MobileQuickDocumentType = 'ordonnance' | 'certificat' | 'devis' | 'honoraires' | 'libre';
 
@@ -78,7 +79,21 @@ async function decryptCapabilities(response: Response, masterKey: string): Promi
   };
 }
 
-export function MobileQuickDocumentSheet({ patient, preview = false, onClose }: { patient: PatientIdentity; preview?: boolean; onClose: () => void }) {
+export function MobileQuickDocumentSheet(props:{ patient: PatientIdentity; preview?: boolean; onClose: () => void }){
+  if(deliveryLabEnabled&&!props.preview)return <PocketDeliveryLab key={props.patient.id} patient={props.patient} onClose={props.onClose}/>;
+  return <LegacyQuickDocumentSheet {...props}/>;
+}
+function PocketDeliveryLab({patient,onClose}:{patient:PatientIdentity;onClose:()=>void}){
+  const [kind,setKind]=useState<DeliveryKind>('libre');
+  return <div data-mobile-quick-document className="fixed inset-0 z-[80] bg-black/35 flex items-end sm:items-center justify-center">
+    <section role="dialog" aria-label="Remise documentaire LAB" className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-t-3xl bg-card p-4 space-y-3">
+      <div className="flex justify-between gap-3 items-center"><h2 className="min-w-0 break-words text-lg font-bold text-text-main">{patient.name}</h2><button type="button" onClick={onClose} className="min-h-11 min-w-11" aria-label="Fermer">×</button></div>
+      <label className="block text-sm text-text-main">Type documentaire<select value={kind} onChange={e=>setKind(e.target.value as DeliveryKind)} className="block w-full min-h-11 rounded-xl border border-border-main bg-background p-2">{DELIVERY_KINDS.map(k=><option key={k.kind} value={k.kind}>{k.label}</option>)}</select></label>
+      <FinalizedDeliveryLab key={patient.id+kind} patientId={String(patient.id)} kind={kind} audience="pocket"/>
+    </section>
+  </div>;
+}
+function LegacyQuickDocumentSheet({ patient, preview = false, onClose }: { patient: PatientIdentity; preview?: boolean; onClose: () => void }) {
   const [capabilities, setCapabilities] = useState<DocumentCapabilities | null>(preview ? ALL_CAPABILITIES : null);
   const [medicalAlert, setMedicalAlert] = useState<string | null>(patient.medicalAlert ?? null);
   const [type, setType] = useState<MobileQuickDocumentType | null>(null);

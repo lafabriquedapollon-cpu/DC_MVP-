@@ -76,11 +76,8 @@ def _apply_author_before_insert(_mapper, _connection, target) -> None:
 
 
 def _apply_author_before_update(_mapper, _connection, target) -> None:
-    """A regenerated file gets the current author and loses any stale signature proof."""
+    """Changed bytes require fresh provenance; generic imports inherit no clinical author."""
     author_id = get_document_author_practitioner_id()
-    if author_id is None:
-        return
-
     state = inspect(target)
     file_changed = state.attrs.file_hash.history.has_changes()
     if not file_changed:

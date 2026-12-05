@@ -2,6 +2,8 @@ import React, { useEffect } from 'react';
 import { Sidebar } from '../Sidebar';
 import { Header } from '../Header';
 import { LicenseBanner } from '../LicenseBanner';
+import { OfflineQueueClinicalSlot } from '../mobile/OfflineQueueViewer';
+import { Toaster } from 'react-hot-toast';
 import { useEliteStore } from '../../stores/useEliteStore';
 import { useSettingsStore } from '../../features/admin/Settings/hooks/useSettingsStore';
 import { useAuthStore } from '../../stores/useAuthStore';
@@ -160,6 +162,8 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
   const r5PatientPolishEnabled = r5SignaturePrefsEnabled && isPatientRoute;
   const isDocumentStudio = /^\/patients\/\d+$/.test(location.pathname)
     && new URLSearchParams(location.search).get('tab') === 'admin';
+  const isClinicalDossier = /^\/patients\/\d+\/?$/.test(location.pathname)
+    && new URLSearchParams(location.search).get('tab') === 'clinical';
   const showPractitionerContext = ['/dashboard', '/agenda', '/settings'].includes(location.pathname);
 
   React.useEffect(() => {
@@ -196,8 +200,17 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           onToggleCrownBot={isPatientRoute ? () => setIsBotOpen(value => !value) : undefined}
         />
         <VoluntaryTutorialPanel />
+        <div className="dc-clinical-scroll-frame" data-clinical-flow={isClinicalDossier || undefined} data-document-flow={isDocumentStudio || undefined}>
+        {isClinicalDossier && <OfflineQueueClinicalSlot />}
+        {(isClinicalDossier || isDocumentStudio) && (
+          <section aria-label={isClinicalDossier ? "Notifications cliniques" : "Notifications documentaires"} data-clinical-toast-slot={isClinicalDossier || undefined} data-document-toast-slot={isDocumentStudio || undefined} tabIndex={0} className="dc-clinical-toast-slot shrink-0 min-w-0 overflow-y-auto px-3 sm:px-4 lg:px-8">
+            <Toaster containerClassName="dc-clinical-toast-position" position="top-center"
+              containerStyle={{ position: 'relative', inset: 'auto', zIndex: 0 }}
+              toastOptions={{ style: { borderRadius: '16px', fontWeight: 700, fontSize: '13px', maxWidth: '100%', overflowWrap: 'anywhere' }, success: { duration: 3000 }, error: { duration: 5000 } }} />
+          </section>
+        )}
 
-        <main className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-0 flex flex-col custom-scrollbar ${isDocumentStudio ? 'p-2 sm:p-4 lg:p-8' : r5PatientPolishEnabled ? 'p-3 sm:p-4 lg:px-5 lg:pt-3 lg:pb-5' : 'p-3 sm:p-4 lg:p-8'}`}>
+        <main data-document-toast-workspace={isDocumentStudio || undefined} data-offline-queue-clinical-workspace={isClinicalDossier || undefined} className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-0 flex flex-col custom-scrollbar ${isDocumentStudio ? 'p-2 sm:p-4 lg:p-8' : r5PatientPolishEnabled ? 'p-3 sm:p-4 lg:px-5 lg:pt-3 lg:pb-5' : 'p-3 sm:p-4 lg:p-8'}`}>
           {r5SignaturePrefsEnabled ? (
             <R5SignaturePreferencesPanel user={user} mode={r4SignatureMode} onChange={setR4SignatureMode}
               compactOnPatientRoute={isPatientRoute} />
@@ -228,6 +241,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
             </motion.div>
           </AnimatePresence>
         </main>
+        </div>
       </div>
 
       {associateSidecarEnabled && isBotOpen && !isCommandCabinetLab && (

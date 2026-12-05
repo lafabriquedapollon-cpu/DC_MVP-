@@ -1,9 +1,14 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useLayoutEffect } from 'react';
 import { cn } from '../../utils/cn';
+import { OfflineQueueDocumentSlot } from '../../components/mobile/OfflineQueueViewer';
 
 // Composants Modulaires
 import { StudioHeader } from './DocumentStudio/StudioHeader';
 import { StudioTabs } from './DocumentStudio/StudioTabs';
+import { LibreDraftControlsV15, CertificateDraftControlsV15, PrescriptionDraftControlsV15, QuoteDraftControlsV15, FeesDraftControlsV15 } from './DocumentStudio/LibreDraftControlsV15';
+import { setPrescriptionDirty } from './DocumentStudio/PrescriptionDirtyState';
+import { setCertificateDirty } from './DocumentStudio/CertificateDirtyState';
+import { setLibreDirty } from './DocumentStudio/LibreDirtyState';
 import { StudioFooter } from './DocumentStudio/StudioFooter';
 import { DocumentHubPreview } from './DocumentStudio/DocumentHubPreview';
 import { DocumentHubDialogs } from './DocumentStudio/DocumentHubDialogs';
@@ -96,7 +101,8 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
     setPaymentStatus('EN_ATTENTE');
     setIsGlobalNote(false);
     setInstallments([]);
-  }, [setPaymentMode, setPaymentStatus, setIsGlobalNote, setInstallments]);
+    if (import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true') setIsAccounted(true);
+  }, [setPaymentMode, setPaymentStatus, setIsGlobalNote, setInstallments, setIsAccounted]);
 
   const {
     activeTab,
@@ -114,6 +120,16 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
   const patientDetails = useDocumentHubPatient(patientId);
   const [selectedTeethFromOdontogram, setSelectedTeethFromOdontogram] = useState<SelectedSurfaceData[]>([]);
   const [echeancierPayload, setEcheancierPayload] = useState<any>(null);
+
+  // LAB only: prevent a global accounting editor from surviving a patient/account boundary.
+  // Leave same-patient Devis -> Honoraires navigation and existing archive editing unchanged.
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || import.meta.env.VITE_DOCUMENT_DRAFT_LAB !== 'true' || editData) return;
+    useAccountingStore.getState().reset();
+    setSelectedTeethFromOdontogram([]);
+    setDocDate(new Date().toISOString().split('T')[0]);
+    return () => { useAccountingStore.getState().reset(); };
+  }, [patientId, user?.id, editData]);
 
   const generatorParams = useMemo(() => ({
     patientId, patientDetails, activeTab, drugs, certifType, certifDays, certifStartDate, certifCustomMotif,
@@ -263,14 +279,18 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
     );
   }
 
+  const validationLab = import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData;
+  const accounting = activeTab === 'devis' || activeTab === 'honoraires';
+
   return (
     <div className="relative w-full h-full overflow-hidden flex animate-in fade-in duration-700">
       <div className={cn(
         "flex-1 h-full flex flex-col px-4 sm:px-8 pt-6 gap-3 overflow-y-auto bg-transparent dark:bg-slate-900/50 transition-all duration-500 custom-scrollbar",
-        activeTab === 'honoraires' ? "pb-44 sm:pb-36" : activeTab === 'devis' ? "pb-28 sm:pb-28" : "pb-32",
+        validationLab && accounting ? "pb-20" : activeTab === 'honoraires' ? "pb-44 sm:pb-36" : activeTab === 'devis' ? "pb-28 sm:pb-28" : "pb-32",
         sideStudioType === 'PREVIEW' ? "xl:pr-[570px]" : ""
       )}>
         <StudioHeader
+          validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
           patientName={patientName}
           docDate={docDate}
           onDateChange={setDocDate}
@@ -284,8 +304,57 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
         />
 
         <StudioTabs data-tour="document-tabs" activeTab={activeTab} onTabChange={handleTabChange} allowedTabs={allowedTabs} />
+        <OfflineQueueDocumentSlot />
 
         <DocumentHubContent
+          draftControls={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'libre' && patientId && user && allowedTabs.includes('libre') ? (
+            <LibreDraftControlsV15 key={user.id + ':' + patientId + ':libre'} patientId={patientId}
+              value={{editor_schema:'libre-v1',title:libreTitle,content:libreContent,custom_patient:libreCustomPatient,custom_date:libreCustomDate,doc_date:docDate,hide_patient_header:libreHideHeader,page_size:librePageSize,alignment:libreAlignment}}
+              onRestore={d=>{
+                setLibreTitle(d.title); setLibreContent(d.content); setLibreCustomPatient(d.custom_patient);
+                setLibreCustomDate(d.custom_date); setDocDate(d.doc_date); setLibreHideHeader(d.hide_patient_header);
+                setLibrePageSize(d.page_size); setLibreAlignment(d.alignment);
+                setLibreDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'certificat' && patientId && user && allowedTabs.includes('certificat') ? (
+            <CertificateDraftControlsV15 key={user.id + ':' + patientId + ':certificat'} patientId={patientId}
+              value={{editor_schema:'certificat-v1',certif_type:certifType,days:certifDays,start_date:certifStartDate,custom_content:certifCustomMotif,doc_date:docDate}}
+              onRestore={d=>{
+                setCertifType(d.certif_type); setCertifDays(d.days); setCertifStartDate(d.start_date);
+                setCertifCustomMotif(d.custom_content); setDocDate(d.doc_date);
+                setCertificateDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'ordonnance' && patientId && user && allowedTabs.includes('ordonnance') ? (
+            <PrescriptionDraftControlsV15 key={user.id + ':' + patientId + ':ordonnance'} patientId={patientId}
+              value={{editor_schema:'ordonnance-v1',drugs,indication:prescriptionIndication,show_legal_annotations:showLegalAnnotations,doc_date:docDate}}
+              onRestore={d=>{
+                setDrugs(d.drugs); setPrescriptionIndication(d.indication); setShowLegalAnnotations(d.show_legal_annotations); setDocDate(d.doc_date);
+                setPrescriptionDirty(true); generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'devis' && patientId && user && allowedTabs.includes('devis') ? (
+            <QuoteDraftControlsV15 key={user.id + ':' + patientId + ':devis'} patientId={patientId}
+              value={{editor_schema:'devis-v1',items,doc_date:docDate}}
+              onRestore={d=>{
+                setItems(d.items); setDocDate(d.doc_date);
+                setSelectedTeethFromOdontogram([]);
+                generator.setHasChanges(true);
+              }}
+            />
+          ) : import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData && activeTab === 'honoraires' && patientId && user && allowedTabs.includes('honoraires') ? (
+            <FeesDraftControlsV15 key={user.id + ':' + patientId + ':honoraires'} patientId={patientId}
+              value={{editor_schema:'honoraires-v1',items,doc_date:docDate,payment_status:paymentStatus,payment_mode:paymentMode,is_accounted:isAccounted,is_global_note:isGlobalNote,installments}}
+              onRestore={d=>{
+                setItems(d.items); setDocDate(d.doc_date);
+                setPaymentStatus(d.payment_status); setPaymentMode(d.payment_mode);
+                setIsAccounted(d.is_accounted); setIsGlobalNote(d.is_global_note); setInstallments(d.installments);
+                setSelectedTeethFromOdontogram([]);
+                generator.setHasChanges(true);
+              }}
+            />
+          ) : undefined}
           activeTab={activeTab}
           patientId={patientId}
           showLegalAnnotations={showLegalAnnotations}
@@ -322,8 +391,10 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
           generator={generator}
         />
 
-        {activeTab !== 'devis' && activeTab !== 'honoraires' && (
+        {(!accounting || validationLab) && (
+          <div data-lab-accounting-flow={accounting && validationLab ? 'true' : undefined} className="min-w-0 shrink-0">
           <StudioFooter
+            validationLab={validationLab}
             loading={generator.loading}
             activeTab={activeTab}
             onGenerate={generator.handleGenerate}
@@ -334,10 +405,11 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
             sideStudioType={sideStudioType}
             onTogglePreview={() => setSideStudioType(prev => prev === 'PREVIEW' ? 'NONE' : 'PREVIEW')}
           />
+          </div>
         )}
       </div>
 
-      {(activeTab === 'devis' || activeTab === 'honoraires') && (
+      {accounting && !validationLab && (
         <div
           data-accounting-action-dock
           className={cn(
@@ -346,6 +418,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ patientId, patientName
           )}
         >
           <StudioFooter
+            validationLab={import.meta.env.DEV && import.meta.env.VITE_DOCUMENT_DRAFT_LAB === 'true' && !editData}
             loading={generator.loading}
             activeTab={activeTab}
             onGenerate={generator.handleGenerate}

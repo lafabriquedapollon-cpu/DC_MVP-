@@ -1,0 +1,51 @@
+name: LOT04 J6 B1 explicit bridge rendering qualification
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6-odontogram-product-component.yml', 'frontend/labs/odontogram-product/**', 'frontend/src/components/odontogram/PremiumOdontogramSVG.tsx', 'frontend/src/components/odontogram/anatomicalReference.*', 'frontend/src/components/odontogram/premiumAnatomical.css']
+permissions:
+  contents: read
+jobs:
+  product-component:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact candidate and build
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "d0b705b68a55fd3d15e5830824b52bb76b8a18ab"
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/dc-product-browser" "$RUNNER_TEMP/dc-product-evidence"
+          npm install --prefix "$RUNNER_TEMP/dc-product-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node labs/odontogram-j6/prepare.mjs --anatomical
+          node node_modules/vite/bin/vite.js build --config labs/odontogram-product/vite.config.mjs
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/dc-product-evidence/head.txt"
+      - name: Actual product renderer in isolated browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool
+          ns="dc-odonto-product-$GITHUB_RUN_ID"
+          sudo ip netns add "$ns"
+          trap 'sudo ip netns del "$ns"' EXIT
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$RUNNER_TEMP" DC_EVIDENCE="$RUNNER_TEMP/dc-product-evidence" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-product-browser" DC_CHROME="$(command -v google-chrome || command -v chromium)" xvfb-run -a -s '-screen 0 1600x1200x24' node frontend/labs/odontogram-product/test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot04-j6-odontogram-product-component
+          path: ${{ runner.temp }}/dc-product-evidence/
+          if-no-files-found: error
+          retention-days: 3

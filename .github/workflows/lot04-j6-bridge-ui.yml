@@ -1,0 +1,119 @@
+name: LOT04 J6 FUE-G common HEAD R5
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6-bridge-ui.yml']
+permissions:
+  contents: read
+jobs:
+  b4b-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo B4B_EXACT_HEAD_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact browser candidate
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/dc-b4b-browser"
+          npm install --prefix "$RUNNER_TEMP/dc-b4b-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node labs/odontogram-j6/prepare.mjs --anatomical
+          VITE_API_URL=http://127.0.0.1:5173 node node_modules/vite/bin/vite.js build --config labs/odontogram-bridge-http/vite.config.mjs
+      - name: Execute real browser bridge HTTP qualification in loopback-only LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-b4b.XXXXXXXX")
+          ns="dc-b4b-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-b4b-browser" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_EVIDENCE="$RUNNER_TEMP/dc-b4b-evidence" GITHUB_SHA="$GITHUB_SHA" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          mkdir -p "$DC_EVIDENCE"
+          printf "%s\n" "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
+          # Every suite uses a distinct freshly bootstrapped encrypted database.
+          for suite in persistence http; do
+            (
+              export DC_LAB_ROOT="$(mktemp -d "$RUNNER_TEMP/dc-fue-$suite.XXXXXXXX")"
+              trap 'rm -rf -- "$DC_LAB_ROOT"' EXIT
+              export HOME="$DC_LAB_ROOT/home"
+              export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+              export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+              mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$MEDIA_ROOT"
+              export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+              "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+              "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+              "$DC_PYTHON" -B -m "backend.scripts.ci_lot04_j6_bridge_$suite"
+            )
+          done
+          xvfb-run -a -s '-screen 0 1600x1200x24' "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
+          git diff --exit-code
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":112,"bridge-persistence-results.json":27,"bridge-http-results.json":17}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("clinical-zoom200-*.png")); assert len(files)==8; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("ZOOM_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank or nearly blank zoom capture"'
+          echo FUE_G_COMMON_HEAD_156_OF_156_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("fue-viewport-*.png")); assert len(files)==11; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("FUE_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank FUE evidence"'
+          echo FUE_G_VIEWPORT_11_OF_11_NONBLANK_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("offline-viewport-*.png")); assert len(files)==4; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("OFFLINE_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank offline evidence"'
+          echo B4E_OFFLINE_VIEWPORT_4_OF_4_NONBLANK_PASS
+          "$DC_PYTHON" -c 'from PIL import Image,ImageStat; import pathlib,os; p=pathlib.Path(os.environ["DC_EVIDENCE"]); files=list(p.glob("app-viewport-*.png")); assert len(files)==8; stats={f.name:ImageStat.Stat(Image.open(f).convert("RGB")).stddev for f in files}; print("APP_CAPTURE_STATS",stats); assert all(max(v)>8 for v in stats.values()), "blank app evidence"'
+          echo B4E_APP_VIEWPORT_8_OF_8_NONBLANK_PASS
+          echo B4C_ZOOM_EVIDENCE_8_OF_8_NONBLANK_PASS
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot04-j6-bridge-ui
+          path: ${{ runner.temp }}/dc-b4b-evidence
+          retention-days: 3
+          if-no-files-found: error

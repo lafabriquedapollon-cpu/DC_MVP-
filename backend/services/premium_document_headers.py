@@ -15,6 +15,7 @@ from typing import Iterable
 from reportlab.lib.units import cm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from backend.services.document_latin_fonts import ASSET_SUBDIR, register_latin_fonts
 
 logger = logging.getLogger(__name__)
 ARABIC_OPTICAL_SCALE = 1.11
@@ -48,6 +49,8 @@ def _arabic_font_candidates(font_dir: Path) -> Iterable[Path]:
     yield font_dir / "NotoSansArabic-Regular.ttf"
     yield Path("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf")
     yield Path("/usr/share/fonts/opentype/noto/NotoSansArabic-Regular.ttf")
+    # Use the same pinned bytes as the Latin face before an OS fallback.
+    yield font_dir / ASSET_SUBDIR / "DejaVuSans.ttf"
     yield Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 
     windir = os.getenv("WINDIR") or os.getenv("SystemRoot")
@@ -71,10 +74,12 @@ def register_document_fonts(base) -> None:
     """Register only fonts that truly exist and discover a local Arabic font."""
     font_dir = Path(os.path.dirname(base.font_path))
 
-    base.premium_font = "Helvetica"
-    base.premium_bold = "Helvetica-Bold"
-    base.header_font = "Helvetica"
-    base.header_bold = "Helvetica-Bold"
+    families = register_latin_fonts(font_dir)
+    base.latin_sans = families["sans"][:2]
+    base.latin_serif = families["serif"][:2]
+    base.latin_mono = families["mono"][:2]
+    base.premium_font, base.premium_bold = base.latin_sans
+    base.header_font, base.header_bold = base.latin_sans
 
     outfit_reg = font_dir / "Outfit-Regular.ttf"
     outfit_bold = font_dir / "Outfit-Bold.ttf"
@@ -82,8 +87,7 @@ def register_document_fonts(base) -> None:
         base.outfit_font = "Outfit"
         base.outfit_bold = "Outfit-Bold"
     else:
-        base.outfit_font = "Helvetica"
-        base.outfit_bold = "Helvetica-Bold"
+        base.outfit_font, base.outfit_bold = base.latin_sans
 
     base.arabic_font = None
     for candidate in _arabic_font_candidates(font_dir):
@@ -103,14 +107,14 @@ def update_document_fonts(base, config) -> None:
     font_fr = base._get_val(config, "font_fr", "inter")
 
     if font_fr == "outfit":
-        regular = getattr(base, "outfit_font", "Helvetica")
-        bold = getattr(base, "outfit_bold", "Helvetica-Bold")
+        regular = getattr(base, "outfit_font", base.latin_sans[0])
+        bold = getattr(base, "outfit_bold", base.latin_sans[1])
     elif font_fr in {"playfair", "serif"}:
-        regular, bold = "Times-Roman", "Times-Bold"
+        regular, bold = base.latin_serif
     elif font_fr == "mono":
-        regular, bold = "Courier", "Courier-Bold"
+        regular, bold = base.latin_mono
     else:
-        regular, bold = "Helvetica", "Helvetica-Bold"
+        regular, bold = base.latin_sans
 
     base.premium_font = regular
     base.premium_bold = bold
@@ -325,13 +329,13 @@ def draw_heritage(base, canvas, config, logo_path, p_color, s_color, a_color, p_
     if dense:
         identity_y = p_height - 1.76 * cm
         title_size, sub_size = 9.4 * fs, 6.35 * fs
-        fr_bottom = _fr_block(base, canvas, clean_fr, margin, identity_y, align="left", title_size=title_size, sub_size=sub_size, font="Times-Roman", bold="Times-Bold", color=p_color, line_scale=line_scale * 0.76)
+        fr_bottom = _fr_block(base, canvas, clean_fr, margin, identity_y, align="left", title_size=title_size, sub_size=sub_size, font=base.latin_serif[0], bold=base.latin_serif[1], color=p_color, line_scale=line_scale * 0.76)
         ar_bottom = _ar_block(base, canvas, clean_ar, p_width - margin, identity_y, align="right", title_size=title_size, sub_size=sub_size, color=s_color, line_scale=line_scale * 0.76)
         line_y = _separator_y(p_height - 3.22 * cm, fr_bottom, ar_bottom, gap=0.34 * cm)
     else:
         fr_y = p_height - 1.76 * cm
         title_size, sub_size = 10.6 * fs, 6.7 * fs
-        fr_bottom = _fr_block(base, canvas, clean_fr, center, fr_y, align="center", title_size=title_size, sub_size=sub_size, font="Times-Roman", bold="Times-Bold", color=p_color, line_scale=line_scale * 0.82)
+        fr_bottom = _fr_block(base, canvas, clean_fr, center, fr_y, align="center", title_size=title_size, sub_size=sub_size, font=base.latin_serif[0], bold=base.latin_serif[1], color=p_color, line_scale=line_scale * 0.82)
         default_ar_y = p_height - 2.64 * cm
         ar_y = min(default_ar_y, (fr_bottom - 0.42 * cm) if fr_bottom is not None else default_ar_y)
         ar_bottom = _ar_block(base, canvas, clean_ar, center, ar_y, align="center", title_size=title_size, sub_size=sub_size, color=s_color, line_scale=line_scale * 0.82)

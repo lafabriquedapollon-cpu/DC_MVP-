@@ -1,6 +1,6 @@
 import { useBlocker } from 'react-router-dom';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { hasUnsavedPatientDocumentDraft, resetPatientDocumentBoundary } from './patientDocumentBoundary';
+import { hasUnsavedPatientDraft, isClinicalSaveInFlight, resetPatientDocumentBoundary } from './patientDocumentBoundary';
 
 /**
  * LOT07 R2: pure policy for patient-dossier draft transitions.
@@ -43,14 +43,14 @@ export function usePatientDraftExitBlocker() {
     return shouldBlockPatientDraftExit(
       currentLocation.pathname,
       nextLocation.pathname,
-      hasUnsavedPatientDocumentDraft(),
+      hasUnsavedPatientDraft(),
       currentLocation.search,
       nextLocation.search,
     );
   });
 
   const discardAndProceed = () => {
-    if (blocker.state !== 'blocked') return;
+    if (blocker.state !== 'blocked' || isClinicalSaveInFlight()) return;
     // Explicit user choice only. Clear before B is allowed to mount.
     resetPatientDocumentBoundary();
     blocker.proceed();
