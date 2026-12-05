@@ -8,7 +8,7 @@ permissions:
 jobs:
   contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,11 +23,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "7c14f2e3cd017587118932c11b1d3ec40563168f"
+          test "$(git rev-parse HEAD^)" = "604633346e3baafa9e228181a7932a5e14ff7480"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot04-j6-bridge-contract.yml"
           test "$(git rev-parse HEAD:backend/schemas/odontogram_bridges.py)" = "$(git rev-parse HEAD^:backend/schemas/odontogram_bridges.py)"
           test "$(git rev-parse HEAD:backend/scripts/ci_lot04_j6_bridge_contract.py)" = "87d4db334275208b3077ae1d196bf0ab263d2d7d"
-          python -m pip install --disable-pip-version-check --no-cache-dir 'pydantic==2.6.3' 'pydantic_core==2.16.3' 'SQLAlchemy==2.0.28' 'greenlet==3.3.1' 'email-validator==2.3.0' 'dnspython==2.8.0' 'idna==3.11' 'annotated-types==0.7.0' 'typing_extensions==4.15.0'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           python -m pip check
           mkdir -p "$RUNNER_TEMP/dc-bridge-contract"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/dc-bridge-contract/head.txt"
@@ -39,6 +42,7 @@ jobs:
           sudo ip netns add "$ns"
           trap 'sudo ip netns del "$ns"' EXIT
           sudo ip netns exec "$ns" ip link set lo up
+          test "$(sudo ip netns exec "$ns" ip -o link show | wc -l)" -eq 1
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$RUNNER_TEMP" ENVIRONMENT=schema-rehearsal DC_EVIDENCE="$RUNNER_TEMP/dc-bridge-contract" python -B -m backend.scripts.ci_lot04_j6_bridge_contract
       - uses: actions/upload-artifact@v4
         if: always()
