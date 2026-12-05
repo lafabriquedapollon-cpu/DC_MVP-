@@ -134,6 +134,18 @@ def main():
     finally:
         stop(p)
     offline._sidecars(db)
+    # Native SQLCipher: query-only connection refuses an actual write and
+    # must clean up its own WAL handles, including after a refused statement.
+    from sqlcipher3 import dbapi2 as sqlcipher
+    with closing(offline._conn(db, key)) as probe:
+        try:
+            probe.execute("CREATE TABLE j44a_query_only_probe(x INTEGER)")
+        except sqlcipher.OperationalError as exc:
+            if "readonly" not in str(exc).lower():
+                raise
+        else:
+            raise RuntimeError("QUERY_ONLY_WRITE_ALLOWED")
+    offline._sidecars(db)
     mark("REAL_EXIT_AND_NO_SIDECARS")
     # No runtime connections. All mutation probes use only disposable fixture.
     from sqlcipher3 import dbapi2 as sqlcipher
@@ -149,6 +161,7 @@ def main():
         expected_error(lambda: offline.backup(port, schema, cabinet), "OFFLINE_MISSING_REFERENCE")
     finally:
         missing.write_bytes(saved)
+    offline._sidecars(db)
     mark("MISSING_LEGACY_MEDIA_REFUSED")
     pdf = media / "documents/fake.pdf"
     saved = pdf.read_bytes()
@@ -157,6 +170,7 @@ def main():
         expected_error(lambda: offline.backup(port, schema, cabinet), "OFFLINE_DOCUMENT_HASH")
     finally:
         pdf.write_bytes(saved)
+    offline._sidecars(db)
     mark("DOCUMENT_CORRUPTION_REFUSED")
     mutate("CREATE TABLE j44a_unknown (x TEXT)")
     try:

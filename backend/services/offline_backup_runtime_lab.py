@@ -87,9 +87,16 @@ def _sidecars(db):
 
 def _conn(db, key):
     from sqlcipher3 import dbapi2 as sqlcipher
-    conn = sqlcipher.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0)
+    # A read-only WAL connection can leave newly created -wal/-shm files
+    # behind. The LAB owns the exclusive runtime lock and rejects preexisting
+    # sidecars. Open an existing file without CREATE, then forbid SQL writes;
+    # the last read/write-capable handle performs normal WAL cleanup.
+    conn = sqlcipher.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)
     try:
         conn.execute("PRAGMA key = '" + key.replace("'", "''") + "'")
+        conn.execute("PRAGMA query_only=ON")
+        if conn.execute("PRAGMA query_only").fetchone() != (1,):
+            raise RuntimeError("OFFLINE_QUERY_ONLY_UNAVAILABLE")
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         return conn
     except BaseException:
