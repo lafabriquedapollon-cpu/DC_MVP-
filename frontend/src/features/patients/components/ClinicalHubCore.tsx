@@ -293,7 +293,9 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
       setOdontogramPending(false);
       toast.success(`Odontogramme enregistré · révision ${saved.revision}.`);
     } catch (error: any) {
-      if (error?.response?.status === 409) {
+      if (error?.response?.status === 409 && error?.response?.data?.detail === "bridge_v1_dentition_conflict") {
+        setOdontogramError("La dentition ne peut pas être modifiée tant que des bridges sont enregistrés. Aucune modification enregistrée.");
+      } else if (error?.response?.status === 409) {
         setOdontogramError("L'odontogramme a été modifié ailleurs. Rechargez avant d'enregistrer.");
       } else {
         setOdontogramError("L'odontogramme n'a pas été enregistré.");
