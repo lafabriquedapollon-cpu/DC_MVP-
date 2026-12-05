@@ -4,6 +4,8 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
+from tempfile import TemporaryDirectory
 import subprocess
 import uuid
 from datetime import datetime
@@ -18,54 +20,120 @@ logger = logging.getLogger(__name__)
 
 class BackupService:
     @staticmethod
+    def _load_existing_key() -> Fernet:
+        """Read the original local key; restoration must never provision a key."""
+        key_path = AppPaths.get_user_data_dir() / "backup.key"
+        try:
+            if not stat.S_ISREG(key_path.lstat().st_mode):
+                raise RuntimeError("BACKUP_KEY_NOT_REGULAR")
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(key_path, flags)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise RuntimeError("BACKUP_KEY_NOT_REGULAR")
+                key = stream.read(45)
+            return Fernet(key)
+        except FileNotFoundError:
+            raise RuntimeError("BACKUP_KEY_MISSING") from None
+        except (OSError, ValueError):
+            raise RuntimeError("BACKUP_KEY_UNAVAILABLE_OR_INVALID") from None
+
+    @staticmethod
     def _get_or_create_key() -> Fernet:
         data_dir = AppPaths.get_user_data_dir()
         key_path = data_dir / "backup.key"
-        if not key_path.exists():
-            key = Fernet.generate_key()
-            key_path.write_bytes(key)
-            logger.info("Nouvelle clé de chiffrement générée pour les backups.")
-        else:
-            key = key_path.read_bytes()
-        return Fernet(key)
+        if os.path.lexists(key_path):
+            return BackupService._load_existing_key()
+        # Do not strand historical ciphertext by provisioning another key.
+        backups = data_dir / "backups"
+        if backups.exists() and any(backups.iterdir()):
+            raise RuntimeError("BACKUP_KEY_MISSING_EXISTING_ARCHIVES")
+        key = Fernet.generate_key()
+        temp = data_dir / f".tmp_{uuid.uuid4().hex}_backup.key"
+        try:
+            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                stream.write(key)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Never replace a concurrent or historical key.
+            os.link(temp, key_path)
+            return BackupService._load_existing_key()
+        finally:
+            if temp.exists():
+                temp.unlink()
+
+    @staticmethod
+    def _verify_plain_sqlite(path: Path) -> None:
+        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("SQLite integrity_check failed")
+            if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise RuntimeError("SQLite foreign_key_check failed")
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _export_plain_snapshot(source_db: Path, temp_db: Path) -> None:
+        src_conn = sqlite3.connect(source_db.absolute().as_uri() + "?mode=ro", uri=True)
+        try:
+            dst_conn = sqlite3.connect(str(temp_db))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+        BackupService._verify_plain_sqlite(temp_db)
 
     @staticmethod
     def _encrypt_and_save(source_db: Path, target_enc: Path, cipher_suite: Fernet):
-        temp_db = target_enc.with_suffix(".temp.db")
-        try:
-            if source_db.suffix == ".db":
-                src_conn = None
-                dst_conn = None
-                try:
-                    src_conn = sqlite3.connect(str(source_db))
-                    dst_conn = sqlite3.connect(str(temp_db))
-                    src_conn.backup(dst_conn)
-                finally:
-                    if dst_conn:
-                        dst_conn.close()
-                    if src_conn:
-                        src_conn.close()
-            else:
-                shutil.copy2(source_db, temp_db)
-            target_enc.write_bytes(cipher_suite.encrypt(temp_db.read_bytes()))
-        finally:
-            if temp_db.exists():
-                temp_db.unlink()
+        # Kept for historical callers. Use a private scratch directory.
+        with TemporaryDirectory(prefix=".tmp_backup_", dir=target_enc.parent) as scratch:
+            temp_db = Path(scratch) / "snapshot.db"
+            BackupService._export_plain_snapshot(source_db, temp_db)
+            BackupService._encrypt_file_atomic(temp_db, target_enc, cipher_suite)
+            BackupService._verify_published_snapshot(temp_db, target_enc, cipher_suite,
+                                                     BackupService._verify_plain_sqlite)
 
     @staticmethod
-    def _encrypt_file_atomic(source: Path, target: Path, cipher_suite: Fernet) -> None:
+    def _publish_ciphertext(payload: bytes, target: Path, cipher_suite: Fernet) -> None:
         temp_target = target.parent / f".tmp_{uuid.uuid4().hex}_{target.name}"
         try:
-            encrypted = cipher_suite.encrypt(source.read_bytes())
-            if not encrypted:
-                raise RuntimeError("empty encrypted output")
-            temp_target.write_bytes(encrypted)
-            if temp_target.stat().st_size == 0:
-                raise RuntimeError("empty temporary backup")
-            os.replace(temp_target, target)
+            encrypted = cipher_suite.encrypt(payload)
+            with os.fdopen(os.open(temp_target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                stream.write(encrypted)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if cipher_suite.decrypt(temp_target.read_bytes()) != payload:
+                raise RuntimeError("BACKUP_CIPHERTEXT_READBACK_MISMATCH")
+            # Hardlink publication is atomic no-clobber on supported local filesystems.
+            # Unsupported filesystems fail closed, not a replace fallback.
+            os.link(temp_target, target)
         finally:
             if temp_target.exists():
                 temp_target.unlink()
+
+    @staticmethod
+    def _encrypt_file_atomic(source: Path, target: Path, cipher_suite: Fernet) -> None:
+        BackupService._publish_ciphertext(source.read_bytes(), target, cipher_suite)
+
+    @staticmethod
+    def _verify_published_snapshot(source: Path, target: Path, cipher_suite: Fernet, verify) -> tuple[int, str]:
+        # Authenticate bytes actually read back from the published archive, then
+        # check the decrypted snapshot with its native database engine.
+        ciphertext = target.read_bytes()
+        plaintext = cipher_suite.decrypt(ciphertext)
+        if plaintext != source.read_bytes():
+            raise RuntimeError("BACKUP_PUBLISHED_SNAPSHOT_MISMATCH")
+        with TemporaryDirectory(prefix=".tmp_readback_", dir=target.parent) as scratch:
+            recovered = Path(scratch) / "verified.db"
+            with os.fdopen(os.open(recovered, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                stream.write(plaintext)
+            verify(recovered)
+        if target.read_bytes() != ciphertext:
+            raise RuntimeError("BACKUP_CHANGED_DURING_VERIFICATION")
+        return len(ciphertext), hashlib.sha256(ciphertext).hexdigest()
 
     @staticmethod
     def _detect_engine() -> tuple[str, str]:
@@ -118,11 +186,14 @@ class BackupService:
         temp_path = backups_dir / f".tmp_{uuid.uuid4().hex}_{final_name}"
         try:
             temp_path.write_bytes(encrypted_data)
-            if temp_path.stat().st_size == 0:
-                raise RuntimeError("temp backup file is empty")
+            if cipher.decrypt(temp_path.read_bytes()) != process.stdout:
+                raise RuntimeError("PostgreSQL ciphertext readback mismatch")
             # An existing point must never be overwritten by a second run.
             # Local same-volume hardlink publication is atomic and no-clobber.
             os.link(temp_path, final_path)
+            published = final_path.read_bytes()
+            if cipher.decrypt(published) != process.stdout:
+                raise RuntimeError("PostgreSQL published ciphertext mismatch")
         except Exception as exc:
             status.update(error_code="WRITE_FAILED", error_message="Échec écriture du fichier de backup")
             logger.error("Backup Postgres : échec écriture (%s).", type(exc).__name__)
@@ -130,7 +201,10 @@ class BackupService:
         finally:
             if temp_path.exists():
                 temp_path.unlink()
-        status.update(status="SUCCESS", backup_filename=final_name, size_bytes=final_path.stat().st_size, checksum=hashlib.sha256(final_path.read_bytes()).hexdigest())
+        status.update(status="UNVERIFIED", backup_filename=final_name, size_bytes=len(published),
+                      checksum=hashlib.sha256(published).hexdigest(), backup_scope="DATABASE_ONLY",
+                      database_verified=False, media_pair_verified=False, cabinet_backup_verified=False,
+                      error_code="POSTGRES_NATIVE_RESTORE_NOT_QUALIFIED")
         return status
 
     @staticmethod
@@ -161,8 +235,8 @@ class BackupService:
         try:
             safe_key = passphrase.replace("'", "''")
             conn.execute(f"PRAGMA key = '{safe_key}'")
-            row = conn.execute("PRAGMA integrity_check").fetchone()
-            if not row or str(row[0]).lower() != "ok":
+            rows = conn.execute("PRAGMA integrity_check").fetchall()
+            if len(rows) != 1 or str(rows[0][0]).lower() != "ok":
                 raise RuntimeError("SQLCipher integrity_check failed")
             if require_referential_integrity and conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise RuntimeError("SQLCipher foreign_key_check failed")
@@ -175,8 +249,8 @@ class BackupService:
             from sqlcipher3 import dbapi2 as sqlcipher
         except ImportError as exc:
             raise RuntimeError("sqlcipher3 unavailable") from exc
-        if snapshot_db.exists():
-            snapshot_db.unlink()
+        if os.path.lexists(snapshot_db):
+            raise RuntimeError("BACKUP_SNAPSHOT_TARGET_EXISTS")
         source = sqlcipher.connect(str(source_db))
         attached = False
         try:
@@ -199,9 +273,7 @@ class BackupService:
             source.close()
         if not snapshot_db.exists() or snapshot_db.stat().st_size == 0:
             raise RuntimeError("SQLCipher export produced no snapshot")
-        # Preserve rescue snapshots even when historical references are inconsistent.
-        # Restore verification below is stricter and refuses such snapshots.
-        BackupService._verify_sqlcipher_file(snapshot_db, passphrase, require_referential_integrity=False)
+        BackupService._verify_sqlcipher_file(snapshot_db, passphrase)
 
     @staticmethod
     def _backup_sqlite_family(backups_dir: Path, timestamp: str, driver: str) -> dict:
@@ -228,36 +300,32 @@ class BackupService:
             return status
         final_name = f"db_backup_{timestamp}.db.enc"
         final_path = backups_dir / final_name
-        cipher = BackupService._get_or_create_key()
-        if driver == "pysqlcipher":
-            snapshot = backups_dir / f".tmp_{uuid.uuid4().hex}_sqlcipher_snapshot.db"
-            try:
-                passphrase = BackupService._sqlcipher_passphrase(active_engine)
-                BackupService._export_sqlcipher_snapshot(db_path, snapshot, passphrase)
-                BackupService._encrypt_file_atomic(snapshot, final_path, cipher)
-            except RuntimeError as exc:
-                error_code = "MISSING_SQLCIPHER_KEY" if "key unavailable" in str(exc) else "SQLCIPHER_BACKUP_FAILED"
-                status.update(error_code=error_code, error_message="Échec de la sauvegarde SQLCipher")
-                logger.error("Backup SQLCipher refusé (%s).", type(exc).__name__)
-                return status
-            except Exception as exc:
-                status.update(error_code="SQLCIPHER_BACKUP_FAILED", error_message="Échec de la sauvegarde SQLCipher")
-                logger.error("Backup SQLCipher échoué (%s).", type(exc).__name__)
-                return status
-            finally:
-                if snapshot.exists():
-                    snapshot.unlink()
-        else:
-            try:
-                BackupService._encrypt_and_save(db_path, final_path, cipher)
-            except Exception as exc:
-                status.update(error_code="ENCRYPTION_FAILED", error_message="Échec du chiffrement SQLite")
-                logger.error("Backup SQLite : échec (%s).", type(exc).__name__)
-                return status
-        if not final_path.exists() or final_path.stat().st_size == 0:
-            status.update(error_code="EMPTY_OUTPUT", error_message="Fichier de backup SQLite vide")
+        status.update(backup_scope="DATABASE_ONLY", database_verified=False,
+                      media_pair_verified=False, cabinet_backup_verified=False)
+        if os.path.lexists(final_path):
+            status.update(error_code="BACKUP_POINT_EXISTS", error_message="Point de sauvegarde déjà présent")
             return status
-        status.update(status="SUCCESS", backup_filename=final_name, size_bytes=final_path.stat().st_size, checksum=hashlib.sha256(final_path.read_bytes()).hexdigest())
+        try:
+            cipher = BackupService._get_or_create_key()
+            with TemporaryDirectory(prefix=".tmp_snapshot_", dir=backups_dir) as scratch:
+                snapshot = Path(scratch) / "snapshot.db"
+                if driver == "pysqlcipher":
+                    passphrase = BackupService._sqlcipher_passphrase(active_engine)
+                    BackupService._export_sqlcipher_snapshot(db_path, snapshot, passphrase)
+                    verify = lambda path: BackupService._verify_sqlcipher_file(path, passphrase)
+                else:
+                    BackupService._export_plain_snapshot(db_path, snapshot)
+                    verify = BackupService._verify_plain_sqlite
+                BackupService._encrypt_file_atomic(snapshot, final_path, cipher)
+                size, checksum = BackupService._verify_published_snapshot(snapshot, final_path, cipher, verify)
+            status.update(status="SUCCESS", backup_filename=final_name, size_bytes=size,
+                          checksum=checksum, database_verified=True)
+        except Exception as exc:
+            # Never delete or overwrite an archive (including an unverified
+            # publication). FAILED is not a certified recovery point.
+            status.update(error_code="DB_BACKUP_VERIFICATION_FAILED",
+                          error_message="Sauvegarde DB non vérifiée")
+            logger.error("Backup DB refusé (%s).", type(exc).__name__)
         return status
 
     @staticmethod
@@ -288,10 +356,13 @@ class BackupService:
             result = BackupService._backup_sqlite_family(backups_dir, timestamp, driver)
         else:
             result = {"engine": dialect_name, "status": "SKIPPED_UNSUPPORTED_ENGINE", "backup_filename": None, "size_bytes": 0, "checksum": None, "error_code": "UNSUPPORTED_ENGINE", "error_message": f"Moteur non supporté : {dialect_name}"}
+        result.setdefault("backup_scope", "DATABASE_ONLY")
+        result.setdefault("database_verified", False)
+        result.setdefault("media_pair_verified", False)
+        result.setdefault("cabinet_backup_verified", False)
         result["started_at"] = started_at
         result["completed_at"] = datetime.utcnow().isoformat() + "Z"
-        if result["status"] == "SUCCESS":
-            BackupService._cleanup_old_backups(backups_dir, prefix="db_backup_", keep=7)
+        # Retention is non-destructive by default. No automatic purge.
         BackupService._persist_status(backups_dir, result)
         return result
 
@@ -305,7 +376,7 @@ class BackupService:
 
     @staticmethod
     def restore_backup(enc_file: Path, restore_db: Path, *, verify_sqlcipher: bool = False, passphrase: str | None = None):
-        cipher_suite = BackupService._get_or_create_key()
+        cipher_suite = BackupService._load_existing_key()
         if not enc_file.exists():
             raise FileNotFoundError(f"Fichier chiffré introuvable : {enc_file}")
         decrypted_data = cipher_suite.decrypt(enc_file.read_bytes())
@@ -338,12 +409,9 @@ class BackupService:
 
     @staticmethod
     def _cleanup_old_backups(backups_dir: Path, prefix: str, keep: int = 7):
-        try:
-            backups = sorted(backups_dir.glob(f"{prefix}*.enc"), key=lambda p: p.stat().st_mtime, reverse=True)
-            for old_backup in backups[keep:]:
-                old_backup.unlink()
-        except Exception as exc:
-            logger.warning("Erreur lors du nettoyage : %s", type(exc).__name__)
+        # Historical entry point: intentionally non-destructive until an explicit
+        # retention policy and recovery-point proof are qualified.
+        logger.info("Purge automatique désactivée.")
 
 
 backup_service = BackupService()
