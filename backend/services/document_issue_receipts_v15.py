@@ -216,12 +216,16 @@ def reserve_document_intent(
                 return _intent_result(db, existing, keys, identity, binding, intent_id, key_hash, now)
             if _key_row(db, keys, identity, key_hash) is not None:
                 _reject(409, "Cle d'idempotence deja liee a une autre intention")
-            same_version = db.execute(sa.select(receipts.c.id).where(
+            same_version = db.execute(sa.select(receipts).where(
                 receipts.c.employer_id == identity[0], receipts.c.actor_id == identity[1],
                 receipts.c.patient_id == identity[3], receipts.c.document_kind == kind,
                 receipts.c.document_version == document_version,
-            )).first()
+            )).mappings().one_or_none()
             if same_version is not None:
+                # Another process may commit the same intent between the two reads.
+                # Alias only after the existing full binding and key checks.
+                if same_version["intent_id"] == intent_id:
+                    return _intent_result(db, same_version, keys, identity, binding, intent_id, key_hash, now)
                 _reject(409, "Version documentaire deja reservee")
             receipt_id = str(uuid4())
             db.execute(receipts.insert().values(
