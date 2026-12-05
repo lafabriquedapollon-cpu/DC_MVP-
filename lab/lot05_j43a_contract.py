@@ -100,6 +100,15 @@ class PairContract(unittest.TestCase):
         self.assertEqual(self.blob.read_bytes(), original)
         self.assertEqual(r["sha256"], hashlib.sha256(self.target().read_bytes()).hexdigest())
         self.assertEqual(set(self.backups.iterdir()), {self.target()})
+        self.assertEqual(self.target().stat().st_mode & 0o777, 0o600)
+        # Independent expected DB row from the fixture, read from the actual
+        # authenticated published archive, not copied from the manifest.
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory(dir=self.root) as temp:
+            restored = Path(temp) / 'restored.db'
+            with zipfile.ZipFile(self.target()) as z:
+                restored.write_bytes(self.service._load_existing_key().decrypt(z.read('database.enc')))
+            self.assertEqual(fixture.Diagnostic.read_rows(self, restored), [(1, 'FAKE_ROW_ONLY')])
 
     def test_missing_referenced_media_refuses(self):
         self.blob.unlink()

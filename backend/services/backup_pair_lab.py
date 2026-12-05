@@ -221,6 +221,9 @@ def build_pair(root: Path, *, cabinet_id: str, pair_id: str, passphrase: str) ->
     target = backups / f"pair-{pair_id}.zip"
     if os.path.lexists(target):
         raise FileExistsError("PAIR_POINT_EXISTS")
+    # Provision before scratch exists: J4.2 correctly refuses a missing key
+    # when the backups directory already contains recovery material.
+    cipher = BackupService._get_or_create_key()
     # All plaintext staging is in a private temporary directory; LAB only.
     with TemporaryDirectory(prefix=".pair-build-", dir=backups) as tmp, closing(_open_db(source, passphrase)) as lock:
         scratch = Path(tmp)
@@ -229,7 +232,6 @@ def build_pair(root: Path, *, cabinet_id: str, pair_id: str, passphrase: str) ->
             before = _inventory(media)
             snapshot = scratch / "snapshot.db"
             BackupService._export_sqlcipher_snapshot(source, snapshot, passphrase)
-            cipher = BackupService._get_or_create_key()
             db_enc = scratch / "database.enc"
             BackupService._encrypt_file_atomic(snapshot, db_enc, cipher)
             with zipfile.ZipFile(scratch / "media.zip", "x", compression=zipfile.ZIP_STORED) as z:
@@ -251,6 +253,7 @@ def build_pair(root: Path, *, cabinet_id: str, pair_id: str, passphrase: str) ->
             with zipfile.ZipFile(staged, "x", compression=zipfile.ZIP_STORED) as z:
                 for name in sorted(MEMBERS):
                     z.write(scratch / name, name)
+            os.chmod(staged, 0o600)
             if _verify(staged, backups, cabinet_id, pair_id, passphrase) != manifest:
                 raise ValueError("PAIR_PREPUBLICATION_MISMATCH")
             if _inventory(media) != before:
