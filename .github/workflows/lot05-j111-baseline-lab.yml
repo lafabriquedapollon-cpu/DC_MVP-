@@ -83,22 +83,7 @@ jobs:
           "$DC_PYTHON" -m lab.lot05_j111_baseline
           # LOT04 candidate remains on the historical reference DB, separate from new lineage.
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4a_receipts | tee "$DC_LAB_ROOT/j4a.log"
-          test "$(grep -c '^J4A_.*_PASS          "$DC_PYTHON" - <<'PY'
-          from backend import database
-          from lab.lot05_j111_baseline import DOCUMENT_TABLES, manifest, integrity, versions, OLD
-          with database.engine.connect() as c:
-              integrity(c)
-              m = manifest(c)
-              assert DOCUMENT_TABLES <= set(m["tables"])
-              names = {row[1] for row in m["ddl"] if row[0]=="trigger"}
-              assert len({n for n in names if n.startswith("dv15_epoch_")}) == 9
-              assert len({n for n in names if n.startswith("doir15_")}) == 6
-              assert versions(c) == [OLD]
-          database.engine.dispose()
-          print("LAB_LOT04_SEPARATE_REFERENCE_PASS tables=5 triggers=15")
-          PY
-          LAB
- "$DC_LAB_ROOT/j4a.log")" -eq 10
+          test "$(grep -c '^J4A_.*_PASS$' "$DC_LAB_ROOT/j4a.log")" -eq 10
           "$DC_PYTHON" - <<'PY'
           from backend import database
           from lab.lot05_j111_baseline import DOCUMENT_TABLES, manifest, integrity, versions, OLD
