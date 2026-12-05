@@ -1,4 +1,5 @@
 """J2.2 synthetic-only adversarial contract tests; no network or clinical data."""
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
@@ -54,8 +55,11 @@ class InspectorContract(unittest.TestCase):
         self.assertEqual(before, self.sql.read_bytes())
 
     def database(self, ddl):
-        with sqlite3.connect(self.db) as c:
-            c.execute(ddl)
+        # sqlite3.Connection.__exit__ commits/rolls back but does not close.
+        # Release the fixture handle before the production exclusive reader.
+        with closing(sqlite3.connect(self.db)) as c:
+            with c:
+                c.execute(ddl)
         return self.db
 
     def test_pg(self):
