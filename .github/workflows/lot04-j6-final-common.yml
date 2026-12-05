@@ -1,4 +1,4 @@
-name: LOT04 J6-FINAL R3 common Documents + Bridge qualification
+name: LOT04 J6-FINAL R4 document UX + common qualification
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
@@ -41,9 +41,10 @@ jobs:
           node --check frontend/scripts/ci-v15-lot04-draft-ui-before.mjs
           node --check frontend/scripts/ci-v15-lot04-draft-ui-after.mjs
           node --check frontend/scripts/ci-v15-lot04-j6b-final-shell.mjs
+          node --check frontend/scripts/ci-v15-lot04-j6-ux-baseline.mjs
       - name: Validate integration driver syntax
         run: |
-          bash -n .github/scripts/lot04-j6-final-common-shell.sh
+          bash -n .github/scripts/lot04-j6-ux-baseline.sh
           node --check frontend/scripts/ci-v15-lot04-j2-authority.mjs
       - name: Validate all Python source syntax
         run: |
@@ -70,12 +71,12 @@ jobs:
         shell: bash
         env:
           DC_TEST_SCOPE: ${{ matrix.scope }}
-        run: bash .github/scripts/lot04-j6-final-common-shell.sh
+        run: bash .github/scripts/lot04-j6-ux-baseline.sh
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lot04-j6b-final-shell-${{ matrix.scope }}-synthetic
+          name: lot04-j6-ux-after-shell-${{ matrix.scope }}-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
