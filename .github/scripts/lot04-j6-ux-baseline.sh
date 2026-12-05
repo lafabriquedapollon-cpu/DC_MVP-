@@ -41,12 +41,12 @@ test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
 test "$(ip -o link show | wc -l)" -eq 1
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-# Exact R3 baseline plus three diagnostic-only additions.
-git merge-base --is-ancestor '29af6bbc05e25d4c124b5ab8d8aabb59d5fbfb10' HEAD
-test "$(git diff --name-status '29af6bbc05e25d4c124b5ab8d8aabb59d5fbfb10' HEAD | LC_ALL=C sort)" = "$(printf 'A\t%s\n' 'frontend/scripts/ci-v15-lot04-j6-ux-baseline.mjs' '.github/scripts/lot04-j6-ux-baseline.sh' '.github/workflows/lot04-j6-ux-baseline.yml' | LC_ALL=C sort)"
+# R4: exact UX baseline ancestry and strict allowlist for document notification placement.
+git merge-base --is-ancestor '22344ec9cfb0fb6590c5b22de7be1ff2c5c4d62b' HEAD
+test "$(git diff --name-status '22344ec9cfb0fb6590c5b22de7be1ff2c5c4d62b' HEAD | LC_ALL=C sort)" = "$(printf 'M\t%s\n' 'frontend/src/App.tsx' 'frontend/src/components/Layout/MainLayout.tsx' 'frontend/src/components/Layout/patientDossierResponsive.css' 'frontend/scripts/ci-v15-lot04-j6-ux-baseline.mjs' '.github/scripts/lot04-j6-ux-baseline.sh' '.github/scripts/lot04-j6-final-common-regression.sh' '.github/workflows/lot04-j6-final-common.yml' | LC_ALL=C sort)"
 test "$(git rev-parse HEAD:frontend/scripts/ci-v15-lot04-j6b-final-shell.mjs)" = '0a123547bfc74393c2f442757d9123104291dc46'
 test "$(git rev-parse HEAD:.github/scripts/lot04-j6-final-common-shell.sh)" = '228041fe7a8641f7a42cff32c98271af8f6d1542'
-test "$(git rev-parse HEAD:.github/workflows/lot04-j6-final-common.yml)" = '2a91a2e0fe7416466405ae5e4bbdeef093fd363a'
+test "$(git rev-parse 22344ec9cfb0fb6590c5b22de7be1ff2c5c4d62b:.github/workflows/lot04-j6-final-common.yml)" = '2a91a2e0fe7416466405ae5e4bbdeef093fd363a'
 test "$(git rev-parse HEAD:.github/scripts/lot04-j6b-final-shell.sh)" = 'd5bf1393c64fbe89807ef0a6cb795be3b8edf30a'
 test "$(git rev-parse HEAD:.github/scripts/lot04-j6b-final-regression.sh)" = '9c67df1b7610617a5a3a6844645a46af1752b6e6'
 test "$(git rev-parse HEAD:.github/workflows/lot04-j6b-final.yml)" = '21c7336fc1310ed80f1c638cd238c3a4ca012110'
