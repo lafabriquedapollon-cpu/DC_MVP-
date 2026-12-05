@@ -220,11 +220,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m lab.lot05_j44a_runtime | tee "$DC_LAB_ROOT/j44a.log"
-          test "$(grep -c '^J44A_.*_PASS
+          test "$(grep -c '^J44A_.*_PASS$' "$DC_LAB_ROOT/j44a.log")" -eq 10
           git diff --exit-code
           echo J44A_10_OF_10_PASS
-          LAB
- "$DC_LAB_ROOT/j44a.log")" -eq 10
-          git diff --exit-code
-          echo J24_8_OF_8_PASS
           LAB
