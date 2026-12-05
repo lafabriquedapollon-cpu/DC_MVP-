@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Sidebar } from '../Sidebar';
 import { Header } from '../Header';
 import { LicenseBanner } from '../LicenseBanner';
+import { OfflineQueueClinicalSlot } from '../mobile/OfflineQueueViewer';
 import { useEliteStore } from '../../stores/useEliteStore';
 import { useSettingsStore } from '../../features/admin/Settings/hooks/useSettingsStore';
 import { useAuthStore } from '../../stores/useAuthStore';
@@ -160,6 +161,8 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
   const r5PatientPolishEnabled = r5SignaturePrefsEnabled && isPatientRoute;
   const isDocumentStudio = /^\/patients\/\d+$/.test(location.pathname)
     && new URLSearchParams(location.search).get('tab') === 'admin';
+  const isClinicalDossier = /^\/patients\/\d+\/?$/.test(location.pathname)
+    && new URLSearchParams(location.search).get('tab') === 'clinical';
   const showPractitionerContext = ['/dashboard', '/agenda', '/settings'].includes(location.pathname);
 
   React.useEffect(() => {
@@ -196,8 +199,9 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           onToggleCrownBot={isPatientRoute ? () => setIsBotOpen(value => !value) : undefined}
         />
         <VoluntaryTutorialPanel />
+        {isClinicalDossier && <OfflineQueueClinicalSlot />}
 
-        <main className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-0 flex flex-col custom-scrollbar ${isDocumentStudio ? 'p-2 sm:p-4 lg:p-8' : r5PatientPolishEnabled ? 'p-3 sm:p-4 lg:px-5 lg:pt-3 lg:pb-5' : 'p-3 sm:p-4 lg:p-8'}`}>
+        <main data-offline-queue-clinical-workspace={isClinicalDossier || undefined} className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-0 flex flex-col custom-scrollbar ${isDocumentStudio ? 'p-2 sm:p-4 lg:p-8' : r5PatientPolishEnabled ? 'p-3 sm:p-4 lg:px-5 lg:pt-3 lg:pb-5' : 'p-3 sm:p-4 lg:p-8'}`}>
           {r5SignaturePrefsEnabled ? (
             <R5SignaturePreferencesPanel user={user} mode={r4SignatureMode} onChange={setR4SignatureMode}
               compactOnPatientRoute={isPatientRoute} />
