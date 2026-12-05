@@ -458,6 +458,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
                   state={odontogramDraft}
                   disabled={odontogramSaving}
                   canChooseDentition={!odontogram && !odontogramDirty}
+                  readableChart={!!bridgeTransport && odontogram?.dentition_type === 'ADULT'}
                   onTypeChange={setOdontogramType}
                   onPendingChange={setOdontogramPending}
                   onChange={(state) => {
