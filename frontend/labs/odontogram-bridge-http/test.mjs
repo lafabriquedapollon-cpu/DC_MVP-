@@ -213,4 +213,67 @@ try{
  check('real dossier logout revokes session and synchronously removes patient tree',lr.status()===204&&await dp.evaluate(()=>sessionStorage.getItem('dc-lab-purge-proof')==='true'&&!localStorage.getItem('token')&&!localStorage.getItem('refresh_token')&&!sessionStorage.getItem('token'))&&(await dc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:dh})).status()===401);
  check('full dossier no external requests or JS errors',dx.length===0&&de.length===0);
  await dc.close();
+ // Real browser router and full App: no MemoryRouter or mocked responses.
+ const sc=await browser.newContext({viewport:{width:1440,height:900}});
+ await sc.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
+ await sc.addInitScript(({token,refresh,patients})=>{
+  const login=location.pathname==='/login';
+  if(!login&&!sessionStorage.getItem('dc-shell-seeded')){
+   localStorage.setItem('token',token);localStorage.setItem('refresh_token',refresh);sessionStorage.setItem('dc-shell-seeded','1');
+  }
+  window.__DC_BRIDGE_LAB__={shell:true,candidate:new URLSearchParams(location.search).get('candidate')==='1',patients,token:login?undefined:localStorage.getItem('token')};
+ },{token:fixture.shell_token,refresh:fixture.shell_refresh,patients:fixture.patients});
+ const se=[],sx=[];await sc.route('**/*',r=>{if(new URL(r.request().url()).origin===url)return r.continue();sx.push('blocked');return r.abort()});
+ const sp=await sc.newPage();sp.on('pageerror',()=>se.push('pageerror'));
+ const sb=n=>sp.getByRole('button',{name:n,exact:true}),sh={Authorization:'Bearer '+fixture.shell_token};
+ const aPath='/patients/'+fixture.patients[0]+'?tab=clinical',bPath='/patients/'+fixture.patients[1]+'?tab=clinical';
+ const shellIdentity=async n=>{await sp.getByText('SYNTHETIC HTTP-'+n,{exact:true}).first().waitFor({timeout:30000});};
+ const shellReady=()=>sp.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Dossier chargé');
+ await sp.goto(url+bPath);await shellIdentity(2);await sp.getByRole('heading',{name:'Odontogramme enregistré'}).waitFor();
+ check('real App normal route authorized with MainLayout and no candidate',await sp.locator('[data-cb01-workspace-shell]').count()===1&&await sp.locator('.bridge-editor').count()===0&&new URL(sp.url()).pathname==='/patients/'+fixture.patients[1]);
+ await sp.goto(url+bPath+'&candidate=1');await shellIdentity(2);await shellReady();
+ check('real App candidate explicit injection under protected shell',await sp.locator('[data-cb01-workspace-shell] .bridge-editor').count()===1&&await sp.getByText('Révision 1',{exact:true}).isVisible());
+ const beforeLegacy=await (await sc.request.get(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh})).json();
+ const beforeBridge=await (await sc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:sh})).json();
+ const conflict=await sc.request.put(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh,data:{dentition_type:'PEDIATRIC',state:{54:{M:'HEALTHY',D:'HEALTHY',O:'HEALTHY',V:'HEALTHY',P:'HEALTHY'}},expected_revision:beforeLegacy.revision}});
+ check('legacy incompatible dentition rejected by real API', [400,409,422].includes(conflict.status()));
+ const afterLegacy=await (await sc.request.get(url+'/api/patients/'+fixture.patients[1]+'/odontogram',{headers:sh})).json();
+ const afterBridge=await (await sc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:sh})).json();
+ check('legacy conflict preserves exact five faces and bridge revision',JSON.stringify(beforeLegacy)===JSON.stringify(afterLegacy)&&JSON.stringify(beforeBridge)===JSON.stringify(afterBridge));
+ const shellPick=async()=>{for(const [label,value] of [['Pilier 1','11'],['Intermédiaire','12'],['Pilier 2','13']])await sp.getByLabel(label,{exact:true}).selectOption(value);};
+ await shellPick();
+ await sp.evaluate(path=>{void window.__dcLabNavigate(path)},aPath);await sp.getByRole('alertdialog').waitFor();
+ check('real App browser navigation veto preserves draft and pathname',new URL(sp.url()).pathname==='/patients/'+fixture.patients[1]&&await sp.getByLabel('Intermédiaire',{exact:true}).inputValue()==='12'&&await sp.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ await sb('Rester sur ce dossier').click();await sb('Abandonner le brouillon').click();
+ await sp.evaluate(path=>{void window.__dcLabNavigate(path)},aPath);await shellIdentity(1);await shellReady();
+ check('real App patient switch isolates identity and bridge',await sp.getByText('Aucun bridge renseigné.',{exact:true}).isVisible()&&await sp.getByText('SYNTHETIC HTTP-2',{exact:true}).count()===0);
+ await sp.evaluate(path=>{void window.__dcLabNavigate(path)},bPath);await shellIdentity(2);await shellReady();
+ check('real App return restores persisted group only',await sp.getByText('Révision 1',{exact:true}).isVisible()&&await sp.getByLabel('Intermédiaire',{exact:true}).inputValue()==='');
+ // Native compositor evidence instead of long fullPage at narrow widths.
+ const shellCDP=await sc.newCDPSession(sp);
+ for(const width of [1440,390]){
+  await sp.setViewportSize({width,height:900});
+  const targets=[['identity',sp.getByText('SYNTHETIC HTTP-2',{exact:true}).first()],['chart',sp.getByRole('region',{name:'Odontogramme clinique cinq faces défilable'})],['roles',sp.getByLabel('Intermédiaire',{exact:true})],['actions',sb('Enregistrer les bridges')]];
+  let visible=true;
+  for(const [label,target] of targets){
+   await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+   await sp.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const g=await target.evaluate(el=>{const r=el.getBoundingClientRect(),x=Math.max(0,Math.min(innerWidth-1,(r.left+r.right)/2)),y=Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2));return r.width>0&&r.height>0&&el.contains(document.elementFromPoint(x,y))});
+   visible=visible&&g;
+   const shot=await shellCDP.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+   fs.writeFileSync(path.join(evidence,'app-viewport-'+width+'-'+label+'.png'),Buffer.from(shot.data,'base64'));
+  }
+  check('real App viewport critical targets visible '+width,visible&&await sp.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ }
+ await shellCDP.detach();await sp.setViewportSize({width:1440,height:900});await sb('Afficher l’aperçu anatomique').click();await shellPick();
+ check('real App prelogout dirty visible group',await sp.locator('.bridge-editor [data-bridge-role]').count()===3&&await sp.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ await sp.evaluate(()=>window.addEventListener('digitalcrown:desktop-session-exit',()=>{sessionStorage.setItem('dc-shell-purge',String(!document.querySelector('[data-flow-patient-surface],.bridge-editor')&&!window.__dcBridgeBoundary().dirty));},{once:true}));
+ const shellLogout=sp.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST');
+ await sp.getByTitle('Déconnexion',{exact:true}).click();await sb('Confirmer').click();const sl=await shellLogout;
+ await sp.waitForURL(u=>u.pathname==='/login',{timeout:20000});await sp.locator('input[type=email]').waitFor({timeout:30000});
+ check('real Header logout revokes token and reaches real login UI',sl.status()===204&&await sp.evaluate(()=>sessionStorage.getItem('dc-shell-purge')==='true'&&!localStorage.getItem('token')&&!localStorage.getItem('refresh_token')&&!sessionStorage.getItem('token'))&&(await sc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:sh})).status()===401);
+ await sp.goto(url+bPath);await sp.waitForURL(u=>u.pathname==='/login',{timeout:30000});await sp.locator('input[type=email]').waitFor({timeout:30000});
+ check('real App anonymous direct dossier denied',await sp.locator('.bridge-editor,[data-flow-patient-surface]').count()===0);
+ check('real App no external requests or JS errors',sx.length===0&&se.length===0);
+ await sc.close();
 }finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}
