@@ -1,0 +1,72 @@
+name: LOT04 J8 delta qualification
+on:
+  push:
+    branches: [ci/lot04-j8-backup-20261205]
+    paths: ['.github/workflows/lot04-j8-delta-qualification.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Qualify changed blobs without displaying contents
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = 7cd885f6b8a731920e67b2883600182aef4e8204
+          python - <<'PY'
+          import subprocess as sp, hashlib, json, pathlib, re, collections
+          base='b947e0d797e05651052d55ebbb65d727e9cc015c'
+          head='32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b'
+          def tree(ref):
+              out={}
+              for e in filter(None,sp.check_output(['git','ls-tree','-rz',ref]).split(b'\0')):
+                  meta,p=e.split(b'\t',1); mode,kind,oid=meta.decode().split()
+                  out[p.decode()]=(mode,kind,oid)
+              return out
+          old,new=tree(base),tree(head)
+          assert len(new)==1590
+          delta=[p for p in sorted(new) if old.get(p)!=new[p]]
+          removed=sorted(old.keys()-new.keys())
+          assert len(delta)==136
+          rules={
+            'private_key':r'-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----',
+            'provider_token':r'\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|sk_(?:live|test)_[0-9a-zA-Z]{16,}|sk-[A-Za-z0-9_-]{25,}|xox[baprs]-[A-Za-z0-9-]{10,})\b',
+            'jwt_literal':r'\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}',
+            'url_credentials':r'(?i)(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^/\s:@]+:[^/\s@]+@',
+            'credential_assignment':r"""(?i)\b(?:password|passwd|api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*["'][^"'\r\n]{8,}["']""",
+            'email_literal':r'(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b',
+            'phone_literal':r'(?<!\d)(?:\+212[\s.-]?[5-7]|0[5-7])(?:[\s.-]?\d){8}(?!\d)',
+            'national_id_literal':r'(?i)\b(?:cin|cnie|national[_ ]?id)\s*[:=]\s*["\x27][A-Z]{1,2}\d{5,8}["\x27]',
+            'embedded_binary':r'(?i)data:(?:image|application)/[^;]+;base64,'
+          }
+          rows=[]
+          allowed={'.sh','.yml','.yaml','.py','.md','.html','.jsx','.css','.mjs','.json','.tsx','.ts','.mts'}
+          for p in delta:
+              mode,kind,oid=new[p]
+              assert kind=='blob' and mode in ('100644','100755')
+              data=sp.check_output(['git','cat-file','blob',oid])
+              flags={}
+              if pathlib.PurePosixPath(p).suffix not in allowed or re.search(r'(^|/)(\.env(?:\.|$)|(?:patient[_-]?data|uploads?|backups?|secrets?|credentials?)(?:/|$))',p,re.I): flags['path_review']=1
+              try: content=data.decode('utf-8')
+              except UnicodeDecodeError: content=''; flags['non_text']=1
+              if '\x00' in content: flags['binary_nul']=1
+              for label,pattern in rules.items():
+                  count=len(re.findall(pattern,content))
+                  if count: flags[label]=count
+              rows.append({'path':p,'mode':mode,'blob':oid,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'flags':flags})
+          report={'head':head,'base':base,'tree':'7cd885f6b8a731920e67b2883600182aef4e8204','delta':rows,'removed':removed,'unchanged':len(new)-len(delta),'flagged_files':sum(bool(r['flags']) for r in rows),'counts':dict(sum((collections.Counter(r['flags']) for r in rows),collections.Counter())),'scope':'bounded static scan; manual provenance and flagged review required; no source bytes exported'}
+          pathlib.Path('qualification').mkdir()
+          pathlib.Path('qualification/report.json').write_text(json.dumps(report,indent=2))
+          print('DELTA',len(delta),'REMOVED',len(removed),'FLAGGED',report['flagged_files'],'COUNTS',report['counts'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j8-delta-qualification
+          path: qualification/report.json
+          retention-days: 3
