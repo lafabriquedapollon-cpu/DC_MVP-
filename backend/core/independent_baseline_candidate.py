@@ -166,13 +166,11 @@ def _materialize(c, path, snapshot):
     verify_schema(c, snapshot)
 
 
-def initialize(name: str, password: str, *, encoded_snapshot: bytes | None = None, inject_failure: bool = False):
+def initialize(name: str, password: str, *, inject_failure: bool = False):
     """CI-only exclusive creation; every existing path is refused before open."""
     root = _lab_root()
     _require(name in _CANDIDATE_NAMES and isinstance(password,str) and len(password) >= 32, "CANDIDATE_ARGUMENT_INVALID")
-    if encoded_snapshot is None:
-        encoded_snapshot = SNAPSHOT.read_bytes()
-    snapshot = decode_snapshot(encoded_snapshot)
+    snapshot = decode_snapshot(SNAPSHOT.read_bytes())
     path = root / name
     # Exclusivity includes empty files, symlinks, historical and unknown DBs.
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
