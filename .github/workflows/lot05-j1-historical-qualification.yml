@@ -13,11 +13,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Exact base and static migration graph
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b"
+          git merge-base --is-ancestor "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD
+          test "$(git diff --name-only "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD)" = ".github/workflows/lot05-j1-historical-qualification.yml"
           git ls-tree -r --name-only "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" -- backend/alembic/versions
           python - <<'PY'
           import ast, subprocess
@@ -73,17 +74,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Install declared dependency subset
         run: |
           set -eu
-          test "$(git rev-parse HEAD^)" = "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b"
+          git merge-base --is-ancestor "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD
+          test "$(git diff --name-only "32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b" HEAD)" = ".github/workflows/lot05-j1-historical-qualification.yml"
           python - <<'PY'
           from pathlib import Path
-          names = {"pytest","sqlalchemy","passlib","bcrypt","python-dotenv","cryptography","pydantic","pydantic-settings","psutil","fastapi","python-jose"}
+          names = {"pytest","sqlalchemy","passlib","bcrypt","python-dotenv","cryptography","pydantic","pydantic-settings","psutil","fastapi","python-jose","email-validator"}
           lines = [l for l in Path("backend/requirements.txt").read_text().splitlines() if l.split("==")[0].lower() in names]
           assert len(lines) == len(names)
           Path("/tmp/dc-j1-requirements.txt").write_text("\n".join(lines)+"\n")
