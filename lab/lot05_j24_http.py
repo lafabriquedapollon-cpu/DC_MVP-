@@ -136,8 +136,10 @@ def main():
             arbitrary=db.serialize()
         for payload in (bytes(altered),arbitrary,b"not sqlite"):
             check(client.post(url,headers=file_headers,content=payload),422,"modified/arbitrary")
-        check(client.post(url,headers=file_headers,content=b""),400,"empty")
-        check(client.post(url,headers=file_headers,content=b"x"*(MAX_FIXTURE_BYTES+1)),413,"oversize")
+        assert check(client.post(url,headers=file_headers,content=b""),400,"empty").json()["detail"]=="EMPTY_SYNTHETIC_FILE"
+        assert check(client.post(url,headers=file_headers,content=iter([b""])),400,"empty chunked").json()["detail"]=="EMPTY_SYNTHETIC_FILE"
+        assert check(client.post(url,headers=file_headers,content=b"x"*(MAX_FIXTURE_BYTES+1)),413,"oversize").json()["detail"]=="SYNTHETIC_FILE_TOO_LARGE"
+        assert check(client.post(url,headers=file_headers,content=iter([b"x"*MAX_FIXTURE_BYTES,b"x"])),413,"oversize chunked").json()["detail"]=="SYNTHETIC_FILE_TOO_LARGE"
         check(client.post(url,headers={**owner,"Content-Type":"text/plain"},content=fixture.content),415,"media type")
         check(client.post(PREFIX+"/synthetic-rehearsal",headers=owner,json={"tenant_id":99}),400,"forged tenant")
         check(client.post(PREFIX+"/import",headers=owner,json={}),404,"no import endpoint")

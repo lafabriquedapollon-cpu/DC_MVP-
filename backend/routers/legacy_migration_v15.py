@@ -116,7 +116,11 @@ async def dryrun_official_synthetic_sqlite_file(
             nbytes = int(size)
         except ValueError:
             raise HTTPException(status_code=400, detail="INVALID_UPLOAD_LENGTH")
-        if not 0 < nbytes <= MAX_FIXTURE_BYTES:
+        if nbytes < 0:
+            raise HTTPException(status_code=400, detail="INVALID_UPLOAD_LENGTH")
+        if nbytes == 0:
+            raise HTTPException(status_code=400, detail="EMPTY_SYNTHETIC_FILE")
+        if nbytes > MAX_FIXTURE_BYTES:
             raise HTTPException(status_code=413, detail="SYNTHETIC_FILE_TOO_LARGE")
     # Streaming bounded, including when Content-Length is missing or forged.
     content = bytearray()
