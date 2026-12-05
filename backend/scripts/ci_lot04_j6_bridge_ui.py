@@ -34,7 +34,7 @@ def main():
         deadline=time.monotonic()+20
         while not server.started and worker.is_alive() and time.monotonic()<deadline:time.sleep(.05)
         assert server.started and worker.is_alive()
-        data=json.dumps(dict(token=ids["tok"],station=ids["raw"],cookie=WORKSTATION_COOKIE,patients=patients))
+        data=json.dumps(dict(token=ids["tok"],refresh=ids["refresh"],station=ids["raw"],cookie=WORKSTATION_COOKIE,patients=patients))
         run=subprocess.run(["node","frontend/labs/odontogram-bridge-http/test.mjs"],input=data,text=True,timeout=180)
         assert run.returncode==0,"browser qualification failed"
     finally:
