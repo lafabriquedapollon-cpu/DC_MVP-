@@ -2,7 +2,7 @@ name: LOT05 J2.4 authenticated migration HTTP LAB
 on:
   push:
     branches: [review/lot05-j22-inspector-20261205]
-    paths: ['.github/workflows/lot05-j24-http.yml', 'lab/lot05_j24_http.py', 'backend/services/legacy_migration_gateway_v15.py', 'backend/services/legacy_migration_synthetic_file_v15.py', 'backend/routers/legacy_migration_v15.py']
+    paths: ['.github/workflows/lot05-j22-inspector.yml', '.github/workflows/lot05-j24-http.yml', 'backend/routers/legacy_migration_v15.py', 'backend/services/legacy_migration_gateway_v15.py', 'backend/services/legacy_migration_synthetic_file_v15.py', 'backend/services/legacy_sql_inspector_v15.py', 'backend/services/legacy_sql_offline_plan_v15.py', 'lab/lot05_j22_inspector_test.py', 'lab/lot05_j24_http.py']
 permissions:
   contents: read
 jobs:
@@ -14,12 +14,15 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
+          git merge-base --is-ancestor f8912ab28eee0dfd92984c0c0c4ad8d0b407f65c HEAD
+          test "$(git diff --name-only f8912ab28eee0dfd92984c0c0c4ad8d0b407f65c HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j22-inspector.yml' '.github/workflows/lot05-j24-http.yml' 'backend/routers/legacy_migration_v15.py' 'backend/services/legacy_migration_gateway_v15.py' 'backend/services/legacy_migration_synthetic_file_v15.py' 'backend/services/legacy_sql_inspector_v15.py' 'backend/services/legacy_sql_offline_plan_v15.py' 'lab/lot05_j22_inspector_test.py' 'lab/lot05_j24_http.py' | sort)"
           python3 -m py_compile backend/routers/legacy_migration_v15.py lab/lot05_j24_http.py backend/services/legacy_migration_gateway_v15.py backend/services/legacy_migration_synthetic_file_v15.py
           git diff --exit-code
           echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
