@@ -76,6 +76,27 @@ def digest(m):
     return hashlib.sha256(json.dumps(m, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def explain_difference(label, expected, actual):
+    # Only schema declarations, no rows, database URLs or key material.
+    left = {(r[0], r[1]): r for r in expected["ddl"]}
+    right = {(r[0], r[1]): r for r in actual["ddl"]}
+    print(label, "EXPECTED_HASH", digest(expected), "ACTUAL_HASH", digest(actual), flush=True)
+    print(label, "MISSING", sorted(left.keys() - right.keys()), "EXTRA", sorted(right.keys() - left.keys()), flush=True)
+    changed = sorted(k for k in left.keys() & right.keys() if left[k] != right[k])
+    print(label, "CHANGED_DDL", changed, flush=True)
+    for k in changed[:12]:
+        print(label, "DDL_BEFORE", k, json.dumps(left[k]), flush=True)
+        print(label, "DDL_AFTER", k, json.dumps(right[k]), flush=True)
+    for name in sorted(expected["tables"].keys() & actual["tables"].keys()):
+        fields = [f for f in expected["tables"][name] if expected["tables"][name][f] != actual["tables"][name][f]]
+        if fields:
+            print(label, "CHANGED_PRAGMA", name, fields, flush=True)
+            for f in fields:
+                if f in {"foreign_keys", "indexes"}:
+                    print(label, "PRAGMA_BEFORE", name, f, json.dumps(expected["tables"][name][f]), flush=True)
+                    print(label, "PRAGMA_AFTER", name, f, json.dumps(actual["tables"][name][f]), flush=True)
+
+
 def versions(c):
     return c.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all()
 
@@ -238,6 +259,25 @@ def main():
         assert versions(c) == [OLD]
         reference = manifest(c)
     assert not DOCUMENT_TABLES & set(reference["tables"])
+    # Rebuild the existing helper's baseline with the same in-memory metadata.
+    # Keep the independent-process reference comparison as a separate hard gate.
+    from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
+    same_path = root / "same-process-reference.db"
+    fd = os.open(same_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    same_engine = engine_for(url, same_path)
+    try:
+        with same_engine.begin() as c:
+            assert bootstrap_empty_sqlite_to_head(c, metadata, [OLD])
+            integrity(c)
+            assert versions(c) == [OLD]
+        with same_engine.connect() as c:
+            same_reference = manifest(c)
+    finally:
+        same_engine.dispose()
+    cross_process_exact = reference == same_reference
+    if not cross_process_exact:
+        explain_difference("CROSS_PROCESS_REFERENCE_DIFF", reference, same_reference)
     cfg = config_for(root)
     path = initialize(root, url, "candidate.db", cfg, metadata)
     eng = engine_for(url, path)
@@ -246,9 +286,15 @@ def main():
             integrity(c)
             assert versions(c) == [REV]
             actual = manifest(c)
-            assert actual == reference, "SOURCE_LOCKED_SCHEMA_MISMATCH"
+            if actual != reference:
+                explain_difference("CANDIDATE_CROSS_PROCESS_DIFF", reference, actual)
+            if actual != same_reference:
+                explain_difference("CANDIDATE_SAME_PROCESS_DIFF", same_reference, actual)
+            assert actual == same_reference, "SOURCE_LOCKED_SAME_PROCESS_SCHEMA_MISMATCH"
+            cross_process_exact = cross_process_exact and actual == reference
+            reference = same_reference
             assert set(actual["tables"]) == set(metadata.tables)
-        print(f"LAB_SCHEMA_EQUIVALENCE_PASS tables={len(actual['tables'])} objects={len(actual['ddl'])} sha256={digest(actual)}")
+        print(f"LAB_SAME_PROCESS_SCHEMA_EQUIVALENCE_PASS tables={len(actual['tables'])} objects={len(actual['ddl'])} sha256={digest(actual)}")
         # Candidate must remain rejected by the unmodified production schema gate.
         try:
             assert_database_at_current_head(eng)
@@ -319,6 +365,7 @@ def main():
     finally:
         eng.dispose()
         database.engine.dispose()
+    assert cross_process_exact, "CROSS_PROCESS_SCHEMA_EQUIVALENCE_UNRESOLVED"
     print("J111_NATIVE_PROTOTYPE_PASS")
 
 
