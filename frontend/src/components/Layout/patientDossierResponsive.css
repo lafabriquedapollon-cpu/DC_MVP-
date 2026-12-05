@@ -122,7 +122,7 @@
  * or losing pending notices. Other routes keep their original layout. */
 .dc-clinical-scroll-frame { display: contents; }
 @media (max-height: 560px) {
-  .dc-clinical-scroll-frame[data-clinical-flow] {
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) {
     display: flex;
     flex-direction: column;
     flex: 1 1 0%;
@@ -131,12 +131,13 @@
     overflow-x: hidden;
     overflow-y: auto;
   }
-  .dc-clinical-scroll-frame[data-clinical-flow] > [data-offline-queue-clinical-slot],
-  .dc-clinical-scroll-frame[data-clinical-flow] > [data-clinical-toast-slot] {
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > [data-offline-queue-clinical-slot],
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > [data-clinical-toast-slot],
+  .dc-clinical-scroll-frame[data-document-flow] > [data-document-toast-slot] {
     max-height: none;
     overflow: visible;
   }
-  .dc-clinical-scroll-frame[data-clinical-flow] > main {
+  .dc-clinical-scroll-frame:is([data-clinical-flow],[data-document-flow]) > main {
     flex: 0 0 auto;
     overflow: visible;
   }
