@@ -351,7 +351,12 @@ try{
  const hit=async target=>{
   await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
   await fp.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  return target.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>=24&&r.height>=24&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1&&[.1,.5,.9].every(x=>[.1,.5,.9].every(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));});
+  const geometry=await target.evaluate(el=>{
+   const r=el.getBoundingClientRect(),points=[.1,.5,.9].flatMap(x=>[.1,.5,.9].map(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));
+   return {control:el.getAttribute('aria-label')||el.textContent.trim(),viewport:[innerWidth,innerHeight],dpr:devicePixelRatio,rect:[r.left,r.top,r.right,r.bottom],points,pass:r.width>=24&&r.height>=24&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1&&points.every(Boolean)};
+  });
+  if(!geometry.pass)console.log('FUE_GEOMETRY_FAIL '+JSON.stringify(geometry));
+  return geometry.pass;
  };
  const separated=()=>fp.evaluate(()=>{
   const slot=document.querySelector('[data-offline-queue-clinical-slot]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]'),v=slot?.querySelector('[data-offline-queue-viewer]');
@@ -371,7 +376,18 @@ try{
  await fp.evaluate(()=>window.__dcFueToast());
  const notification=fp.getByText('Notification synthétique de qualification',{exact:true});await notification.waitFor();
  const toastSeparated=()=>notification.evaluate(el=>{const slot=el.closest('[data-clinical-toast-slot]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]');if(!slot||!workspace)return false;const a=slot.getBoundingClientRect(),b=workspace.getBoundingClientRect();return document.querySelectorAll('[data-rht-toaster]').length===1&&a.height>0&&a.bottom<=b.top+1&&a.left>=-1&&a.right<=innerWidth+1&&getComputedStyle(slot).position!=='fixed'&&slot.tabIndex===0;});
- const toastReachable=async()=>{const slot=fp.locator('[data-clinical-toast-slot]');await slot.focus();await notification.evaluate(el=>el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'}));return slot.evaluate(el=>{const r=el.getBoundingClientRect();return document.activeElement===el&&r.width>0&&r.height>0;});};
+ const toastReachable=async()=>{
+  const slot=fp.locator('[data-clinical-toast-slot]');await slot.focus();
+  await notification.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+  const result=await notification.evaluate(el=>{
+   const slot=el.closest('[data-clinical-toast-slot]'),r=el.getBoundingClientRect();
+   let top=0,bottom=innerHeight,left=0,right=innerWidth;
+   for(let p=el.parentElement;p;p=p.parentElement){const s=getComputedStyle(p),b=p.getBoundingClientRect();if(/auto|scroll|hidden|clip/.test(s.overflowY)){top=Math.max(top,b.top);bottom=Math.min(bottom,b.bottom);}if(/auto|scroll|hidden|clip/.test(s.overflowX)){left=Math.max(left,b.left);right=Math.min(right,b.right);}}
+   return {focused:document.activeElement===slot,rect:[r.left,r.top,r.right,r.bottom],clip:[left,top,right,bottom],pass:document.activeElement===slot&&r.width>0&&r.height>0&&r.top>=top-1&&r.bottom<=bottom+1&&r.left>=left-1&&r.right<=right+1};
+  });
+  if(!result.pass)console.log('FUE_NOTIFICATION_GEOMETRY_FAIL '+JSON.stringify(result));
+  return result.pass;
+ };
  const critical=[...['Pilier 1','Intermédiaire','Pilier 2'].map(n=>fp.getByLabel(n,{exact:true})),fb('Enregistrer les bridges'),fb('Abandonner le brouillon'),fb('Recharger le dossier')];
  for(const width of [1440,1280,768,430,390]){
   await fp.setViewportSize({width,height:900});
@@ -390,7 +406,14 @@ try{
    await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});
    let accessible=true;for(const control of critical)accessible=(await hit(control))&&accessible;
    await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-zoom200-'+width);
-   check('FUE native 200 percent full shell critical geometry '+width,accessible&&await notification.isVisible()&&await separated()&&await toastSeparated()&&await toastReachable());
+   const notificationReachable=await toastReachable();
+   await captureFue('notification-zoom200-'+width);
+   const queueReachable=await hit(freduce);
+   await captureFue('offline-zoom200-'+width);
+   const noOverlay=await separated()&&await toastSeparated();
+   const flow=await fp.evaluate(()=>{const frame=document.querySelector('[data-clinical-flow]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]');return !!frame&&!!workspace&&getComputedStyle(frame).overflowY==='auto'&&frame.scrollHeight>frame.clientHeight&&getComputedStyle(workspace).overflowY==='visible';});
+   console.log('FUE_ZOOM_GEOMETRY '+JSON.stringify({width,accessible,notificationReachable,queueReachable,noOverlay,flow}));
+   check('FUE native 200 percent full shell critical geometry '+width,accessible&&await notification.isVisible()&&notificationReachable&&queueReachable&&noOverlay&&flow&&await queueExact());
   }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000});}
  }
  await fp.setViewportSize({width:1440,height:900});
