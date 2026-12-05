@@ -146,6 +146,8 @@ def _identifier(raw: str, dialect: str) -> str:
 
 
 def _declared_type(declaration: str, dialect: str, *, sqlite_metadata=False) -> str:
+    if len(declaration) > 8192:
+        raise UnsafeSource("COLUMN_DECLARATION_TOO_LARGE")
     match = _TYPE.match(declaration.strip())
     if match is None:
         raise UnsafeSource("UNSUPPORTED_COLUMN_TYPE")
@@ -230,7 +232,12 @@ def _bounded_read(fd, size):
 def _stable_snapshot(path: Path, root: Path, attested: bool, sqlite_copy: bool) -> bytes:
     # Legacy _copy_path/_hash remain for offline planner; that separate reader
     # is not covered by this inspector's stable-snapshot assurance.
+    if ".." in path.parts or ".." in root.parts:
+        raise UnsafeSource("AMBIGUOUS_SOURCE_PATH")
     source, size = _copy_path(path, root, attested)
+    if source != path.absolute() or root.resolve(strict=True) != root.absolute():
+        raise UnsafeSource("AMBIGUOUS_SOURCE_PATH")
+    initial = _state(source.stat())
     def sidecars():
         if sqlite_copy and any(os.path.lexists(str(source)+suffix) for suffix in ("-wal","-shm","-journal")):
             raise UnsafeSource("SQLITE_SIDECAR_REQUIRES_COLD_COPY")
@@ -255,7 +262,7 @@ def _stable_snapshot(path: Path, root: Path, attested: bool, sqlite_copy: bool) 
                 fd = os.open(source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirs[-1])
                 st = os.fstat(fd)
                 before = _state(st)
-                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != size:
+                if before != initial or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != size:
                     raise UnsafeSource("UNSAFE_SOURCE_HANDLE")
                 def verify():
                     if _state(os.fstat(fd)) != before or _state(os.stat(source.name, dir_fd=dirs[-1], follow_symlinks=False)) != before:
@@ -290,6 +297,11 @@ def _stable_snapshot(path: Path, root: Path, attested: bool, sqlite_copy: bool) 
     except (OSError, ValueError, RuntimeError):
         raise UnsafeSource("STAGED_FILE_UNAVAILABLE_OR_CHANGED") from None
     sidecars()
+    try:
+        if _state(source.stat()) != initial:
+            raise UnsafeSource("SOURCE_CHANGED_DURING_INSPECTION")
+    except OSError:
+        raise UnsafeSource("STAGED_FILE_UNAVAILABLE_OR_CHANGED") from None
     return data
 
 
@@ -422,6 +434,8 @@ def _sql(text: str, dialect: str) -> tuple[tuple[TableInventory, ...], tuple[str
         table, body = _table_body(statement[create.end():].lstrip(), dialect)
         columns = []
         for item in _split(body, ","):
+            if len(item) > 8192:
+                raise UnsafeSource("COLUMN_DECLARATION_TOO_LARGE")
             if _CONSTRAINT.match(item):
                 # Do not infer relations; only recognize the common explicit
                 # constraint forms. Contents are never returned to callers.
