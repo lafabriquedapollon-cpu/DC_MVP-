@@ -175,7 +175,7 @@ try{
  // Separate real signed session; R6 revoked its own token.
  const dc=await browser.newContext({viewport:{width:1440,height:900}});
  await dc.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
- await dc.addInitScript(({token,refresh,patients})=>{window.__DC_BRIDGE_LAB__={token,refresh,patients}},{token:fixture.dossier_token,refresh:fixture.dossier_refresh,patients:fixture.patients});
+ await dc.addInitScript(({token,refresh,patients})=>{window.__DC_BRIDGE_LAB__=location.pathname==='/login'?{shell:true,patients}:{token,refresh,patients}},{token:fixture.dossier_token,refresh:fixture.dossier_refresh,patients:fixture.patients});
  const de=[],dx=[];await dc.route('**/*',r=>{if(new URL(r.request().url()).origin===url)return r.continue();dx.push('blocked');return r.abort()});
  const dp=await dc.newPage();dp.on('pageerror',()=>de.push('pageerror'));
  const db=n=>dp.getByRole('button',{name:n,exact:true}),dh={Authorization:'Bearer '+fixture.dossier_token};
