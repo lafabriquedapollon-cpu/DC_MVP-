@@ -16,7 +16,7 @@ from backend.scripts.j6_bridge_http_lab_router import make_router
 def main():
     b.guard()
     b.install_schema()
-    ids=j4.seed()
+    ids=j4.seed(email_domain="example.com")
     patients=[ids["patient"],ids["second"]]
     with database.SessionLocal() as db:
         for patient in patients:
