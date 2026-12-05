@@ -80,7 +80,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r3_photos | tee "$DC_LAB_ROOT/a3.log"
-          test "$(grep -c '^J44A3_.*_PASS$' "$DC_LAB_ROOT/a3.log")" -eq 87
-          grep -Fx J44A3_R3_87_CHECKS_COMPLETE_NOT_RESTORE_QUALIFICATION "$DC_LAB_ROOT/a3.log"
+          test "$(grep -c '^J44A3_.*_PASS$' "$DC_LAB_ROOT/a3.log")" -eq 88
+          grep -Fx J44A3_R3_88_CHECKS_COMPLETE_NOT_RESTORE_QUALIFICATION "$DC_LAB_ROOT/a3.log"
           git diff --exit-code
           LAB
