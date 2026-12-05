@@ -6,10 +6,16 @@ import {ClinicalHub} from '../../src/features/patients/components/ClinicalHub';
 import {hasUnsavedPatientDraft,isClinicalSaveInFlight} from '../../src/features/patients/patientDocumentBoundary';
 import '../../src/index.css';
 import './style.css';
+import {createMemoryRouter,RouterProvider,Outlet,Link} from 'react-router-dom';
+import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
+import {PatientDetails} from '../../src/features/patients/PatientDetails';
+import {PatientDraftRouteGuard} from '../../src/features/patients/PatientDraftRouteGuard';
+import {authService} from '../../src/services/auth';
+import {useAuthStore} from '../../src/stores/useAuthStore';
 // Explicit isolated fixture bootstrap. Ephemeral synthetic token only, no production route.
 const lab=window.__DC_BRIDGE_LAB__;
 const params=new URLSearchParams(location.search);
-document.body.classList.add(params.has('clinical')||params.has('default')?'lab-clinical':'lab-isolated');
+document.body.classList.add(params.has('dossier')||params.has('clinical')||params.has('default')?'lab-clinical':'lab-isolated');
 if(lab?.token)sessionStorage.setItem('token',lab.token);
 window.__dcBridgeBoundary=()=>({dirty:hasUnsavedPatientDraft(),saving:isClinicalSaveInFlight()});
 async function api(id,body,signal){
@@ -29,4 +35,16 @@ function Integrated(){
 function DefaultHub(){return <main data-default-hub><ClinicalHub patientId={lab.patients[1]}/></main>;}
 function Before(){return <main><header><div className="eyebrow">LAB · RÉFÉRENCE B1</div><h1>Aperçu bridge</h1></header><PremiumOdontogramSVG type="ADULT" bridgePreviewRoles={{14:'pillar',15:'pontic',16:'pillar'}} readOnly/></main>}
 if(!lab||!Array.isArray(lab.patients)||!lab.token)throw Error('synthetic bootstrap required');
-createRoot(document.getElementById('root')).render(new URLSearchParams(location.search).has('before')?<Before/>:new URLSearchParams(location.search).has('clinical')?<Integrated/>:new URLSearchParams(location.search).has('default')?<DefaultHub/>:<App/>);
+const root=createRoot(document.getElementById('root'));
+async function mountDossier(){
+ // Real backend identity and real production guard. The memory router is isolated
+ // to this LAB entry; no production route, auth gate or transport is changed.
+ localStorage.setItem('token',lab.token);localStorage.setItem('refresh_token',lab.refresh);
+ const user=await authService.getCurrentUser();
+ if(!user||!user.permissions?.clinical)throw Error('LAB clinical identity unavailable');
+ useAuthStore.getState().setUser(user);
+ const router=createMemoryRouter([{path:'/',element:<PatientDraftRouteGuard><nav aria-label="Navigation LAB" className="flex flex-wrap gap-4 p-3"><Link to={'/patients/'+lab.patients[0]+'?tab=clinical'}>Dossier LAB A</Link><Link to={'/patients/'+lab.patients[1]+'?tab=clinical'}>Dossier LAB B</Link><button type="button" onClick={()=>void useAuthStore.getState().logout()}>Déconnexion LAB</button></nav><Outlet/></PatientDraftRouteGuard>,children:[{path:'patients/:id',element:<PatientDetails bridgeTransport={params.get('dossier')==='candidate'?api:undefined}/>}]}],{initialEntries:['/patients/'+lab.patients[1]+'?tab=clinical']});
+ root.render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}})}><RouterProvider router={router}/></QueryClientProvider>);
+}
+if(params.has('dossier'))void mountDossier().catch(()=>root.render(<p role="alert">Identité LAB indisponible.</p>));
+else root.render(params.has('before')?<Before/>:params.has('clinical')?<Integrated/>:params.has('default')?<DefaultHub/>:<App/>);
