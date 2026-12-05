@@ -44,6 +44,81 @@ def engine_for(url, path, password=None):
     return eng
 
 
+# Only the six observed SQLAlchemy to_metadata tables have unordered
+# table-level constraints. Preserve every column and complete constraint text.
+ORDER_VARIANT_TABLES = frozenset({
+    "station_print_claim_events", "station_print_configurations",
+    "station_print_device_evidence", "station_print_held_claims",
+    "station_print_printer_drafts", "station_print_uncertain_reviews",
+})
+
+
+def canonical_table_ddl(name, sql):
+    if name not in ORDER_VARIANT_TABLES:
+        return sql
+    lines = sql.splitlines()
+    assert lines[0] == f"CREATE TABLE {name} (" and lines[-1] == ")"
+    body = lines[1:-1]
+    assert all(line.startswith("\t") for line in body)
+    # Split only compiler-emitted, single-line declarations. The observed
+    # trailing commas are delimiters; commas inside expressions remain intact.
+    declarations = [line.rstrip().removesuffix(",") for line in body]
+    assert all(line.endswith(",") for line in (x.rstrip() for x in body[:-1]))
+    assert not body[-1].rstrip().endswith(",")
+    def movable(line):
+        return line.startswith(("\tCONSTRAINT ", "\tFOREIGN KEY("))
+    first = next((i for i, line in enumerate(declarations) if movable(line)), len(declarations))
+    assert all(movable(line) for line in declarations[first:])
+    assert all(not movable(line) for line in declarations[:first])
+    # Primary key stays in place. Do not sort columns, composite key members,
+    # expressions, triggers, or any executable index DDL.
+    return "\n".join([lines[0], ", \n".join(declarations[:first] + sorted(declarations[first:])), lines[-1]])
+
+
+def canonical_fk(rows):
+    groups = {}
+    for row in rows:
+        groups.setdefault(row[0], []).append(list(row[1:]))
+    return sorted((sorted(group, key=lambda r: r[0]) for group in groups.values()),
+                  key=lambda group: json.dumps(group, separators=(",", ":")))
+
+
+def canonical_index(row, detail):
+    # PRAGMA index_list seq is enumeration, not column order. index_xinfo
+    # seqno, uniqueness, origin, partial flag, name and full DDL are retained.
+    return [list(row[1:]), [list(r) for r in detail]]
+
+
+def test_canonicalization():
+    name = "station_print_claim_events"
+    prefix = f"CREATE TABLE {name} (\n\tid INTEGER NOT NULL, \n\tPRIMARY KEY (id), \n"
+    one = "\tCONSTRAINT ck CHECK (id > 0)"
+    two = "\tFOREIGN KEY(id) REFERENCES users (id) ON DELETE RESTRICT"
+    a = prefix + one + ", \n" + two + "\n)"
+    b = prefix + two + ", \n" + one + "\n)"
+    assert canonical_table_ddl(name, a) == canonical_table_ddl(name, b)
+    assert canonical_table_ddl(name, a) != canonical_table_ddl(name, b.replace("id > 0", "id >= 0"))
+    assert canonical_table_ddl(name, a) != canonical_table_ddl(name, b.replace("RESTRICT", "CASCADE"))
+    assert canonical_table_ddl(name, a) != canonical_table_ddl(name, prefix + one + "\n)")
+    assert canonical_table_ddl(name, a) != canonical_table_ddl(name, a.replace("INTEGER", "TEXT"))
+    fk = [[0,0,"a","x","id","NO ACTION","RESTRICT","NONE"],
+          [0,1,"a","y","z","NO ACTION","RESTRICT","NONE"],
+          [1,0,"b","z","id","NO ACTION","CASCADE","NONE"]]
+    assert canonical_fk(fk) == canonical_fk([[7,*r[1:]] if r[0]==0 else [2,*r[1:]] for r in reversed(fk)])
+    altered = [r[:] for r in fk]
+    altered[1][1] = 0
+    assert canonical_fk(fk) != canonical_fk(altered)
+    altered = [r[:] for r in fk]
+    altered[1][0] = 3
+    assert canonical_fk(fk) != canonical_fk(altered)
+    detail = [[0,0,"id",0,"BINARY",1]]
+    assert canonical_index([0,"ix",1,"c",0],detail) == canonical_index([8,"ix",1,"c",0],detail)
+    assert canonical_index([0,"ix",1,"c",0],detail) != canonical_index([0,"ix",0,"c",0],detail)
+    assert canonical_index([0,"ix",1,"c",0],detail) != canonical_index([0,"ix",1,"c",1],detail)
+    assert canonical_index([0,"ix",1,"c",0],detail) != canonical_index([0,"ix",1,"c",0],[[0,0,"id",1,"BINARY",1]])
+    print("LAB_CANONICALIZATION_NEGATIVE_PASS", flush=True)
+
+
 def manifest(c):
     # Preserve literal DDL (including expression indexes and trigger bodies).
     # Version table is compared separately: Alembic and legacy helper use
@@ -53,7 +128,8 @@ def manifest(c):
         "WHERE tbl_name != 'alembic_version' AND name NOT LIKE 'sqlite_%' "
         "ORDER BY type,name"
     ).all()
-    result = {"ddl": [list(r) for r in rows], "tables": {}}
+    result = {"ddl": [[kind, name, table, canonical_table_ddl(name, sql) if kind == "table" else sql]
+                      for kind, name, table, sql in rows], "tables": {}}
     def quote(name):
         return '"' + name.replace('"', '""') + '"'
     for kind, name, _, _ in rows:
@@ -63,9 +139,9 @@ def manifest(c):
         indexes = c.exec_driver_sql(f"PRAGMA index_list({t})").all()
         result["tables"][name] = {
             "columns": [list(r) for r in c.exec_driver_sql(f"PRAGMA table_xinfo({t})")],
-            "foreign_keys": [list(r) for r in c.exec_driver_sql(f"PRAGMA foreign_key_list({t})")],
+            "foreign_keys": canonical_fk(c.exec_driver_sql(f"PRAGMA foreign_key_list({t})").all()),
             "indexes": [
-                [list(i), [list(r) for r in c.exec_driver_sql(f"PRAGMA index_xinfo({quote(i[1])})")]]
+                canonical_index(i, c.exec_driver_sql(f"PRAGMA index_xinfo({quote(i[1])})").all())
                 for i in sorted(indexes, key=lambda i: i[1])
             ],
         }
@@ -244,6 +320,7 @@ def test_candidate_rows(eng, metadata):
 
 def main():
     root = require_lab()
+    test_canonicalization()
     from backend.main import app
     from backend import database, models
     from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
@@ -366,6 +443,7 @@ def main():
         eng.dispose()
         database.engine.dispose()
     assert cross_process_exact, "CROSS_PROCESS_SCHEMA_EQUIVALENCE_UNRESOLVED"
+    print("LAB_CROSS_PROCESS_CANONICAL_SCHEMA_EQUIVALENCE_PASS")
     print("J111_NATIVE_PROTOTYPE_PASS")
 
 
