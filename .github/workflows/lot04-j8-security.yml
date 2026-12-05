@@ -1,0 +1,46 @@
+name: LOT04 J8 security qualification
+on:
+  push:
+    branches: [ci/lot04-j8-backup-20261205]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b
+          persist-credentials: false
+      - name: Classify tracked source without exporting content
+        run: |
+          python - <<'PY'
+          import subprocess, re, hashlib, json, pathlib, collections
+          assert subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()=='32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b'
+          rows=[]
+          for entry in filter(None,subprocess.check_output(['git','ls-tree','-rz','HEAD']).split(b'\0')):
+              meta,path=entry.split(b'\t',1)
+              mode,kind,oid=meta.decode().split()
+              name=path.decode()
+              flags=[]
+              if kind!='blob' or mode=='120000':
+                  flags.append('special')
+                  data=b''
+              else:
+                  data=subprocess.check_output(['git','cat-file','blob',oid])
+              ext=pathlib.PurePosixPath(name).suffix.lower()
+              if re.search(r'(^|/)(\.env($|\.)|[^/]+\.(db|sqlite3?|sqlcipher|pem|key|p12|pfx|zip|bak|dcm|dicom))$',name,re.I): flags.append('sensitive_path')
+              if re.search(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|sk-[A-Za-z0-9_-]{30,}',data): flags.append('credential_pattern')
+              if re.search(rb'(?i)(password|api[_-]?key|client[_-]?secret|access[_-]?token)\s*[:=]\s*["\x27][^"\x27\r\n]{16,}["\x27]',data): flags.append('assignment_review')
+              if b'\0' in data[:8192]: flags.append('binary_review')
+              rows.append(dict(path_sha256=hashlib.sha256(path).hexdigest(),blob=oid,sha256=hashlib.sha256(data).hexdigest(),ext=ext,flags=flags))
+          pathlib.Path('qualification').mkdir()
+          pathlib.Path('qualification/report.json').write_text(json.dumps({'head':'32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b','rows':rows},indent=2))
+          print('classified',len(rows),'flag counts',dict(collections.Counter(f for r in rows for f in r['flags'])))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot04-j8-security-metadata
+          path: qualification/report.json
+          retention-days: 3
