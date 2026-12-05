@@ -22,6 +22,8 @@ def main():
     patients=[ids["patient"],ids["second"]]
     with database.SessionLocal() as db:
         actor=db.get(models.User,ids['actor'])
+        for user_id in (actor.id, actor.employer_id, ids['denied']):
+            db.get(models.User,user_id).nom_complet=f'SYNTHETIC LAB USER {user_id}'
         db.add(models.CabinetConfig(owner_id=actor.employer_id,nom_cabinet='SYNTHETIC LAB',is_initialized=True))
         for patient in patients:
             db.add(PatientOdontogram(patient_id=patient,dentition_type="ADULT",state={"14":{f:"HEALTHY" for f in "MDOVP"}},revision=1,updated_by=ids["actor"]))
@@ -62,6 +64,7 @@ def main():
     with database.SessionLocal() as db:
         assert db.query(models.AuditLog).filter_by(action="BRIDGE_SNAPSHOT_WRITE").count()==4
         assert db.query(PatientOdontogram).filter(PatientOdontogram.patient_id.in_(patients),PatientOdontogram.revision==1).count()==2
+        assert db.query(models.AuditLog).filter_by(resource_type="PatientOdontogram").count()==0, "Rejected legacy write must not create success audit"
     with database.engine.connect() as c:
         assert c.exec_driver_sql("PRAGMA cipher_version").scalar_one()
         assert c.exec_driver_sql("PRAGMA integrity_check").scalar_one()=="ok"
