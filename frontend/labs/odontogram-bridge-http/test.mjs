@@ -370,13 +370,15 @@ try{
  await fb('Ajouter au brouillon').click();
  await fp.evaluate(()=>window.__dcFueToast());
  const notification=fp.getByText('Notification synthétique de qualification',{exact:true});await notification.waitFor();
+ const toastSeparated=()=>notification.evaluate(el=>{const slot=el.closest('[data-clinical-toast-slot]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]');if(!slot||!workspace)return false;const a=slot.getBoundingClientRect(),b=workspace.getBoundingClientRect();return document.querySelectorAll('[data-rht-toaster]').length===1&&a.height>0&&a.bottom<=b.top+1&&a.left>=-1&&a.right<=innerWidth+1&&getComputedStyle(slot).position!=='fixed'&&slot.tabIndex===0;});
+ const toastReachable=async()=>{const slot=fp.locator('[data-clinical-toast-slot]');await slot.focus();await notification.evaluate(el=>el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'}));return slot.evaluate(el=>{const r=el.getBoundingClientRect();return document.activeElement===el&&r.width>0&&r.height>0;});};
  const critical=[...['Pilier 1','Intermédiaire','Pilier 2'].map(n=>fp.getByLabel(n,{exact:true})),fb('Enregistrer les bridges'),fb('Abandonner le brouillon'),fb('Recharger le dossier')];
  for(const width of [1440,1280,768,430,390]){
   await fp.setViewportSize({width,height:900});
   let accessible=true;
   for(const control of critical)accessible=(await hit(control))&&accessible;
   await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-'+width);
-  check('FUE nonempty queue notification and critical geometry '+width,accessible&&await notification.isVisible()&&await separated()&&await queueExact());
+  check('FUE nonempty queue notification and critical geometry '+width,accessible&&await notification.isVisible()&&await separated()&&await queueExact()&&await toastSeparated()&&await toastReachable());
  }
  // Native zoom with the full shell, not a CSS transform or isolated editor.
  for(const width of [1440,768]){
@@ -388,7 +390,7 @@ try{
    await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});
    let accessible=true;for(const control of critical)accessible=(await hit(control))&&accessible;
    await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-zoom200-'+width);
-   check('FUE native 200 percent full shell critical geometry '+width,accessible&&await notification.isVisible()&&await separated());
+   check('FUE native 200 percent full shell critical geometry '+width,accessible&&await notification.isVisible()&&await separated()&&await toastSeparated()&&await toastReachable());
   }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000});}
  }
  await fp.setViewportSize({width:1440,height:900});
