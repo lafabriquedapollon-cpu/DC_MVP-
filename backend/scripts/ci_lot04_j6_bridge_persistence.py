@@ -29,12 +29,12 @@ def status(code, fn):
 def payload(r=0, empty=False, gid="11111111-1111-4111-8111-111111111111"):
     return {"schema_version":1,"dentition_type":"ADULT","expected_revision":r,"groups":[] if empty else [{"group_id":gid,"members":[{"fdi":14,"role":"pillar"},{"fdi":15,"role":"pontic"},{"fdi":16,"role":"pillar"}]}]}
 
-def race(actor,p,rev):
+def race(actor,p,rev,remove=False):
     barrier=Barrier(2)
     def worker(i):
         barrier.wait(timeout=10)
         try:
-            b.write(actor,p,payload(rev,gid=("11111111-1111-4111-8111-111111111111" if i==0 else "22222222-2222-4222-8222-222222222222")))
+            b.write(actor,p,payload(rev,empty=(remove and i==0),gid=("11111111-1111-4111-8111-111111111111" if i==0 else "22222222-2222-4222-8222-222222222222")))
             return 200
         except HTTPException as exc:
             return exc.status_code
@@ -101,6 +101,40 @@ def main():
     with database.engine.begin() as c:
         c.execute(text("UPDATE patient_odontograms SET dentition_type='PEDIATRIC' WHERE patient_id=:p"),{"p":p})
     check("empty bridge permits legacy dentition change",status(409,lambda:b.read(owner,p)))
+    # Race a removal against a competing edit; either wins, never both.
+    check("concurrent remove versus update CAS",race(owner,q,1,remove=True)==[200,409] and b.read(owner,q)["revision"]==2)
+    # Concurrent first bridge versus switching the existing adult odontogram.
+    barrier=Barrier(2)
+    def create_bridge():
+        barrier.wait(timeout=10)
+        try:
+            b.write(foreign,outside,payload())
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+    def switch_dentition():
+        barrier.wait(timeout=10)
+        try:
+            with database.engine.begin() as c:
+                c.execute(text("UPDATE patient_odontograms SET dentition_type='PEDIATRIC' WHERE patient_id=:p"),{"p":outside})
+            return 200
+        except IntegrityError:
+            return 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        x=pool.submit(create_bridge)
+        y=pool.submit(switch_dentition)
+        outcomes=[x.result(timeout=20),y.result(timeout=20)]
+    with database.engine.connect() as c:
+        kind=c.execute(text("SELECT dentition_type FROM patient_odontograms WHERE patient_id=:p"),{"p":outside}).scalar_one()
+        count=c.execute(text("SELECT count(*) FROM patient_odontogram_bridges_v1 WHERE patient_id=:p"),{"p":outside}).scalar_one()
+    check("concurrent bridge and dentition exclusion",sorted(outcomes)==[200,409] and ((kind=="ADULT" and count==1) if outcomes[0]==200 else (kind=="PEDIATRIC" and count==0)))
+    try:
+        with database.engine.begin() as c:
+            c.execute(text("DELETE FROM patient_odontograms WHERE patient_id=:p"),{"p":q})
+    except IntegrityError:
+        check("hard delete with bridge history denied",True)
+    else:
+        check("hard delete with bridge history denied",False)
     try:
         b.uninstall_empty_schema()
     except RuntimeError:

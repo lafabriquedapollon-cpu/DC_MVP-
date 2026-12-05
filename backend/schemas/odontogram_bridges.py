@@ -6,7 +6,7 @@ are obligations for the future persistence layer, not established by this schema
 """
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.schemas.odontogram import ADULT_TEETH
 
@@ -58,6 +58,13 @@ class BridgeSnapshotV1(BaseModel):
     schema_version: Literal[1]
     dentition_type: Literal["ADULT"]
     groups: list[BridgeGroupV1] = Field(max_length=10)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def strict_version(cls, value):
+        if type(value) is not int or value != 1:
+            raise ValueError("bridge_schema_version_invalid")
+        return value
 
     @model_validator(mode="after")
     def validate_unique_groups(self):

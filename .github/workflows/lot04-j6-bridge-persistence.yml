@@ -72,7 +72,8 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_contract
           "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_persistence
           git diff --exit-code
-          echo B3_CANDIDATE_EXECUTED
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-contract-results.json":44,"bridge-persistence-results.json":27}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          echo B3_EXTENDED_71_OF_71_PASS
           LAB
       - uses: actions/upload-artifact@v4
         if: always()
