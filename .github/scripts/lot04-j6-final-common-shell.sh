@@ -41,9 +41,9 @@ test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
 test "$(ip -o link show | wc -l)" -eq 1
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
 printf '%s\n' '857cff367130be780c5cecf2845b2178a6e6e74f' > "$DC_EVIDENCE/baseline-main.txt"
-# Requalification of the exact R5 candidate: only these three test/CI files may be added.
-git merge-base --is-ancestor '15c44424966ea42c1641e29f969254ed79ebedd1' HEAD
-test "$(git diff --name-status '15c44424966ea42c1641e29f969254ed79ebedd1' HEAD | LC_ALL=C sort)" = "$(printf 'A\t%s\n' '.github/scripts/lot04-j6-final-common-shell.sh' '.github/scripts/lot04-j6-final-common-regression.sh' '.github/workflows/lot04-j6-final-common.yml' | LC_ALL=C sort)"
+# R2: exact R1 ancestry and allowlist for the typed event and document queue oracle.
+git merge-base --is-ancestor '9fcf8e980e8c9478ef34f16f483eac665aed1fd6' HEAD
+test "$(git diff --name-status '9fcf8e980e8c9478ef34f16f483eac665aed1fd6' HEAD | LC_ALL=C sort)" = "$(printf 'M\t%s\n' 'frontend/src/components/odontogram/BridgeEditorCandidate.tsx' 'frontend/scripts/ci-v15-lot04-j3-raster-review.mjs' 'frontend/scripts/ci-v15-lot04-j6b-final-shell.mjs' '.github/scripts/lot04-j6-final-common-shell.sh' '.github/scripts/lot04-j6-final-common-regression.sh' '.github/workflows/lot04-j6-final-common.yml' | LC_ALL=C sort)"
 test "$(git rev-parse HEAD:.github/scripts/lot04-j6b-final-shell.sh)" = 'd5bf1393c64fbe89807ef0a6cb795be3b8edf30a'
 test "$(git rev-parse HEAD:.github/scripts/lot04-j6b-final-regression.sh)" = '9c67df1b7610617a5a3a6844645a46af1752b6e6'
 test "$(git rev-parse HEAD:.github/workflows/lot04-j6b-final.yml)" = '21c7336fc1310ed80f1c638cd238c3a4ca012110'
