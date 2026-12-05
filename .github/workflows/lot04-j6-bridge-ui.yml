@@ -27,7 +27,7 @@ jobs:
       - name: Install native prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
       - name: Install pinned dependencies
         shell: bash
         run: |
@@ -82,10 +82,10 @@ jobs:
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           mkdir -p "$DC_EVIDENCE"
           printf "%s\n" "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
-          "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
+          xvfb-run -a -s '-screen 0 1600x1200x24' "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
           git diff --exit-code
-          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":17}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
-          echo B4B_BROWSER_17_OF_17_PASS
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":26}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          echo B4B_BROWSER_26_OF_26_PASS
           LAB
       - uses: actions/upload-artifact@v4
         if: always()

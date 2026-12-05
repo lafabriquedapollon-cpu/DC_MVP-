@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {execFileSync} from 'node:child_process';
 const fixture=JSON.parse(fs.readFileSync(0,'utf8'));
 const {chromium}=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'))('playwright-core');
 const url='http://127.0.0.1:5173',evidence=process.env.DC_EVIDENCE,rows=[],errors=[],external=[];
 let browser;
 const check=(label,ok)=>{rows.push({label,pass:!!ok});console.log('BRIDGE_UI_CASE '+JSON.stringify(rows.at(-1)));assert.ok(ok,label)};
 try{
- browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--no-sandbox','--disable-background-networking']});
+ browser=await chromium.launch({headless:false,executablePath:process.env.DC_CHROME,args:['--no-sandbox','--disable-background-networking']});
  const context=await browser.newContext({viewport:{width:1440,height:900}});
  await context.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
  await context.addInitScript(({token,patients})=>{window.__DC_BRIDGE_LAB__={token,patients}},{token:fixture.token,patients:fixture.patients});
@@ -33,7 +34,28 @@ try{
  await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Enregistré — révision 1');
  const stored=await (await context.request.get(endpoint,{headers})).json();
  check('server acknowledgment and exact two groups',stored.revision===1&&stored.snapshot.groups.length===2);
- for(const width of [1440,390]){await page.setViewportSize({width,height:900});check('reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(evidence,'after-candidate-'+width+'.png'),fullPage:true,animations:'disabled'});}
+ for(const width of [1440,390,430]){
+  await page.setViewportSize({width,height:900});
+  check('reflow '+width,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  check('role controls inside own grid cell and no overlap '+width,await page.locator('.fields').evaluate(el=>{
+   const children=[...el.querySelectorAll('label')],bounds=el.getBoundingClientRect();
+   const rects=children.map(x=>x.querySelector('select').getBoundingClientRect());
+   return rects.every((r,i)=>{const l=children[i].getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1&&r.left>=l.left-1&&r.right<=l.right+1&&r.height>=44&&rects.every((s,j)=>i===j||r.right<=s.left+1||s.right<=r.left+1||r.bottom<=s.top+1||s.bottom<=r.top+1)});
+  }));
+  check('FDI legible chart width and accessible scroll '+width,await page.locator('.anatomy-scroll').evaluate(el=>el.querySelector('svg').getBoundingClientRect().width>=640&&el.tabIndex===0&&(el.clientWidth>=660||el.scrollWidth>el.clientWidth)));
+  await page.screenshot({path:path.join(evidence,'after-candidate-'+width+'.png'),fullPage:true,animations:'disabled'});
+ }
+ await page.setViewportSize({width:1440,height:900});await page.bringToFront();
+ const zoomBase=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+ try{
+  execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);
+  for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);
+  await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,zoomBase,{timeout:8000});
+  const region=page.getByRole('region',{name:'Odontogramme défilable horizontalement'});
+  await region.focus();
+  check('native zoom 200 percent and keyboard scroll focus',await region.evaluate(el=>document.activeElement===el&&document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:path.join(evidence,'after-zoom200.png'),fullPage:true});
+ }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await page.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,zoomBase,{timeout:8000})}
  await page.reload();await loaded();check('reload preserves revision and groups',await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible()&&await page.getByText('Révision 1',{exact:true}).isVisible());
  await page.getByLabel('Dossier synthétique').selectOption(String(fixture.patients[1]));await loaded();
  check('patient switch no leaked group',await page.getByText('Aucun bridge renseigné.',{exact:true}).isVisible()&&await page.locator('[data-bridge-role]').count()===0);
@@ -42,6 +64,7 @@ try{
  const externalWrite=await context.request.put(endpoint,{headers,data:{...stored.snapshot,expected_revision:1}});assert.equal(externalWrite.status(),200);
  await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent?.startsWith('Conflit de révision'));
  check('stale write retains draft and blocks switch',await page.getByRole('heading',{name:'Groupes du dossier (1)'}).isVisible()&&await page.getByLabel('Dossier synthétique').isDisabled());
+ check('conflict blocks retry until reconciliation',await button('Enregistrer les bridges').isDisabled());
  await button('Abandonner le brouillon').click();await button('Recharger le dossier').click();await loaded();
  check('explicit reconciliation',await page.getByText('Révision 2',{exact:true}).isVisible()&&await page.getByRole('heading',{name:'Groupes du dossier (2)'}).isVisible());
  await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Enregistré — révision 3');

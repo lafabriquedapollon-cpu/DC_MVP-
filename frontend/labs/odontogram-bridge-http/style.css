@@ -1,1 +1,17 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg-medical-pearl);color:var(--text-main);font:15px/1.5 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:clamp(12px,3vw,28px);display:grid;gap:14px}header{padding:8px 2px}h1{font-size:clamp(1.65rem,3vw,2.3rem);margin:4px 0}h2{font-size:1.05rem;margin:0 0 10px}p{margin:4px 0}.eyebrow{font-weight:700;font-size:.75rem;letter-spacing:.08em;color:var(--text-muted)}.panel{border:1px solid var(--border-color);background:var(--card-bg);border-radius:14px;padding:16px;min-width:0}.context,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px}label{display:grid;gap:5px;font-weight:600}button,select{font:inherit;color:var(--text-main);background:var(--card-bg);border:1px solid var(--border-color);border-radius:9px;min-height:44px;padding:8px 12px;max-width:100%;overflow-wrap:anywhere}button{cursor:pointer}button:disabled,select:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,select:focus-visible{outline:3px solid var(--primary);outline-offset:2px}button[aria-pressed=true]{border:2px solid var(--primary)}.primary{color:var(--text-on-primary);background:var(--primary);font-weight:700}.muted,.meta{color:var(--text-muted);font-size:.875rem}.meta{display:grid;gap:3px}.groups{display:grid;gap:8px}.group{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border-top:1px solid var(--border-color);padding:10px 0}.group span{flex:1;min-width:140px}[data-status]{font-weight:600;overflow-wrap:anywhere}
+/* Scope to the B4-B candidate; do not alter the qualified B1 renderer. */
+.bridge-editor{max-width:1240px;grid-template-columns:minmax(0,1fr);gap:12px}
+.bridge-editor>header,.bridge-editor>.context,.bridge-editor>[data-status],.bridge-editor>.anatomy,.bridge-editor>.actions{grid-column:1/-1}
+.bridge-editor .panel{min-width:0}
+.bridge-editor .fields{grid-template-columns:minmax(0,1fr)}
+.bridge-editor .fields label{min-width:0}
+.bridge-editor .fields select{width:100%;min-width:0;max-width:100%;display:block}
+.bridge-editor .anatomy-scroll{overflow-x:auto;max-width:100%;min-width:0;overscroll-behavior-inline:contain;border-radius:12px}
+.bridge-editor .anatomy-scroll:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+.bridge-editor .anatomy-scroll .dc-premium-anatomy{min-width:660px}
+.bridge-editor .mobile-hint{display:block}
+.bridge-editor .group span{min-width:0;overflow-wrap:anywhere}
+.bridge-editor .group button{min-width:0}
+@media(min-width:720px){.bridge-editor .fields{grid-template-columns:repeat(3,minmax(0,1fr))}.bridge-editor .mobile-hint{display:none}}
+@media(min-width:1050px){.bridge-editor{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr)}.bridge-editor .group-panel,.bridge-editor .editor-panel{align-self:start}.bridge-editor .fields{grid-template-columns:minmax(0,1fr)}.bridge-editor .anatomy-scroll .dc-premium-anatomy{max-width:950px;margin:auto}}
+@media(max-width:480px){.bridge-editor .actions{align-items:stretch;flex-direction:column}.bridge-editor .actions button{width:100%}.bridge-editor .panel{padding:12px}}
