@@ -318,4 +318,107 @@ try{
  check('real App anonymous direct dossier denied',await sp.locator('.bridge-editor,[data-flow-patient-surface]').count()===0);
  check('real App no external requests or JS errors',sx.length===0&&se.length===0);
  await sc.close();
+ // FUE-G: a separate browser profile, real local IndexedDB, real App and HTTP.
+ // The online/offline events below exercise presentation state; the entire runner
+ // still has only loopback, no real Pocket replay and no physical network claim.
+ const fc=await browser.newContext({viewport:{width:1440,height:900}});
+ await fc.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
+ await fc.addInitScript(({token,refresh,patients})=>{
+  localStorage.setItem('token',token);localStorage.setItem('refresh_token',refresh);
+  window.__DC_BRIDGE_LAB__={shell:true,candidate:true,fueQueue:true,patients,token,refresh};
+ },{token:fixture.fue_token,refresh:fixture.fue_refresh,patients:fixture.patients});
+ const fe=[],fx=[],replays=[];
+ await fc.route('**/*',r=>{
+  const u=new URL(r.request().url());
+  if(u.origin!==url){fx.push('external');return r.abort();}
+  if(/^\/api\/mobile\/appointments\//.test(u.pathname)&&r.request().method()!=='GET'){replays.push('attempt');return r.abort();}
+  return r.continue();
+ });
+ const fp=await fc.newPage();fp.on('pageerror',()=>fe.push('pageerror'));
+ const fb=n=>fp.getByRole('button',{name:n,exact:true});
+ const fv=fp.locator('[data-offline-queue-viewer]');
+ const fshow=fb('Afficher le statut hors-ligne'),freduce=fb('Réduire le bandeau hors-ligne');
+ const fqueue=()=>fp.evaluate(()=>window.__dcFueQueueRead());
+ const queueExpected=Array.from({length:4},(_,i)=>({id:'synthetic-fue-'+(i+1),method:'PATCH'}));
+ const queueExact=async()=>JSON.stringify(await fqueue())===JSON.stringify(queueExpected);
+ const notify=type=>fp.evaluate(type=>window.dispatchEvent(new Event(type)),type);
+ const fready=()=>fp.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Dossier chargé');
+ const fcdp=await fc.newCDPSession(fp);
+ const captureFue=async name=>{
+  const shot=await fcdp.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+  fs.writeFileSync(path.join(evidence,'fue-viewport-'+name+'.png'),Buffer.from(shot.data,'base64'));
+ };
+ const hit=async target=>{
+  await target.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+  await fp.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  return target.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>=24&&r.height>=24&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1&&[.1,.5,.9].every(x=>[.1,.5,.9].every(y=>el.contains(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y))));});
+ };
+ const separated=()=>fp.evaluate(()=>{
+  const slot=document.querySelector('[data-offline-queue-clinical-slot]'),workspace=document.querySelector('[data-offline-queue-clinical-workspace]'),v=slot?.querySelector('[data-offline-queue-viewer]');
+  return !!v&&!!workspace&&document.querySelectorAll('[data-offline-queue-viewer]').length===1&&slot.getBoundingClientRect().bottom<=workspace.getBoundingClientRect().top+1&&workspace.clientHeight>0&&document.documentElement.scrollWidth<=innerWidth+1;
+ });
+ await fp.goto(url+bPath+'&candidate=1');await fp.getByText('SYNTHETIC HTTP-2',{exact:true}).first().waitFor({timeout:30000});await fready();
+ await fp.waitForFunction(()=>document.querySelector('[data-offline-queue-viewer]')?.textContent.includes('Hors ligne · 4 actions'));
+ check('FUE real IndexedDB four synthetic actions and compact notice',await queueExact()&&await separated());
+ await fshow.click();await freduce.waitFor();
+ check('FUE expanded nonempty queue shows exact four action summaries',await fv.getByText('PATCH',{exact:true}).count()===4&&await queueExact()&&await separated());
+ await notify('online');await fv.getByText('Synchronisation...',{exact:true}).waitFor();
+ check('FUE simulated online event preserves pending queue',await queueExact()&&await separated());
+ await notify('offline');await fv.getByText('Mode Hors-ligne',{exact:true}).waitFor();
+ check('FUE simulated offline event preserves pending queue',await queueExact()&&await separated());
+ for(const [label,value] of [['Pilier 1','11'],['Intermédiaire','12'],['Pilier 2','13']])await fp.getByLabel(label,{exact:true}).selectOption(value);
+ await fb('Ajouter au brouillon').click();
+ await fp.evaluate(()=>window.__dcFueToast());
+ const notification=fp.getByText('Notification synthétique de qualification',{exact:true});await notification.waitFor();
+ const critical=[...['Pilier 1','Intermédiaire','Pilier 2'].map(n=>fp.getByLabel(n,{exact:true})),fb('Enregistrer les bridges'),fb('Abandonner le brouillon'),fb('Recharger le dossier')];
+ for(const width of [1440,1280,768,430,390]){
+  await fp.setViewportSize({width,height:900});
+  let accessible=true;
+  for(const control of critical)accessible=(await hit(control))&&accessible;
+  await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-'+width);
+  check('FUE nonempty queue notification and critical geometry '+width,accessible&&await notification.isVisible()&&await separated()&&await queueExact());
+ }
+ // Native zoom with the full shell, not a CSS transform or isolated editor.
+ for(const width of [1440,768]){
+  await fp.setViewportSize({width,height:900});await fp.bringToFront();
+  const base=await fp.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+  try{
+   execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);
+   for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus']);
+   await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-2)<.02&&innerWidth<=b.width*.55,base,{timeout:8000});
+   let accessible=true;for(const control of critical)accessible=(await hit(control))&&accessible;
+   await hit(fb('Enregistrer les bridges'));await captureFue('queue-toast-zoom200-'+width);
+   check('FUE native 200 percent full shell critical geometry '+width,accessible&&await notification.isVisible()&&await separated());
+  }finally{execFileSync('xdotool',['key','--clearmodifiers','ctrl+0']);await fp.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,base,{timeout:8000});}
+ }
+ await fp.setViewportSize({width:1440,height:900});
+ await fp.evaluate(()=>window.__dcFueDismiss());await fb('Abandonner le brouillon').click();
+ check('FUE geometry exercises never save clinical draft',!(await fp.evaluate(()=>window.__dcBridgeBoundary().dirty))&&await fp.getByText('Révision 1',{exact:true}).isVisible()&&await queueExact());
+ await fb('Document').click();
+ await fp.locator('[data-offline-queue-document-slot] [data-offline-queue-viewer]').waitFor({timeout:20000});
+ check('FUE actual document route retains single inline queue',await fv.count()===1&&await fp.locator('[data-offline-queue-clinical-slot]').count()===0&&await fv.getAttribute('data-offline-queue-inline')==='true'&&await queueExact());
+ await fb('Vue d’ensemble').click();
+ if(await fp.getByRole('alertdialog').isVisible())await fb('Quitter sans sauvegarder').click();
+ await fp.locator('[data-flow-patient-surface="tracking"]').waitFor();
+ check('FUE tracking retains standard single queue placement',await fv.count()===1&&await fv.getAttribute('data-offline-queue-inline')===null&&await fp.locator('[data-offline-queue-clinical-slot]').count()===0&&await queueExact());
+ await fb('Clinique').click();
+ if(await fp.getByRole('alertdialog').isVisible())await fb('Quitter sans sauvegarder').click();
+ await fready();await fp.waitForFunction(()=>document.querySelector('[data-offline-queue-viewer]')?.textContent.includes('4 actions'));
+ check('FUE clinical return restores inline queue and exact bridge revision',await separated()&&await queueExact()&&await fp.getByText('Révision 1',{exact:true}).isVisible());
+ await fp.evaluate(()=>window.__dcFueQueueClear());await notify('online');await fv.waitFor({state:'detached',timeout:10000});
+ check('FUE explicit local queue clear online removes notice', (await fqueue()).length===0);
+ await notify('offline');await fp.waitForFunction(()=>document.querySelector('[data-offline-queue-viewer]')?.textContent.includes('Hors ligne · 0 action'));
+ check('FUE offline empty status returns without overlap',await separated()&&(await fqueue()).length===0);
+ await fp.evaluate(()=>window.__dcFueQueueCleanup());
+ check('FUE no Pocket replay external request or JS error',replays.length===0&&fx.length===0&&fe.length===0);
+ await fcdp.detach();await fc.close();
+ // Clinical permission denied in the actual protected App, not a fake identity.
+ const rc=await browser.newContext({viewport:{width:1440,height:900}});
+ await rc.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
+ await rc.addInitScript(({token,patients})=>{localStorage.setItem('token',token);window.__DC_BRIDGE_LAB__={shell:true,candidate:true,patients,token};},{token:fixture.denied_token,patients:fixture.patients});
+ const re=[],rx=[],bridgeCalls=[];await rc.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin!==url){rx.push('external');return r.abort();}if(u.pathname.startsWith('/api/patients/bridge-lab/'))bridgeCalls.push('bridge');return r.continue()});
+ const rp=await rc.newPage();rp.on('pageerror',()=>re.push('pageerror'));
+ await rp.goto(url+bPath+'&candidate=1');await rp.locator('[data-flow-patient-surface="tracking"]').waitFor({timeout:30000});
+ check('FUE actual restricted role cannot mount or request bridge candidate',await rp.locator('.bridge-editor').count()===0&&await rp.getByRole('button',{name:'Clinique',exact:true}).count()===0&&bridgeCalls.length===0&&rx.length===0&&re.length===0);
+ await rc.close();
 }finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}
