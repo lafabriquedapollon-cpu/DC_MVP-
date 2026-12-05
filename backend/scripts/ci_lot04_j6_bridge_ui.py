@@ -7,6 +7,8 @@ from backend import database,models
 from backend.main import app
 from backend.models_clinical_p3 import PatientOdontogram
 from backend.routers.workstation_mode import WORKSTATION_COOKIE
+from backend.security import create_refresh_token
+from backend.services.signup_email_otp_rehearsal import desktop_claims
 from backend.services import odontogram_bridges_lab as b
 from backend.scripts import ci_v15_lot04_j4_http as j4
 from backend.scripts.j6_bridge_http_lab_router import make_router
@@ -34,8 +36,10 @@ def main():
         deadline=time.monotonic()+20
         while not server.started and worker.is_alive() and time.monotonic()<deadline:time.sleep(.05)
         assert server.started and worker.is_alive()
-        data=json.dumps(dict(token=ids["tok"],refresh=ids["refresh"],station=ids["raw"],cookie=WORKSTATION_COOKIE,patients=patients))
-        run=subprocess.run(["node","frontend/labs/odontogram-bridge-http/test.mjs"],input=data,text=True,timeout=180)
+        with database.SessionLocal() as db:
+            dossier_refresh=create_refresh_token(desktop_claims(db,db.get(models.User,ids['actor'])))
+        data=json.dumps(dict(token=ids['tok'],refresh=ids['refresh'],dossier_token=ids['fresh'],dossier_refresh=dossier_refresh,station=ids['raw'],cookie=WORKSTATION_COOKIE,patients=patients))
+        run=subprocess.run(["node","frontend/labs/odontogram-bridge-http/test.mjs"],input=data,text=True,timeout=300)
         assert run.returncode==0,"browser qualification failed"
     finally:
         server.should_exit=True
