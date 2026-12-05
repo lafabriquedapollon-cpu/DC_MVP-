@@ -33,6 +33,9 @@ function validMembers(input:string[],groups:BridgeGroup[]):BridgeMember[]|null{
 }
 export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoundaryChange,renderPatientSelector}:BridgeEditorProps){
  const patient=patientId;
+ const embedded=!renderPatientSelector;
+ const [previewOpen,setPreviewOpen]=useState(false);
+ const previewVisible=!embedded||previewOpen;
  const [saved,setSaved]=useState<BridgeRecord|null>(null),[groups,setGroups]=useState<BridgeGroup[]>([]),[edit,setEdit]=useState<string[]>(blank),[active,setActive]=useState<string|null>(null);
  const [busy,setBusy]=useState(true),[locked,setLocked]=useState(false),[message,setMessage]=useState('Chargement…'),[reload,setReload]=useState(0),[needsReload,setNeedsReload]=useState(false);
  const sessionEnded=useRef(false),writeController=useRef<AbortController|null>(null),readController=useRef<AbortController|null>(null);
@@ -43,7 +46,7 @@ export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoun
  useLayoutEffect(()=>{onBoundaryChange?.(dirty||needsReload,writeController.current!==null&&busy);return()=>onBoundaryChange?.(false,false)},[dirty,needsReload,busy,onBoundaryChange]);
  function failure(e:unknown){
   const status=(e as {status?:number}|null)?.status;
-  if(status!==undefined&&[401,403,423,404].includes(status)){setNeedsReload(false);setLocked(true);setGroups([]);setSaved(null);setEdit(blank());setActive(null);setMessage('Accès indisponible — données masquées.')}
+  if(status!==undefined&&[401,403,423,404].includes(status)){setNeedsReload(false);setLocked(true);setGroups([]);setSaved(null);setEdit(blank());setActive(null);setPreviewOpen(false);setMessage('Accès indisponible — données masquées.')}
   else {setNeedsReload(true);setMessage(status===409?'Conflit de révision — brouillon conservé. Rechargez explicitement.':'Enregistrement ou lecture non confirmé. Rechargez avant de réessayer.');}
  }
  useEffect(()=>{
@@ -53,7 +56,7 @@ export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoun
   return ()=>{controller.abort();if(readController.current===controller)readController.current=null;};
  },[patient,reload,transport]);
  useLayoutEffect(()=>{
-  const end=()=>{sessionEnded.current=true;readController.current?.abort();writeController.current?.abort();setGroups([]);setSaved(null);setEdit(blank());setActive(null);setNeedsReload(false);setBusy(false);setLocked(true);setMessage('Accès indisponible — données masquées.');};
+  const end=()=>{sessionEnded.current=true;readController.current?.abort();writeController.current?.abort();setGroups([]);setSaved(null);setEdit(blank());setActive(null);setPreviewOpen(false);setNeedsReload(false);setBusy(false);setLocked(true);setMessage('Accès indisponible — données masquées.');};
   window.addEventListener('digitalcrown:desktop-session-exit',end);
   return()=>{window.removeEventListener('digitalcrown:desktop-session-exit',end);readController.current?.abort();writeController.current?.abort();};
  },[]);
@@ -81,13 +84,14 @@ export function BridgeEditorCandidate({patientId,transport,disabled=false,onBoun
   center();
   const observer=new ResizeObserver(center);observer.observe(el);
   return ()=>observer.disconnect();
- },[active,patient,locked,displayed]);
+ },[active,patient,locked,displayed,previewVisible]);
  return <section className={"bridge-editor"+(renderPatientSelector?"":" bridge-editor--embedded")} aria-label="Bridges dentaires"><header><h2 className="bridge-title">Bridges dentaires</h2><p>Groupes adultes de trois éléments. Rôles explicitement renseignés ; aucune indication de traitement automatique.</p></header>
  <section className="panel context">{renderPatientSelector?.(busy||dirty||needsReload)}
  <div className="meta"><span>Révision {saved?.revision??0}</span><span>{dirty?'Brouillon non enregistré':'Aucune modification en attente'}</span></div></section>
  <p role="status" data-status>{message}</p>
  {locked?<section className="panel"><button onClick={()=>{if(!sessionEnded.current)setReload(n=>n+1)}} disabled={busy||disabled||sessionEnded.current}>Recharger</button></section>:<>
- <section className="panel anatomy"><h2>Aperçu anatomique du groupe sélectionné</h2><p className="active-roles" aria-live="polite">{displayed?displayed.members.map(m=>m.fdi+' · '+(m.role==='pillar'?'Pilier':'Intermédiaire')).join(' / '):'Aucun groupe sélectionné'}</p><div ref={anatomyRef} className="anatomy-scroll" role="region" aria-label="Odontogramme défilable horizontalement" tabIndex={0}><PremiumOdontogramSVG type="ADULT" bridgePreviewRoles={roles(displayed)} readOnly/></div><p className="muted mobile-hint">Faites défiler horizontalement pour lire les numéros FDI.</p><p className="muted">Un seul groupe à la fois ; les autres groupes restent distincts dans la liste.</p></section>
+ <section className="panel anatomy"><h2>Aperçu anatomique du groupe sélectionné</h2><p className="active-roles" aria-live="polite">{displayed?displayed.members.map(m=>m.fdi+' · '+(m.role==='pillar'?'Pilier':'Intermédiaire')).join(' / '):'Aucun groupe sélectionné'}</p>{embedded&&<button type="button" aria-expanded={previewOpen} aria-controls="bridge-anatomy-preview" onClick={()=>setPreviewOpen(v=>!v)}>{previewOpen?'Masquer l’aperçu anatomique':'Afficher l’aperçu anatomique'}</button>}
+ <div id={embedded?'bridge-anatomy-preview':undefined} hidden={!previewVisible}>{previewVisible&&<><div ref={anatomyRef} className="anatomy-scroll" role="region" aria-label="Odontogramme défilable horizontalement" tabIndex={0}><PremiumOdontogramSVG type="ADULT" bridgePreviewRoles={roles(displayed)} readOnly/></div><p className="muted mobile-hint">Faites défiler horizontalement pour lire les numéros FDI.</p></>}</div><p className="muted">Un seul groupe à la fois ; les autres groupes restent distincts dans la liste.</p></section>
  <section className="panel group-panel"><h2>Groupes du dossier ({groups.length})</h2>{groups.length===0?<p className="muted">Aucun bridge renseigné.</p>:<div className="groups">{groups.map((g,i)=><div className="group" key={g.group_id}><button type="button" aria-pressed={active===g.group_id} onClick={()=>setActive(g.group_id)} disabled={busy||disabled}>Groupe {i+1} · {g.members.map(m=>m.fdi).join(' – ')}</button><span className="group-roles">{g.members.map(m=><span key={m.fdi} className="role-chip">{m.fdi} {m.role==='pillar'?'pilier':'intermédiaire'}</span>)}</span><button disabled={busy||disabled} aria-label={'Retirer groupe '+(i+1)} onClick={()=>{setGroups(groups.filter(x=>x.group_id!==g.group_id));if(active===g.group_id)setActive(null);setMessage('Retrait en brouillon');}}>Retirer</button></div>)}</div>}</section>
  <section className="panel editor-panel"><h2>Ajouter un groupe</h2><div className="fields">{['Pilier 1','Intermédiaire','Pilier 2'].map((label,i)=><label key={label}>{label}<select aria-label={label} value={edit[i]} disabled={busy||disabled} onChange={e=>setEdit(edit.map((x,j)=>i===j?e.target.value:x))}><option value="">Choisir une dent</option>{teeth.map(n=><option key={n} value={n}>{n}</option>)}</select></label>)}</div><p className="muted">{pending&&!valid?'Trois dents adultes contiguës, un intermédiaire central, sans chevauchement.':'Sélection explicite des trois rôles.'}</p><button disabled={blocked||!valid} onClick={add}>Ajouter au brouillon</button></section>
  <section className="panel actions"><button disabled={blocked||!changed||pending||needsReload} className="primary" onClick={save}>Enregistrer les bridges</button><button disabled={busy||disabled||!dirty} onClick={discard}>Abandonner le brouillon</button><button disabled={busy||disabled} onClick={()=>{if(!dirty||window.confirm('Abandonner le brouillon et recharger ?'))setReload(n=>n+1)}}>Recharger le dossier</button></section>
