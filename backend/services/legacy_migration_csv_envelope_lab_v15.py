@@ -13,7 +13,8 @@ from pathlib import Path
 import re
 
 from .legacy_migration_csv_preview_v15 import _safe_cell
-from .legacy_sql_inspector_v15 import UnsafeSource, _copy_path, _hash
+from .legacy_sql_inspector_v15 import UnsafeSource
+from .legacy_migration_csv_snapshot_lab_v15 import _CsvSnapshot, _capture_csv_snapshot
 from .legacy_sql_mapping_v15 import _is_secret
 
 
@@ -85,12 +86,24 @@ def inspect_synthetic_csv_envelope(
     if source_path.suffix.lower() != suffix:
         raise SyntheticExportEnvelopeRefused("EXPORT_EXTENSION_MISMATCH")
     try:
-        source, original_size = _copy_path(source_path, staging_root, True)
-        before_stat = source.stat()
-        before = (before_stat.st_dev, before_stat.st_ino,
-                  before_stat.st_size, before_stat.st_mtime_ns)
-        digest_before = _hash(source)
-        with source.open("r", encoding="utf-8-sig", newline="") as stream:
+        snapshot = _capture_csv_snapshot(source_path, staging_root)
+        report = _inspect_snapshot(snapshot, syntax_profile)
+        snapshot.verify()
+        return report
+    except SyntheticExportEnvelopeRefused:
+        raise
+    except UnsafeSource as exc:
+        raise SyntheticExportEnvelopeRefused(str(exc)) from None
+    except (OSError, UnicodeError, csv.Error, ValueError):
+        raise SyntheticExportEnvelopeRefused("INVALID_OR_CHANGED_EXPORT") from None
+
+
+def _inspect_snapshot(snapshot: _CsvSnapshot, syntax_profile: str) -> SyntheticExportEnvelope:
+    suffix, delimiter = _FORMATS[syntax_profile]
+    if snapshot.path.suffix.lower() != suffix:
+        raise SyntheticExportEnvelopeRefused("EXPORT_EXTENSION_MISMATCH")
+    try:
+        with snapshot.stream() as stream:
             reader = csv.reader(stream, delimiter=delimiter, strict=True)
             headers = next(reader, None)
             if not headers or not (2 <= len(headers) <= _MAX_COLS):
@@ -110,16 +123,10 @@ def inspect_synthetic_csv_envelope(
                     raise SyntheticExportEnvelopeRefused("UNSAFE_EXPORT_CELL")
         if count == 0:
             raise SyntheticExportEnvelopeRefused("EMPTY_EXPORT")
-        after_stat = source.stat()
-        after = (after_stat.st_dev, after_stat.st_ino,
-                 after_stat.st_size, after_stat.st_mtime_ns)
-        if (before != after or after_stat.st_size != original_size
-                or _hash(source) != digest_before):
-            raise SyntheticExportEnvelopeRefused("SOURCE_CHANGED_DURING_INSPECTION")
         header_bytes = "\x00".join(headers).encode("ascii")
         return SyntheticExportEnvelope(
-            source_sha256=digest_before,
-            source_size_bytes=original_size,
+            source_sha256=snapshot.sha256,
+            source_size_bytes=len(snapshot.data),
             syntax_profile_declared=syntax_profile,
             header_schema_sha256=hashlib.sha256(_DOMAIN + header_bytes).hexdigest(),
             column_count=len(headers),

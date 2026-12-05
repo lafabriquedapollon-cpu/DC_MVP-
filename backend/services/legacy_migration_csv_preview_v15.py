@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
-from .legacy_sql_inspector_v15 import UnsafeSource, _copy_path, _hash
+from .legacy_sql_inspector_v15 import UnsafeSource
+from .legacy_migration_csv_snapshot_lab_v15 import _capture_csv_snapshot
 
 
 class CsvPatientPreviewRefused(ValueError):
@@ -89,20 +90,10 @@ def preview_synthetic_patient_csv(
     if source_path.suffix.lower() != ".csv":
         raise CsvPatientPreviewRefused("CSV_EXTENSION_REQUIRED")
     try:
-        source, size = _copy_path(source_path, staging_root, True)
-    except UnsafeSource as exc:
-        raise CsvPatientPreviewRefused(str(exc)) from None
-
-    try:
-        before_stat = source.stat()
-        before_identity = (
-            before_stat.st_dev, before_stat.st_ino, before_stat.st_size,
-            before_stat.st_mtime_ns,
-        )
-        digest_before = _hash(source)
+        snapshot = _capture_csv_snapshot(source_path, staging_root)
         seen_ids: set[str] = set()
         count = 0
-        with source.open("r", encoding="utf-8-sig", newline="") as stream:
+        with snapshot.stream() as stream:
             rows = csv.reader(stream, dialect="excel", strict=True)
             header = next(rows, None)
             if header is None or not header or len(header) > _MAX_COLS:
@@ -140,16 +131,10 @@ def preview_synthetic_patient_csv(
                         raise CsvPatientPreviewRefused("INVALID_PATIENT_BIRTH_DATE") from None
         if count == 0:
             raise CsvPatientPreviewRefused("EMPTY_PATIENT_CSV")
-        after_stat = source.stat()
-        after_identity = (
-            after_stat.st_dev, after_stat.st_ino, after_stat.st_size,
-            after_stat.st_mtime_ns,
-        )
-        if before_identity != after_identity or size != after_stat.st_size or _hash(source) != digest_before:
-            raise CsvPatientPreviewRefused("SOURCE_CHANGED_DURING_PREVIEW")
+        snapshot.verify()
         return CsvPatientPreview(
-            source_sha256=digest_before,
-            source_size_bytes=size,
+            source_sha256=snapshot.sha256,
+            source_size_bytes=len(snapshot.data),
             source_format="synthetic-patient-csv-v1",
             row_count=count,
             column_count=len(header),
@@ -157,5 +142,7 @@ def preview_synthetic_patient_csv(
         )
     except CsvPatientPreviewRefused:
         raise
-    except (OSError, UnicodeError, csv.Error) as exc:
+    except UnsafeSource as exc:
+        raise CsvPatientPreviewRefused(str(exc)) from None
+    except (OSError, UnicodeError, csv.Error):
         raise CsvPatientPreviewRefused("INVALID_OR_CHANGED_CSV") from None
