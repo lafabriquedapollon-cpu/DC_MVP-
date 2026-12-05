@@ -35,7 +35,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -56,14 +56,16 @@ jobs:
           export DC_LAB_ROOT="$lab"
           export DC_PYTHON="$(command -v python)"
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
           export HOME="$DC_LAB_ROOT/home"
           export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
           mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
-          export ENVIRONMENT=e2e_install_rehearsal
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.invalid
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
           export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db"
           export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
           export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
@@ -76,10 +78,27 @@ jobs:
           test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
           test "$(ip -o link show | wc -l)" -eq 1
           echo LAB_LOOPBACK_ONLY
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m lab.lot05_j111_baseline
           # LOT04 candidate remains on the historical reference DB, separate from new lineage.
-          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4a_receipts
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4a_receipts | tee "$DC_LAB_ROOT/j4a.log"
+          test "$(grep -c '^J4A_.*_PASS          "$DC_PYTHON" - <<'PY'
+          from backend import database
+          from lab.lot05_j111_baseline import DOCUMENT_TABLES, manifest, integrity, versions, OLD
+          with database.engine.connect() as c:
+              integrity(c)
+              m = manifest(c)
+              assert DOCUMENT_TABLES <= set(m["tables"])
+              names = {row[1] for row in m["ddl"] if row[0]=="trigger"}
+              assert len({n for n in names if n.startswith("dv15_epoch_")}) == 9
+              assert len({n for n in names if n.startswith("doir15_")}) == 6
+              assert versions(c) == [OLD]
+          database.engine.dispose()
+          print("LAB_LOT04_SEPARATE_REFERENCE_PASS tables=5 triggers=15")
+          PY
+          LAB
+ "$DC_LAB_ROOT/j4a.log")" -eq 10
           "$DC_PYTHON" - <<'PY'
           from backend import database
           from lab.lot05_j111_baseline import DOCUMENT_TABLES, manifest, integrity, versions, OLD
