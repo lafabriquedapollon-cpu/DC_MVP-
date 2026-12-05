@@ -1,0 +1,47 @@
+name: LOT04 J6 B2 explicit bridge contract candidate
+on:
+  push:
+    branches: [recovery/lot04-j6-convergence-20261204]
+    paths: ['.github/workflows/lot04-j6-bridge-contract.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact candidate and pinned contract dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "36ba07eefcd1f356864cfb49ea8a9cfcff4f2129"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' backend/schemas/odontogram_bridges.py backend/scripts/ci_lot04_j6_bridge_contract.py docs/lot04-j6-bridge-contract.md .github/workflows/lot04-j6-bridge-contract.yml | sort)"
+          python -m pip install --disable-pip-version-check --no-cache-dir 'pydantic==2.6.3' 'pydantic_core==2.16.3'
+          python -m pip check
+          mkdir -p "$RUNNER_TEMP/dc-bridge-contract"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/dc-bridge-contract/head.txt"
+      - name: Offline synthetic contract validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ns="dc-bridge-contract-$GITHUB_RUN_ID"
+          sudo ip netns add "$ns"
+          trap 'sudo ip netns del "$ns"' EXIT
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$RUNNER_TEMP" DC_EVIDENCE="$RUNNER_TEMP/dc-bridge-contract" python -B -m backend.scripts.ci_lot04_j6_bridge_contract
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot04-j6-bridge-contract
+          path: ${{ runner.temp }}/dc-bridge-contract/
+          if-no-files-found: error
+          retention-days: 3
