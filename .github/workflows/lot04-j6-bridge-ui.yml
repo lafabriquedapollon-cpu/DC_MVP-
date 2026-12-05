@@ -1,4 +1,4 @@
-name: LOT04 J6 B4-B isolated browser HTTP candidate
+name: LOT04 J6 B4-C isolated ClinicalHub integration candidate
 on:
   push:
     branches: [recovery/lot04-j6-convergence-20261204]
@@ -47,7 +47,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dc-b4b-browser"
           npm install --prefix "$RUNNER_TEMP/dc-b4b-browser" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
           node labs/odontogram-j6/prepare.mjs --anatomical
-          node node_modules/vite/bin/vite.js build --config labs/odontogram-bridge-http/vite.config.mjs
+          VITE_API_URL=http://127.0.0.1:5173 node node_modules/vite/bin/vite.js build --config labs/odontogram-bridge-http/vite.config.mjs
       - name: Execute real browser bridge HTTP qualification in loopback-only LAB
         shell: bash
         run: |
@@ -84,8 +84,8 @@ jobs:
           printf "%s\n" "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
           xvfb-run -a -s '-screen 0 1600x1200x24' "$DC_PYTHON" -B -m backend.scripts.ci_lot04_j6_bridge_ui
           git diff --exit-code
-          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":32}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
-          echo B4B_BROWSER_32_OF_32_PASS
+          "$DC_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["DC_EVIDENCE"]); specs={"bridge-ui-results.json":38}; assert all(len(rows:=json.loads((p/n).read_text()))==count and len({r["label"] for r in rows})==count and all(r["pass"] is True for r in rows) for n,count in specs.items())'
+          echo B4C_BROWSER_38_OF_38_PASS
           LAB
       - uses: actions/upload-artifact@v4
         if: always()

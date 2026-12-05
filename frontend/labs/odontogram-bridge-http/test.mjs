@@ -79,5 +79,23 @@ try{
  await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await page.getByRole('button',{name:'Retirer groupe 1',exact:true}).click();await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('[data-status]')?.textContent==='Enregistré — révision 3');
  const final=await (await context.request.get(endpoint,{headers})).json();
  check('explicit removal persisted',final.revision===3&&final.snapshot.groups.length===0);
+ await page.goto(url+'/bridge-ui/?default=1');
+ await page.getByRole('heading',{name:'Odontogramme enregistré'}).waitFor();
+ await page.getByText('Dents renseignées : 14',{exact:true}).waitFor();
+ check('normal ClinicalHub has no candidate mount',await page.locator('.bridge-editor').count()===0);
+ await page.goto(url+'/bridge-ui/?clinical=1');await loaded();
+ check('real ClinicalHub mount with recorded adult dentition',await page.locator('[data-integrated-hub] .bridge-editor').count()===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
+ await pick(14,15,16);
+ check('bridge pending blocks clinical tabs and canonical boundary',await page.getByRole('button',{name:'Examens',exact:true}).isDisabled()&&await page.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ await button('Ajouter au brouillon').click();
+ await button('Abandonner le brouillon').click();
+ check('discard unlocks clinical tabs and boundary',!(await page.getByRole('button',{name:'Examens',exact:true}).isDisabled())&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
+ await pick(14,15,16);await button('Ajouter au brouillon').click();
+ await button('Enregistrer les bridges').click();await page.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Enregistré — révision 1');
+ const integrated=await (await context.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers})).json();
+ check('integrated save exact and five-face revision preserved',integrated.revision===1&&integrated.snapshot.groups.length===1&&await page.getByText('Dents renseignées : 14',{exact:true}).isVisible());
+ await page.screenshot({path:path.join(evidence,'clinical-hub-1440.png'),fullPage:true,animations:'disabled'});
+ await page.evaluate(()=>window.dispatchEvent(new Event('digitalcrown:desktop-session-exit')));
+ check('session-exit signal clears clinical bridge content',await page.getByText('Accès indisponible — données masquées.',{exact:true}).isVisible()&&await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty)));
  check('no external requests or JS errors',external.length===0&&errors.length===0);
 }finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}

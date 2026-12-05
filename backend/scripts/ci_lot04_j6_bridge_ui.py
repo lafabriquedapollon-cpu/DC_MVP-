@@ -42,7 +42,7 @@ def main():
         worker.join(20)
         assert not worker.is_alive()
     with database.SessionLocal() as db:
-        assert db.query(models.AuditLog).filter_by(action="BRIDGE_SNAPSHOT_WRITE").count()==3
+        assert db.query(models.AuditLog).filter_by(action="BRIDGE_SNAPSHOT_WRITE").count()==4
         assert db.query(PatientOdontogram).filter(PatientOdontogram.patient_id.in_(patients),PatientOdontogram.revision==1).count()==2
     with database.engine.connect() as c:
         assert c.exec_driver_sql("PRAGMA cipher_version").scalar_one()

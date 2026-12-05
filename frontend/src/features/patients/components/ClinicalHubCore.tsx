@@ -11,6 +11,7 @@ import {
 } from '../../../services/patientClinicalPersistence';
 import { cn } from '../../../utils/cn';
 import { setClinicalDraftBoundary } from '../patientDocumentBoundary';
+import {BridgeEditorCandidate,type BridgeTransport} from '../../../components/odontogram/BridgeEditorCandidate';
 import { ClinicalAnatomicalEditor } from '../../../components/odontogram/ClinicalAnatomicalEditor';
 import type { OdontogramType, ToothSurfaceState } from '../../../components/odontogram/types';
 import { AssistantParo } from './wizards/AssistantParo';
@@ -26,6 +27,8 @@ import { AssistantPatho } from './wizards/AssistantPatho';
 interface ClinicalHubProps {
   patientId: number;
   planRevision?: number;
+  /** Explicit isolated candidate injection; absent in normal patient route. */
+  bridgeTransport?: BridgeTransport;
 }
 
 type PlanStatus = 'pending' | 'done' | 'postponed';
@@ -140,7 +143,7 @@ const sameOdontogram = (a: Record<number, ToothSurfaceState>, b: Record<number, 
     return !!y && x.M === y.M && x.D === y.D && x.O === y.O && x.V === y.V && x.P === y.P;
   });
 
-export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevision = 0 }) => {
+export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevision = 0, bridgeTransport }) => {
   const [activeAssistant, setActiveAssistant] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'EXAMS' | 'ODONTOGRAM'>('ODONTOGRAM');
   const wizardRef = useRef<HTMLDivElement>(null);
@@ -163,13 +166,17 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
   const [odontogramSourceReady, setOdontogramSourceReady] = useState(false);
   const [odontogramPending, setOdontogramPending] = useState(false);
   // The editor owns pending face values and would lose them if unmounted.
-  const clinicalViewLocked = odontogramPending || odontogramDirty || odontogramSaving;
+  const legacyLocked = odontogramPending || odontogramDirty || odontogramSaving;
+  const [bridgeDirty,setBridgeDirty]=useState(false);
+  const [bridgeSaving,setBridgeSaving]=useState(false);
+  const bridgeBoundary=React.useCallback((dirty:boolean,saving:boolean)=>{setBridgeDirty(dirty);setBridgeSaving(saving)},[]);
+  const clinicalViewLocked = legacyLocked || bridgeDirty || bridgeSaving;
   const clinicalBoundaryOwner = useRef(Symbol('clinical-odontogram'));
   useLayoutEffect(() => {
     const owner = clinicalBoundaryOwner.current;
-    setClinicalDraftBoundary(owner, clinicalViewLocked, odontogramSaving);
+    setClinicalDraftBoundary(owner, clinicalViewLocked, odontogramSaving||bridgeSaving);
     return () => setClinicalDraftBoundary(owner, false, false);
-  }, [clinicalViewLocked, odontogramSaving]);
+  }, [clinicalViewLocked, odontogramSaving, bridgeSaving]);
 
   const [lastProposal, setLastProposal] = useState<LastProposal | null>(null);
   const [conclusionDraft, setConclusionDraft] = useState('');
@@ -271,7 +278,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
   }, [activeAssistant]);
 
   const saveOdontogram = async () => {
-    if (!odontogramSourceReady || !odontogramDraft || !odontogramDirty || odontogramPending || odontogramSaving) return;
+    if (!odontogramSourceReady || !odontogramDraft || !odontogramDirty || odontogramPending || odontogramSaving || bridgeDirty || bridgeSaving) return;
     setOdontogramSaving(true);
     setOdontogramError(null);
     try {
@@ -430,10 +437,10 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {odontogramError && <button disabled={odontogramSaving} onClick={() => void loadOdontogram()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-border-main bg-card px-3 text-xs font-black text-text-main"><RefreshCcw size={14} /> Recharger</button>}
+                  {odontogramError && <button disabled={odontogramSaving||bridgeDirty||bridgeSaving} onClick={() => void loadOdontogram()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-border-main bg-card px-3 text-xs font-black text-text-main"><RefreshCcw size={14} /> Recharger</button>}
                   <button
                     onClick={() => void saveOdontogram()}
-                    disabled={odontogramLoading || odontogramSaving || !odontogramSourceReady || odontogramPending || !odontogramDraft || !odontogramDirty}
+                    disabled={odontogramLoading || odontogramSaving || !odontogramSourceReady || odontogramPending || !odontogramDraft || !odontogramDirty || bridgeDirty || bridgeSaving}
                     className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-black text-white disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Save size={14} /> {odontogramSaving ? 'Enregistrement…' : 'Enregistrer'}
@@ -458,6 +465,9 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, planRevisio
                   }}
                 /> : null
               )}
+              {bridgeTransport && odontogramSourceReady && odontogram?.dentition_type === 'ADULT' &&
+                <BridgeEditorCandidate key={patientId} patientId={patientId} transport={bridgeTransport}
+                  disabled={legacyLocked} onBoundaryChange={bridgeBoundary}/>}
             </section>
           ) : (
             <div className="space-y-5">

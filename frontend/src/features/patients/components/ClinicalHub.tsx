@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 
 import { api } from '../../../services/api';
 import { cn } from '../../../utils/cn';
+import type { BridgeTransport } from '../../../components/odontogram/BridgeEditorCandidate';
 import { ClinicalHub as ClinicalHubCore } from './ClinicalHubCore';
 import {
   buildCatalogPlanStep,
@@ -17,6 +18,7 @@ import {
 
 interface ClinicalHubProps {
   patientId: number;
+  bridgeTransport?: BridgeTransport;
 }
 
 type CatalogSpecialty = {
@@ -31,7 +33,7 @@ type CatalogSpecialty = {
   }>;
 };
 
-export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
+export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId, bridgeTransport }) => {
   const [coreRevision, setCoreRevision] = useState(0);
   const [specialties, setSpecialties] = useState<CatalogSpecialty[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -178,7 +180,7 @@ export const ClinicalHub: React.FC<ClinicalHubProps> = ({ patientId }) => {
         )}
       </section>
 
-      <ClinicalHubCore key={patientId} patientId={patientId} planRevision={coreRevision} />
+      <ClinicalHubCore key={patientId} patientId={patientId} planRevision={coreRevision} bridgeTransport={bridgeTransport} />
     </div>
   );
 };
