@@ -171,4 +171,46 @@ try{
  await page.getByText('Accès indisponible — données masquées.',{exact:true}).waitFor();
  check('revoked session write clears draft and releases boundary',await page.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await page.evaluate(()=>window.__dcBridgeBoundary().dirty))&&!(await button('Recharger').isDisabled()));
  check('no external requests or JS errors',external.length===0&&errors.length===0);
+ await context.close();
+ // Separate real signed session; R6 revoked its own token.
+ const dc=await browser.newContext({viewport:{width:1440,height:900}});
+ await dc.addCookies([{name:fixture.cookie,value:fixture.station,url,httpOnly:true,sameSite:'Lax'}]);
+ await dc.addInitScript(({token,refresh,patients})=>{window.__DC_BRIDGE_LAB__={token,refresh,patients}},{token:fixture.dossier_token,refresh:fixture.dossier_refresh,patients:fixture.patients});
+ const de=[],dx=[];await dc.route('**/*',r=>{if(new URL(r.request().url()).origin===url)return r.continue();dx.push('blocked');return r.abort()});
+ const dp=await dc.newPage();dp.on('pageerror',()=>de.push('pageerror'));
+ const db=n=>dp.getByRole('button',{name:n,exact:true}),dh={Authorization:'Bearer '+fixture.dossier_token};
+ const identity=async n=>{await dp.getByText('SYNTHETIC HTTP-'+n,{exact:true}).first().waitFor({timeout:20000});};
+ const ready=()=>dp.waitForFunction(()=>document.querySelector('.bridge-editor [data-status]')?.textContent==='Dossier chargé');
+ const dPick=async()=>{for(const [label,value] of [['Pilier 1','11'],['Intermédiaire','12'],['Pilier 2','13']])await dp.getByLabel(label,{exact:true}).selectOption(value);};
+ await dp.goto(url+'/bridge-ui/?dossier=default');await identity(2);
+ await dp.getByRole('heading',{name:'Odontogramme enregistré'}).waitFor();
+ check('full PatientDetails default has no bridge candidate',await dp.locator('.bridge-editor').count()===0);
+ for(const width of [1440,390]){await dp.setViewportSize({width,height:900});await dp.screenshot({path:path.join(evidence,'dossier-before-'+width+'.png'),fullPage:true,animations:'disabled'});}
+ await dp.setViewportSize({width:1440,height:900});await dp.goto(url+'/bridge-ui/?dossier=candidate');await identity(2);await ready();
+ check('full PatientDetails injected clinical bridge B',await dp.locator('[data-flow-patient-surface="clinical"] .bridge-editor').count()===1&&await dp.getByText('Révision 1',{exact:true}).isVisible());
+ await dp.locator('[data-clinical-anatomical-editor] [data-fdi="14"]').click();
+ check('full dossier preserves five recorded faces',await dp.getByRole('region',{name:'Faces de la dent 14'}).count()===1&&(await Promise.all(['M','D','O','V','P'].map(f=>dp.getByLabel('Face '+f,{exact:true}).inputValue()))).every(v=>v==='HEALTHY'));
+ await dPick();
+ check('full dossier pending bridge locks canonical boundary',await dp.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ await db('Vue d’ensemble').click();await dp.getByRole('alertdialog').waitFor();
+ check('real dossier tab switch blocked',await dp.locator('[data-flow-patient-surface="clinical"]').count()===1&&await dp.getByLabel('Intermédiaire',{exact:true}).inputValue()==='12');
+ await db('Rester sur ce dossier').click();
+ await dp.getByRole('link',{name:'Dossier LAB A'}).click();await dp.getByRole('alertdialog').waitFor();
+ check('inter-patient navigation blocked with draft preserved',await dp.getByText('SYNTHETIC HTTP-2',{exact:true}).first().isVisible()&&await dp.getByLabel('Intermédiaire',{exact:true}).inputValue()==='12');
+ await db('Quitter sans sauvegarder').click();await identity(1);await ready();
+ check('explicit discard switches patient without leaking B',await dp.getByText('Aucun bridge renseigné.',{exact:true}).isVisible()&&await dp.locator('.bridge-editor [data-bridge-role]').count()===0&&!(await dp.evaluate(()=>window.__dcBridgeBoundary().dirty))&&await dp.getByText('SYNTHETIC HTTP-2',{exact:true}).count()===0);
+ await dp.getByRole('link',{name:'Dossier LAB B'}).click();await identity(2);await ready();
+ const persistedB=await (await dc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:dh})).json();
+ check('return to B retains exact acknowledged group and no discarded edit',persistedB.revision===1&&persistedB.snapshot.groups.length===1&&await dp.getByLabel('Intermédiaire',{exact:true}).inputValue()==='');
+ for(const width of [1440,390]){await dp.setViewportSize({width,height:900});check('full dossier candidate reflow '+width,await dp.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await dp.screenshot({path:path.join(evidence,'dossier-after-'+width+'.png'),fullPage:true,animations:'disabled'});}
+ await dp.setViewportSize({width:1440,height:900});await db('Afficher l’aperçu anatomique').click();await dPick();
+ check('full dossier dirty visible prelogout',await dp.locator('.bridge-editor [data-bridge-role]').count()===3&&await dp.evaluate(()=>window.__dcBridgeBoundary().dirty));
+ // Registered after the real route effect: observe synchronous unmount at event,
+ // before native redirect, storing only a synthetic boolean witness.
+ await dp.evaluate(()=>window.addEventListener('digitalcrown:desktop-session-exit',()=>{sessionStorage.setItem('dc-lab-purge-proof',String(!document.querySelector('[data-flow-patient-surface],.bridge-editor')&&!window.__dcBridgeBoundary().dirty));},{once:true}));
+ const logoutResponse=dp.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/logout'&&r.request().method()==='POST');
+ await db('Déconnexion LAB').click();const lr=await logoutResponse;await dp.waitForURL(u=>u.pathname==='/login',{timeout:15000});
+ check('real dossier logout revokes session and synchronously removes patient tree',lr.status()===204&&await dp.evaluate(()=>sessionStorage.getItem('dc-lab-purge-proof')==='true'&&!localStorage.getItem('token')&&!localStorage.getItem('refresh_token')&&!sessionStorage.getItem('token'))&&(await dc.request.get(url+'/api/patients/bridge-lab/'+fixture.patients[1],{headers:dh})).status()===401);
+ check('full dossier no external requests or JS errors',dx.length===0&&de.length===0);
+ await dc.close();
 }finally{if(browser)await browser.close();fs.writeFileSync(path.join(evidence,'bridge-ui-results.json'),JSON.stringify(rows,null,2));}
