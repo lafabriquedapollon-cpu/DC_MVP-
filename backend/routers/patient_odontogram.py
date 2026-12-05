@@ -2,6 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from backend import database, models
 from backend.models_clinical_p3 import PatientOdontogram
@@ -87,6 +88,13 @@ def put_patient_odontogram(
     try:
         db.commit()
         db.refresh(record)
+    except IntegrityError as exc:
+        db.rollback()
+        # Translate only the exact bridge dentition guard. Other integrity
+        # errors remain failures; the database trigger stays authoritative.
+        if str(exc.orig) == "bridge_v1_dentition_conflict":
+            raise HTTPException(status_code=409, detail="bridge_v1_dentition_conflict") from exc
+        raise
     except Exception:
         db.rollback()
         raise
