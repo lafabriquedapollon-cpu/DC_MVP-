@@ -1,0 +1,70 @@
+name: LOT05 Windows ACL inheritance diagnostic
+on:
+  push:
+    branches: [lab/lot05-win-acl-probe-20261206]
+    paths: ['.github/workflows/lot05-win-acl-probe.yml']
+permissions:
+  contents: read
+jobs:
+  acl-probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Compare ordinary and protected temporary directory ACL
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'SOURCE_MISMATCH' }
+          @'
+          import importlib.util, os, shutil, tempfile
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location("acl", "backend/services/windows_pair_acl_lab.py")
+          acl=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(acl)
+          root=Path(tempfile.mkdtemp(prefix="dc-j41-win-",dir=os.environ["RUNNER_TEMP"])).resolve(strict=True)
+          try:
+              acl.protect_new_root(root)
+              print("PROBE_ROOT_PASS",flush=True)
+              child=root/"ordinary"
+              child.mkdir()
+              (child/"synthetic.txt").write_text("synthetic",encoding="utf-8")
+              acl.assert_private_tree(root)
+              print("PROBE_INHERITED_CHILD_PASS",flush=True)
+              for kind in ("MKDTEMP","MODE0700"):
+                  path=Path(tempfile.mkdtemp(prefix="temp-",dir=root)) if kind=="MKDTEMP" else root/"mode0700"
+                  if kind=="MODE0700":
+                      path.mkdir(mode=0o700)
+                  try:
+                      acl._powershell("""
+                      $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+                      $a=[System.IO.Directory]::GetAccessControl([string]$paths[0])
+                      $stage='EXPECTED_FOREIGN_ACE'
+                      $foreign=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -ne $sid.Value })
+                      if ($foreign.Count -eq 0) { $stage='NO_FOREIGN_ACE'; throw 'NO_FOREIGN_ACE' }
+                      Write-Output OK
+                      """,[path])
+                      print("PROBE_"+kind+"_FOREIGN_ACE_OBSERVED",flush=True)
+                      try:
+                          acl.assert_private_tree(root)
+                      except ValueError as e:
+                          if "stage=CHECK_RULES" not in str(e):
+                              raise
+                          print("PROBE_"+kind+"_STRICT_REFUSAL_PASS",flush=True)
+                      else:
+                          raise AssertionError("FOREIGN_ACE_ACCEPTED")
+                  finally:
+                      path.rmdir()
+                  acl.assert_private_tree(root)
+              print("PROBE_DIAGNOSTIC_COMPLETE",flush=True)
+          finally:
+              shutil.rmtree(root)
+              assert not root.exists()
+          print("PROBE_CLEANUP_PASS",flush=True)
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'ACL_PROBE_FAILED' }
