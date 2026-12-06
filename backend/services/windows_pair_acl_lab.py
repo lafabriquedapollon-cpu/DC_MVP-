@@ -23,18 +23,28 @@ def _root(root):
 def _powershell(code,paths):
     # Static command only. Paths transmitted as JSON on stdin, never evaluated.
     executable=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
-    prefix="$ErrorActionPreference='Stop'; $stage='DECODE'; try { $paths=@([Console]::In.ReadToEnd() | ConvertFrom-Json); "
+    # An object envelope avoids Windows PowerShell 5.1's nested pipeline array.
+    prefix="""
+    $ErrorActionPreference='Stop'; $stage='DECODE'; try {
+      $payload=ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+      $paths=@($payload.paths)
+      if ($paths.Count -lt 1 -or $paths.Count -gt 20000 -or $paths.Count -ne $payload.count) { throw 'PATH_COUNT' }
+      foreach ($item in $paths) {
+        if ($item -isnot [string] -or [string]::IsNullOrWhiteSpace($item)) { throw 'PATH_TYPE' }
+      }
+    """
     suffix="""
     } catch {
-      $t=$_.Exception.GetType().Name
+      $base=$_.Exception.GetBaseException()
+      $t=$base.GetType().Name
       $c=$_.CategoryInfo.Category.ToString()
-      $h=$_.Exception.HResult
+      $h=$base.HResult
       [Console]::Error.WriteLine("WINPAIR_DIAG stage=$stage type=$t category=$c hresult=$h")
       exit 1
     }
     """
     result=subprocess.run([str(executable),"-NoLogo","-NoProfile","-NonInteractive","-Command",prefix+code+suffix],
-        input=json.dumps([str(p) for p in paths]),text=True,capture_output=True,timeout=90)
+        input=json.dumps({"paths":[str(p) for p in paths],"count":len(paths)}),text=True,capture_output=True,timeout=90)
     if result.returncode!=0 or result.stdout.strip()!="OK":
         # Strict allowlist: never echo PowerShell output, paths, SIDs or configuration.
         pattern=r"WINPAIR_DIAG stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10}"
@@ -92,11 +102,14 @@ def assert_private_tree(root):
     foreach ($p in $paths) {
       $stage='READ_ACL'
       $sections=[Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+      $stage='READ_ATTRIBUTES'
       $attrs=[System.IO.File]::GetAttributes([string]$p)
       if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'REPARSE' }
       if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
+        $stage='READ_DIRECTORY_ACL'
         $a=[System.IO.Directory]::GetAccessControl([string]$p,$sections)
       } else {
+        $stage='READ_FILE_ACL'
         $a=[System.IO.File]::GetAccessControl([string]$p,$sections)
       }
       $stage='CHECK_ROOT_INHERITANCE'

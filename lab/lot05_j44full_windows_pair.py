@@ -195,6 +195,14 @@ def launch():
     root=Path(tempfile.mkdtemp(prefix="dc-j41-win-",dir=base)).resolve(strict=True)
     try:
         acl.protect_new_root(root)
+        # Exercise one and multiple paths before provisioning the database.
+        # A nested path array must not be treated as a single concatenated path.
+        with tempfile.TemporaryDirectory(prefix="acl-probe-",dir=root) as probe:
+            (Path(probe)/"first.txt").write_text("synthetic",encoding="utf-8")
+            (Path(probe)/"second.txt").write_text("synthetic",encoding="utf-8")
+            acl.assert_private_tree(root)
+        acl.assert_private_tree(root)
+        print("WINPAIR_ACL_MULTI_PATH_PREFLIGHT_OK",flush=True)
         empty=root/"empty.env"
         empty.touch(exist_ok=False)
         home=root/"home"
