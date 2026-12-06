@@ -1,6 +1,7 @@
 """Windows-only private NTFS synthetic LAB boundary. No production ACL mutation."""
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -22,11 +23,24 @@ def _root(root):
 def _powershell(code,paths):
     # Static command only. Paths transmitted as JSON on stdin, never evaluated.
     executable=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
-    prefix="$ErrorActionPreference='Stop'; $paths=@([Console]::In.ReadToEnd() | ConvertFrom-Json); "
-    result=subprocess.run([str(executable),"-NoLogo","-NoProfile","-NonInteractive","-Command",prefix+code],
+    prefix="$ErrorActionPreference='Stop'; $stage='DECODE'; try { $paths=@([Console]::In.ReadToEnd() | ConvertFrom-Json); "
+    suffix="""
+    } catch {
+      $t=$_.Exception.GetType().Name
+      $c=$_.CategoryInfo.Category.ToString()
+      $h=$_.Exception.HResult
+      [Console]::Error.WriteLine("WINPAIR_DIAG stage=$stage type=$t category=$c hresult=$h")
+      exit 1
+    }
+    """
+    result=subprocess.run([str(executable),"-NoLogo","-NoProfile","-NonInteractive","-Command",prefix+code+suffix],
         input=json.dumps([str(p) for p in paths]),text=True,capture_output=True,timeout=90)
     if result.returncode!=0 or result.stdout.strip()!="OK":
-        raise ValueError("WINPAIR_ACL_REFUSED")
+        # Strict allowlist: never echo PowerShell output, paths, SIDs or configuration.
+        pattern=r"WINPAIR_DIAG stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10}"
+        diagnostics=[line for line in result.stderr.splitlines() if re.fullmatch(pattern,line)]
+        detail=diagnostics[0] if len(diagnostics)==1 else "WINPAIR_DIAG unavailable"
+        raise ValueError(f"WINPAIR_ACL_REFUSED rc={result.returncode} {detail}")
 
 
 def protect_new_root(root):
@@ -35,11 +49,17 @@ def protect_new_root(root):
         raise ValueError("WINPAIR_NOT_EMPTY")
     _powershell("""
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $stage='CREATE_DACL'
     $acl=New-Object Security.AccessControl.DirectorySecurity
+    $stage='SET_OWNER'
     $acl.SetOwner($sid)
+    $stage='PROTECT_DACL'
     $acl.SetAccessRuleProtection($true,$false)
+    $stage='CREATE_RULE'
     $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+    $stage='ADD_RULE'
     $acl.AddAccessRule($rule)
+    $stage='APPLY_DACL'
     Set-Acl -LiteralPath $paths[0] -AclObject $acl
     Write-Output OK
     """,[root])
@@ -65,16 +85,21 @@ def assert_private_tree(root):
                 raise ValueError("WINPAIR_LIMIT")
     _powershell("""
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $stage='CHECK_FILESYSTEM'
     $drive=New-Object IO.DriveInfo([IO.Path]::GetPathRoot($paths[0]))
     if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'FILESYSTEM' }
     foreach ($p in $paths) {
+      $stage='READ_ACL'
       $a=Get-Acl -LiteralPath $p
+      $stage='CHECK_ROOT_INHERITANCE'
       if ($p -eq $paths[0] -and -not $a.AreAccessRulesProtected) { throw 'ROOT_INHERITANCE' }
+      $stage='CHECK_RULES'
       $rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
       if ($rules.Count -eq 0) { throw 'EMPTY_DACL' }
       foreach ($r in $rules) {
         if ($r.IdentityReference.Value -ne $sid.Value -or $r.AccessControlType -ne 'Allow') { throw 'FOREIGN_ACE' }
       }
+      $stage='CHECK_OWNER'
       if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($sid.Value,'S-1-5-32-544')) { throw 'OWNER' }
     }
     Write-Output OK

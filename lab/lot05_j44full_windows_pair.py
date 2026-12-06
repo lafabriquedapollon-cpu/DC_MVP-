@@ -238,6 +238,8 @@ def launch():
                         print("TRACE",*match.groups(),flush=True)
                     elif re.match(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):",line):
                         print("ERROR_TYPE",line.split(":",1)[0],flush=True)
+                        if re.fullmatch(r"ValueError: WINPAIR_ACL_REFUSED rc=-?\d{1,10} WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10})",line):
+                            print(line,flush=True)
                 raise RuntimeError("WINDOWS_PAIR_CASE_FAILED")
             if module.startswith("lab."):
                 require(len(marks)==len(set(marks))==12 and "J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE" in result.stdout)
