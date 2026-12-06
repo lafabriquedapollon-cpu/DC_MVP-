@@ -2,7 +2,7 @@ name: LOT05 J4.4-A3-R7.1 bounded document preflight
 on:
   push:
     branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
+    paths: ['lab/lot05_j44a3_r71c_preview_refs.py', 'backend/services/document_reference_preflight_lab.py', 'lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
 permissions:
   contents: read
 concurrency:
@@ -24,9 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -122,5 +122,8 @@ jobs:
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r71b4c_recovery | tee "$DC_LAB_ROOT/a71g.log"
           test "$(grep -c '^J44A71G_.*_PASS$' "$DC_LAB_ROOT/a71g.log")" -eq 14
           grep -Fx J44A71G_14_CHECKS_COMPLETE_LOCKED_LAB_NO_DELETE_NOT_RESTORE "$DC_LAB_ROOT/a71g.log"
+          "$DC_PYTHON" -B -m lab.lot05_j44a3_r71c_preview_refs | tee "$DC_LAB_ROOT/a71h.log"
+          test "$(grep -c '^J44A71H_.*_PASS$' "$DC_LAB_ROOT/a71h.log")" -eq 14
+          grep -Fx J44A71H_14_CHECKS_COMPLETE_PREVIEW_REFERENCE_PREFLIGHT_NOT_RUNTIME "$DC_LAB_ROOT/a71h.log"
           git diff --exit-code
           LAB
