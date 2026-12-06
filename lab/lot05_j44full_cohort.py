@@ -31,7 +31,20 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
     from backend import schemas
     from sqlcipher3 import dbapi2 as cipher
 
-    require(offline.guard()==(root,db,media),"GUARD")
+    if os.name=="nt":
+        from backend.services import windows_pair_acl_lab as acl
+        from backend.core.runtime_safety import is_explicitly_isolated
+        require(acl._root(root)==root and str(root)==os.environ.get("DC_LAB_ROOT")
+                and db==root/"fresh-rehearsal.db" and media==root/"rehearsal-media"
+                and os.environ.get("DATABASE_URL")==f"sqlite:///{db}"
+                and os.environ.get("MEDIA_ROOT")==str(media)
+                and os.environ.get("DIGITALCROWN_USER_DATA_DIR")==str(root/"data")
+                and os.environ.get("DIGITALCROWN_RUNTIME_DIR")==str(root/"runtime")
+                and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal"
+                and is_explicitly_isolated(os.environ["DATABASE_URL"]),"WIN_GUARD")
+        acl.assert_private_tree(root)
+    else:
+        require(offline.guard()==(root,db,media),"GUARD")
     offline._sidecars(db)
     before=pair.archive._sha256(db)
     expected=set(FAMILIES["A"]+FAMILIES["B"]+FAMILIES["C"])|{
@@ -88,7 +101,11 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
     try:
         shutil.copyfile(db,stage)
         shutil.copytree(media,stage_media)
-        backups.mkdir(mode=0o700)
+        if os.name=="nt":
+            backups.mkdir()
+            require(acl.guard_pair(root)==data,"WIN_PAIR_GUARD")
+        else:
+            backups.mkdir(mode=0o700)
         with closing(cipher.connect(stage.as_uri()+"?mode=rw",uri=True)) as c:
             c.execute("PRAGMA key = '"+key.replace("'","''")+"'")
             c.execute("PRAGMA foreign_keys=ON")
@@ -110,12 +127,13 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
         cabinet,point=str(uuid4()),str(uuid4())
         args=dict(cabinet_id=cabinet,pair_id=point,passphrase=key)
         result=pair.build_pair(root,**args)
-        require(result["status"]=="LAB_PAIR_VERIFIED" and not result["cabinet_backup_verified"],"PAIR_STATUS")
+        status="LAB_PAIR_WINDOWS_READBACK_VERIFIED" if os.name=="nt" else "LAB_PAIR_VERIFIED"
+        require(result["status"]==status and not result["cabinet_backup_verified"],"PAIR_STATUS")
         manifest=pair.verify_pair(root,**args)
         archive=backups/("pair-"+point+".zip")
         require(result["sha256"]==pair.archive._sha256(archive) and manifest["inventory"]==files,"PAIR_READBACK")
         mark("ENCRYPTED_PAIR_READBACK")
-        with TemporaryDirectory(prefix=".cohort-oracle-",dir=root) as tmp:
+        with pair._scratch_directory(prefix=".cohort-oracle-",dir=root) as tmp:
             scratch=Path(tmp)
             pair._unpack(archive,scratch)
             restored=scratch/"restored.db"
@@ -140,5 +158,7 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
         offline._sidecars(stage)
     offline._sidecars(db)
     require(pair.archive._sha256(db)==before and pair._inventory(media)==files,"SOURCE_CHANGED")
+    if os.name=="nt":
+        acl.assert_private_tree(root)
     mark("SOURCE_UNCHANGED_CLEANUP")
     print("J44COHORT_8_CHECKS_COMPLETE_NOT_ADMISSION",flush=True)

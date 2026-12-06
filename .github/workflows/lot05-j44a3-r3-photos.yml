@@ -1,8 +1,7 @@
 name: LOT05 J4.4-A3-R3 encrypted photo reference preflight
+# Historical candidate only; consolidated campaign covers these contracts.
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['lab/lot05_j44a3_r3_photos.py', '.github/workflows/lot05-j44a3-r3-photos.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
