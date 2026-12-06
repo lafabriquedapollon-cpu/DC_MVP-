@@ -95,8 +95,7 @@ jobs:
           test "$(grep -c '^J44A6B_.*_PASS$' "$DC_LAB_ROOT/a6b.log")" -eq 21
           grep -Fx J44A6B_21_CHECKS_COMPLETE_SYNTHETIC_ONLY "$DC_LAB_ROOT/a6b.log"
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r71_documents | tee "$DC_LAB_ROOT/a71.log"
-          test "$(grep -c '^J44A71_.*_PASS
- "$DC_LAB_ROOT/a71.log")" -eq 31
+          test "$(grep -c '^J44A71_.*_PASS$' "$DC_LAB_ROOT/a71.log")" -eq 31
           grep -Fx J44A71_31_CHECKS_COMPLETE_BOUNDED_NOT_RESTORE "$DC_LAB_ROOT/a71.log"
           git diff --exit-code
           LAB
