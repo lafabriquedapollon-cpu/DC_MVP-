@@ -688,6 +688,9 @@ def main():
         def chunk(i):
             return ("INSERT INTO patient_companion_emergency_photo_chunks(id,upload_id,chunk_index,chunk_sha256,content,created_at) VALUES (?,?,?,?,?,?)",(901+i,901,i,hashlib.sha256(parts[i]).hexdigest(),encrypted[i],BEFORE))
         full=photo_base+[chunk(1),chunk(0)]
+        from lab.lot05_j44full_cohort import campaign
+        campaign(root,db,media,key,base[2:]+consent_base+full,
+                 tenant,pid,doc,files,validate,NOW,PAST)
         done=photo_base+[("UPDATE patient_companion_emergency_photo_uploads SET status='RECEIVED',asset_id=?,completed_at=?",(completed_id,SIGNED))]
         case("R3_EMPTY_UPLOAD",photo_base,expected={"photo_partial":1})
         case("R3_GAPPED_UPLOAD",photo_base+[chunk(1)],expected={"photo_partial":1})
