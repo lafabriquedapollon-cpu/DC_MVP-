@@ -1,8 +1,6 @@
-name: LOT05 J4.4-A3-R6-A canonical attachment writes
+name: LOT05 J4.4-A3-R6-A (historical exact SHA)
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['backend/main.py', 'backend/routers/prescriptions_core.py', 'backend/services/acte_attachment_access.py', 'backend/services/acte_attachment_storage.py', 'lab/lot05_j44a3_r6a_storage.py', '.github/workflows/lot05-j44a3-r6a-storage.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -15,14 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 8a1f01c9b8b70316e7eb2334e27b89cda12cf993
           persist-credentials: false
           fetch-depth: 0
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "8a1f01c9b8b70316e7eb2334e27b89cda12cf993"
           git merge-base --is-ancestor 8422efff738ed3857f9c413b7ec9369fdb80ef29 HEAD
           test "$(git diff --name-only 8422efff738ed3857f9c413b7ec9369fdb80ef29 HEAD | sort)" = "$(printf '%s\n' 'backend/main.py' 'backend/routers/prescriptions_core.py' 'backend/services/acte_attachment_access.py' 'backend/services/acte_attachment_storage.py' 'lab/lot05_j44a3_r6a_storage.py' '.github/workflows/lot05-j44a3-r6a-storage.yml' | sort)"
           git rev-parse HEAD

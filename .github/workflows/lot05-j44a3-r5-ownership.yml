@@ -1,8 +1,6 @@
-name: LOT05 J4.4-A3-R5 exact attachment authorization
+name: LOT05 J4.4-A3-R5 (historical exact SHA)
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['backend/main.py', 'backend/services/acte_attachment_access.py', 'lab/lot05_j44a3_r5_ownership.py', '.github/workflows/lot05-j44a3-r5-ownership.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -15,14 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 8422efff738ed3857f9c413b7ec9369fdb80ef29
           persist-credentials: false
           fetch-depth: 0
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "8422efff738ed3857f9c413b7ec9369fdb80ef29"
           git merge-base --is-ancestor 0a350b6c8f8fb8dac7a5ee1f602bdd0b9f7bb54b HEAD
           test "$(git diff --name-only 0a350b6c8f8fb8dac7a5ee1f602bdd0b9f7bb54b HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_j44a3_r5_ownership.py' '.github/workflows/lot05-j44a3-r5-ownership.yml' 'backend/main.py' 'backend/services/acte_attachment_access.py' | sort)"
           git rev-parse HEAD
