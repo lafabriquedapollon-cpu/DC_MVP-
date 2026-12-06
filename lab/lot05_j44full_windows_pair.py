@@ -1,0 +1,258 @@
+"""Native Windows encrypted pair readback on a populated synthetic product DB.
+No cabinet activation, envelope portability, physical outage or durable directory proof.
+"""
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from uuid import uuid4
+from hashlib import sha256
+
+from backend.services import windows_pair_acl_lab as acl
+
+
+def mark(name):
+    print("J44WINPAIR_"+name+"_PASS",flush=True)
+
+
+def require(value):
+    if not value:
+        raise AssertionError("WINDOWS_PAIR_ASSERTION")
+
+
+def refuse(fn,code):
+    try:
+        fn()
+    except ValueError as exc:
+        require(str(exc)==code)
+    else:
+        raise AssertionError("WINDOWS_PAIR_REFUSAL_MISSING")
+
+
+def seed(media):
+    from backend import database,models
+    from backend.models_media_core import ClinicalAsset
+    from backend.services.clinical_asset_storage import store_clinical_asset_bytes
+    from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
+    with database.SessionLocal() as db:
+        owner=_make_user(db,"winpair-owner@example.test")
+        patient=_make_patient(db,owner.id,"WINPAIR-SYNTHETIC")
+        asset=ClinicalAsset(employer_id=owner.id,patient_id=patient.id,asset_type="PHOTO",
+            source_kind="UPLOAD",source_ref="PATIENT_PROFILE_PHOTO")
+        db.add(asset)
+        db.flush()
+        store_clinical_asset_bytes(db,employer_id=owner.id,patient_id=patient.id,
+            asset_id=asset.id,content=b"SYNTHETIC WINPAIR")
+        patient.photo_url=f"/api/patients/{patient.id}/photo"
+        cfg=models.CabinetConfig(owner_id=owner.id,is_initialized=True,
+            nom_cabinet="WINPAIR SYNTHETIC",nom_praticien="WINPAIR SYNTHETIC")
+        db.add(cfg)
+        db.flush()
+        def fake(name,content):
+            path=media/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(content)
+            return name
+        cfg.logo_path=fake("clinics/"+cfg.public_id+"/logo.png",b"FAKE_LOGO")
+        cfg.letterhead_path=fake("clinics/"+cfg.public_id+"/letterhead.png",b"FAKE_LETTERHEAD")
+        fake("uploads/radios/ceph.png",b"FAKE_CEPH")
+        fake("uploads/panoramic/pano.png",b"FAKE_PANO")
+        db.add(models.CephaloAnalysis(patient_id=patient.id,image_original_path="radios/ceph.png"))
+        db.add(models.PanoramicAnalysis(patient_id=patient.id,image_path="panoramic/pano.png"))
+        import fitz
+        with fitz.open() as doc:
+            doc.new_page().insert_text((72,72),"SYNTHETIC WINPAIR")
+            pdf=doc.tobytes()
+        path=fake("documents/fake.pdf",pdf)
+        thumb=fake("documents/fake-thumb.png",b"FAKE_THUMB")
+        db.add(models.DocumentArchive(patient_id=patient.id,uploaded_by_id=owner.id,
+            document_type=models.DocumentType.DOCUMENT_LIBRE,filename="fake.pdf",
+            original_filename="fake.pdf",document_group_id=str(uuid4()),file_hash=sha256(pdf).hexdigest(),
+            file_size=len(pdf),file_path="static/"+path,thumbnail_path="static/"+thumb))
+        db.commit()
+    database.engine.dispose()
+
+
+def contend():
+    from backend.core.runtime_supervisor import RuntimeSupervisor
+    root=Path(os.environ["DC_LAB_ROOT"])
+    lock=RuntimeSupervisor(8765,runtime_dir=root/"runtime").try_acquire_instance()
+    if lock is not None:
+        lock.release()
+        raise AssertionError("LOCK_NOT_EXCLUSIVE")
+    print("LOCK_REFUSED")
+
+
+def worker():
+    from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
+    from backend.core.runtime_supervisor import RuntimeSupervisor
+    from backend.core.key_material import sqlcipher_passphrase
+    from sqlcipher3 import dbapi2 as cipher
+    root=Path(os.environ["DC_LAB_ROOT"])
+    data=root/"data"
+    media=root/"rehearsal-media"
+    db=root/"fresh-rehearsal.db"
+    key=sqlcipher_passphrase()
+    acl.assert_private_tree(root)
+    mark("PRIVATE_NTFS_DACL")
+    seed(media)
+    offline._sidecars(db)
+    initial=pair.archive._sha256(db)
+    schema,rows=offline.inventory(db,key)
+    refs,files=offline.references(db,media,key)
+    require(set(t for t,v in rows.items() if v)==offline.REVIEWED and len(files)==7)
+    mark("REAL_POPULATED_SCHEMA_REFERENCES")
+    shutil.copyfile(db,data/"cabinet.db")
+    shutil.copytree(media,data/"media")
+    (data/"backups").mkdir()
+    cabinet,point=str(uuid4()),str(uuid4())
+    args=dict(cabinet_id=cabinet,pair_id=point,passphrase=key)
+    lock=RuntimeSupervisor(8765,runtime_dir=root/"runtime").try_acquire_instance()
+    require(lock is not None)
+    with lock:
+        child=subprocess.run([sys.executable,"-B","-m","lab.lot05_j44full_windows_pair","contend"],
+            capture_output=True,text=True,timeout=30)
+        require(child.returncode==0 and child.stdout.strip()=="LOCK_REFUSED")
+        mark("CROSS_PROCESS_RUNTIME_LOCK")
+        result=pair.build_pair(root,**args)
+        require(result["status"]=="LAB_PAIR_WINDOWS_READBACK_VERIFIED" and not result["cabinet_backup_verified"])
+        target=data/"backups"/("pair-"+point+".zip")
+        manifest=pair.verify_pair(root,**args)
+        require(manifest["inventory"]==files and result["sha256"]==pair.archive._sha256(target))
+        mark("ENCRYPTED_PAIR_PUBLISHED_READBACK")
+        with tempfile.TemporaryDirectory(prefix=".win-oracle-",dir=root) as tmp:
+            scratch=Path(tmp)
+            pair._unpack(target,scratch)
+            recovered=scratch/"restored.db"
+            recovered.write_bytes(pair.BackupService._load_existing_key().decrypt((scratch/"database.enc").read_bytes()))
+            restored_media=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
+            require(offline.inventory(recovered,key)==(schema,rows))
+            require(offline.references(recovered,restored_media,key)==(refs,files))
+        mark("ALL_ROWS_SCHEMA_MEDIA_RESTORED")
+        saved=target.read_bytes()
+        try:
+            pair.build_pair(root,**args)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError("COLLISION_ALLOWED")
+        require(target.read_bytes()==saved)
+        mark("COLLISION_NO_CLOBBER")
+        refuse(lambda:pair.verify_pair(root,**dict(args,cabinet_id=str(uuid4()))),"PAIR_MANIFEST_IDENTITY")
+        mark("WRONG_CABINET_REFUSED")
+        try:
+            pair.verify_pair(root,**dict(args,passphrase=secrets.token_hex(32)))
+        except (cipher.DatabaseError,RuntimeError):
+            pass
+        else:
+            raise AssertionError("WRONG_KEY_ALLOWED")
+        mark("WRONG_SQLCIPHER_KEY_REFUSED")
+        # Ciphertext copy is damaged only inside the synthetic root.
+        target.write_bytes(saved[:-1])
+        try:
+            import zipfile
+            try:
+                pair.verify_pair(root,**args)
+            except (zipfile.BadZipFile,ValueError):
+                pass
+            else:
+                raise AssertionError("CORRUPT_PAIR_ALLOWED")
+        finally:
+            target.write_bytes(saved)
+        mark("CORRUPT_PAIR_REFUSED")
+        alias=data/"alias.zip"
+        os.link(target,alias)
+        try:
+            refuse(lambda:pair.verify_pair(root,**args),"WINPAIR_HARDLINK")
+        finally:
+            alias.unlink()
+        mark("HARDLINK_REFUSED")
+        junction=data/"junction"
+        command=subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(media)],
+            capture_output=True,text=True,timeout=30)
+        require(command.returncode==0)
+        try:
+            refuse(lambda:pair.verify_pair(root,**args),"WINPAIR_REPARSE")
+        finally:
+            os.rmdir(junction)
+        mark("JUNCTION_REFUSED")
+        acl.assert_private_tree(root)
+        require(pair.verify_pair(root,**args)==manifest and pair.archive._sha256(db)==initial
+            and pair._inventory(media)==files)
+        offline._sidecars(db)
+        mark("SOURCE_UNCHANGED_FINAL_READBACK")
+    print("J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE",flush=True)
+
+
+def launch():
+    require(os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true")
+    base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    root=Path(tempfile.mkdtemp(prefix="dc-j41-win-",dir=base)).resolve(strict=True)
+    try:
+        acl.protect_new_root(root)
+        empty=root/"empty.env"
+        empty.touch(exist_ok=False)
+        home=root/"home"
+        media=root/"rehearsal-media"
+        for p in (home,media,root/"data",root/"runtime"):
+            p.mkdir()
+        keep=("SystemRoot","WINDIR","SystemDrive","PATH","PATHEXT","COMSPEC")
+        env={k:os.environ[k] for k in keep if k in os.environ}
+        env.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP",
+            "DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
+        env.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),DC_LAB_ROOT=str(root),
+            DC_BUILT_REHEARSAL="true",ENVIRONMENT="e2e_install_rehearsal",
+            DIGITALCROWN_ENV_FILE=str(empty),DIGITALCROWN_ISOLATED_RUNTIME="true",
+            TELEMETRY_ENABLED="false",SUPERADMIN_EMAIL="ci-platform-admin@example.com",
+            ALLOWED_ORIGINS="http://127.0.0.1:5173",
+            DATABASE_URL=f"sqlite:///{root/'fresh-rehearsal.db'}",MEDIA_ROOT=str(media),
+            DIGITALCROWN_USER_DATA_DIR=str(root/"data"),DIGITALCROWN_RUNTIME_DIR=str(root/"runtime"),
+            SECRET_KEY=secrets.token_hex(32),CABINET_MASTER_KEY_HEX=secrets.token_hex(32),
+            SQLCIPHER_KEY_HEX=secrets.token_hex(32),MOBILE_PAIRING_KEY_HEX=secrets.token_hex(32),
+            PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+            GOOGLE_CLIENT_ID="",GOOGLE_CLIENT_SECRET="",SMTP_HOST="",
+            PATIENT_COMPANION_RELAY_URL="",PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET="")
+        result=subprocess.run([sys.executable,"-B","-c",
+            "import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ['DATABASE_URL']))"],
+            env=env,capture_output=True,text=True,timeout=60)
+        require(result.returncode==0 and re.fullmatch(r"[a-f0-9]{64}",result.stdout.strip()))
+        env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=result.stdout.strip()
+        for module in ("backend.scripts.ci_fresh_backend_rehearsal","lab.lot05_j44full_windows_pair"):
+            result=subprocess.run([sys.executable,"-B","-m",module]+(["worker"] if module.startswith("lab.") else []),
+                env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+            marks=[]
+            for line in result.stdout.splitlines():
+                if re.fullmatch(r"J44WINPAIR_[A-Z0-9_]+_PASS",line):
+                    print(line,flush=True)
+                    marks.append(line)
+            if result.returncode:
+                # Only traceback locations and error type; never raw config.
+                for line in result.stderr.splitlines():
+                    match=re.search(r'File "[^"]*[\\/]((?:backend|lab)[\\/][^"]+)", line (\d+), in ([\w<>]+)',line)
+                    if match:
+                        print("TRACE",*match.groups(),flush=True)
+                    elif re.match(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):",line):
+                        print("ERROR_TYPE",line.split(":",1)[0],flush=True)
+                raise RuntimeError("WINDOWS_PAIR_CASE_FAILED")
+            if module.startswith("lab."):
+                require(len(marks)==len(set(marks))==12 and "J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE" in result.stdout)
+            else:
+                require("FRESH_SQLCIPHER_BASELINE_PASS" in result.stdout)
+    finally:
+        shutil.rmtree(root)
+        require(not root.exists())
+    print("J44WINPAIR_CLEANUP_PASS",flush=True)
+
+
+if __name__=="__main__":
+    if sys.argv[1:]==["worker"]:
+        worker()
+    elif sys.argv[1:]==["contend"]:
+        contend()
+    else:
+        launch()

@@ -1,0 +1,104 @@
+"""Windows-only private NTFS synthetic LAB boundary. No production ACL mutation."""
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+
+MAX_ENTRIES = 20000
+
+def _root(root):
+    if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true":
+        raise ValueError("WINPAIR_LAB_ONLY")
+    root=Path(root)
+    base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if (not root.is_absolute() or root.parent!=base or
+            not root.name.startswith("dc-j41-win-") or root.resolve(strict=True)!=root
+            or root.stat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("WINPAIR_ROOT")
+    return root
+
+
+def _powershell(code,paths):
+    # Static command only. Paths transmitted as JSON on stdin, never evaluated.
+    executable=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    prefix="$ErrorActionPreference='Stop'; $paths=@([Console]::In.ReadToEnd() | ConvertFrom-Json); "
+    result=subprocess.run([str(executable),"-NoLogo","-NoProfile","-NonInteractive","-Command",prefix+code],
+        input=json.dumps([str(p) for p in paths]),text=True,capture_output=True,timeout=90)
+    if result.returncode!=0 or result.stdout.strip()!="OK":
+        raise ValueError("WINPAIR_ACL_REFUSED")
+
+
+def protect_new_root(root):
+    root=_root(root)
+    if not root.is_dir() or any(root.iterdir()):
+        raise ValueError("WINPAIR_NOT_EMPTY")
+    _powershell("""
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl=New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true,$false)
+    $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+    $acl.AddAccessRule($rule)
+    Set-Acl -LiteralPath $paths[0] -AclObject $acl
+    Write-Output OK
+    """,[root])
+    assert_private_tree(root)
+
+
+def assert_private_tree(root):
+    root=_root(root)
+    paths=[root]
+    # Never recurse into junctions, symlinks or other reparse points.
+    for directory,dirs,files in os.walk(root,followlinks=False):
+        for name in dirs+files:
+            path=Path(directory)/name
+            st=path.lstat()
+            if st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("WINPAIR_REPARSE")
+            if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                raise ValueError("WINPAIR_NONREGULAR")
+            if stat.S_ISREG(st.st_mode) and st.st_nlink!=1:
+                raise ValueError("WINPAIR_HARDLINK")
+            paths.append(path)
+            if len(paths)>MAX_ENTRIES:
+                raise ValueError("WINPAIR_LIMIT")
+    _powershell("""
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $drive=New-Object IO.DriveInfo([IO.Path]::GetPathRoot($paths[0]))
+    if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'FILESYSTEM' }
+    foreach ($p in $paths) {
+      $a=Get-Acl -LiteralPath $p
+      if ($p -eq $paths[0] -and -not $a.AreAccessRulesProtected) { throw 'ROOT_INHERITANCE' }
+      $rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+      if ($rules.Count -eq 0) { throw 'EMPTY_DACL' }
+      foreach ($r in $rules) {
+        if ($r.IdentityReference.Value -ne $sid.Value -or $r.AccessControlType -ne 'Allow') { throw 'FOREIGN_ACE' }
+      }
+      if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($sid.Value,'S-1-5-32-544')) { throw 'OWNER' }
+    }
+    Write-Output OK
+    """,paths)
+
+
+def guard_pair(root):
+    root=_root(root)
+    data=root/"data"
+    if (os.environ.get("DC_LAB_ROOT")!=str(root)
+            or os.environ.get("ENVIRONMENT")!="e2e_install_rehearsal"
+            or os.environ.get("DIGITALCROWN_ISOLATED_RUNTIME")!="true"
+            or os.environ.get("DIGITALCROWN_USER_DATA_DIR")!=str(data)
+            or os.environ.get("MEDIA_ROOT")!=str(root/"rehearsal-media")
+            or os.environ.get("DATABASE_URL")!=f"sqlite:///{root/'fresh-rehearsal.db'}"):
+        raise ValueError("WINPAIR_CONFIG")
+    from backend.core.runtime_safety import is_explicitly_isolated
+    if not is_explicitly_isolated(os.environ["DATABASE_URL"]):
+        raise ValueError("WINPAIR_ATTESTATION")
+    assert_private_tree(root)
+    for p in (data,data/"media",data/"backups"):
+        if not p.is_dir():
+            raise ValueError("WINPAIR_DIRECTORY")
+    from backend.core.paths import AppPaths
+    if AppPaths.get_user_data_dir()!=data:
+        raise ValueError("WINPAIR_PATH")
+    return data

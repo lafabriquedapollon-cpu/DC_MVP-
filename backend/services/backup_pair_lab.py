@@ -29,6 +29,9 @@ MEMBERS = {"manifest.enc", "database.enc", "media.enc"}
 
 
 def _guard(root: Path) -> Path:
+    if os.name == "nt":
+        from backend.services.windows_pair_acl_lab import guard_pair
+        return guard_pair(root)
     if os.name != "posix" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("PAIR_LAB_ONLY")
     base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -63,6 +66,10 @@ def _safe_name(name: str) -> str:
             any(part in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9_.-]+", part)
                 or part.endswith(".") for part in p.parts)):
         raise ValueError("PAIR_MEDIA_PATH")
+    if os.name == "nt":
+        from pathlib import PureWindowsPath
+        if any(PureWindowsPath(part).is_reserved() for part in p.parts):
+            raise ValueError("PAIR_MEDIA_PATH")
     return name
 
 
@@ -259,19 +266,31 @@ def build_pair(root: Path, *, cabinet_id: str, pair_id: str, passphrase: str) ->
             if _inventory(media) != before:
                 raise ValueError("PAIR_SOURCE_CHANGED")
             digest = archive._sha256(staged)
-            with staged.open("rb") as fd:
+            with staged.open("r+b" if os.name == "nt" else "rb") as fd:
                 os.fsync(fd.fileno())
             os.link(staged, target)  # atomic, no-clobber; no replacement fallback
+            if os.name == "nt":
+                staged.unlink()
+                _regular(target)
             # Only success after final bytes and native recovery are rechecked.
             if (_verify(target, backups, cabinet_id, pair_id, passphrase) != manifest
                     or archive._sha256(target) != digest):
                 raise ValueError("PAIR_PUBLICATION_MISMATCH")
-            fd = os.open(backups, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            return {"status": "LAB_PAIR_VERIFIED", "pair": pair_id, "sha256": digest,
+            if os.name == "nt":
+                # File flush and authenticated readback are proven separately
+                # from directory-entry durability. Never claim POSIX fsync
+                # equivalence, power-loss safety or cabinet backup status.
+                with target.open("r+b") as published:
+                    os.fsync(published.fileno())
+                status = "LAB_PAIR_WINDOWS_READBACK_VERIFIED"
+            else:
+                fd = os.open(backups, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                status = "LAB_PAIR_VERIFIED"
+            return {"status": status, "pair": pair_id, "sha256": digest,
                     "bound_assets": count, "files": len(before), "cabinet_backup_verified": False}
         finally:
             lock.rollback()

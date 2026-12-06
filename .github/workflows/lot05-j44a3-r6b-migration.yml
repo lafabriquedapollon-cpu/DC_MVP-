@@ -2,7 +2,7 @@ name: LOT05 J4 FULL consolidated LAB campaign
 on:
   push:
     branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['lab/lot05_j44full_pdf.py', 'lab/lot05_j44full_families.py', 'lab/lot05_j44a3_r71c_preview_refs.py', 'backend/services/document_reference_preflight_lab.py', 'lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
+    paths: ['backend/services/backup_pair_lab.py', 'backend/services/windows_pair_acl_lab.py', 'lab/lot05_j44full_windows_pair.py', 'lab/lot05_j44full_pdf.py', 'lab/lot05_j44full_families.py', 'lab/lot05_j44a3_r71c_preview_refs.py', 'backend/services/document_reference_preflight_lab.py', 'lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
 permissions:
   contents: read
 concurrency:
@@ -24,9 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' 'backend/services/backup_pair_lab.py' 'backend/services/windows_pair_acl_lab.py' 'lab/lot05_j44full_windows_pair.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_j44full_windows_pair.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -142,9 +142,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' 'backend/services/backup_pair_lab.py' 'backend/services/windows_pair_acl_lab.py' 'lab/lot05_j44full_windows_pair.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_j44full_windows_pair.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -217,9 +217,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' 'backend/services/backup_pair_lab.py' 'backend/services/windows_pair_acl_lab.py' 'lab/lot05_j44full_windows_pair.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_j44full_windows_pair.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -293,9 +293,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' 'backend/services/backup_pair_lab.py' 'backend/services/windows_pair_acl_lab.py' 'lab/lot05_j44full_windows_pair.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_j44full_windows_pair.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -368,9 +368,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' 'backend/services/backup_pair_lab.py' 'backend/services/windows_pair_acl_lab.py' 'lab/lot05_j44full_windows_pair.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_j44full_windows_pair.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -429,7 +429,7 @@ jobs:
           LAB
   windows-native-document:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -474,6 +474,14 @@ jobs:
           }
           git diff --exit-code
           if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+      - name: Native encrypted backup pair on private NTFS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:DC_W1_PYTHON -B -m lab.lot05_j44full_windows_pair
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_NATIVE_PAIR_FAILED' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
       - name: Remove isolated test environment
         if: always()
         shell: pwsh
@@ -504,5 +512,5 @@ jobs:
               print(name, data["result"])
           assert len(jobs)==6 and all(x["result"]=="success" for x in jobs.values())
           print("J44FULL_BOUNDED_CAMPAIGN_PASS")
-          print("J44FULL_CLOSURE_HOLD_FULL_SEMANTIC_AND_WINDOWS_PAIR_NOT_QUALIFIED")
+          print("J44FULL_CLOSURE_HOLD_FULL_SEMANTIC_WINDOWS_ENVELOPE_AND_POWERLOSS_NOT_QUALIFIED")
           PY
