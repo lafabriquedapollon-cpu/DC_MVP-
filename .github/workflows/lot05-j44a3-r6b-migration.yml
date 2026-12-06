@@ -1,8 +1,8 @@
-name: LOT05 J4.4-A3-R6-B synthetic reversible migration
+name: LOT05 J4.4-A3-R7.1 bounded document preflight
 on:
   push:
     branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
+    paths: ['lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
 permissions:
   contents: read
 concurrency:
@@ -24,9 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -94,5 +94,9 @@ jobs:
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r6b_migration | tee "$DC_LAB_ROOT/a6b.log"
           test "$(grep -c '^J44A6B_.*_PASS$' "$DC_LAB_ROOT/a6b.log")" -eq 21
           grep -Fx J44A6B_21_CHECKS_COMPLETE_SYNTHETIC_ONLY "$DC_LAB_ROOT/a6b.log"
+          "$DC_PYTHON" -B -m lab.lot05_j44a3_r71_documents | tee "$DC_LAB_ROOT/a71.log"
+          test "$(grep -c '^J44A71_.*_PASS
+ "$DC_LAB_ROOT/a71.log")" -eq 31
+          grep -Fx J44A71_31_CHECKS_COMPLETE_BOUNDED_NOT_RESTORE "$DC_LAB_ROOT/a71.log"
           git diff --exit-code
           LAB
