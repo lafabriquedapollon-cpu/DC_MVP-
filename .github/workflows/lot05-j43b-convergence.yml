@@ -1,8 +1,7 @@
 name: LOT05 J4.3-B independent recovery and J2 J3 J4 convergence
+# Historical candidate only; consolidated campaign covers these contracts.
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['backend/services/backup_recovery_lab.py', 'lab/lot05_j43b_contract.py', '.github/workflows/lot05-j43b-convergence.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

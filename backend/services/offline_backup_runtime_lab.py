@@ -162,12 +162,61 @@ def _reference_path(value, prefix):
     return pair._safe_name(value)
 
 
+def _reviewed_semantics(conn):
+    """Bounded LAB invariants for the already reviewed eight tables.
+    Known clinical reference rules only; no authorization or clinical interpretation.
+    """
+    assets = {}
+    for id_, tenant, patient, parent, key, fmt, stored in conn.execute(
+            "SELECT id,employer_id,patient_id,parent_asset_id,storage_key,storage_format,stored_at FROM clinical_assets"):
+        if len(assets) >= LIMIT_ROWS:
+            raise ValueError("OFFLINE_ROW_LIMIT")
+        if (key is None) != (fmt is None) or (key is None) != (stored is None):
+            raise ValueError("OFFLINE_ASSET_STORAGE_STATE")
+        assets[id_] = (tenant, patient, parent)
+    for tenant, patient, parent in assets.values():
+        if parent is not None and (parent not in assets or assets[parent][:2] != (tenant, patient)):
+            raise ValueError("OFFLINE_ASSET_PARENT_BINDING")
+    # Explicit conservative LAB policy: lineage must be acyclic.
+    complete = set()
+    for id_ in assets:
+        visited = set()
+        current = id_
+        while current is not None and current not in complete:
+            if current in visited:
+                raise ValueError("OFFLINE_ASSET_PARENT_CYCLE")
+            visited.add(current)
+            current = assets[current][2]
+        complete.update(visited)
+    def analysis_patient(ref, patient):
+        if type(ref) is not int or ref <= 0:
+            raise ValueError("OFFLINE_DOCUMENT_JSON_REFERENCE")
+        row = conn.execute("SELECT patient_id FROM cephalo_analyses WHERE id=?", (ref,)).fetchone()
+        if row != (patient,):
+            raise ValueError("OFFLINE_DOCUMENT_ANALYSIS_BINDING")
+    for patient, analysis, raw in conn.execute(
+            "SELECT patient_id,analysis_id,clinical_data FROM document_archives"):
+        if analysis is not None:
+            analysis_patient(analysis, patient)
+        if raw is not None:
+            try:
+                obj = json.loads(raw)
+            except (TypeError, ValueError):
+                raise ValueError("OFFLINE_DOCUMENT_JSON") from None
+            if isinstance(obj, dict) and obj.get("cephalo_analysis_id") is not None:
+                ref = obj["cephalo_analysis_id"]
+                analysis_patient(ref, patient)
+                if analysis is not None and analysis != ref:
+                    raise ValueError("OFFLINE_DOCUMENT_REFERENCE_CONFLICT")
+
+
 def references(db, media, key):
     from backend.services import backup_pair_lab as pair
     from backend.services import clinical_asset_storage as storage
     files = pair._inventory(media)
     counts = {}
     with closing(_conn(db, key)) as conn:
+        _reviewed_semantics(conn)
         for (table, column), prefix in DIRECT.items():
             total = 0
             for (value,) in conn.execute("SELECT " + _id(column) + " FROM " + _id(table) +
