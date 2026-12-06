@@ -50,6 +50,13 @@ def _guard(root: Path) -> Path:
     return data
 
 
+def _scratch_directory(*, prefix: str, dir: Path):
+    if os.name == "nt":
+        from backend.services.windows_pair_acl_lab import private_tempdir
+        return private_tempdir(prefix=prefix, dir=dir)
+    return TemporaryDirectory(prefix=prefix, dir=dir)
+
+
 def _identity(value: str) -> str:
     if not isinstance(value, str) or str(uuid.UUID(value)) != value:
         raise ValueError("PAIR_IDENTITY")
@@ -121,7 +128,11 @@ def _recover_media(source: Path, scratch: Path, expected: dict) -> Path:
     plain = scratch / "media.zip"
     archive._decrypt_streaming_media_archive(source, plain)
     output = scratch / "restored-media"
-    output.mkdir(mode=0o700)
+    if os.name == "nt":
+        from backend.services.windows_pair_acl_lab import mkdir_private_child
+        mkdir_private_child(scratch, output.name)
+    else:
+        output.mkdir(mode=0o700)
     with zipfile.ZipFile(plain) as z:
         infos = z.infolist()
         names = [_safe_name(i.filename) for i in infos]
@@ -183,7 +194,7 @@ def _verify_refs(path: Path, media: Path, passphrase: str) -> int:
 
 
 def _verify(source: Path, parent: Path, cabinet_id: str, pair_id: str, passphrase: str) -> dict:
-    with TemporaryDirectory(prefix=".pair-check-", dir=parent) as tmp:
+    with _scratch_directory(prefix=".pair-check-", dir=parent) as tmp:
         scratch = Path(tmp)
         _unpack(source, scratch)
         cipher = BackupService._load_existing_key()
@@ -232,7 +243,7 @@ def build_pair(root: Path, *, cabinet_id: str, pair_id: str, passphrase: str) ->
     # when the backups directory already contains recovery material.
     cipher = BackupService._get_or_create_key()
     # All plaintext staging is in a private temporary directory; LAB only.
-    with TemporaryDirectory(prefix=".pair-build-", dir=backups) as tmp, closing(_open_db(source, passphrase)) as lock:
+    with _scratch_directory(prefix=".pair-build-", dir=backups) as tmp, closing(_open_db(source, passphrase)) as lock:
         scratch = Path(tmp)
         lock.execute("BEGIN IMMEDIATE")  # refuse concurrent SQLite writer
         try:

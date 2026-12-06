@@ -125,7 +125,7 @@ def worker():
         manifest=pair.verify_pair(root,**args)
         require(manifest["inventory"]==files and result["sha256"]==pair.archive._sha256(target))
         mark("ENCRYPTED_PAIR_PUBLISHED_READBACK")
-        with tempfile.TemporaryDirectory(prefix=".win-oracle-",dir=root) as tmp:
+        with acl.private_tempdir(prefix=".win-oracle-",dir=root) as tmp:
             scratch=Path(tmp)
             pair._unpack(target,scratch)
             recovered=scratch/"restored.db"
@@ -197,10 +197,29 @@ def launch():
         acl.protect_new_root(root)
         # Exercise one and multiple paths before provisioning the database.
         # A nested path array must not be treated as a single concatenated path.
-        with tempfile.TemporaryDirectory(prefix="acl-probe-",dir=root) as probe:
+        with acl.private_tempdir(prefix="acl-probe-",dir=root) as probe:
             (Path(probe)/"first.txt").write_text("synthetic",encoding="utf-8")
             (Path(probe)/"second.txt").write_text("synthetic",encoding="utf-8")
             acl.assert_private_tree(root)
+            try:
+                acl.mkdir_private_child(root,Path(probe).name)
+            except FileExistsError:
+                pass
+            else:
+                raise AssertionError("ACL_CHILD_COLLISION_ALLOWED")
+            require((Path(probe)/"first.txt").read_text(encoding="utf-8")=="synthetic")
+        # Negative: Python's own special 0700 directory must still be refused.
+        bad=root/"acl-negative-0700"
+        bad.mkdir(mode=0o700)
+        try:
+            try:
+                acl.assert_private_tree(root)
+            except ValueError as exc:
+                require("stage=CHECK_RULES" in str(exc))
+            else:
+                raise AssertionError("FOREIGN_ACE_ACCEPTED")
+        finally:
+            bad.rmdir()
         acl.assert_private_tree(root)
         print("WINPAIR_ACL_MULTI_PATH_PREFLIGHT_OK",flush=True)
         empty=root/"empty.env"

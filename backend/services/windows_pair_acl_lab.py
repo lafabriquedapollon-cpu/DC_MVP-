@@ -5,6 +5,9 @@ import re
 from pathlib import Path
 import stat
 import subprocess
+import shutil
+from contextlib import contextmanager
+from uuid import uuid4
 
 MAX_ENTRIES = 20000
 
@@ -125,6 +128,40 @@ def assert_private_tree(root):
     }
     Write-Output OK
     """,paths)
+
+
+def mkdir_private_child(parent, name):
+    """Create only an exclusive child of an already attested LAB tree."""
+    parent=Path(parent)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}",name) or name in (".","..") or name.endswith("."):
+        raise ValueError("WINPAIR_CHILD_NAME")
+    base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    root=next((p for p in (parent,*parent.parents) if p.parent==base),None)
+    if root is None or parent.resolve(strict=True)!=parent or not parent.is_dir():
+        raise ValueError("WINPAIR_CHILD_PARENT")
+    root=_root(root)
+    assert_private_tree(root)
+    child=parent/name
+    # On Python 3.12.4+ mode 0700 creates a separate Windows DACL.
+    # Inherit the attested parent DACL instead; do not repair foreign ACEs.
+    child.mkdir(exist_ok=False)
+    try:
+        assert_private_tree(root)
+    except BaseException:
+        child.rmdir()
+        raise
+    return child
+
+
+@contextmanager
+def private_tempdir(*,prefix,dir):
+    child=mkdir_private_child(dir,prefix+uuid4().hex)
+    try:
+        yield child
+    finally:
+        shutil.rmtree(child)
+        if os.path.lexists(child):
+            raise RuntimeError("WINPAIR_TEMP_CLEANUP")
 
 
 def guard_pair(root):
