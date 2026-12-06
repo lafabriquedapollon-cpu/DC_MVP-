@@ -114,8 +114,7 @@ jobs:
           test "$(grep -c '^J44A71D_.*_PASS$' "$DC_LAB_ROOT/a71d.log")" -eq 15
           grep -Fx J44A71D_15_CHECKS_COMPLETE_PRECOMMIT_GUARD_EXTERNAL_OPEN "$DC_LAB_ROOT/a71d.log"
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r71b4c_journal | tee "$DC_LAB_ROOT/a71e.log"
-          test "$(grep -c '^J44A71E_.*_PASS
- "$DC_LAB_ROOT/a71e.log")" -eq 13
+          test "$(grep -c '^J44A71E_.*_PASS$' "$DC_LAB_ROOT/a71e.log")" -eq 13
           grep -Fx J44A71E_13_CHECKS_COMPLETE_LAB_JOURNAL_NO_DELETE_NOT_PRODUCT "$DC_LAB_ROOT/a71e.log"
           git diff --exit-code
           LAB
