@@ -2,7 +2,7 @@ name: LOT05 Windows pair timeout diagnostic
 on:
   push:
     branches: [lab/lot05-win-pair-timeout-20261206]
-    paths: ['.github/workflows/lot05-win-pair-timeout-probe.yml']
+    paths: ['.github/workflows/lot05-win-pair-timeout-probe.yml', 'lab/lot05_j44full_windows_pair.py', 'backend/services/windows_pair_acl_lab.py']
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,9 @@ jobs:
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
           git merge-base --is-ancestor 2b8976c1084a76f9097b7fd93443732a1dfd05d5 HEAD
           if ($LASTEXITCODE -ne 0) { throw 'PARENT_MISMATCH' }
+          $delta = @(git diff --name-only 2b8976c1084a76f9097b7fd93443732a1dfd05d5 HEAD | Sort-Object)
+          $expected = @('.github/workflows/lot05-win-pair-timeout-probe.yml','backend/services/windows_pair_acl_lab.py','lab/lot05_j44full_windows_pair.py') | Sort-Object
+          if (Compare-Object $delta $expected) { throw 'DIAGNOSTIC_DELTA_MISMATCH' }
           Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
           python -B -c "import ast,pathlib; ast.parse(pathlib.Path('lab/lot05_j44full_windows_pair.py').read_text(encoding='utf-8')); print('WINPAIR_DIAGNOSTIC_SYNTAX_PASS')"
           if ($LASTEXITCODE -ne 0) { throw 'DIAGNOSTIC_SYNTAX_FAILED' }

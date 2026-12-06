@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import stat
 import subprocess
+import time
 import shutil
 from contextlib import contextmanager
 from uuid import uuid4
@@ -81,6 +82,7 @@ def protect_new_root(root):
 
 
 def assert_private_tree(root):
+    started=time.monotonic()
     root=_root(root)
     paths=[root]
     # Never recurse into junctions, symlinks or other reparse points.
@@ -128,6 +130,7 @@ def assert_private_tree(root):
     }
     Write-Output OK
     """,paths)
+    print(f"WINPAIR_ACL_TIMING entries={len(paths)} elapsed_ms={int((time.monotonic()-started)*1000)}",flush=True)
 
 
 def mkdir_private_child(parent, name):

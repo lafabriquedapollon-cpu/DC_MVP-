@@ -166,6 +166,7 @@ def worker():
         mark("COLLISION_NO_CLOBBER")
         refuse(lambda:pair.verify_pair(root,**dict(args,cabinet_id=str(uuid4()))),"PAIR_MANIFEST_IDENTITY")
         mark("WRONG_CABINET_REFUSED")
+        phase("WRONG_KEY_BEGIN")
         try:
             pair.verify_pair(root,**dict(args,passphrase=secrets.token_hex(32)))
         except (cipher.DatabaseError,RuntimeError):
@@ -174,6 +175,7 @@ def worker():
             raise AssertionError("WRONG_KEY_ALLOWED")
         mark("WRONG_SQLCIPHER_KEY_REFUSED")
         # Ciphertext copy is damaged only inside the synthetic root.
+        phase("CORRUPTION_BEGIN")
         target.write_bytes(saved[:-1])
         try:
             import zipfile
@@ -186,6 +188,7 @@ def worker():
         finally:
             target.write_bytes(saved)
         mark("CORRUPT_PAIR_REFUSED")
+        phase("HARDLINK_BEGIN")
         alias=data/"alias.zip"
         os.link(target,alias)
         try:
@@ -193,6 +196,7 @@ def worker():
         finally:
             alias.unlink()
         mark("HARDLINK_REFUSED")
+        phase("JUNCTION_BEGIN")
         junction=data/"junction"
         command=subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(media)],
             capture_output=True,text=True,timeout=30)
@@ -286,6 +290,8 @@ def launch():
                         if re.fullmatch(r"J44WINPAIR_[A-Z0-9_]{1,100}_PASS",line):
                             marks.append(line)
                             print(line,flush=True)
+                        elif re.fullmatch(r"WINPAIR_ACL_TIMING entries=[0-9]{1,5} elapsed_ms=[0-9]{1,9}",line):
+                            print(line,flush=True)
                         elif re.fullmatch(r"WINPAIR_PHASE [A-Z_]{1,40}",line):
                             print(line,flush=True)
                         elif line=="J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE":
@@ -302,8 +308,11 @@ def launch():
                                 print("ERROR_TYPE",line.split(":",1)[0],flush=True)
                 reader=threading.Thread(target=read_output,daemon=True)
                 reader.start()
+                # D2 completed 7/12 in 600 s; remaining five include full native
+                # readbacks. Bound the aggregate LAB campaign separately from
+                # the unchanged per-command deadlines (ACL 90 s, lock 30 s).
                 try:
-                    rc=process.wait(timeout=600)
+                    rc=process.wait(timeout=1500 if is_worker else 600)
                 except subprocess.TimeoutExpired:
                     phase("WORKER_TIMEOUT" if is_worker else "REHEARSAL_TIMEOUT")
                     process.kill()
