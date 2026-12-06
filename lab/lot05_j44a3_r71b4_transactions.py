@@ -91,9 +91,8 @@ def main():
                             raise ValueError("R71D_COMMIT_FAILURE_NOT_RAISED")
                     require(not rows("commit-fail") and rows("original")[0][1],"R71D_SQL_ROLLBACK")
                     mark("COMMIT_FK_ROLLBACK_PRESERVES_VERSION")
-                    exact_pair("commit-fail")
-                    print("J44A71D_FINDING_COMMIT_FK_ORPHAN_PAIR",flush=True)
-                    mark("COMMIT_FK_ORPHAN_REPRODUCED")
+                    require(not files("commit-fail"),"R71D_PRECOMMIT_ORPHAN")
+                    mark("PRECOMMIT_FK_PAIR_REMOVED")
                     # Real FK failure in the caller-managed flush path.
                     with Session(engine) as s:
                         try:
@@ -104,9 +103,8 @@ def main():
                             raise ValueError("R71D_FLUSH_FAILURE_NOT_RAISED")
                     require(not rows("flush-fail"),"R71D_FLUSH_ROW")
                     mark("FLUSH_FK_NO_ROW")
-                    exact_pair("flush-fail")
-                    print("J44A71D_FINDING_FLUSH_FK_ORPHAN_PAIR",flush=True)
-                    mark("FLUSH_FK_ORPHAN_REPRODUCED")
+                    require(not files("flush-fail"),"R71D_FLUSH_ORPHAN")
+                    mark("FLUSH_FK_PAIR_REMOVED")
                     # A successful flush is not a durable commit.
                     with Session(engine) as s:
                         pending=write(s,"outer-rollback",commit=False)
@@ -142,6 +140,33 @@ def main():
                     expected=exact_pair("ambiguous")
                     require(len(rows("ambiguous"))==1 and rows("ambiguous")[0][2]==expected,"R71D_COMMITTED_DESPITE_ERROR")
                     mark("AMBIGUOUS_COMMIT_PRESERVES_DURABLE_PAIR")
+                    # Even an exception before the actual commit is ambiguous to
+                    # the service once commit() has been invoked; retain bytes.
+                    with Session(engine) as s:
+                        try:
+                            with patch.object(s,"commit",side_effect=RuntimeError("synthetic commit error")):
+                                write(s,"commit-unknown")
+                        except RuntimeError as exc:
+                            require(str(exc)=="synthetic commit error","R71D_UNKNOWN_ERROR")
+                        else:
+                            raise ValueError("R71D_UNKNOWN_NOT_RAISED")
+                    require(not rows("commit-unknown"),"R71D_UNKNOWN_ROW")
+                    exact_pair("commit-unknown")
+                    mark("COMMIT_EXCEPTION_RETAINS_UNCERTAIN_PAIR")
+                    # A changed object must never be deleted by the rollback helper.
+                    scratch=tmp/"identity";scratch.mkdir()
+                    mirror=scratch/"mirror";mirror.mkdir()
+                    receipt=[]
+                    f=ars._write_new_archive_pair(scratch/"identity.pdf",mirror,b"original",receipt=receipt)
+                    (mirror/f.name).write_bytes(b"changed")
+                    try:
+                        ars._discard_uncommitted_archive_pair(receipt,hashlib.sha256(b"original").hexdigest())
+                    except ars.ArchiveMutationConflict:
+                        pass
+                    else:
+                        raise ValueError("R71D_CHANGED_RECEIPT_ACCEPTED")
+                    require(f.read_bytes()==b"original" and (mirror/f.name).read_bytes()==b"changed","R71D_CHANGED_PAIR_DELETED")
+                    mark("CHANGED_PAIR_RETAINED")
                     require(exact_pair("original")==old_hash and rows("original")[0][1],"R71D_ORIGINAL_MUTATED")
                     mark("ORIGINAL_PAIR_UNCHANGED")
                 offline._sidecars(copy)
@@ -157,7 +182,7 @@ def main():
         require(sha(db)==source and sha(baseline)==base_hash
                 and pair._inventory(media)==media_before,"R71D_SOURCE_CHANGED")
         mark("SOURCE_UNCHANGED")
-    print("J44A71D_13_CHECKS_COMPLETE_CHARACTERIZATION_NOT_RESTORE",flush=True)
+    print("J44A71D_15_CHECKS_COMPLETE_PRECOMMIT_GUARD_EXTERNAL_OPEN",flush=True)
 
 
 if __name__=="__main__":

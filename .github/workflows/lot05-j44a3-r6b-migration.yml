@@ -111,7 +111,7 @@ jobs:
           test "$(grep -c '^J44A71C_.*_PASS$' "$DC_LAB_ROOT/a71c.log")" -eq 16
           grep -Fx J44A71C_16_CHECKS_COMPLETE_NO_OVERWRITE_NOT_RESTORE "$DC_LAB_ROOT/a71c.log"
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r71b4_transactions | tee "$DC_LAB_ROOT/a71d.log"
-          test "$(grep -c '^J44A71D_.*_PASS$' "$DC_LAB_ROOT/a71d.log")" -eq 13
-          grep -Fx J44A71D_13_CHECKS_COMPLETE_CHARACTERIZATION_NOT_RESTORE "$DC_LAB_ROOT/a71d.log"
+          test "$(grep -c '^J44A71D_.*_PASS$' "$DC_LAB_ROOT/a71d.log")" -eq 15
+          grep -Fx J44A71D_15_CHECKS_COMPLETE_PRECOMMIT_GUARD_EXTERNAL_OPEN "$DC_LAB_ROOT/a71d.log"
           git diff --exit-code
           LAB

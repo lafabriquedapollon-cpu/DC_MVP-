@@ -13,6 +13,7 @@ from sqlalchemy import and_, or_, desc, func, select, text
 from sqlalchemy.exc import OperationalError, InvalidRequestError
 from sqlalchemy.orm.exc import ObjectDeletedError
 import shutil
+import stat
 
 from backend import models
 from backend.models import DocumentType, DocumentStatus
@@ -95,7 +96,7 @@ def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
         raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
 
 
-def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes) -> Path:
+def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes, *, receipt: Optional[list] = None) -> Path:
     """Create both copies exclusively; keep the same basename in both roots.
 
     A historical mirror can predate its canonical archive, so checking only
@@ -112,6 +113,7 @@ def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes
         _validate_archive_filename(storage_path.name)
         legacy_path = legacy_dir / storage_path.name
         created = []
+        identities = []
         try:
             for path in (storage_path, legacy_path):
                 with path.open("xb") as out:
@@ -119,6 +121,10 @@ def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes
                     out.write(content)
                     out.flush()
                     os.fsync(out.fileno())
+                    st = os.fstat(out.fileno())
+                    identities.append((path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            if receipt is not None:
+                receipt.extend(identities)
             return storage_path
         except BaseException as exc:
             # Only files exclusively created by this attempt may be removed.
@@ -128,6 +134,25 @@ def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes
                 continue
             raise
     raise ArchiveMutationConflict("Impossible de réserver un nom d'archive unique")
+
+
+def _discard_uncommitted_archive_pair(receipt: list, digest: str) -> None:
+    """Only after a successful SQL rollback BEFORE any commit attempt.
+
+    Check both exclusively created objects before unlinking either. A changed
+    or missing object is not evidence of ownership; retain the pair and raise.
+    This in-process guard is not a durable crash-recovery journal.
+    """
+    if len(receipt) != 2:
+        raise ArchiveMutationConflict("Paire d'archives non vérifiable")
+    for path, dev, ino, size, mtime in receipt:
+        st = path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (dev, ino, size, mtime)
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise ArchiveMutationConflict("Paire d'archives modifiée : intervention requise")
+    for path, *_ in reversed(receipt):
+        path.unlink()
 
 
 class ArchiveService:
@@ -504,6 +529,7 @@ class ArchiveService:
         # this operation; a journal without matching identity never authorizes
         # reusing arbitrary files.
         pending_cephalo = None
+        pair_receipt = []
         if doc_type == DocumentType.RAPPORT_CEPHALO:
             from backend.services.cephalo_archive_recovery import prepare_official_pdf
 
@@ -531,7 +557,7 @@ class ArchiveService:
             today = datetime.now()
             legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
             try:
-                storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content)
+                storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content, receipt=pair_receipt)
             except Exception:
                 self.db.rollback()
                 raise
@@ -565,6 +591,16 @@ class ArchiveService:
         )
         
         self.db.add(doc)
+        if pair_receipt:
+            # A failed explicit flush is known to precede our commit attempt.
+            # Never clean up files on a commit exception: the commit may have
+            # succeeded despite a lost acknowledgement.
+            try:
+                self.db.flush()
+            except Exception:
+                self.db.rollback()
+                _discard_uncommitted_archive_pair(pair_receipt, file_hash)
+                raise
         if commit:
             try:
                 self.db.commit()
@@ -592,7 +628,7 @@ class ArchiveService:
                     # The leftover journal can be reconciled, not treated as
                     # proof that the SQL transaction failed.
                     pass
-        else:
+        elif not pair_receipt:
             self.db.flush()
         
         return doc, version_number > 1
