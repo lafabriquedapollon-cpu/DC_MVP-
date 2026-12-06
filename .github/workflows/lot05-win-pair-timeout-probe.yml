@@ -14,6 +14,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -26,6 +27,8 @@ jobs:
           git merge-base --is-ancestor 2b8976c1084a76f9097b7fd93443732a1dfd05d5 HEAD
           if ($LASTEXITCODE -ne 0) { throw 'PARENT_MISMATCH' }
           Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
+          python -B -c "import ast,pathlib; ast.parse(pathlib.Path('lab/lot05_j44full_windows_pair.py').read_text(encoding='utf-8')); print('WINPAIR_DIAGNOSTIC_SYNTAX_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'DIAGNOSTIC_SYNTAX_FAILED' }
           $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))
           python -m venv $venv
           if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
