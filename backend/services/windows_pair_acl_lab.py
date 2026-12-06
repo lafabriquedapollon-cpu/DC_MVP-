@@ -60,7 +60,8 @@ def protect_new_root(root):
     $stage='ADD_RULE'
     $acl.AddAccessRule($rule)
     $stage='APPLY_DACL'
-    Set-Acl -LiteralPath $paths[0] -AclObject $acl
+    # Use .NET Framework directly: the Security cmdlet module is not guaranteed on CI.
+    [System.IO.Directory]::SetAccessControl([string]$paths[0],$acl)
     Write-Output OK
     """,[root])
     assert_private_tree(root)
@@ -90,7 +91,14 @@ def assert_private_tree(root):
     if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'FILESYSTEM' }
     foreach ($p in $paths) {
       $stage='READ_ACL'
-      $a=Get-Acl -LiteralPath $p
+      $sections=[Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+      $attrs=[System.IO.File]::GetAttributes([string]$p)
+      if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'REPARSE' }
+      if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
+        $a=[System.IO.Directory]::GetAccessControl([string]$p,$sections)
+      } else {
+        $a=[System.IO.File]::GetAccessControl([string]$p,$sections)
+      }
       $stage='CHECK_ROOT_INHERITANCE'
       if ($p -eq $paths[0] -and -not $a.AreAccessRulesProtected) { throw 'ROOT_INHERITANCE' }
       $stage='CHECK_RULES'
