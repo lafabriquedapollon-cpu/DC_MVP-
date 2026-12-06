@@ -96,7 +96,7 @@ def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
         raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
 
 
-def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes, *, receipt: Optional[list] = None) -> Path:
+def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes, *, receipt: Optional[list] = None, journal=None) -> Path:
     """Create both copies exclusively; keep the same basename in both roots.
 
     A historical mirror can predate its canonical archive, so checking only
@@ -114,6 +114,12 @@ def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes
         legacy_path = legacy_dir / storage_path.name
         created = []
         identities = []
+        record = None
+        if journal is not None:
+            try:
+                record = journal.begin(str(uuid.uuid4()), storage_path, legacy_path, content)
+            except FileExistsError:
+                continue
         try:
             for path in (storage_path, legacy_path):
                 with path.open("xb") as out:
@@ -123,10 +129,16 @@ def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes
                     os.fsync(out.fileno())
                     st = os.fstat(out.fileno())
                     identities.append((path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            if journal is not None:
+                journal.seal(record, identities)
             if receipt is not None:
                 receipt.extend(identities)
             return storage_path
         except BaseException as exc:
+            if journal is not None:
+                # Partial or failed sealed attempt stays HOLD for inspection.
+                # Do not unlink or retry after an uncertain creation.
+                raise
             # Only files exclusively created by this attempt may be removed.
             for path in reversed(created):
                 path.unlink()
@@ -164,8 +176,9 @@ class ArchiveService:
     - Génération de miniatures
     """
     
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, pair_journal=None):
         self.db = db
+        self.pair_journal = pair_journal
         ARCHIVE_BASE_DIR.mkdir(parents=True, exist_ok=True)
     
     def _calculate_file_hash(self, file_content: bytes) -> str:
@@ -524,7 +537,8 @@ class ArchiveService:
                 f"{storage_path.stem}_{uuid.uuid4().hex}{storage_path.suffix}"
             )
 
-        # Only official cephalometric reports are enrolled in crash recovery.
+        # Official cephalometric recovery remains separate. Generic pairs may
+        # opt into the bounded journal candidate via explicit service injection.
         # The caller must hold the selected-study SQL writer lock throughout
         # this operation; a journal without matching identity never authorizes
         # reusing arbitrary files.
@@ -557,7 +571,15 @@ class ArchiveService:
             today = datetime.now()
             legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
             try:
-                storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content, receipt=pair_receipt)
+                if self.pair_journal is None:
+                    storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content, receipt=pair_receipt)
+                else:
+                    from backend.services.archive_pair_journal import PairJournal
+                    if not isinstance(self.pair_journal, PairJournal):
+                        raise ArchiveMutationConflict("Journal de paire non qualifié")
+                    self.pair_journal.assert_session(self.db, MEDIA_DIR)
+                    storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content,
+                                                           receipt=pair_receipt, journal=self.pair_journal)
             except Exception:
                 self.db.rollback()
                 raise
