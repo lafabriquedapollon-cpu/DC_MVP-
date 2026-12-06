@@ -26,6 +26,14 @@ def main():
     fixture._install_candidate_schema()
     d4.prepare_fonts()
     ids=http.seed(email_domain="j44full.example.test")
+    # The real certificate policy requires the active author's own name.
+    # Provision only synthetic identities before the first proof is rendered.
+    with database.SessionLocal() as session:
+        actor=session.get(models.User,ids["actor"])
+        actor.nom_complet="SYNTHETIC PRACTITIONER"
+        owner=session.get(models.User,actor.get_employer_id())
+        owner.nom_complet="SYNTHETIC CABINET OWNER"
+        session.commit()
     auth=http.headers(ids["tok"],ids["raw"])
     names=("actes","payments","installment_plans","installments","document_archives",ledger.TABLE_NAME,ledger.KEY_TABLE_NAME)
     def business():
@@ -50,6 +58,10 @@ def main():
             with fitz.open(stream=content,filetype="pdf") as doc:
                 assert not doc.is_repaired and not doc.needs_pass and doc.page_count==len(review["pages"])>=1
                 assert any(page.get_text().strip() for page in doc)
+                if kind=="certificat":
+                    text=" ".join(" ".join(page.get_text().split()) for page in doc)
+                    assert "SYNTHETIC PRACTITIONER" in text.upper()
+
                 for n,page in enumerate(review["pages"]):
                     raw=base64.b64decode(page["png"],validate=True)
                     assert sha256(raw).hexdigest()==page["sha256"] and page["page"]==n+1
