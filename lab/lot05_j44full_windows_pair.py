@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import faulthandler
 from contextlib import closing
 from uuid import uuid4
 from hashlib import sha256
@@ -16,8 +18,30 @@ from hashlib import sha256
 from backend.services import windows_pair_acl_lab as acl
 
 
+EXPECTED_MARKS=(
+    "PRIVATE_NTFS_DACL","REAL_POPULATED_SCHEMA_REFERENCES","CROSS_PROCESS_RUNTIME_LOCK",
+    "ENCRYPTED_PAIR_PUBLISHED_READBACK","ALL_ROWS_SCHEMA_MEDIA_RESTORED",
+    "COLLISION_NO_CLOBBER","WRONG_CABINET_REFUSED","WRONG_SQLCIPHER_KEY_REFUSED",
+    "CORRUPT_PAIR_REFUSED","HARDLINK_REFUSED","JUNCTION_REFUSED",
+    "SOURCE_UNCHANGED_FINAL_READBACK",
+)
+TERMINAL="COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE"
+
+
+def record(name):
+    # Dedicated private evidence, never inferred from a mixed stdout/stderr stream.
+    root=acl._root(Path(os.environ["DC_LAB_ROOT"]))
+    if name not in (*EXPECTED_MARKS,TERMINAL):
+        raise AssertionError("UNEXPECTED_MARKER")
+    evidence=root/"worker-evidence.txt"
+    mode="x" if name==EXPECTED_MARKS[0] else "a"
+    with evidence.open(mode,encoding="ascii",newline="\n") as out:
+        out.write(name+"\n")
+    print("WINPAIR_OBSERVED "+name,flush=True)
+
+
 def mark(name):
-    print("J44WINPAIR_"+name+"_PASS",flush=True)
+    record(name)
 
 
 def require(value):
@@ -88,7 +112,12 @@ def contend():
     print("LOCK_REFUSED")
 
 
+def phase(name):
+    print('WINPAIR_PHASE '+name,flush=True)
+
+
 def worker():
+    phase('IMPORT_BEGIN')
     from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
     from backend.core.runtime_supervisor import RuntimeSupervisor
     from backend.core.key_material import sqlcipher_passphrase
@@ -97,34 +126,47 @@ def worker():
     data=root/"data"
     media=root/"rehearsal-media"
     db=root/"fresh-rehearsal.db"
+    phase('IMPORT_DONE')
     key=sqlcipher_passphrase()
+    phase('ACL_BEGIN')
     acl.assert_private_tree(root)
     mark("PRIVATE_NTFS_DACL")
+    phase('SEED_BEGIN')
     seed(media)
+    phase('SEED_DONE')
     offline._sidecars(db)
     initial=pair.archive._sha256(db)
+    phase('INVENTORY_BEGIN')
     schema,rows=offline.inventory(db,key)
+    phase('REFERENCES_BEGIN')
     refs,files=offline.references(db,media,key)
     require(set(t for t,v in rows.items() if v)==offline.REVIEWED and len(files)==7)
     mark("REAL_POPULATED_SCHEMA_REFERENCES")
+    phase('COPY_BEGIN')
     shutil.copyfile(db,data/"cabinet.db")
     shutil.copytree(media,data/"media")
     (data/"backups").mkdir()
     cabinet,point=str(uuid4()),str(uuid4())
     args=dict(cabinet_id=cabinet,pair_id=point,passphrase=key)
+    phase('LOCK_BEGIN')
     lock=RuntimeSupervisor(8765,runtime_dir=root/"runtime").try_acquire_instance()
     require(lock is not None)
     with lock:
+        phase('CONTENTION_BEGIN')
         child=subprocess.run([sys.executable,"-B","-m","lab.lot05_j44full_windows_pair","contend"],
             capture_output=True,text=True,timeout=30)
         require(child.returncode==0 and child.stdout.strip()=="LOCK_REFUSED")
         mark("CROSS_PROCESS_RUNTIME_LOCK")
+        phase('BUILD_BEGIN')
         result=pair.build_pair(root,**args)
+        phase('BUILD_DONE')
         require(result["status"]=="LAB_PAIR_WINDOWS_READBACK_VERIFIED" and not result["cabinet_backup_verified"])
         target=data/"backups"/("pair-"+point+".zip")
+        phase('READBACK_BEGIN')
         manifest=pair.verify_pair(root,**args)
         require(manifest["inventory"]==files and result["sha256"]==pair.archive._sha256(target))
         mark("ENCRYPTED_PAIR_PUBLISHED_READBACK")
+        phase('ORACLE_BEGIN')
         with acl.private_tempdir(prefix=".win-oracle-",dir=root) as tmp:
             scratch=Path(tmp)
             pair._unpack(target,scratch)
@@ -134,6 +176,7 @@ def worker():
             require(offline.inventory(recovered,key)==(schema,rows))
             require(offline.references(recovered,restored_media,key)==(refs,files))
         mark("ALL_ROWS_SCHEMA_MEDIA_RESTORED")
+        phase('NEGATIVES_BEGIN')
         saved=target.read_bytes()
         try:
             pair.build_pair(root,**args)
@@ -145,14 +188,19 @@ def worker():
         mark("COLLISION_NO_CLOBBER")
         refuse(lambda:pair.verify_pair(root,**dict(args,cabinet_id=str(uuid4()))),"PAIR_MANIFEST_IDENTITY")
         mark("WRONG_CABINET_REFUSED")
+        phase("WRONG_KEY_BEGIN")
         try:
             pair.verify_pair(root,**dict(args,passphrase=secrets.token_hex(32)))
-        except (cipher.DatabaseError,RuntimeError):
-            pass
+        except cipher.DatabaseError as exc:
+            # A generic runtime failure is not evidence of native key rejection.
+            require(getattr(exc,"sqlite_errorcode",None)==26 or
+                    str(exc).lower() in ("file is not a database",
+                                        "file is encrypted or is not a database"))
         else:
             raise AssertionError("WRONG_KEY_ALLOWED")
         mark("WRONG_SQLCIPHER_KEY_REFUSED")
         # Ciphertext copy is damaged only inside the synthetic root.
+        phase("CORRUPTION_BEGIN")
         target.write_bytes(saved[:-1])
         try:
             import zipfile
@@ -165,6 +213,7 @@ def worker():
         finally:
             target.write_bytes(saved)
         mark("CORRUPT_PAIR_REFUSED")
+        phase("HARDLINK_BEGIN")
         alias=data/"alias.zip"
         os.link(target,alias)
         try:
@@ -172,6 +221,7 @@ def worker():
         finally:
             alias.unlink()
         mark("HARDLINK_REFUSED")
+        phase("JUNCTION_BEGIN")
         junction=data/"junction"
         command=subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(media)],
             capture_output=True,text=True,timeout=30)
@@ -181,12 +231,13 @@ def worker():
         finally:
             os.rmdir(junction)
         mark("JUNCTION_REFUSED")
+        phase('FINAL_READBACK_BEGIN')
         acl.assert_private_tree(root)
         require(pair.verify_pair(root,**args)==manifest and pair.archive._sha256(db)==initial
             and pair._inventory(media)==files)
         offline._sidecars(db)
         mark("SOURCE_UNCHANGED_FINAL_READBACK")
-    print("J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE",flush=True)
+    record(TERMINAL)
 
 
 def launch():
@@ -250,37 +301,82 @@ def launch():
         require(result.returncode==0 and re.fullmatch(r"[a-f0-9]{64}",result.stdout.strip()))
         env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=result.stdout.strip()
         for module in ("backend.scripts.ci_fresh_backend_rehearsal","lab.lot05_j44full_windows_pair"):
-            result=subprocess.run([sys.executable,"-B","-m",module]+(["worker"] if module.startswith("lab.") else []),
-                env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-            marks=[]
-            for line in result.stdout.splitlines():
-                if re.fullmatch(r"J44WINPAIR_[A-Z0-9_]+_PASS",line):
-                    print(line,flush=True)
-                    marks.append(line)
-            if result.returncode:
-                # Only traceback locations and error type; never raw config.
-                for line in result.stderr.splitlines():
-                    match=re.search(r'File "[^"]*[\\/]((?:backend|lab)[\\/][^"]+)", line (\d+), in ([\w<>]+)',line)
-                    if match:
-                        print("TRACE",*match.groups(),flush=True)
-                    elif re.match(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):",line):
-                        print("ERROR_TYPE",line.split(":",1)[0],flush=True)
-                        if re.fullmatch(r"ValueError: WINPAIR_ACL_REFUSED rc=-?\d{1,10} WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10})",line):
+            is_worker=module.startswith("lab.")
+            evidence={"baseline":False}
+            phase("WORKER_START" if is_worker else "REHEARSAL_START")
+            with subprocess.Popen([sys.executable,"-B","-m",module]+(["worker"] if is_worker else []),
+                    env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                    encoding="utf-8",errors="replace") as process:
+                def read_output(stream):
+                    # Only bounded, structured diagnostics cross the private LAB boundary.
+                    for raw in stream:
+                        line=raw.rstrip("\r\n")
+                        if line in {"WINPAIR_OBSERVED "+m for m in (*EXPECTED_MARKS,TERMINAL)}:
                             print(line,flush=True)
+                        elif re.fullmatch(r"WINPAIR_ACL_TIMING entries=[0-9]{1,5} elapsed_ms=[0-9]{1,9}",line):
+                            print(line,flush=True)
+                        elif re.fullmatch(r"WINPAIR_PHASE [A-Z_]{1,40}",line):
+                            print(line,flush=True)
+                        elif re.fullmatch(r"FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0",line):
+                            evidence["baseline"]=True
+                        elif re.fullmatch(r"ValueError: WINPAIR_ACL_REFUSED rc=-?\d{1,10} WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10})",line):
+                            print(line,flush=True)
+                        else:
+                            match=re.search(r'File "[^"]*[\\/]((?:backend|lab)[\\/][A-Za-z0-9_./\\-]+)", line (\d+), in ([\w<>]+)',line)
+                            if match:
+                                print("TRACE",*match.groups(),flush=True)
+                            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):.*",line):
+                                print("ERROR_TYPE",line.split(":",1)[0],flush=True)
+                readers=[threading.Thread(target=read_output,args=(stream,),daemon=True)
+                         for stream in (process.stdout,process.stderr)]
+                for reader in readers:
+                    reader.start()
+                # D2 completed 7/12 in 600 s; remaining five include full native
+                # readbacks. Bound the aggregate LAB campaign separately from
+                # the unchanged per-command deadlines (ACL 90 s, lock 30 s).
+                try:
+                    rc=process.wait(timeout=1500 if is_worker else 600)
+                except subprocess.TimeoutExpired:
+                    phase("WORKER_TIMEOUT" if is_worker else "REHEARSAL_TIMEOUT")
+                    process.kill()
+                    process.wait(timeout=15)
+                    for reader in readers:
+                        reader.join(timeout=15)
+                    raise RuntimeError("WINDOWS_PAIR_TIMEOUT") from None
+                for reader in readers:
+                    reader.join(timeout=15)
+                require(not any(reader.is_alive() for reader in readers))
+            if rc:
                 raise RuntimeError("WINDOWS_PAIR_CASE_FAILED")
-            if module.startswith("lab."):
-                require(len(marks)==len(set(marks))==12 and "J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE" in result.stdout)
+            if is_worker:
+                acl.assert_private_tree(root)
+                ledger=root/"worker-evidence.txt"
+                require(ledger.is_file() and ledger.stat().st_size<=4096)
+                observed=ledger.read_text(encoding="ascii").splitlines()
+                if observed!=list((*EXPECTED_MARKS,TERMINAL)):
+                    for name in EXPECTED_MARKS:
+                        if observed.count(name)!=1:
+                            print("WINPAIR_EVIDENCE_MISSING_OR_DUPLICATE "+name,flush=True)
+                    raise AssertionError("WINPAIR_EXACT_LEDGER_MISMATCH")
+                for name in EXPECTED_MARKS:
+                    print("J44WINPAIR_"+name+"_PASS",flush=True)
+                print("J44WINPAIR_12_CHECKS_COMPLETE_READBACK_NOT_POWERLOSS_OR_ENVELOPE",flush=True)
             else:
-                require("FRESH_SQLCIPHER_BASELINE_PASS" in result.stdout)
+                require(evidence["baseline"])
     finally:
         shutil.rmtree(root)
         require(not root.exists())
+        print("WINPAIR_ROOT_REMOVED",flush=True)
     print("J44WINPAIR_CLEANUP_PASS",flush=True)
 
 
 if __name__=="__main__":
     if sys.argv[1:]==["worker"]:
-        worker()
+        faulthandler.dump_traceback_later(120,repeat=True)
+        try:
+            worker()
+        finally:
+            faulthandler.cancel_dump_traceback_later()
     elif sys.argv[1:]==["contend"]:
         contend()
     else:
