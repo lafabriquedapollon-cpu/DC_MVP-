@@ -117,8 +117,12 @@ def main():
         before_media = pair._inventory(media)
         with closing(offline._conn(db,key)) as c:
             check_schema(describe(c))
-            rows = c.execute("SELECT id FROM users WHERE employer_id IS NULL ORDER BY id").fetchall()
-            require(len(rows)>=2,"R71_TWO_CABINETS")
+        # describe installs a metadata-only authorizer for the lifetime of
+        # its connection. Keep it intact; open a separate query-only handle
+        # to the guarded synthetic DB for the business fixture.
+        with closing(offline._conn(db,key)) as c:
+            rows = c.execute("SELECT DISTINCT employer_id FROM patients ORDER BY employer_id").fetchall()
+            require(len(rows)==2 and all(r[0] is not None for r in rows),"R71_TWO_CABINETS")
             a,b = rows[0][0],rows[1][0]
             candidate = c.execute("SELECT file_path,file_size,file_hash FROM document_archives ORDER BY id LIMIT 1").fetchone()
             require(candidate is not None,"R71_ARCHIVE_FIXTURE")
