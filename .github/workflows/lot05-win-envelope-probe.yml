@@ -1,0 +1,69 @@
+name: LOT05 independent Windows recovery envelope LAB
+on:
+  push:
+    branches: [lab/lot05-win-envelope-20261206]
+permissions:
+  contents: read
+jobs:
+  windows-native-document:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify candidate and install pinned runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+          git merge-base --is-ancestor 8fb963822eae37003a2f47cab22ca961cf91f202 HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'ANCESTRY_MISMATCH' }
+          $delta = @(git diff --name-only 8fb963822eae37003a2f47cab22ca961cf91f202 HEAD | Sort-Object)
+          $expected = @('backend/services/backup_recovery_lab.py','lab/lot05_j44full_windows_envelope.py','.github/workflows/lot05-win-envelope-probe.yml') | Sort-Object
+          if ($delta.Count -ne 3 -or (Compare-Object -ReferenceObject $expected -DifferenceObject $delta -CaseSensitive)) { throw 'DELTA_MISMATCH' }
+          python -B -c "import ast,pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('backend/services/backup_recovery_lab.py','lab/lot05_j44full_windows_envelope.py')]"
+          if ($LASTEXITCODE -ne 0) { throw 'SYNTAX_FAILED' }
+          Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+          $py = Join-Path $venv 'Scripts\python.exe'
+          "DC_W1_VENV=$venv" >> $env:GITHUB_ENV
+          "DC_W1_PYTHON=$py" >> $env:GITHUB_ENV
+          & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None; print('J4W1_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'RUNTIME_DEPENDENCIES_FAILED' }
+          & $py -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+          & $py -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_PROVISION_FAILED' }
+      - name: Native independent recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:DC_W1_PYTHON -B -m lab.lot05_j44full_windows_envelope
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_ENVELOPE_FAILED' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+      - name: Remove isolated test environment
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:DC_W1_VENV
+          if ($v) {
+            if ((Split-Path -Parent $v) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $v) -notmatch '^dc-j4w1-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP_PATH' }
+            if (Test-Path -LiteralPath $v) { Remove-Item -LiteralPath $v -Recurse -Force }
+            if (Test-Path -LiteralPath $v) { throw 'VENV_CLEANUP_FAILED' }
+            Write-Host 'J4W1_VENV_CLEANUP_PASS'
+          }
