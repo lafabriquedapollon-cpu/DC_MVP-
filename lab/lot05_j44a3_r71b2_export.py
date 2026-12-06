@@ -1,5 +1,5 @@
 """R7.1-B2: actual archive service double-export on isolated synthetic SQLCipher.
-A known flat legacy namespace collision is characterized, never accepted as safe.
+The historical collision is now a strict no-overwrite regression.
 No production changes, no real archive access.
 """
 from contextlib import closing
@@ -106,12 +106,15 @@ def main():
                         require(d3.patient_id==q and d3.uploaded_by_id==b
                                 and d3.document_group_id!=group and f3!=f1,"R71C_TENANT")
                         mark("CANONICAL_TENANT_SEPARATION")
-                        # Known risk: flat legacy mirror has no patient namespace.
-                        # Characterize the actual behavior, not a safety PASS.
-                        require(f3.name==f1.name and mirror.read_bytes()==payload("other")
-                                and f1.read_bytes()==payload("one"),"R71C_COLLISION_CHARACTERIZATION")
-                        print("J44A71C_FINDING_LEGACY_MIRROR_COLLISION_BLOCKS_LEGACY_RESTORE",flush=True)
-                        mark("COLLISION_REPRODUCED")
+                        # The previous exact-HEAD run reproduced an overwrite.
+                        # New writes must use a shared distinct basename and
+                        # retain both previous copies, not merely detect damage.
+                        other_mirrors=list((target/"documents").rglob(f3.name))
+                        require(f3.name!=f1.name and len(other_mirrors)==1
+                                and other_mirrors[0].read_bytes()==payload("other")
+                                and mirror.read_bytes()==payload("one")
+                                and f1.read_bytes()==payload("one"),"R71C_COLLISION_PREVENTION")
+                        mark("COLLISION_PREVENTED")
                     with Session(engine) as s:
                         rows=[s.get(models.DocumentArchive,i) for i in (id1,id2,id3)]
                         require(all(x is not None for x in rows),"R71C_REOPEN")
@@ -126,11 +129,44 @@ def main():
                         require(len(ars.ArchiveService(s).get_document_versions(group))==2,
                                 "R71C_GROUP")
                         mark("GROUP_REOPEN")
-                        # Legacy mirror is ambiguous and must not be selected
-                        # as evidence for the first canonical row.
-                        require(hashlib.sha256(mirror.read_bytes()).hexdigest()!=rows[0].file_hash,
-                                "R71C_LEGACY_NOT_EQUIVALENT")
-                        mark("AMBIGUOUS_LEGACY_REJECTED_BY_HASH")
+                        for row in rows:
+                            matches=list((target/"documents").rglob(row.filename))
+                            require(len(matches)==1 and hashlib.sha256(matches[0].read_bytes()).hexdigest()==row.file_hash,
+                                    "R71C_LEGACY_EQUIVALENCE")
+                        mark("ALL_NEW_MIRRORS_MATCH_SQL")
+                # Additional isolated negative controls on the actual helper.
+                scratch=tmp/"pair-test";scratch.mkdir()
+                canonical=scratch/"canonical";canonical.mkdir()
+                historical=scratch/"historical";historical.mkdir()
+                preexisting=historical/"old.pdf";preexisting.write_bytes(b"old")
+                result=ars._write_new_archive_pair(canonical/"old.pdf",historical,b"new")
+                require(preexisting.read_bytes()==b"old" and result.name!="old.pdf"
+                        and result.read_bytes()==b"new"
+                        and (historical/result.name).read_bytes()==b"new"
+                        and not (canonical/"old.pdf").exists(),"R71C_PREEXISTING")
+                mark("PREEXISTING_MIRROR_PRESERVED")
+                symlink=historical/"link.pdf";symlink.symlink_to(preexisting)
+                result=ars._write_new_archive_pair(canonical/"link.pdf",historical,b"safe")
+                require(symlink.is_symlink() and preexisting.read_bytes()==b"old"
+                        and result.name!="link.pdf" and (historical/result.name).read_bytes()==b"safe",
+                        "R71C_SYMLINK")
+                mark("SYMLINK_DESTINATION_NOT_FOLLOWED")
+                original_open=Path.open
+                def fail_mirror(path,*args,**kwargs):
+                    if path.parent==historical and path.name=="failure.pdf":
+                        raise OSError("synthetic write failure")
+                    return original_open(path,*args,**kwargs)
+                try:
+                    with patch.object(Path,"open",fail_mirror):
+                        ars._write_new_archive_pair(canonical/"failure.pdf",historical,b"fail")
+                except OSError as exc:
+                    require(str(exc)=="synthetic write failure","R71C_EXPECTED_FAILURE")
+                else:
+                    raise ValueError("R71C_FAILURE_NOT_PROPAGATED")
+                require(not (canonical/"failure.pdf").exists()
+                        and not (historical/"failure.pdf").exists()
+                        and preexisting.read_bytes()==b"old","R71C_FAILURE_CLEANUP")
+                mark("MIRROR_IO_FAILURE_CLEANUP")
                 offline._sidecars(copy)
                 _,after=offline.inventory(copy,key)
                 _,before=offline.inventory(baseline,key)
@@ -145,7 +181,7 @@ def main():
         require(sha(db)==source and sha(baseline)==base_hash
                 and pair._inventory(media)==media_before,"R71C_SOURCE_CHANGED")
         mark("SOURCE_UNCHANGED")
-    print("J44A71C_13_CHECKS_COMPLETE_CHARACTERIZATION_NOT_RESTORE",flush=True)
+    print("J44A71C_16_CHECKS_COMPLETE_NO_OVERWRITE_NOT_RESTORE",flush=True)
 
 if __name__=="__main__":
     main()

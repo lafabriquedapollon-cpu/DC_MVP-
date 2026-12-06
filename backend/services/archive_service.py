@@ -95,6 +95,41 @@ def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
         raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
 
 
+def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes) -> Path:
+    """Create both copies exclusively; keep the same basename in both roots.
+
+    A historical mirror can predate its canonical archive, so checking only
+    the canonical path is insufficient. Never open an existing destination
+    for writing. A collision retries with a new name, not an overwrite.
+    """
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    original = storage_path
+    for attempt in range(16):
+        if attempt:
+            storage_path = original.with_name(
+                f"{original.stem[:180]}_{uuid.uuid4().hex}{original.suffix}"
+            )
+        _validate_archive_filename(storage_path.name)
+        legacy_path = legacy_dir / storage_path.name
+        created = []
+        try:
+            for path in (storage_path, legacy_path):
+                with path.open("xb") as out:
+                    created.append(path)
+                    out.write(content)
+                    out.flush()
+                    os.fsync(out.fileno())
+            return storage_path
+        except BaseException as exc:
+            # Only files exclusively created by this attempt may be removed.
+            for path in reversed(created):
+                path.unlink()
+            if isinstance(exc, FileExistsError):
+                continue
+            raise
+    raise ArchiveMutationConflict("Impossible de réserver un nom d'archive unique")
+
+
 class ArchiveService:
     """
     Service de gestion documentaire avec :
@@ -490,20 +525,20 @@ class ArchiveService:
             file_content = pending_cephalo.content
             file_hash = self._calculate_file_hash(file_content)
             file_size = len(file_content)
+        elif doc_type in [DocumentType.NOTE_HONORAIRES, DocumentType.DEVIS, DocumentType.ORDONNANCE, DocumentType.CERTIFICAT]:
+            # Preserve the historical year/month layout and matching basename,
+            # without replacing a mirror belonging to another patient/version.
+            today = datetime.now()
+            legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
+            try:
+                storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content)
+            except Exception:
+                self.db.rollback()
+                raise
         else:
             # Existing generic archives still use exclusive create.
             with open(storage_path, 'xb') as f:
                 f.write(file_content)
-        
-        # --- DOUBLE EXPORT : RESTAURATION DOSSIERS HISTORIQUES (static/documents/YYYY/MM) ---
-        if doc_type in [DocumentType.NOTE_HONORAIRES, DocumentType.DEVIS, DocumentType.ORDONNANCE, DocumentType.CERTIFICAT]:
-            today = datetime.now()
-            legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
-            legacy_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Consiste à utiliser le même nommage que l'ancien générateur
-            legacy_path = legacy_dir / storage_path.name
-            shutil.copy2(storage_path, legacy_path)
 
         # Créer l'entrée en base
         doc = models.DocumentArchive(
