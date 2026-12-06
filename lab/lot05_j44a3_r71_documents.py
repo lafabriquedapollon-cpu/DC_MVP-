@@ -147,7 +147,24 @@ def main():
             refuse(lambda:archive(target,path,size,digest),"PAIR_MEDIA_ALIAS");alias.unlink();mark("SYMLINK_REFUSED")
             # Actual product router functions on real SQLCipher copy, no auth
             # dependency overrides; actor identity loaded from database.
-            copy=tmp/"fixture.db";shutil.copyfile(db,copy)
+            # Independent positive baseline captured after R3, before later
+            # attachment fixtures populate actes. Never delete business rows
+            # to manufacture a passing whitelist test.
+            baseline=root/"r71-template-baseline.db"
+            require(baseline.is_file() and not baseline.is_symlink()
+                    and baseline.stat().st_nlink==1,"R71_BASELINE_FILE")
+            offline._sidecars(baseline)
+            baseline_hash=sha(baseline)
+            copy=tmp/"fixture.db";shutil.copyfile(baseline,copy)
+            require(sha(copy)==baseline_hash,"R71_BASELINE_COPY")
+            require(offline.REVIEWED=={"alembic_version","users","patients",
+                    "cabinet_configs","clinical_assets","cephalo_analyses",
+                    "panoramic_analyses","document_archives"},"R71_WHITELIST_SCOPE")
+            _, clean_rows=offline.inventory(copy,key)
+            require(not clean_rows["document_templates"],"R71_TEMPLATE_BASELINE_EMPTY")
+            with closing(offline._conn(copy,key)) as c:
+                require(c.execute("SELECT DISTINCT employer_id FROM patients ORDER BY employer_id").fetchall()==rows,
+                        "R71_BASELINE_OWNERS")
             # Reuse the real product dialect URL and connect policy, changing
             # only the destination to the disposable copy. SQLAlchemy's
             # pysqlcipher dialect sets the key itself; never key twice.
@@ -199,7 +216,18 @@ def main():
                     ids={x["id"] for x in routes.list_system_templates(type=None,is_system=False,db=s,current_user=ua)}
                     require("r71-a" in ids and "r71-b" not in ids and "r71-system" not in ids,"R71_LIST_SCOPE")
                     mark("TEMPLATE_LIST_SCOPE")
-                refuse(lambda:offline.inventory(copy,key),"OFFLINE_UNREVIEWED_POPULATED_TABLE:document_templates");mark("WHITELIST_UNCHANGED")
+                # Exact negative: the previously accepted copy now contains
+                # only the new templates outside REVIEWED. Check all other
+                # row digests unchanged before asserting the specific refusal.
+                offline._sidecars(copy)
+                _, populated=offline.inventory(copy,key,check_scope=False)
+                require(len(populated["document_templates"])==3
+                        and all(populated[t]==v for t,v in clean_rows.items()
+                                if t!="document_templates"),"R71_ONLY_TEMPLATES_ADDED")
+                refuse(lambda:offline.inventory(copy,key),"OFFLINE_UNREVIEWED_POPULATED_TABLE:document_templates")
+                offline._sidecars(baseline)
+                require(sha(baseline)==baseline_hash,"R71_BASELINE_UNCHANGED")
+                mark("WHITELIST_UNCHANGED")
             finally:
                 engine.dispose()
             # Preview token and retention are actual product primitives; only

@@ -82,6 +82,13 @@ jobs:
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r3_photos | tee "$DC_LAB_ROOT/a3.log"
           test "$(grep -c '^J44A3_.*_PASS$' "$DC_LAB_ROOT/a3.log")" -eq 88
           grep -Fx J44A3_R3_88_CHECKS_COMPLETE_NOT_RESTORE_QUALIFICATION "$DC_LAB_ROOT/a3.log"
+          # R3 leaves a reviewed synthetic DB. Freeze it before R4/R5/R6
+          # populate additional tables; the template negative must be isolated.
+          test ! -e "$DC_LAB_ROOT/r71-template-baseline.db"
+          for suffix in -wal -shm -journal; do test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db$suffix"; done
+          cp -- "$DC_LAB_ROOT/fresh-rehearsal.db" "$DC_LAB_ROOT/r71-template-baseline.db"
+          chmod 600 "$DC_LAB_ROOT/r71-template-baseline.db"
+          cmp -s "$DC_LAB_ROOT/fresh-rehearsal.db" "$DC_LAB_ROOT/r71-template-baseline.db"
           "$DC_PYTHON" -B -m lab.lot05_j44a3_r4_attachments | tee "$DC_LAB_ROOT/a4.log"
           test "$(grep -c '^J44A4_.*_PASS$' "$DC_LAB_ROOT/a4.log")" -eq 41
           grep -Fx J44A4_41_CHECKS_COMPLETE_NOT_RESTORE_QUALIFICATION "$DC_LAB_ROOT/a4.log"
