@@ -148,12 +148,19 @@ def main():
             # Actual product router functions on real SQLCipher copy, no auth
             # dependency overrides; actor identity loaded from database.
             copy=tmp/"fixture.db";shutil.copyfile(db,copy)
+            # Reuse the real product dialect URL and connect policy, changing
+            # only the destination to the disposable copy. SQLAlchemy's
+            # pysqlcipher dialect sets the key itself; never key twice.
+            from backend import database
+            from sqlalchemy import event
+            from sqlalchemy.pool import NullPool
+            require(database.engine.dialect.driver=="pysqlcipher"
+                    and database.engine.url.password==key,"R71_PRODUCT_ENGINE")
             def connect():
-                c=cipher.connect(copy.as_uri()+"?mode=rw",uri=True)
-                c.execute("PRAGMA key = '"+key.replace("'","''")+"'")
-                c.execute("PRAGMA foreign_keys=ON")
-                return c
-            engine=create_engine("sqlite+pysqlcipher://",module=cipher,creator=connect)
+                return cipher.connect(copy.as_uri()+"?mode=rw",uri=True)
+            engine=create_engine(database.engine.url.set(database=str(copy)),
+                                 module=cipher,creator=connect,poolclass=NullPool)
+            event.listen(engine,"connect",database.set_sqlite_pragma)
             try:
                 cfg=schemas.DesignConfig.model_validate(get_classic_design()).model_dump(mode="json")
                 design(cfg);plain("<p>R7 SYNTHETIC</p>");mark("TEMPLATE_BOUNDED_PAYLOAD")
@@ -162,6 +169,13 @@ def main():
                 refuse(lambda:design({**cfg,"unknown_r71":True}),"DESIGN_UNQUALIFIED");mark("JSON_UNKNOWN_REFUSED")
                 refuse(lambda:template(None,False,{a,b}),"TEMPLATE_OWNER");mark("OWNER_MISSING_REFUSED")
                 refuse(lambda:template(a,True,{a,b}),"TEMPLATE_OWNER");mark("SYSTEM_OWNER_REFUSED")
+                with engine.connect() as conn:
+                    require(bool(conn.exec_driver_sql("PRAGMA cipher_version").scalar())
+                            and conn.exec_driver_sql("PRAGMA foreign_keys").scalar()==1,
+                            "R71_NATIVE_CIPHER_FK")
+                    dbfiles=conn.exec_driver_sql("PRAGMA database_list").fetchall()
+                    require(any(row[1]=="main" and Path(row[2]).resolve()==copy.resolve()
+                                for row in dbfiles),"R71_COPY_ONLY")
                 with Session(engine) as s:
                     require(s.get_bind().dialect.driver=="pysqlcipher","R71_SQLCIPHER_DIALECT")
                     ua,ub=s.get(models.User,a),s.get(models.User,b)
