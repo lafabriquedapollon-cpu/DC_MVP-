@@ -1,12 +1,12 @@
-name: LOT05 J4.4-A3-R7.1 bounded document preflight
+name: LOT05 J4 FULL consolidated LAB campaign
 on:
   push:
     branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['lab/lot05_j44a3_r71c_preview_refs.py', 'backend/services/document_reference_preflight_lab.py', 'lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
+    paths: ['lab/lot05_j44full_pdf.py', 'lab/lot05_j44full_families.py', 'lab/lot05_j44a3_r71c_preview_refs.py', 'backend/services/document_reference_preflight_lab.py', 'lab/lot05_j44a3_r71b4c_recovery.py', 'backend/services/archive_pair_recovery_lab.py', 'lab/lot05_j44a3_r71b4c_product.py', 'backend/services/archive_pair_journal.py', 'lab/lot05_j44a3_r71b4c_journal.py', 'lab/lot05_j44a3_r71b4_transactions.py', 'backend/services/archive_service.py', 'lab/lot05_j44a3_r71b2_export.py', 'lab/lot05_j44a3_r71b_archives.py', 'lab/lot05_j44a3_r71_documents.py', '.github/workflows/lot05-j44a3-r5-ownership.yml', '.github/workflows/lot05-j44a3-r6a-storage.yml', 'lab/lot05_j44a3_r6b_migration.py', '.github/workflows/lot05-j44a3-r6b-migration.yml']
 permissions:
   contents: read
 concurrency:
-  group: lot05-j44a3-r6b-migration
+  group: lot05-j44-full-consolidated
   cancel-in-progress: true
 jobs:
   semantic-reference-native:
@@ -24,9 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
-          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' | sort)"
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
           git rev-parse HEAD
-          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
           git diff --exit-code
           echo J44A3_EXACT_SOURCE_PASS
       - uses: actions/setup-python@v5
@@ -127,3 +127,382 @@ jobs:
           grep -Fx J44A71H_14_CHECKS_COMPLETE_PREVIEW_REFERENCE_PREFLIGHT_NOT_RUNTIME "$DC_LAB_ROOT/a71h.log"
           git diff --exit-code
           LAB
+  product-pdf-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          git rev-parse HEAD
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          git diff --exit-code
+          echo J44A3_EXACT_SOURCE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Validate bounded semantic references on isolated SQLCipher copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j41-XXXXXXXX")
+          ns="dc-j44a-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export DIGITALCROWN_USER_DATA_DIR="$DC_LAB_ROOT/data" DIGITALCROWN_RUNTIME_DIR="$DC_LAB_ROOT/runtime"
+          mkdir -m 700 "$DIGITALCROWN_USER_DATA_DIR" "$DIGITALCROWN_RUNTIME_DIR"
+          chmod 700 "$DC_LAB_ROOT/rehearsal-media"
+          export DIGITALCROWN_INSTANCE_ID="$("$DC_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.lot05_j44full_pdf | tee "$DC_LAB_ROOT/full-pdf.log"
+          test "$(grep -c '^J44FULLPDF_.*_PASS$' "$DC_LAB_ROOT/full-pdf.log")" -eq 8
+          grep -Fx J44FULLPDF_8_CHECKS_COMPLETE_REAL_RENDER_NOT_CLINICAL_GO "$DC_LAB_ROOT/full-pdf.log"
+          git diff --exit-code
+          LAB
+  families-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          git rev-parse HEAD
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          git diff --exit-code
+          echo J44A3_EXACT_SOURCE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Validate bounded semantic references on isolated SQLCipher copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j41-XXXXXXXX")
+          ns="dc-j44a-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export DIGITALCROWN_USER_DATA_DIR="$DC_LAB_ROOT/data" DIGITALCROWN_RUNTIME_DIR="$DC_LAB_ROOT/runtime"
+          mkdir -m 700 "$DIGITALCROWN_USER_DATA_DIR" "$DIGITALCROWN_RUNTIME_DIR"
+          chmod 700 "$DC_LAB_ROOT/rehearsal-media"
+          export DIGITALCROWN_INSTANCE_ID="$("$DC_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.lot05_j44full_families | tee "$DC_LAB_ROOT/full-fam.log"
+          test "$(grep -c '^J44FULLFAM_.*_PASS$' "$DC_LAB_ROOT/full-fam.log")" -eq 12
+          grep -Fx J44FULLFAM_12_CHECKS_COMPLETE_STRUCTURAL_AND_REPRESENTATIVE_NOT_FULL_SEMANTIC "$DC_LAB_ROOT/full-fam.log"
+          git diff --exit-code
+          LAB
+  populated-encrypted-backup:
+    needs: [semantic-reference-native, product-pdf-render, families-native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          git rev-parse HEAD
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          git diff --exit-code
+          echo J44A3_EXACT_SOURCE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Validate bounded semantic references on isolated SQLCipher copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j41-XXXXXXXX")
+          ns="dc-j44a-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export DIGITALCROWN_USER_DATA_DIR="$DC_LAB_ROOT/data" DIGITALCROWN_RUNTIME_DIR="$DC_LAB_ROOT/runtime"
+          mkdir -m 700 "$DIGITALCROWN_USER_DATA_DIR" "$DIGITALCROWN_RUNTIME_DIR"
+          chmod 700 "$DC_LAB_ROOT/rehearsal-media"
+          export DIGITALCROWN_INSTANCE_ID="$("$DC_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.lot05_j44a_runtime | tee "$DC_LAB_ROOT/full-backup.log"
+          test "$(grep -c '^J44A_.*_PASS$' "$DC_LAB_ROOT/full-backup.log")" -eq 10
+          git diff --exit-code
+          LAB
+  populated-document-restore:
+    needs: [semantic-reference-native, product-pdf-render, families-native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD
+          test "$(git diff --name-only 8a1f01c9b8b70316e7eb2334e27b89cda12cf993 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-j44a3-r5-ownership.yml' '.github/workflows/lot05-j44a3-r6a-storage.yml' 'lab/lot05_j44a3_r6b_migration.py' '.github/workflows/lot05-j44a3-r6b-migration.yml' 'lab/lot05_j44a3_r71_documents.py' 'lab/lot05_j44a3_r71b_archives.py' 'lab/lot05_j44a3_r71b2_export.py' 'backend/services/archive_service.py' 'lab/lot05_j44a3_r71b4_transactions.py' 'lab/lot05_j44a3_r71b4c_journal.py' 'backend/services/archive_pair_journal.py' 'lab/lot05_j44a3_r71b4c_product.py' 'backend/services/archive_pair_recovery_lab.py' 'lab/lot05_j44a3_r71b4c_recovery.py' 'backend/services/document_reference_preflight_lab.py' 'lab/lot05_j44a3_r71c_preview_refs.py' 'lab/lot05_j44full_pdf.py' 'lab/lot05_j44full_families.py' | sort)"
+          git rev-parse HEAD
+          python3 -m py_compile lab/lot05_j44a3_r6b_migration.py lab/lot05_j44a3_r71_documents.py lab/lot05_j44a3_r71b_archives.py lab/lot05_j44a3_r71b2_export.py backend/services/archive_service.py lab/lot05_j44a3_r71b4_transactions.py lab/lot05_j44a3_r71b4c_journal.py backend/services/archive_pair_journal.py lab/lot05_j44a3_r71b4c_product.py backend/services/archive_pair_recovery_lab.py lab/lot05_j44a3_r71b4c_recovery.py backend/services/document_reference_preflight_lab.py lab/lot05_j44a3_r71c_preview_refs.py lab/lot05_j44full_pdf.py lab/lot05_j44full_families.py
+          git diff --exit-code
+          echo J44A3_EXACT_SOURCE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Validate bounded semantic references on isolated SQLCipher copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j41-XXXXXXXX")
+          ns="dc-j44a-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export DIGITALCROWN_USER_DATA_DIR="$DC_LAB_ROOT/data" DIGITALCROWN_RUNTIME_DIR="$DC_LAB_ROOT/runtime"
+          mkdir -m 700 "$DIGITALCROWN_USER_DATA_DIR" "$DIGITALCROWN_RUNTIME_DIR"
+          chmod 700 "$DC_LAB_ROOT/rehearsal-media"
+          export DIGITALCROWN_INSTANCE_ID="$("$DC_PYTHON" -c 'import uuid; print(uuid.uuid4())')"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_j4b4_restore | tee "$DC_LAB_ROOT/full-receipts.log"
+          test "$(grep -c '^J4B4_.*_PASS$' "$DC_LAB_ROOT/full-receipts.log")" -eq 9
+          git diff --exit-code
+          LAB
+  windows-native-document:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify candidate and install pinned runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+          Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+          $py = Join-Path $venv 'Scripts\python.exe'
+          "DC_W1_VENV=$venv" >> $env:GITHUB_ENV
+          "DC_W1_PYTHON=$py" >> $env:GITHUB_ENV
+          & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None; print('J4W1_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+          & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'RUNTIME_DEPENDENCIES_FAILED' }
+          & $py -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+          & $py -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_PROVISION_FAILED' }
+      - name: Full font qualification and native SQLCipher transaction campaigns
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_latin_fonts
+          if ($LASTEXITCODE -ne 0) { throw 'FONT_QUALIFICATION_FAILED' }
+          foreach ($case in @('crash','restore','context','filesystem')) {
+            Write-Host "J4W1_CAMPAIGN_START $case"
+            & $env:DC_W1_PYTHON -B -m backend.scripts.ci_v15_lot04_j4_windows_campaign $case
+            if ($LASTEXITCODE -ne 0) { throw "WINDOWS_J4_CAMPAIGN_FAILED $case" }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+      - name: Remove isolated test environment
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:DC_W1_VENV
+          if ($v) {
+            if ((Split-Path -Parent $v) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $v) -notmatch '^dc-j4w1-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP_PATH' }
+            if (Test-Path -LiteralPath $v) { Remove-Item -LiteralPath $v -Recurse -Force }
+            if (Test-Path -LiteralPath $v) { throw 'VENV_CLEANUP_FAILED' }
+            Write-Host 'J4W1_VENV_CLEANUP_PASS'
+          }
+  convergence-evidence:
+    if: always()
+    needs: [semantic-reference-native, product-pdf-render, families-native, populated-encrypted-backup, populated-document-restore, windows-native-document]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Explicit scope and dependency gate
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          jobs=json.loads(os.environ["RESULTS"])
+          for name, data in sorted(jobs.items()):
+              print(name, data["result"])
+          assert len(jobs)==6 and all(x["result"]=="success" for x in jobs.values())
+          print("J44FULL_BOUNDED_CAMPAIGN_PASS")
+          print("J44FULL_CLOSURE_HOLD_FULL_SEMANTIC_AND_WINDOWS_PAIR_NOT_QUALIFIED")
+          PY
