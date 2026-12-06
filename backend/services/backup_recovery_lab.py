@@ -39,6 +39,13 @@ def _hex(value, error):
 
 
 def _transfer(path: Path) -> Path:
+    if os.name == "nt":
+        from backend.services import windows_pair_acl_lab as acl
+        path = acl._root(path)
+        if not path.name.startswith("dc-j41-win-transfer-") or not path.is_dir():
+            raise ValueError("RECOVERY_TRANSFER_ROOT")
+        acl.assert_private_tree(path)
+        return path
     if os.name != "posix" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("RECOVERY_LAB_ONLY")
     base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -53,17 +60,23 @@ def _transfer(path: Path) -> Path:
 def _private_regular(path: Path, limit: int) -> None:
     st = path.lstat()
     if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
-            or stat.S_IMODE(st.st_mode) != 0o600
+            or (os.name == "nt" and st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            or (os.name != "nt" and stat.S_IMODE(st.st_mode) != 0o600)
             or not 0 < st.st_size <= limit):
         raise ValueError("RECOVERY_PRIVATE_FILE")
 
 
 def _read(path: Path, limit: int) -> bytes:
     _private_regular(path, limit)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    before = path.lstat()
+    flags = os.O_RDONLY | os.O_NOFOLLOW if os.name != "nt" else os.O_RDONLY | os.O_BINARY
+    fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600:
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (os.name != "nt" and stat.S_IMODE(st.st_mode) != 0o600)
+                or (os.name == "nt" and ((st.st_dev, st.st_ino) != (before.st_dev, before.st_ino)
+                    or st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT))):
             raise ValueError("RECOVERY_PRIVATE_FILE")
         value = f.read(limit + 1)
     if not 0 < len(value) <= limit:
@@ -183,7 +196,12 @@ def create_envelope(root: Path, transfer: Path, *, cabinet_id: str, pair_id: str
         nonce, plain, bundle._canonical_json(header)))})
     if _decode(raw, identity, recovery_code) != material:
         raise ValueError("RECOVERY_PREPUBLICATION")
-    with TemporaryDirectory(prefix=".recovery-", dir=transfer) as temp:
+    if os.name == "nt":
+        from backend.services.windows_pair_acl_lab import private_tempdir
+        scratch = private_tempdir(prefix=".recovery-", dir=transfer)
+    else:
+        scratch = TemporaryDirectory(prefix=".recovery-", dir=transfer)
+    with scratch as temp:
         staged = Path(temp) / "envelope"
         with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(raw)
@@ -194,10 +212,16 @@ def create_envelope(root: Path, transfer: Path, *, cabinet_id: str, pair_id: str
         if open_envelope(transfer, cabinet_id=cabinet_id, pair_id=pair_id,
                          pair_sha256=pair_sha256, recovery_code=recovery_code) != material:
             raise ValueError("RECOVERY_POSTPUBLICATION")
-        fd = os.open(transfer, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    return {"status": "LAB_RECOVERY_ENVELOPE_VERIFIED", "pair": pair_id,
+        if os.name == "nt":
+            with target.open("r+b") as published:
+                os.fsync(published.fileno())
+            status = "LAB_RECOVERY_WINDOWS_READBACK_VERIFIED"
+        else:
+            fd = os.open(transfer, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            status = "LAB_RECOVERY_ENVELOPE_VERIFIED"
+    return {"status": status, "pair": pair_id,
             "pair_sha256": pair_sha256, "cabinet_recovery_verified": False}
