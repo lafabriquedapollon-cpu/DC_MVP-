@@ -1,8 +1,8 @@
 name: LOT05 J4.4-A offline real runtime and J2 J3 J4 convergence
+# Historical candidate only; automatic coverage is provided by .github/workflows/lot05-j44a3-r6b-migration.yml.
+# Keep original source guards; dispatch only on the corresponding historical ref.
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['backend/services/offline_backup_runtime_lab.py', 'lab/lot05_j44a_runtime.py', '.github/workflows/lot05-j44a-convergence.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

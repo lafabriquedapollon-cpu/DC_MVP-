@@ -1,8 +1,8 @@
 name: LOT05 J4.3-A offline pair candidate and J2 J3 J4.2 convergence
+# Historical candidate only; automatic coverage is provided by .github/workflows/lot05-j44a3-r6b-migration.yml.
+# Keep original source guards; dispatch only on the corresponding historical ref.
 on:
-  push:
-    branches: [review/lot05-j41-diagnostic-20261205]
-    paths: ['backend/services/backup_pair_lab.py', 'lab/lot05_j43a_contract.py', '.github/workflows/lot05-j43a-convergence.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
