@@ -1,4 +1,4 @@
-name: LOT05 R23 clinical E-F pilot LAB
+name: LOT05 R23 E-F catalog extension LAB
 on:
   push:
     branches: [review/lot05-r23-ef-20261207]
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        scenario: [clinical]
+        scenario: [catalog]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD
-          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' | sort)"
-          python -m py_compile lab/lot05_r23_ef.py
+          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' 'lab/lot05_r23_g2.py' | sort)"
+          python -m py_compile lab/lot05_r23_ef.py lab/lot05_r23_g2.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash

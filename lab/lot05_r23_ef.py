@@ -216,6 +216,18 @@ def negative_scope(root,restored,key,owners):
         need(offline.inventory(path,key,check_scope=False)==initial,"NEGATIVE_ROLLBACK")
     mark("SCOPE_NEGATIVES")
 
+def profile(group):
+    if group=="clinical":
+        return TABLES,set(),SEMANTIC,seed,consumer_checks,relations,negative_scope,"RELATIONS_AND_CHRONOLOGY"
+    if group=="catalog":
+        from lab import lot05_r23_g2 as g2
+        return g2.TABLES,g2.DEPS,g2.SEMANTIC,g2.seed,g2.consumer_checks,g2.relations,g2.negative_scope,"CATALOG_RELATIONS"
+    raise AssertionError("R23_GROUP")
+
+def expected_markers(group):
+    tables,_,semantic,*_=profile(group)
+    return COMMON+tuple("ROW_"+t.upper() for t in tables)+tuple("EXCLUDED_"+t.upper() for t in tables)+semantic
+
 def worker(group):
     from backend.services import offline_backup_runtime_lab as offline
     from backend.services import backup_pair_lab as pair
@@ -227,7 +239,8 @@ def worker(group):
     from lab.lot05_j44full_iam_persistent_lock import probe,create_marker
     from backend.core.restore_provenance import MARKER
     root=guard()
-    need("r22-r23-" in root.name and group=="clinical","LAB_CONTEXT")
+    need("r22-r23-" in root.name and group in ("clinical","catalog"),"LAB_CONTEXT")
+    tables,deps,semantic,seed_fn,consumer_fn,relations_fn,negative_fn,relation_label=profile(group)
     attempts=network_guard()
     from backend.main import app
     from backend import database
@@ -246,25 +259,25 @@ def worker(group):
             schema=describe(c)
         check_schema(schema)
         ef=set(FAMILIES["E"]+FAMILIES["F"])
-        expected=set(TABLES)
-        need(len(ef)==90 and len(expected)==20 and PENDING not in expected and
-             expected|{PENDING}<=ef and ef<=set(schema),"REGISTRY")
+        expected=set(tables)
+        need(len(ef)==90 and len(expected)==({"clinical":20,"catalog":17}[group]) and
+             expected<=ef and deps.isdisjoint(ef) and expected|deps<=set(schema) and ef<=set(schema),"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as session:
-            owners=seed(session)
+            owners=seed_fn(session)
         database.engine.dispose()
         offline._sidecars(db)
         need(owners[0]["tenant"]!=owners[1]["tenant"] and owners[0]["patient"]!=owners[1]["patient"],"TENANTS")
         mark("TWO_TENANTS")
         source_hash=sha(db)
         source_schema,source_rows=offline.inventory(db,key,check_scope=False)
-        need({t for t in ef if source_rows[t]}==expected and all(len(source_rows[t])==2 for t in TABLES),"POPULATED")
+        need({t for t in ef if source_rows[t]}==expected and all(len(source_rows[t])==2 for t in expected|deps),"POPULATED")
         mark("POPULATED")
         def refused(path):
             try:
                 offline.inventory(path,key)
             except ValueError as exc:
-                need(str(exc)=="OFFLINE_UNREVIEWED_POPULATED_TABLE:"+min(expected),"ADMISSION")
+                need(str(exc)=="OFFLINE_UNREVIEWED_POPULATED_TABLE:"+min(expected|deps),"ADMISSION")
             else:
                 raise AssertionError("R23_ADMISSION_ALLOWED")
         refused(db)
@@ -306,11 +319,11 @@ def worker(group):
             mark("PRE_DB_HOLD")
             probe(restored)
             mark("RESTART_HOLD")
-            for t in TABLES:
+            for t in tables:
                 need(len(restored_rows[t])==2 and restored_rows[t]==source_rows[t],"ROW_"+t.upper())
                 mark("ROW_"+t.upper())
             need(len(offline.REVIEWED)==8 and set(FAMILIES["A"])==offline.REVIEWED,"WHITELIST")
-            for t in TABLES:
+            for t in tables:
                 need(t not in offline.REVIEWED and bool(restored_rows[t]),"EXCLUDED_"+t.upper())
                 mark("EXCLUDED_"+t.upper())
             engine=create_engine(database.engine.url.set(database=str(restored)),module=cipher,
@@ -318,13 +331,13 @@ def worker(group):
             try:
                 with Session(engine) as session:
                     need(session.execute(text("PRAGMA query_only")).scalar()==1,"READ_ONLY")
-                    consumer_checks(session,owners)
+                    consumer_fn(session,owners)
             finally:
                 engine.dispose()
             with closing(offline._conn(restored,key)) as c:
-                relations(c)
-            mark("RELATIONS_AND_CHRONOLOGY")
-            negative_scope(root,restored,key,owners)
+                relations_fn(c)
+            mark(relation_label)
+            negative_fn(root,restored,key,owners)
             mark("QUERY_ONLY")
             offline._sidecars(restored)
             need(sha(restored)==before and offline.inventory(restored,key,check_scope=False)==(source_schema,source_rows)
@@ -339,7 +352,7 @@ def worker(group):
         mark("EVIDENCE_UNCHANGED")
         need(not attempts,"NETWORK_ATTEMPTS")
         mark("NO_NETWORK")
-    print("R23_CLINICAL_COMPLETE_KEEP_HOLD",flush=True)
+    print("R23_"+group.upper()+"_COMPLETE_KEEP_HOLD",flush=True)
 
 def launch(group):
     from lab.lot05_j44full_windows_envelope import environment
@@ -365,7 +378,7 @@ def launch(group):
         print("R22_BASELINE_PASS",flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r23_ef","worker",group],
                          env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
-        expected=["R23_"+x+"_PASS" for x in EXPECTED]
+        expected=["R23_"+x+"_PASS" for x in expected_markers(group)]
         expected.append("R23_"+group.upper()+"_COMPLETE_KEEP_HOLD")
         observed=[line for line in p.stdout.splitlines() if line in expected]
         for line in observed:
@@ -381,9 +394,9 @@ def launch(group):
 
 if __name__=="__main__":
     try:
-        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2]=="clinical":
+        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in ("clinical","catalog"):
             worker(sys.argv[2])
-        elif len(sys.argv)==2 and sys.argv[1]=="clinical":
+        elif len(sys.argv)==2 and sys.argv[1] in ("clinical","catalog"):
             launch(sys.argv[1])
         else:
             raise AssertionError("R23_GROUP")
