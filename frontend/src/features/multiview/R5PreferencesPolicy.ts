@@ -136,3 +136,63 @@ export function rollbackR5Preference(
   const previous=readR5Preference(session.previous,scope);
   return current && previous ? {applied:previous,preview:null,previous:null} : null;
 }
+
+/** v2 is negotiated explicitly; v1 readers stay byte-shape compatible. */
+export const R5_THEMES = ['elite','emerald','rose','prestige','ocean','graphite','dark','high-contrast'] as const;
+export type R5Theme = typeof R5_THEMES[number];
+export type R5Appearance = Readonly<{theme:R5Theme;density:'comfortable'|'compact'}>;
+export const R5_DEFAULT_APPEARANCE:R5Appearance = Object.freeze({theme:'elite',density:'comfortable'});
+export type R5PreferenceRecordV2 = Readonly<Omit<R5PreferenceRecord,'version'> & {version:2;appearance:R5Appearance}>;
+
+export function readR5Appearance(value:unknown):R5Appearance|null {
+  if(!object(value)||!onlyKeys(value,['theme','density'])||
+      typeof value.theme!=='string'||!R5_THEMES.includes(value.theme as R5Theme)||
+      (value.density!=='comfortable'&&value.density!=='compact'))return null;
+  return {theme:value.theme as R5Theme,density:value.density};
+}
+
+/** Metadata only: validates canonical projection, not permission to mount a layout.
+ * Signature settings can safely preserve a saved layout even without an active patient.
+ * MultiView must still call readR5Preference/authorizeLayout in its actual context.
+ */
+export function readR5V2Preference(raw:unknown,scope:R5VerifiedScope):R5PreferenceRecordV2|null {
+  if(!safeScope(scope)||!object(raw)||
+      !onlyKeys(raw,['version','tenantId','userId','workstationId','signature','layout','appearance'])||
+      raw.version!==2||raw.tenantId!==scope.tenantId||raw.userId!==scope.userId||
+      raw.workstationId!==scope.workstationId||!isSignature(raw.signature))return null;
+  const appearance=readR5Appearance(raw.appearance);
+  if(!appearance)return null;
+  const base=createR5Preference(scope,raw.signature,null);
+  if(!base)return null;
+  if(raw.layout===null)return {...base,version:2,appearance};
+  const p=raw.layout;
+  if(!object(p)||!onlyKeys(p,['version','userId','workstationId','id','geometry','slots','ratio'])||
+      p.version!==1||p.userId!==scope.userId||p.workstationId!==scope.workstationId||
+      typeof p.id!=='string'||typeof p.geometry!=='string'||!Array.isArray(p.slots)||
+      !Number.isInteger(p.ratio)||(p.ratio as number)<37||(p.ratio as number)>63)return null;
+  if(!p.slots.every((s,i)=>object(s)&&onlyKeys(s,['id','module'])&&
+      s.id==='slot-'+(i+1)&&typeof s.module==='string')||
+      new Set(p.slots.map(s=>s.module)).size!==p.slots.length)return null;
+  const projected=projectLayoutPreference({id:p.id,label:'Préférence R5',geometry:p.geometry as Geometry,
+    slots:p.slots as Slot[]},base.userId,base.workstationId,p.ratio as number);
+  if(!projected||projected.id!==p.id||projected.geometry!==p.geometry||projected.ratio!==p.ratio||
+      projected.slots.length!==p.slots.length||
+      projected.slots.some((s,i)=>s.id!==p.slots[i].id||s.module!==p.slots[i].module))return null;
+  return {...base,version:2,layout:projected,appearance};
+}
+
+export function createR5V2Preference(scope:R5VerifiedScope,signature:R5Signature,
+  appearance:R5Appearance,layout:LayoutPreference|null):R5PreferenceRecordV2|null {
+  const base=createR5Preference(scope,signature,null);
+  return base?readR5V2Preference({...base,version:2,appearance,layout},scope):null;
+}
+
+export type R5PersistedV2 = Readonly<{revision:number;record:R5PreferenceRecordV2|null;canRollback:boolean}>;
+export function readR5V2State(raw:unknown,scope:R5VerifiedScope):R5PersistedV2|null {
+  if(!safeScope(scope)||!object(raw)||!onlyKeys(raw,['revision','record','canRollback'])||
+      !Number.isSafeInteger(raw.revision)||(raw.revision as number)<0||typeof raw.canRollback!=='boolean')return null;
+  if(raw.record===null)return raw.revision===0&&!raw.canRollback?{revision:0,record:null,canRollback:false}:null;
+  const record=readR5V2Preference(raw.record,scope);
+  if(!record||(raw.revision as number)<1||(raw.revision===1&&raw.canRollback))return null;
+  return {revision:raw.revision as number,record,canRollback:raw.canRollback};
+}

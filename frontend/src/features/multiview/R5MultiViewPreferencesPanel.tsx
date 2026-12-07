@@ -9,20 +9,21 @@ import {geometryGridStyle,geometrySlotStyle} from './studioGeometry';
 
 type Props={
   context:R5VerifiedScope;layouts:readonly Layout[];
-  ratio:number;onApply:(layout:Layout,ratio:number)=>void;
+  ratio:number;onApply:(layout:Layout,ratio:number)=>void;onReset?:()=>void;
 };
 
 export function R5MultiViewPreferencesPanel(props:Props) {
   const {context,layouts}=props;
+  const [epoch,setEpoch]=useState(0);
   // A committed scope change destroys the previous UI lifetime, including A -> B -> A.
   // Structured identity avoids ambiguous delimiters; no browser persistence.
   const scopeKey=JSON.stringify([context.tenantId,context.userId,context.workstationId,
     context.authenticated,context.workstationVerified,context.patientId,
-    context.allowedModules,context.independentlyMountable,context.cssViewportWidth,layouts]);
-  return <ScopedPreferences key={scopeKey} {...props}/>;
+    context.allowedModules,context.independentlyMountable,context.cssViewportWidth,layouts,epoch]);
+  return <ScopedPreferences key={scopeKey} {...props} refresh={()=>setEpoch(n=>n+1)}/>;
 }
 
-function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
+function ScopedPreferences({context,layouts,onApply,onReset,ratio,refresh}:Props & {refresh:()=>void}) {
   const [state,setState]=useState<R5PersistedState|null>(null);
   const [choice,setChoice]=useState(layouts[0]?.id||'');
   const [preview,setPreview]=useState(false);
@@ -31,12 +32,14 @@ function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
   const [error,setError]=useState<string|null>(null);
   const lifetime=useRef<object|null>(null);
   const pending=useRef<object|null>(null);
-  const applyRef=useRef(onApply);
-  useLayoutEffect(()=>{applyRef.current=onApply;},[onApply]);
+  const applyRef=useRef(onApply),resetRef=useRef(onReset),refreshRef=useRef(refresh);
+  useLayoutEffect(()=>{applyRef.current=onApply;resetRef.current=onReset;refreshRef.current=refresh;},[onApply,onReset,refresh]);
   useLayoutEffect(()=>{
     const token={};
     lifetime.current=token;
-    return ()=>{lifetime.current=null;pending.current=null;};
+    const changed=()=>{lifetime.current=null;pending.current=null;refreshRef.current()};
+    window.addEventListener('dc-r5-signature-updated',changed);
+    return ()=>{lifetime.current=null;pending.current=null;window.removeEventListener('dc-r5-signature-updated',changed);};
   },[]);
   const verified=context.authenticated===true&&context.workstationVerified===true&&
     Boolean(context.tenantId?.trim()&&context.userId?.trim()&&context.workstationId?.trim());
@@ -64,6 +67,7 @@ function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
         setState(persisted);
         const selected=matching(persisted.record);
         if(selected){setChoice(selected.id);applyRef.current(selected,persisted.record!.layout!.ratio);}
+        else if(persisted.record?.layout===null||persisted.record===null)resetRef.current?.();
       }catch{if(current())setError('Préférences indisponibles.');}
     };
     void load();
@@ -99,6 +103,7 @@ function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
       if(!saved||!validated?.layout)throw new Error('scope');
       setState(result);setChoice(saved.id);applyRef.current(saved,validated.layout.ratio);
       setPreview(false);setExpanded(false);
+      window.dispatchEvent(new Event('dc-r5-layout-updated'));
     }catch{
       if(operation.current()){
         setPreview(false);setError('Enregistrement refusé : utilisateur, poste ou révision à vérifier.');
@@ -115,7 +120,9 @@ function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
       if(result.record&&!readR5(result.record,context))throw new Error('scope');
       setState(result);const previous=matching(result.record);
       if(previous){setChoice(previous.id);applyRef.current(previous,result.record!.layout!.ratio);}
+      else if(result.record?.layout===null||result.record===null)resetRef.current?.();
       setPreview(false);setExpanded(false);
+      window.dispatchEvent(new Event('dc-r5-layout-updated'));
     }catch{if(operation.current())setError('Rollback refusé.');}
     finally{operation.finish();}
   }

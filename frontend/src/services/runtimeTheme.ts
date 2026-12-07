@@ -11,7 +11,7 @@ export type RuntimeTheme = {
 const themes = new Set(['elite','emerald','rose','prestige','ocean','graphite','dark','high-contrast']);
 const color = (value?: string | null) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
 
-export const applyRuntimeTheme = (profile: RuntimeTheme | null, persist = false) => {
+const renderRuntimeTheme = (profile: RuntimeTheme | null) => {
   const finalTheme = profile?.selected_theme && themes.has(profile.selected_theme) ? profile.selected_theme : 'elite';
   const root = document.documentElement;
   const body = document.body;
@@ -46,12 +46,7 @@ export const applyRuntimeTheme = (profile: RuntimeTheme | null, persist = false)
       else element.style.removeProperty(key);
     }
   }
-  // Legacy preference remains available to existing settings; never restore it
-  // into an unverified workstation or unauthenticated surface.
-  if (persist) {
-    try { localStorage.setItem('digitalcrown_theme', finalTheme); } catch {}
-  }
-  let meta = document.querySelector('meta[name="theme-color"]');
+   let meta = document.querySelector('meta[name="theme-color"]');
   if (!meta) {
     meta = document.createElement('meta');
     meta.setAttribute('name','theme-color');
@@ -59,3 +54,40 @@ export const applyRuntimeTheme = (profile: RuntimeTheme | null, persist = false)
   }
   meta.setAttribute('content', ['dark','prestige'].includes(finalTheme) ? '#020617' : '#f8fafc');
 };
+
+/** R5 appearance is an ephemeral, verified Desktop override. Clinic profile
+ * remains authoritative for branding/settings and is restored on disposal.
+ * Only a legacy clinic settings call can persist its own theme convenience key.
+ */
+let baseProfile:RuntimeTheme|null=null;
+let personal:{token:symbol;theme:string;density:'comfortable'|'compact'}|null=null;
+function renderEffectiveTheme(){
+  if(personal){
+    document.documentElement.dataset.r5Density=personal.density;
+    renderRuntimeTheme({selected_theme:personal.theme});
+  }else{
+    delete document.documentElement.dataset.r5Density;
+    renderRuntimeTheme(baseProfile);
+  }
+}
+export const applyRuntimeTheme=(profile:RuntimeTheme|null,persist=false)=>{
+  baseProfile=profile?{...profile}:null;
+  // Explicit public/logout reset must not retain a private Desktop appearance.
+  if(!profile)personal=null;
+  renderEffectiveTheme();
+  if(persist){
+    const selected=profile?.selected_theme;
+    try{localStorage.setItem('digitalcrown_theme',selected&&themes.has(selected)?selected:'elite');}catch{}
+  }
+};
+export function mountR5RuntimeAppearance(theme:string,density:'comfortable'|'compact'):()=>void{
+  if(!themes.has(theme)||(density!=='comfortable'&&density!=='compact'))throw new Error('Invalid R5 appearance');
+  const token=Symbol('r5-appearance');
+  personal={token,theme,density};
+  renderEffectiveTheme();
+  return ()=>{
+    if(personal?.token!==token)return;
+    personal=null;
+    renderEffectiveTheme();
+  };
+}

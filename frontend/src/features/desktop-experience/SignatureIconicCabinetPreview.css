@@ -70,3 +70,19 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* D3: only the existing verified Desktop shell; reduce decorative spacing,
+   never target sizes, font size, clinical geometry, alert or identity visibility. */
+[data-testid="r5-signature-prefs"] .dc-r5-action {min-height:44px;min-width:44px;}
+[data-testid="r5-signature-prefs"] .dc-r5-action:focus-visible {
+  outline:2px solid var(--text-main);outline-offset:3px;
+}
+@media (min-width:1280px) {
+  :root[data-r5-density="compact"] [data-r4-signature] main:not([data-document-toast-workspace]) {
+    padding-block: .75rem;
+  }
+  :root[data-r5-density="compact"] [data-testid="r5-signature-prefs"] {
+    margin-block-end: .25rem;
+  }
+  :root[data-r5-density="compact"] [data-testid="r5-signature-prefs"] fieldset {gap:.5rem;}
+}

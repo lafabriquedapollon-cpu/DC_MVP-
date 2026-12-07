@@ -222,7 +222,7 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
               {trustedPatient.prenom.slice(0,1)}{trustedPatient.nom.slice(0,1)}
             </span>
             <div className="min-w-0">
-              <p className="truncate text-lg font-extrabold leading-tight">{trustedPatient.prenom} {trustedPatient.nom}</p>
+              <p className="break-words text-lg font-extrabold leading-tight" style={{overflowWrap:'anywhere'}}>{trustedPatient.prenom} {trustedPatient.nom}</p>
               <p className="mt-1 font-mono text-xs text-on-primary/85">{trustedPatient.numero_dossier}</p>
             </div>
           </div>
@@ -251,6 +251,7 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
             key={String(user?.id)+':'+workstationId}
             context={{...context,workstationVerified:true}}
             layouts={possible} ratio={ratio}
+            onReset={()=>{setAppliedId(PILOT_LAYOUTS[0].id);setDraftId(PILOT_LAYOUTS[0].id);setRatio(50);setExchanged(false);setSplitResetEpoch(n=>n+1);}}
             onApply={(layout,nextRatio)=>{
               if(authorizeLayout(layout,context,nextRatio).ok){
                 setAppliedId(layout.id);setDraftId(layout.id);setRatio(nextRatio);
