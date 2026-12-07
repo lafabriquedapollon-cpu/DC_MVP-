@@ -330,6 +330,35 @@ try:
     assert expect(undo2(h2,2),200)["record"]=={**legacy,"version":2,"appearance":defaults}
     assert get2(hp)==empty and get2(hf)==empty
     mark("D3_V1_SNAPSHOT_ROLLBACK_AND_SCOPE")
+    # Mixed-version CAS: force both clients to read the same persisted revision,
+    # then let the real SQLCipher transaction choose the only successful writer.
+    before=snapshot(actor,sid2)
+    legacy_new=record(tenant,actor,sid2,"iconic",55)
+    v2_new={**legacy,"version":2,"appearance":dark}
+    barrier=threading.Barrier(2,timeout=15);seen=[];lock=threading.Lock()
+    original_record=route._record
+    def mixed_observed(db,user,station):
+        row=original_record(db,user,station)
+        with lock:seen.append((row.revision,id(db.connection().connection.driver_connection)))
+        barrier.wait()
+        return row
+    route._record=mixed_observed
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1=pool.submit(put,h2,legacy_new,3)
+            f2=pool.submit(put2,h2,v2_new,3)
+            results=[f1.result(timeout=35),f2.result(timeout=35)]
+    finally:
+        route._record=original_record
+    codes=[r.status_code for r in results]
+    assert sorted(codes)==[200,409] and len(seen)==2 and all(x[0]==3 for x in seen) and len({x[1] for x in seen})==2
+    winner=codes.index(200)
+    after=snapshot(actor,sid2)
+    expected={**legacy_new,"version":2,"appearance":defaults} if winner==0 else v2_new
+    assert after=={"revision":4,"record":expected,"previous":before["record"],"audit":before["audit"]+1}
+    assert results[winner].json()["record"]==(legacy_new if winner==0 else v2_new)
+    assert results[1-winner].json()["detail"]=="REVISION_CONFLICT"
+    mark("D3_MIXED_VERSION_CAS_200_409")
     assert clinical_snapshot()==unchanged
     assert media_snapshot()==media_before
     with engine.connect() as c:

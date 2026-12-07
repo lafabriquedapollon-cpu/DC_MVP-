@@ -1,4 +1,4 @@
-import React,{useState} from 'react';
+import {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import '../../src/index.css';
 import {R5MultiViewPreferencesPanel} from '../../src/features/multiview/R5MultiViewPreferencesPanel';
@@ -40,7 +40,7 @@ function D3Lab(){
 }
 const d3=(window as unknown as {__R14_D3?:boolean}).__R14_D3===true;
 if(d3){
- const synthetic={id:Number(scope.userId),employer_id:Number(scope.tenantId),email:'synthetic@example.invalid',role:'DENTISTE',permissions:{patients:true,clinical:true}} as AppUser;
+ const synthetic:AppUser={id:scope.userId!,employer_id:Number(scope.tenantId),email:'synthetic@example.invalid',role:'DENTISTE',permissions:{patients:true,clinical:true},app_metadata:{},user_metadata:{},aud:'authenticated',created_at:'2000-01-01T00:00:00Z'};
  useAuthStore.setState({user:synthetic,isAuthenticated:true,isLoading:false});
 }
 createRoot(document.getElementById('root')!).render(d3?<D3Lab/>:<Lab/>);
