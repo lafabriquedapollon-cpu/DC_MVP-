@@ -176,8 +176,27 @@ def worker():
         mark("ANCHOR_PENDING")
         run_child("before",a["tenant"])
         mark("CRASH_BEFORE_COMMIT")
+        # SQLite may retain a non-hot rollback journal after an abrupt exit.
+        # First verify logical rollback on the existing DB, without deleting
+        # or bypassing the journal. If retained, let SQLite retire it through
+        # a real, deliberately rolled-back write on this synthetic copy.
         with closing(pair._open_db(target,key)) as c:
             need(c.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"RECOVERY")
+        need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK_BEFORE_RECOVERY")
+        journal=Path(str(target)+"-journal")
+        need(not any(os.path.lexists(str(target)+s) for s in ("-wal","-shm")),"UNEXPECTED_SIDECARS")
+        if os.path.lexists(journal):
+            need(journal.is_file() and not journal.is_symlink() and journal.stat().st_nlink==1,"JOURNAL_PATH")
+            with closing(pair._open_db(target,key)) as c:
+                c.execute("PRAGMA foreign_keys=ON")
+                need(c.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"RECOVERY_JOURNAL_MODE")
+                c.execute("PRAGMA synchronous=FULL")
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE id=? AND employer_id=? AND revoked_at IS NULL",
+                                   ("2000-01-01 00:00:00",a["access"],a["tenant"])).rowcount==1,"RECOVERY_WRITE")
+                finally:
+                    c.rollback()
         offline._sidecars(target)
         need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK")
         mark("ROLLBACK_EXACT")
