@@ -462,6 +462,8 @@ def baseline():
     # Catch at the LAB boundary, including import-time exceptions.
     # No raw exception messages, locals, paths or configuration in logs.
     attempts=network_guard()
+    from backend.scripts.ci_v15_lot04_latin_fonts import provision
+    provision()
     from backend.scripts.ci_fresh_backend_rehearsal import main
     main()
     need(not attempts,"BASELINE_NETWORK_ATTEMPTS")
@@ -481,12 +483,12 @@ def launch(group):
                 (root/name).chmod(0o700)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],
                          env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-        allowed=re.compile(r"(?:FASTAPI_IMPORT_PASS|OPERATOR_BASELINE_METADATA_PASS|PRINT_AUDIT_[A-Z_]+_PASS (?:count|tables)=\d+|SQLCIPHER_WRONG_KEY_DENIED_PASS|NONEMPTY_BASELINE_REFUSED_PASS|SYNTHETIC_FIXTURE_FK_INTEGRITY_PASS|FRESH_SQLCIPHER_BASELINE_PASS tables=\d+ revision=[a-z0-9]+ users=\d+ patients=\d+|R22_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R22_[A-Z_]+|ERRNO \d+|WINERROR \d+))")
+        allowed=re.compile(r"(?:PINNED_FONT_ASSETS_PASS 12 faces \+ notice|FASTAPI_IMPORT_PASS|OPERATOR_BASELINE_METADATA_PASS|PRINT_AUDIT_[A-Z_]+_PASS (?:count|tables)=\d+|SQLCIPHER_WRONG_KEY_DENIED_PASS|NONEMPTY_BASELINE_REFUSED_PASS|SYNTHETIC_FIXTURE_FK_INTEGRITY_PASS|FRESH_SQLCIPHER_BASELINE_PASS tables=\d+ revision=[a-z0-9]+ users=\d+ patients=\d+|R22_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R22_[A-Z_]+|ERRNO \d+|WINERROR \d+))")
         for line in p.stdout.splitlines()+p.stderr.splitlines():
             if allowed.fullmatch(line):
                 print(line,flush=True)
         print("R22DIAG_BASELINE_EXIT "+str(p.returncode),flush=True)
-        need(p.returncode==0 and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in p.stdout.splitlines(),"BASELINE")
+        need(p.returncode==0 and "PINNED_FONT_ASSETS_PASS 12 faces + notice" in p.stdout.splitlines() and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in p.stdout.splitlines(),"BASELINE")
         print("R22_BASELINE_PASS",flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","worker",group],
                          env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
