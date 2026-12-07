@@ -317,20 +317,31 @@ jobs:
           """)
           a="   await preview.getByRole('button',{name:'Fermer',exact:true}).click();"
           assert s.count(a)==1
-          s=s.replace(a,"""   if(kind==='libre'){
-              const title=content.getByText(/titre du document/i,{exact:false}).first().locator('..').locator('input').first();
-              await title.fill('CI SYNTHETIC PREVIEW TITLE');
-              await content.locator('[contenteditable="true"],textarea').first().fill('CI SYNTHETIC PREVIEW CONTENT');
+          s=s.replace(a,"""   stage='j5-'+kind+'-valid-input';
+            const marker='CI SYNTHETIC PREVIEW '+(kind==='certificat'?'CERTIFICATE':'CONTENT');
+            const pending=page.waitForResponse(r=>{
+              const u=new URL(r.url());
+              if(u.origin!==api||u.pathname!=='/api/documents/generate'||r.request().method()!=='POST'||u.searchParams.get('preview')!=='true')return false;
+              const p=r.request().postDataJSON();
+              return p?.type===kind&&JSON.stringify(p.data).includes(marker);
+            },{timeout:35000});
+            if(kind==='certificat'){
+              await content.getByRole('button',{name:'Certificat médical',exact:true}).click();
+              await content.locator('#certificate-free-content').fill(marker);
+            }else{
+              await content.getByPlaceholder('Ex: ORDONNANCE, LETTRE...', {exact:true}).fill('CI SYNTHETIC PREVIEW TITLE');
+              await content.getByPlaceholder('Rédigez votre document ici...', {exact:false}).fill(marker);
             }
-            const pending=page.waitForResponse(r=>{const u=new URL(r.url());return u.origin===api&&u.pathname==='/api/documents/generate'&&r.request().method()==='POST'&&u.searchParams.get('preview')==='true'},{timeout:35000});
-            await preview.getByRole('button',{name:'Actualiser',exact:true}).click();
+            stage='j5-'+kind+'-response';
             const generated=await pending;
+            console.log('J5_RENDER_RESPONSE '+kind+' '+generated.status());
             assert.equal(generated.status(),200);
             const body=await generated.json();
             assert.equal(body.status,'success');
             assert(typeof body.pdf_url==='string'&&body.pdf_url.startsWith('static/documents/')&&new URL(api+'/api/'+body.pdf_url).searchParams.has('preview_token'));
             await preview.getByText(/Aperçu non généré/i).waitFor({state:'hidden',timeout:20000});
             await preview.locator('iframe,object,embed,canvas,img[src^="blob:"]').first().waitFor({state:'visible',timeout:20000});
+            stage='j5-'+kind+'-bytes';
             const data=await page.evaluate(async({api,url})=>{
               const r=await fetch(api+'/api/'+url,{credentials:'include',cache:'no-store',signal:AbortSignal.timeout(15000)});
               return {status:r.status,mime:r.headers.get('content-type'),bytes:Array.from(new Uint8Array(await r.arrayBuffer()))};
@@ -340,6 +351,16 @@ jobs:
             const pdf=Buffer.from(data.bytes);
             assert(pdf.subarray(0,5).toString()==='%PDF-'&&pdf.length>1000);
             const digest=(await import('node:crypto')).createHash('sha256').update(pdf).digest('hex');
+            const frame=preview.locator('iframe');
+            await frame.waitFor({state:'visible'});
+            await page.waitForFunction(()=>{const f=document.querySelector('[data-ordonnance-desktop-preview="inline"] iframe');return f?.src?.startsWith('blob:')===true},null,{timeout:20000});
+            const displayed=await frame.evaluate(async f=>{
+              const r=await fetch(f.src);const b=await r.arrayBuffer();
+              return {size:b.byteLength,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('')};
+            });
+            assert.equal(displayed.size,pdf.length);
+            assert.equal(displayed.hash,digest);
+
             fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'j5-render-'+kind+'.pdf'),pdf,{mode:0o600});
             fs.writeFileSync(path.join(evidence,'j5-render-'+kind+'.json'),JSON.stringify({kind,pass:true,sha256:digest,size:pdf.length,readOnly:true}));
             await page.evaluate(()=>document.fonts.ready);
@@ -365,7 +386,7 @@ jobs:
           # Block forbidden writes before they could reach the API, including on failure.
           a=" await context.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());"
           assert s.count(a)==1
-          s=s.replace(a," await context.route('**/*',r=>{const u=new URL(r.request().url());if(!['GET','HEAD','OPTIONS'].includes(r.request().method())&&u.pathname.startsWith('/api/documents/')){const exact=u.pathname==='/api/documents/generate'&&r.request().method()==='POST'&&u.searchParams.get('preview')==='true'&&[null,'false'].includes(u.searchParams.get('archive'))&&[null,'false'].includes(u.searchParams.get('force'));if(!exact)return r.abort();}return [web,api].includes(u.origin)?r.continue():r.abort()});")
+          s=s.replace(a," await context.route('**/*',r=>{const u=new URL(r.request().url());if(!['GET','HEAD','OPTIONS'].includes(r.request().method())&&u.pathname.startsWith('/api/documents/')){const exact=u.pathname==='/api/documents/generate'&&r.request().method()==='POST'&&u.searchParams.get('preview')==='true'&&u.searchParams.get('archive')==='false'&&u.searchParams.get('force')==='false';if(!exact)return r.abort();}return [web,api].includes(u.origin)?r.continue():r.abort()});")
           target=Path(os.environ["DC_LAB_ROOT"])/"j5-cross-document.mjs"
           target.write_text(s)
           PY
@@ -403,6 +424,9 @@ jobs:
                   assert len(doc)>=1 and text.strip()
                   if kind=='libre':
                       assert 'CI SYNTHETIC PREVIEW TITLE' in text.upper()
+                      assert 'CI SYNTHETIC PREVIEW CONTENT' in text.upper()
+                  else:
+                      assert 'CI SYNTHETIC PREVIEW CERTIFICATE' in text.upper()
                   row['pages']=len(doc)
                   row['parsedTextPresent']=True
               p.unlink()
