@@ -19,10 +19,8 @@ export function verifyUIFonts(base=root){
  assert.equal(manifest.license,'OFL-1.1');
  assert.equal(manifest.faces.length,13);assert.equal(manifest.notices.length,6);
  assert.equal(new Set(manifest.faces.map(x=>x.family)).size,6);
- const css=read(base,'src/assets/fonts/ui-fonts.css').toString();
- const entry=read(base,'src/index.css').toString();
- assert.ok(entry.includes('@import "./assets/fonts/ui-fonts.css";'));
- assert.ok(!/fonts\.(googleapis|gstatic)\.com/i.test(entry+css));
+ const css=read(base,'src/index.css').toString();
+ assert.ok(!/fonts\.(googleapis|gstatic)\.com/i.test(css));
  const report=[];
  for(const f of manifest.faces){
   assert.match(f.file,/^[a-z-]+\.ttf$/);
@@ -30,12 +28,12 @@ export function verifyUIFonts(base=root){
   assert.equal(data.length,f.bytes,f.file+' size');
   assert.equal(hash(data),f.sha256,f.file+' SHA256');
   assert.equal(blob(data),f.gitBlob,f.file+' Git blob');
-  const declaration='font-family: "'+f.family+'";\n  font-style: '+f.style+';\n  font-weight: '+f.weight+';\n  font-display: swap;\n  src: url("./'+f.file+'") format("truetype");';
+  const declaration='font-family: "'+f.family+'";\n  font-style: '+f.style+';\n  font-weight: '+f.weight+';\n  font-display: swap;\n  src: url("./assets/fonts/'+f.file+'") format("truetype");';
   assert.ok(css.includes(declaration),f.file+' missing or wrong CSS declaration');
   report.push({file:f.file,sha256:hash(data),bytes:data.length});
  }
  assert.equal((css.match(/@font-face/g)||[]).length,13);
- assert.deepEqual(readdirSync(join(base,'src/assets/fonts')).sort(),['ui-fonts.css',...manifest.faces.map(f=>f.file)].sort());
+ assert.deepEqual(readdirSync(join(base,'src/assets/fonts')).sort(),manifest.faces.map(f=>f.file).sort());
  for(const f of manifest.notices){
   assert.match(f.file,/^[a-z]+-OFL\.txt$/);
   const data=read(base,'public/fonts/'+f.file);
