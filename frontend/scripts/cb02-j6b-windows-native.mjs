@@ -14,7 +14,7 @@ const {chromium}=require('playwright-core');
 const lab=process.env.DC_LAB_ROOT, evidence=process.env.DC_EVIDENCE;
 const web='http://127.0.0.1:5173', api='http://127.0.0.1:8005';
 const url=web+'/cb02-native-zoom-lab.html';
-const report={schema:'CB02_J6B_WINDOWS_NATIVE_R3',head:process.env.CB02_HEAD,
+const report={schema:'CB02_J6B_WINDOWS_NATIVE_R4',head:process.env.CB02_HEAD,
   scope:'real React component; real Windows Chromium native tab zoom; actual NVDA speech log; synthetic intercepted API only',
   cases:[],screenshots:[],requests:[],speech:[],pageErrors:[],diagnostics:[]};
 const mark=name=>{report.cases.push(name);console.log('CB02_NATIVE_PASS '+name)};
@@ -119,11 +119,48 @@ try{
     await page.screenshot({path:target,fullPage:true,scale:'device'});
     report.screenshots.push({file:filename,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});
   };
+  // Capture the visible foreground Chrome window through Win32/GDI, not CDP.
+  // Fail closed if the window is not fully on a single monitor or not Chrome LAB.
+  // No whole-desktop artifact is ever saved.
+  const nativeShot=async(name,expectedZoom,control)=>{
+    assert.equal(await zoom(null),expectedZoom);
+    if(control)await control.scrollIntoViewIfNeeded();
+    await page.bringToFront();
+    await sleep(350);
+    const filename=name+'.png';
+    const target=path.join(evidence,filename);
+    const out=ps("$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Windows.Forms; Add-Type -TypeDefinition @'\n"+
+      "using System; using System.Runtime.InteropServices; using System.Text;\n"+
+      "public static class CB02Capture {\n"+
+      "[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }\n"+
+      "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();\n"+
+      "[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h,out RECT r);\n"+
+      "[DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);\n"+
+      "[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n);\n"+
+      "[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n"+
+      "}\n'@\n"+
+      "[CB02Capture]::SetProcessDPIAware() | Out-Null; "+
+      "$h=[CB02Capture]::GetForegroundWindow(); $title=New-Object System.Text.StringBuilder 512; [CB02Capture]::GetWindowText($h,$title,512)|Out-Null; "+
+      "[uint32]$procId=0; [CB02Capture]::GetWindowThreadProcessId($h,[ref]$procId)|Out-Null; $p=Get-Process -Id $procId; "+
+      "if($p.ProcessName -ne 'chrome' -or -not $title.ToString().Contains('CB02 Native Windows LAB')){throw 'Foreground is not the synthetic Chrome LAB'}; "+
+      "$r=New-Object CB02Capture+RECT; if(-not [CB02Capture]::GetWindowRect($h,[ref]$r)){throw 'No window rect'}; "+
+      "$w=$r.Right-$r.Left; $ht=$r.Bottom-$r.Top; $bounds=[System.Drawing.Rectangle]::new($r.Left,$r.Top,$w,$ht); "+
+      "$screen=[System.Windows.Forms.Screen]::FromHandle($h).Bounds; $visible=[System.Drawing.Rectangle]::Intersect($bounds,$screen); "+
+      "if($w -lt 400 -or $ht -lt 300 -or $w -gt 4000 -or $ht -gt 4000 -or $visible.Width -lt ($w-16) -or $visible.Height -lt ($ht-16)){throw 'Window not sufficiently visible'}; "+
+      "$bmp=New-Object System.Drawing.Bitmap($visible.Width,$visible.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); "+
+      "try { $g.CopyFromScreen($visible.Location,[System.Drawing.Point]::Empty,$visible.Size); $bmp.Save('"+target.replaceAll("'","''")+"',[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $bmp.Dispose() }; "+
+      "@{width=$visible.Width;height=$visible.Height;process='chrome';method='GDI.CopyFromScreen foreground window';titleVerified=$true}|ConvertTo-Json -Compress");
+    const meta=JSON.parse(out.trim());
+    assert.equal(meta.titleVerified,true);
+    assert.equal(await zoom(null),expectedZoom);
+    report.screenshots.push({file:filename,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex'),native:true,zoom:expectedZoom,...meta});
+  };
   stage='native_zoom';
   assert.equal(await zoom(1),1);
   await sleep(500);
   report.before=await measure();
   await shot('native-100-before');
+  await nativeShot('window-100-before',1,input);
   stage='nvda_calibration_100';
   assert(fs.existsSync(logPath),'NVDA log unavailable');
   assert(ps("if(-not (Get-Process -Name nvda -ErrorAction SilentlyContinue)){throw 'NVDA absent'}; 'NVDA_RUNNING'").includes('NVDA_RUNNING'));
@@ -154,6 +191,8 @@ try{
   assert(report.before.width/report.after.width>=1.85&&report.before.width/report.after.width<=2.15);
   assert(report.after.scrollWidth<=report.after.clientWidth+1);
   await shot('native-200-before');
+  await nativeShot('window-200-before',2,input);
+  await nativeShot('window-200-button',2,button);
   mark('native_chrome_getzoom_2_and_reflow');
   stage='nvda';
   assert(fs.existsSync(logPath),'NVDA log unavailable');
@@ -190,6 +229,9 @@ try{
   report.pwa=sw;
   assert.deepEqual(report.pageErrors,[]);
   await shot('native-200-after');
+  await nativeShot('window-200-after-result',2,result);
+  assert.equal(report.screenshots.filter(s=>s.native).length,4);
+  mark('four_independent_native_window_captures');
   mark('synthetic_nonexecuting_preview_no_reload_or_pwa');
   report.status='PASS';
 }catch(e){
