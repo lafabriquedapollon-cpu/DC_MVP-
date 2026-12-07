@@ -1,4 +1,4 @@
-name: LOT05 R23 E-F catalog extension LAB
+name: LOT05 R23 E-F agenda finance effects LAB
 on:
   push:
     branches: [review/lot05-r23-ef-20261207]
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        scenario: [catalog]
+        scenario: [agenda, finance, effects]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD
-          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' 'lab/lot05_r23_g2.py' | sort)"
-          python -m py_compile lab/lot05_r23_ef.py lab/lot05_r23_g2.py
+          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' 'lab/lot05_r23_g2.py' 'lab/lot05_r23_extensions.py' 'lab/lot05_r23_g3.py' 'lab/lot05_r23_g4.py' 'lab/lot05_r23_g5.py' | sort)"
+          python -m py_compile lab/lot05_r23_ef.py lab/lot05_r23_g2.py lab/lot05_r23_extensions.py lab/lot05_r23_g3.py lab/lot05_r23_g4.py lab/lot05_r23_g5.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash

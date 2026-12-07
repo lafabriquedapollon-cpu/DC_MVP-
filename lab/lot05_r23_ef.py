@@ -222,6 +222,10 @@ def profile(group):
     if group=="catalog":
         from lab import lot05_r23_g2 as g2
         return g2.TABLES,g2.DEPS,g2.SEMANTIC,g2.seed,g2.consumer_checks,g2.relations,g2.negative_scope,"CATALOG_RELATIONS"
+    if group in ("agenda","finance","effects"):
+        from lab import lot05_r23_g3 as g3,lot05_r23_g4 as g4,lot05_r23_g5 as g5
+        mod,label={"agenda":(g3,"AGENDA_RELATIONS"),"finance":(g4,"FINANCE_RELATIONS"),"effects":(g5,"EFFECT_RELATIONS")}[group]
+        return mod.TABLES,mod.DEPS,mod.SEMANTIC,mod.seed,mod.consumer_checks,mod.relations,mod.negative_scope,label
     raise AssertionError("R23_GROUP")
 
 def expected_markers(group):
@@ -239,7 +243,7 @@ def worker(group):
     from lab.lot05_j44full_iam_persistent_lock import probe,create_marker
     from backend.core.restore_provenance import MARKER
     root=guard()
-    need("r22-r23-" in root.name and group in ("clinical","catalog"),"LAB_CONTEXT")
+    need("r22-r23-" in root.name and group in ("clinical","catalog","agenda","finance","effects"),"LAB_CONTEXT")
     tables,deps,semantic,seed_fn,consumer_fn,relations_fn,negative_fn,relation_label=profile(group)
     attempts=network_guard()
     from backend.main import app
@@ -260,7 +264,9 @@ def worker(group):
         check_schema(schema)
         ef=set(FAMILIES["E"]+FAMILIES["F"])
         expected=set(tables)
-        need(len(ef)==90 and len(expected)==({"clinical":20,"catalog":17}[group]) and
+        counts={"station_print_claim_events":4} if group=="effects" else {}
+        need(len(expected)==len(tables),"GROUP_UNIQUE")
+        need(len(ef)==90 and len(expected)==({"clinical":20,"catalog":17,"agenda":13,"finance":21,"effects":18}[group]) and
              expected<=ef and deps.isdisjoint(ef) and expected|deps<=set(schema) and ef<=set(schema),"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as session:
@@ -271,7 +277,7 @@ def worker(group):
         mark("TWO_TENANTS")
         source_hash=sha(db)
         source_schema,source_rows=offline.inventory(db,key,check_scope=False)
-        need({t for t in ef if source_rows[t]}==expected and all(len(source_rows[t])==2 for t in expected|deps),"POPULATED")
+        need({t for t in ef if source_rows[t]}==expected and all(len(source_rows[t])==counts.get(t,2) for t in expected|deps),"POPULATED")
         mark("POPULATED")
         def refused(path):
             try:
@@ -320,7 +326,7 @@ def worker(group):
             probe(restored)
             mark("RESTART_HOLD")
             for t in tables:
-                need(len(restored_rows[t])==2 and restored_rows[t]==source_rows[t],"ROW_"+t.upper())
+                need(len(restored_rows[t])==counts.get(t,2) and restored_rows[t]==source_rows[t],"ROW_"+t.upper())
                 mark("ROW_"+t.upper())
             need(len(offline.REVIEWED)==8 and set(FAMILIES["A"])==offline.REVIEWED,"WHITELIST")
             for t in tables:
@@ -394,9 +400,9 @@ def launch(group):
 
 if __name__=="__main__":
     try:
-        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in ("clinical","catalog"):
+        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in ("clinical","catalog","agenda","finance","effects"):
             worker(sys.argv[2])
-        elif len(sys.argv)==2 and sys.argv[1] in ("clinical","catalog"):
+        elif len(sys.argv)==2 and sys.argv[1] in ("clinical","catalog","agenda","finance","effects"):
             launch(sys.argv[1])
         else:
             raise AssertionError("R23_GROUP")
