@@ -7,6 +7,11 @@ on:
       - '.github/workflows/lot07-d1-d3-fue0.yml'
       - 'frontend/src/features/multiview/**'
       - 'backend/routers/r5_preferences.py'
+      - 'frontend/src/index.css'
+      - 'frontend/src/assets/fonts/**'
+      - 'frontend/public/fonts/**'
+      - 'frontend/scripts/verify-ui-fonts.mjs'
+      - 'frontend/vite.config.ts'
 permissions:
   contents: read
 jobs:
@@ -132,5 +137,52 @@ jobs:
         with:
           name: lot07-r5-race-report
           path: ${{ runner.temp }}/lot07-race-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+
+  fonts-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned frontend and existing browser harness
+        run: |
+          npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/lot07-font-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+      - name: Offline guarded rehearsal build and cold font rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-fonts.XXXXXXXX")
+          ns="dc-fonts-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          evidence="$RUNNER_TEMP/lot07-font-evidence"
+          mkdir -p "$evidence" "$lab/home"
+          cleanup() {
+            sudo ip netns del "$ns" 2>/dev/null || true
+            rm -rf -- "$lab"
+          }
+          trap cleanup EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$lab/home" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" DIGITALCROWN_ISOLATED_RUNTIME=true RUNNER_TEMP="$RUNNER_TEMP" DC_FONT_LAB="$lab" DC_EVIDENCE="$evidence" DC_BROWSER_TOOLS="$RUNNER_TEMP/lot07-font-browser" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_CHECKOUT="$GITHUB_WORKSPACE" VITE_API_URL='' bash -s <<'LAB'
+          set -euo pipefail
+          test "$(ip -o link show | wc -l)" -eq 1
+          test -n "$DC_CHROME"
+          cd "$DC_CHECKOUT/frontend"
+          node scripts/verify-ui-fonts.mjs
+          npm run build:rehearsal
+          node tests/lot07/fonts-offline.mjs
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot07-fonts-offline
+          path: ${{ runner.temp }}/lot07-font-evidence/
           if-no-files-found: warn
           retention-days: 3
