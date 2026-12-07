@@ -74,6 +74,13 @@ jobs:
           python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
           python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           python -m pip check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install existing frontend and browser harness
+        run: |
+          npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/lot07-restart-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
       - name: Isolated real R5 HTTP and SQLCipher race gate
         shell: bash
         run: |
@@ -112,6 +119,13 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$DC_PYTHON" -B frontend/tests/lot07/j4c-race.py
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/r5-restart.db"
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          export DC_BROWSER_TOOLS="$RUNNER_TEMP/lot07-restart-browser"
+          export DC_CHROME="$(command -v google-chrome || command -v chromium)"
+          export VITE_API_URL=http://127.0.0.1:5198
+          test -n "$DC_CHROME"
+          "$DC_PYTHON" -B frontend/tests/lot07/j4c-restart.py
           LAB
       - uses: actions/upload-artifact@v4
         if: always()
