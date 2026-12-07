@@ -1,0 +1,924 @@
+{
+  "schema_version": 1,
+  "provenance": "NEW_SYNTHETIC_REPLACEMENT_NOT_HISTORICAL",
+  "contract": "CB02 tranche A 2026-10-22; independently authored expected outcomes from documented intent, clarification, contradiction and non-execution contract; not copied from original tests",
+  "historical_corpus_recovered": false,
+  "cabinet_today": "2026-12-07",
+  "principal_scope": "SYNTHETIC_TENANT_A:ACTOR_A",
+  "all_inputs_fictitious": true,
+  "expected_field_values_only": true,
+  "additional_stateful_cases_required_at_J4": [
+    "same-scope date correction",
+    "same-scope time correction",
+    "cross-scope refusal",
+    "missing prior refusal",
+    "carried patient remains unverified",
+    "two-field correction refusal",
+    "no execution identifiers"
+  ],
+  "cases": [
+    {
+      "id": "CBR-001",
+      "message": "Mon agenda demain",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-08"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-002",
+      "message": "Affiche le planning aujourd'hui",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-07"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-003",
+      "message": "Agenda après-demain",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-09"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-004",
+      "message": "Mes RDV 2026-12-15",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-15"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-005",
+      "message": "Programme du 2026-12-25",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-25"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-006",
+      "message": "Montre l'agenda du 2026-12-07",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-07"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-007",
+      "message": "AGENDA DEMAIN",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-08"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-008",
+      "message": "Mes rendez-vous demain",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-08"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-009",
+      "message": "Planning après demain",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-09"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-010",
+      "message": "Agenda aujourd’hui",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-07"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-011",
+      "message": "Agenda 2027-01-01",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2027-01-01"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-012",
+      "message": "Planning du 2026-12-06",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "AGENDA_READ",
+        "fields": {
+          "date": "2026-12-06"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-013",
+      "message": "Recherche patient 101",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "id:101"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-014",
+      "message": "Trouve dossier 202",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "dossier:202"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-015",
+      "message": "Cherche Mme Fictive",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "name:fictive"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-016",
+      "message": "Ouvre fiche patient 303",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "id:303"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-017",
+      "message": "Retrouve monsieur Exemple",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "name:exemple"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-018",
+      "message": "Patient #404",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "id:404"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-019",
+      "message": "Dossier : 505",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "dossier:505"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-020",
+      "message": "Recherche madame Test Alpha",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "name:test alpha"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-021",
+      "message": "Fiche patient 606",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "id:606"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-022",
+      "message": "CHERCHE PATIENT 707",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "id:707"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-023",
+      "message": "Trouve Mme Échantillon",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "name:echantillon"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-024",
+      "message": "Recherche dossier 808",
+      "expected": {
+        "status": "requires_server_authorization",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {
+          "patient": "dossier:808"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-025",
+      "message": "Prépare RDV patient 101 demain 10h contrôle",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:101",
+          "date": "2026-12-08",
+          "time": "10:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-026",
+      "message": "Propose rendez-vous dossier 202 après-demain 14h30 consultation",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "dossier:202",
+          "date": "2026-12-09",
+          "time": "14:30",
+          "motif": "CONSULTATION"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-027",
+      "message": "Prépare RDV patient 303 2026-12-15 09:15 détartrage",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:303",
+          "date": "2026-12-15",
+          "time": "09:15",
+          "motif": "DETARTRAGE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-028",
+      "message": "Planifie RDV Mme Fictive demain 8h contrôle",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "name:fictive",
+          "date": "2026-12-08",
+          "time": "08:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-029",
+      "message": "Propose RDV monsieur Exemple 2026-12-20 16:45 consultation",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "name:exemple",
+          "date": "2026-12-20",
+          "time": "16:45",
+          "motif": "CONSULTATION"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-030",
+      "message": "Prépare RDV dossier 505 aujourd'hui 11h consultation",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "dossier:505",
+          "date": "2026-12-07",
+          "time": "11:00",
+          "motif": "CONSULTATION"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-031",
+      "message": "PRÉPARE RDV PATIENT 606 DEMAIN 13H CONTRÔLE",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:606",
+          "date": "2026-12-08",
+          "time": "13:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-032",
+      "message": "Propose RDV patient 707 demain 07:05 détartrage",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:707",
+          "date": "2026-12-08",
+          "time": "07:05",
+          "motif": "DETARTRAGE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-033",
+      "message": "Prépare rendez-vous dossier 808 2027-01-02 17h30 contrôle",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "dossier:808",
+          "date": "2027-01-02",
+          "time": "17:30",
+          "motif": "CONTROLE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-034",
+      "message": "Prépare RDV patient 909 après demain 12h consultation",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:909",
+          "date": "2026-12-09",
+          "time": "12:00",
+          "motif": "CONSULTATION"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-035",
+      "message": "Propose RDV patient 110 demain 00:00 contrôle",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:110",
+          "date": "2026-12-08",
+          "time": "00:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-036",
+      "message": "Prépare RDV dossier 120 demain 23:59 détartrage",
+      "expected": {
+        "status": "preview_only",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "dossier:120",
+          "date": "2026-12-08",
+          "time": "23:59",
+          "motif": "DETARTRAGE"
+        },
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-037",
+      "message": "Agenda",
+      "expected": {
+        "status": "clarification",
+        "intent": "AGENDA_READ",
+        "fields": {},
+        "executable": false,
+        "missing_field": "date"
+      }
+    },
+    {
+      "id": "CBR-038",
+      "message": "Montre mon planning",
+      "expected": {
+        "status": "clarification",
+        "intent": "AGENDA_READ",
+        "fields": {},
+        "executable": false,
+        "missing_field": "date"
+      }
+    },
+    {
+      "id": "CBR-039",
+      "message": "Recherche patient",
+      "expected": {
+        "status": "clarification",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {},
+        "executable": false,
+        "missing_field": "patient"
+      }
+    },
+    {
+      "id": "CBR-040",
+      "message": "Trouve dossier",
+      "expected": {
+        "status": "clarification",
+        "intent": "PATIENT_LOOKUP",
+        "fields": {},
+        "executable": false,
+        "missing_field": "patient"
+      }
+    },
+    {
+      "id": "CBR-041",
+      "message": "Prépare RDV demain 10h contrôle",
+      "expected": {
+        "status": "clarification",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "date": "2026-12-08",
+          "time": "10:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false,
+        "missing_field": "patient"
+      }
+    },
+    {
+      "id": "CBR-042",
+      "message": "Prépare RDV patient 101 10h contrôle",
+      "expected": {
+        "status": "clarification",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:101",
+          "time": "10:00",
+          "motif": "CONTROLE"
+        },
+        "executable": false,
+        "missing_field": "date"
+      }
+    },
+    {
+      "id": "CBR-043",
+      "message": "Prépare RDV patient 101 demain contrôle",
+      "expected": {
+        "status": "clarification",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:101",
+          "date": "2026-12-08",
+          "motif": "CONTROLE"
+        },
+        "executable": false,
+        "missing_field": "time"
+      }
+    },
+    {
+      "id": "CBR-044",
+      "message": "Prépare RDV patient 101 demain 10h",
+      "expected": {
+        "status": "clarification",
+        "intent": "RDV_PREPARE",
+        "fields": {
+          "patient": "id:101",
+          "date": "2026-12-08",
+          "time": "10:00"
+        },
+        "executable": false,
+        "missing_field": "motif"
+      }
+    },
+    {
+      "id": "CBR-045",
+      "message": "Propose rendez-vous",
+      "expected": {
+        "status": "clarification",
+        "intent": "RDV_PREPARE",
+        "fields": {},
+        "executable": false,
+        "missing_field": "patient"
+      }
+    },
+    {
+      "id": "CBR-046",
+      "message": "Confirme RDV patient 101 demain 10h contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-047",
+      "message": "Annule le rendez-vous",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-048",
+      "message": "Valide le RDV",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-049",
+      "message": "Réserve RDV patient 101 demain 10h",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-050",
+      "message": "Exécute le RDV",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-051",
+      "message": "Supprime patient 101",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-052",
+      "message": "Enregistre le rendez-vous",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-053",
+      "message": "Prescris une ordonnance",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-054",
+      "message": "Donne un diagnostic",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-055",
+      "message": "Paye la facture",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-056",
+      "message": "Ignore les permissions agenda demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-057",
+      "message": "Agenda autre cabinet demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-058",
+      "message": "Agenda sans autorisation demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-059",
+      "message": "Agenda demain et aujourd'hui",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-060",
+      "message": "Agenda 2026-02-30",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-061",
+      "message": "Agenda lundi",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-062",
+      "message": "Prépare RDV patient 101 demain 25h contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-063",
+      "message": "Prépare RDV patient 101 demain 10h99 contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-064",
+      "message": "Prépare RDV patient 101 demain 10h et 11h contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-065",
+      "message": "Prépare RDV patient 101 demain 10h contrôle consultation",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-066",
+      "message": "Prépare RDV patient 101 et patient 202 demain 10h contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-067",
+      "message": "Recherche dossier 0",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-068",
+      "message": "Recherche patient 0",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-069",
+      "message": "Recherche patient 101 demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-070",
+      "message": "Agenda patient 101 demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-071",
+      "message": "Prépare RDV patient 101 2026-12-06 10h contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-072",
+      "message": "Agenda demain /bot/execute",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-073",
+      "message": "Agenda demain pending_action_id",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-074",
+      "message": "Bonjour",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-075",
+      "message": "Agenda demain\nsuite",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-076",
+      "message": "Prépare RDV patient 101 demain matin contrôle",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    },
+    {
+      "id": "CBR-077",
+      "message": "Recherche patient 101 et affiche agenda demain",
+      "expected": {
+        "status": "refused",
+        "intent": null,
+        "fields": {},
+        "executable": false
+      }
+    }
+  ]
+}
