@@ -14,9 +14,9 @@ const {chromium}=require('playwright-core');
 const lab=process.env.DC_LAB_ROOT, evidence=process.env.DC_EVIDENCE;
 const web='http://127.0.0.1:5173', api='http://127.0.0.1:8005';
 const url=web+'/cb02-native-zoom-lab.html';
-const report={schema:'CB02_J6B_WINDOWS_NATIVE_R1',head:process.env.CB02_HEAD,
+const report={schema:'CB02_J6B_WINDOWS_NATIVE_R3',head:process.env.CB02_HEAD,
   scope:'real React component; real Windows Chromium native tab zoom; actual NVDA speech log; synthetic intercepted API only',
-  cases:[],screenshots:[],requests:[],speech:[],pageErrors:[]};
+  cases:[],screenshots:[],requests:[],speech:[],pageErrors:[],diagnostics:[]};
 const mark=name=>{report.cases.push(name);console.log('CB02_NATIVE_PASS '+name)};
 const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
 const send=keys=>{
@@ -25,17 +25,35 @@ const send=keys=>{
   assert(activated.includes('KEY_SENT'));
 };
 const logPath=process.env.CB02_NVDA_LOG;
-const speechLines=()=>fs.existsSync(logPath)?fs.readFileSync(logPath,'utf8').split(/\r?\n/).filter(l=>/Speaking\s*[:\[]/i.test(l)):[];
-async function announced(since,name){
-  for(let i=0;i<50;i++){
-    const lines=speechLines().slice(since);
-    const matching=lines.filter(l=>l.includes(name));
+const readLog=()=>fs.existsSync(logPath)?fs.readFileSync(logPath,'utf8'):'';
+const targets=['Votre demande en français','Comprendre la demande'];
+const speechLines=(text)=>text.split(/\r?\n/).filter(l=>/\bSpeaking\s*[:\[]/i.test(l));
+function speechDiagnostic(checkpoint,label){
+  const all=readLog();
+  const fresh=all.slice(checkpoint);
+  const lines=speechLines(fresh);
+  // Only counts and known fixture labels; never publish raw desktop speech.
+  const diag={label,logChars:all.length,checkpoint,freshChars:fresh.length,
+    totalSpeechEvents:speechLines(all).length,freshSpeechEvents:lines.length,
+    matchingLabels:targets.map(t=>({label:t,count:lines.filter(l=>l.normalize('NFC').includes(t)).length})),
+    focusEventMentions:(fresh.match(/gainFocus|event_gainFocus|focusEntered/gi)||[]).length,
+    errorMentions:(fresh.match(/ERROR|Traceback|CRITICAL/gi)||[]).length,
+    speechModeMentions:(fresh.match(/speech mode|SpeechMode/gi)||[]).length};
+  report.diagnostics.push(diag);
+  console.log('CB02_NATIVE_NVDA_DIAG='+JSON.stringify(diag));
+}
+async function announced(checkpoint,name,phase){
+  for(let i=0;i<75;i++){
+    const all=readLog();
+    assert(all.length>=checkpoint,'NVDA log reset during observation');
+    const matching=speechLines(all.slice(checkpoint)).filter(l=>l.normalize('NFC').includes(name));
     if(matching.length){
-      report.speech.push({control:name,source:'NVDA speech log',matchingLineCount:matching.length,phrase:name});
+      report.speech.push({control:name,phase,source:'NVDA speech log',matchingLineCount:matching.length,phrase:name});
       return;
     }
     await sleep(200);
   }
+  speechDiagnostic(checkpoint,phase+'_'+name);
   throw new Error('No fresh NVDA speech event for '+name);
 }
 async function ready(){
@@ -55,7 +73,7 @@ try{
   ctx=await chromium.launchPersistentContext(path.join(lab,'chrome-profile'),{
     headless:false,viewport:null,
     args:['--disable-extensions-except='+ext,'--load-extension='+ext,
-      '--window-size=1280,900','--disable-background-networking','--disable-sync',
+      '--window-size=1280,900','--force-renderer-accessibility','--disable-background-networking','--disable-sync',
       '--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       // Use Chromium's native proxy arguments, not the Playwright proxy wrapper.
       // Subtract implicit loopback exemptions; allow only the Vite lab origin.
@@ -106,6 +124,29 @@ try{
   await sleep(500);
   report.before=await measure();
   await shot('native-100-before');
+  stage='nvda_calibration_100';
+  assert(fs.existsSync(logPath),'NVDA log unavailable');
+  assert(ps("if(-not (Get-Process -Name nvda -ErrorAction SilentlyContinue)){throw 'NVDA absent'}; 'NVDA_RUNNING'").includes('NVDA_RUNNING'));
+  // CDP AX tree is diagnostic only; it does not substitute for NVDA speech.
+  const cdp=await ctx.newCDPSession(page);
+  const ax=await cdp.send('Accessibility.getFullAXTree');
+  const axNames=ax.nodes.filter(n=>!n.ignored).map(n=>n.name?.value);
+  assert(targets.every(t=>axNames.includes(t)),'Required controls absent in browser accessibility tree');
+  report.browserAX={requiredControlsPresent:true};
+  await cdp.detach();
+  // Re-establish actual native focus at 100% and require one fresh control
+  // announcement before testing 200%. This separates capture setup from zoom.
+  await page.bringToFront();
+  await button.focus();
+  await sleep(1000);
+  let calibrationCheckpoint=readLog().length;
+  send('+{TAB}');
+  await sleep(500);
+  assert(await input.evaluate(e=>document.activeElement===e));
+  await announced(calibrationCheckpoint,targets[0],'calibration_100');
+  assert.equal(await zoom(null),1);
+  mark('nvda_fresh_calibration_100');
+  stage='native_zoom';
   assert.equal(await zoom(2),2);
   await sleep(700);
   report.after=await measure();
@@ -120,17 +161,17 @@ try{
   await page.bringToFront();
   await button.focus();
   await sleep(1000);
-  let checkpoint=speechLines().length;
+  let checkpoint=readLog().length;
   send('+{TAB}');
   await sleep(500);
   assert(await input.evaluate(e=>document.activeElement===e));
-  await announced(checkpoint,'Votre demande en français');
+  await announced(checkpoint,'Votre demande en français','native_200_input');
   assert.equal(await zoom(null),2);
-  checkpoint=speechLines().length;
+  checkpoint=readLog().length;
   send('{TAB}');
   await sleep(500);
   assert(await button.evaluate(e=>document.activeElement===e));
-  await announced(checkpoint,'Comprendre la demande');
+  await announced(checkpoint,'Comprendre la demande','native_200_button');
   assert.equal(await zoom(null),2);
   assert.equal(await input.inputValue(),'Mon agenda demain');
   assert(await button.isEnabled());
