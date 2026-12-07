@@ -251,6 +251,33 @@ try:
             rev=2
         race(name,actor,case_sid,case_h,record(tenant,actor,case_sid,"core",46),
              record(tenant,actor,case_sid,"iconic",58),rev,ops)
+    # Real SQLCipher audit failure: abort the INSERT via a temporary LAB trigger.
+    # Do not mock route, DB write or transaction; verify the preference also rolls back.
+    audit_table=models.AuditLog.__table__.name
+    assert audit_table.isidentifier()
+    before_failure=snapshot(actor,sid)
+    empty_before=snapshot(actor,sid2)
+    trigger="lot07_lab_reject_r5_audit"
+    with engine.begin() as c:
+        c.execute(sa.text(f'CREATE TRIGGER "{trigger}" BEFORE INSERT ON "{audit_table}" '
+                          "WHEN NEW.resource_type='R5DesktopPreference' "
+                          "BEGIN SELECT RAISE(ABORT, 'LOT07_AUDIT_FAILURE'); END"))
+    try:
+        assert put(h,b,3).status_code==500
+        assert snapshot(actor,sid)==before_failure
+        assert undo(h,3).status_code==500
+        assert snapshot(actor,sid)==before_failure
+        assert put(h2,record(tenant,actor,sid2),0).status_code==500
+        assert snapshot(actor,sid2)==empty_before
+        mark("ATOMIC_AUDIT_FAILURE_ROLLS_BACK_ALL_THREE_MUTATIONS")
+    finally:
+        with engine.begin() as c:
+            c.execute(sa.text(f'DROP TRIGGER "{trigger}"'))
+    assert expect(undo(h,2),409)["detail"]=="REVISION_CONFLICT"
+    assert snapshot(actor,sid)==before_failure
+    assert expect(put(h,b,3),200)=={"revision":4,"record":b,"canRollback":True}
+    assert snapshot(actor,sid)=={"revision":4,"record":b,"previous":a,"audit":4}
+    mark("STALE_ROLLBACK_AND_RETRY_AFTER_AUDIT_FAILURE")
     assert clinical_snapshot()==unchanged
     assert media_snapshot()==media_before
     with engine.connect() as c:

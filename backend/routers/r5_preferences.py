@@ -10,6 +10,9 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.orm import Session
 
 from backend import database, models
@@ -110,6 +113,57 @@ def _record(db: Session, user: models.User, station: models.WorkstationMode):
         models.R5DesktopPreference.workstation_id == station.id,
     ).first()
 
+def _revision_conflict(db: Session):
+    db.rollback()
+    raise HTTPException(status_code=409,detail="REVISION_CONFLICT")
+
+def _write_preference(db: Session, user: models.User, station: models.WorkstationMode,
+                      expected: int, clean: dict, previous: Optional[dict],
+                      action: str, request: Request):
+    """CAS on the independently authenticated principal; audit in the same transaction."""
+    table=models.R5DesktopPreference.__table__
+    scope=dict(employer_id=_employer_id(user),user_id=user.id,workstation_id=station.id)
+    try:
+        if expected == 0:
+            dialect=db.get_bind().dialect.name
+            if dialect == "sqlite":
+                insert=sqlite_insert
+            elif dialect == "postgresql":
+                insert=postgres_insert
+            else:
+                raise RuntimeError("Unsupported R5 persistence dialect")
+            # Only a collision on this exact unique scope is a revision conflict.
+            # Other integrity/storage errors propagate and roll back.
+            statement=insert(table).values(**scope,payload=clean,previous_payload=None,revision=1)
+            statement=statement.on_conflict_do_nothing(
+                index_elements=[table.c.employer_id,table.c.user_id,table.c.workstation_id])
+        else:
+            statement=update(table).where(
+                table.c.employer_id==scope["employer_id"],
+                table.c.user_id==scope["user_id"],
+                table.c.workstation_id==scope["workstation_id"],
+                table.c.revision==expected,
+            ).values(payload=clean,previous_payload=previous,revision=expected+1)
+        result=db.execute(statement)
+        if result.rowcount == 0:
+            _revision_conflict(db)
+        if result.rowcount != 1:
+            raise RuntimeError("Unexpected R5 write cardinality")
+        _add_audit_entry(db,user=user,action=action,resource_type="R5DesktopPreference",
+                         resource_id=scope["workstation_id"],
+                         details=("Nonclinical preference rollback; payload omitted."
+                                  if action=="R5_PREF_ROLLBACK" else
+                                  "Nonclinical preference changed; payload omitted."),
+                         request=request)
+        # Capture the committed mutation's response, not a later concurrent read
+        # of an expired ORM instance after commit.
+        reply={"revision":expected+1,"record":clean,"canRollback":previous is not None}
+        db.commit()
+        return reply
+    except Exception:
+        db.rollback()
+        raise
+
 def _reply(row):
     return {"revision":row.revision if row else 0,"record":row.payload if row else None,
             "canRollback":bool(row and row.previous_payload)}
@@ -128,22 +182,9 @@ def put_preference(payload: PutPreference, request: Request, db: Session = Depen
     old=_record(db,current_user,station)
     revision=old.revision if old else 0
     if payload.expectedRevision != revision:
-        raise HTTPException(status_code=409,detail="REVISION_CONFLICT")
-    if old:
-        old.previous_payload=old.payload
-        old.payload=clean
-        old.revision+=1
-        row=old
-    else:
-        row=models.R5DesktopPreference(employer_id=_employer_id(current_user),
-            user_id=current_user.id,workstation_id=station.id,
-            payload=clean,previous_payload=None,revision=1)
-        db.add(row)
-    _add_audit_entry(db,user=current_user,action="R5_PREF_SAVED",resource_type="R5DesktopPreference",
-                     resource_id=station.id,details="Nonclinical preference changed; payload omitted.",
-                     request=request)
-    db.commit()
-    return _reply(row)
+        _revision_conflict(db)
+    return _write_preference(db,current_user,station,revision,clean,
+                             old.payload if old else None,"R5_PREF_SAVED",request)
 
 @router.post("/rollback")
 def rollback_preference(payload: UndoPreference,request: Request,db: Session = Depends(get_db),
@@ -151,16 +192,10 @@ def rollback_preference(payload: UndoPreference,request: Request,db: Session = D
     station=_scope(request,db,current_user)
     row=_record(db,current_user,station)
     if row is None or row.revision != payload.expectedRevision:
-        raise HTTPException(status_code=409,detail="REVISION_CONFLICT")
+        _revision_conflict(db)
     if row.previous_payload is None:
         raise HTTPException(status_code=409,detail="NO_PREVIOUS_PREFERENCE")
     previous=PreferencePayload.model_validate(row.previous_payload)
     clean=_validate_payload(previous,current_user,station)
-    row.previous_payload=row.payload
-    row.payload=clean
-    row.revision+=1
-    _add_audit_entry(db,user=current_user,action="R5_PREF_ROLLBACK",resource_type="R5DesktopPreference",
-                     resource_id=station.id,details="Nonclinical preference rollback; payload omitted.",
-                     request=request)
-    db.commit()
-    return _reply(row)
+    return _write_preference(db,current_user,station,payload.expectedRevision,clean,
+                             row.payload,"R5_PREF_ROLLBACK",request)
