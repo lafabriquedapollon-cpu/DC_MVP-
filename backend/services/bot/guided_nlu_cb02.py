@@ -199,13 +199,22 @@ def parse_guided_french(
         changing_date = bool(re.search(r"\bdate\b", text))
         if changing_time == changing_date:
             return _refuse("Précisez un seul champ à corriger : date ou heure.")
-        value, error = (_time(text) if changing_time else _day(text, cabinet_today))
-        if error or value is None:
-            return _refuse(error or "Nouvelle valeur requise.")
-        if changing_time and _day(text, cabinet_today)[0] is not None:
+        # Validate both temporal fields, including errors in the field not
+        # being edited. Never silently discard contradictory or invalid input.
+        target_day, day_error = _day(text, cabinet_today)
+        clock, time_error = _time(text)
+        patient, patient_error = _patient(text)
+        if day_error or time_error or patient_error:
+            return _refuse(day_error or time_error or patient_error)
+        if patient is not None or re.search(r"\b(?:patient|dossier|mme|madame|monsieur|mr)\b", text):
+            return _refuse("Correction d'identité patient hors périmètre.")
+        if any(re.search(r"\b" + re.escape(key) + r"\b", text) for key in MOTIFS):
+            return _refuse("Correction de motif hors périmètre.")
+        if (changing_time and target_day is not None) or (changing_date and clock is not None):
             return _refuse("Correction de deux champs refusée.")
-        if changing_date and _time(text)[0] is not None:
-            return _refuse("Correction de deux champs refusée.")
+        value = clock if changing_time else target_day
+        if value is None:
+            return _refuse("Nouvelle valeur requise.")
         # Carried patient text is still NOT a selected/authorized dossier.
         updated = {k: {**v, "source": ("carried_unverified_patient"
                                       if k == "patient" else "carried_prior_draft")}
