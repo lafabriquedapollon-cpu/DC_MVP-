@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD
-          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' 'lab/lot05_r23_g2.py' 'lab/lot05_r23_extensions.py' 'lab/lot05_r23_g3.py' 'lab/lot05_r23_g4.py' 'lab/lot05_r23_g5.py' 'lab/lot05_r23_assignment.py' | sort)"
-          python -m py_compile lab/lot05_r23_ef.py lab/lot05_r23_g2.py lab/lot05_r23_extensions.py lab/lot05_r23_g3.py lab/lot05_r23_g4.py lab/lot05_r23_g5.py lab/lot05_r23_assignment.py
+          test "$(git diff --name-only 1c02c596f1989d3306b2ed8690183159bb3ac854 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r23-ef.yml' 'lab/lot05_r23_ef.py' 'lab/lot05_r23_g2.py' 'lab/lot05_r23_extensions.py' 'lab/lot05_r23_g3.py' 'lab/lot05_r23_g4.py' 'lab/lot05_r23_g5.py' 'lab/lot05_r23_assignment.py' 'backend/routers/patient_practitioner_p2.py' | sort)"
+          python -m py_compile lab/lot05_r23_ef.py lab/lot05_r23_g2.py lab/lot05_r23_extensions.py lab/lot05_r23_g3.py lab/lot05_r23_g4.py lab/lot05_r23_g5.py lab/lot05_r23_assignment.py backend/routers/patient_practitioner_p2.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash

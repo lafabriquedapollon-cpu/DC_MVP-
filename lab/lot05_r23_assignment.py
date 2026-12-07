@@ -1,6 +1,7 @@
 """R23 residual assignment LAB: independently verify the real GET fails closed.
 
-No product change, patient data, migration, permissions or admission expansion.
+Regression for the narrowly scoped GET fix; no patient data, migration,
+permissions or admission expansion.
 A FK-valid cross-tenant corruption is injected only in a disposable copy.
 """
 import shutil
@@ -87,22 +88,36 @@ def negative_scope(root,restored,key,owners):
             return c
         engine=create_engine(database.engine.url.set(database=str(copy)),module=cipher,
                   creator=connect,poolclass=NullPool,hide_parameters=True)
+        cases=(
+            ("UPDATE patient_practitioner_assignments SET practitioner_id=:p WHERE id=1",
+             {"p":b["practitioner"]},"ASSIGNMENT_CROSS_TENANT_EXPOSED"),
+            ("UPDATE users SET is_active=0 WHERE id=:p",
+             {"p":a["practitioner"]},"ASSIGNMENT_INACTIVE_EXPOSED"),
+            ("UPDATE users SET approval_status='pending' WHERE id=:p",
+             {"p":a["practitioner"]},"ASSIGNMENT_UNAPPROVED_EXPOSED"),
+            ("UPDATE users SET role='ADMIN' WHERE id=:p",
+             {"p":a["practitioner"]},"ASSIGNMENT_NON_DENTIST_EXPOSED"),
+        )
         try:
-            with Session(engine) as db:
-                try:
-                    need(db.execute(text("UPDATE patient_practitioner_assignments SET practitioner_id=:p WHERE id=1"),
-                                    {"p":b["practitioner"]}).rowcount==1,"ASSIGNMENT_CORRUPTION")
-                    need(db.execute(text("PRAGMA foreign_key_check")).first() is None,"ASSIGNMENT_FK_VALID")
-                    owner=db.get(models.User,a["tenant"])
+            for sql,params,reason in cases:
+                with Session(engine) as db:
                     try:
+                        need(db.execute(text(sql),params).rowcount==1,"ASSIGNMENT_CORRUPTION")
+                        need(db.execute(text("PRAGMA foreign_key_check")).first() is None,"ASSIGNMENT_FK_VALID")
+                        owner=db.get(models.User,a["tenant"])
                         result=get_patient_practitioner(a["patient"],db,owner)
-                        fail_closed=result["practitioner"] is None
-                    except HTTPException as exc:
-                        fail_closed=exc.status_code in (403,404)
-                finally:
-                    db.rollback()
+                        need(result=={"patient_id":a["patient"],"practitioner":None},reason)
+                        # The GET must not clear or rewrite the historical assignment.
+                        retained=db.execute(text("SELECT practitioner_id FROM patient_practitioner_assignments WHERE id=1")).scalar_one()
+                        expected=b["practitioner"] if reason=="ASSIGNMENT_CROSS_TENANT_EXPOSED" else a["practitioner"]
+                        need(retained==expected,"ASSIGNMENT_READ_MUTATION")
+                    finally:
+                        db.rollback()
+                need(offline.inventory(copy,key,check_scope=False)==original,"ASSIGNMENT_CONSUMER_ROLLBACK")
+                with Session(engine) as db:
+                    owner=db.get(models.User,a["tenant"])
+                    result=get_patient_practitioner(a["patient"],db,owner)
+                    need(result["practitioner"]["id"]==a["practitioner"],"ASSIGNMENT_POSITIVE_AFTER_ROLLBACK")
         finally:
             engine.dispose()
-        need(offline.inventory(copy,key,check_scope=False)==original,"ASSIGNMENT_CONSUMER_ROLLBACK")
-    need(fail_closed,"ASSIGNMENT_CROSS_TENANT_EXPOSED")
     mark("ASSIGNMENT_GET_FAIL_CLOSED")
