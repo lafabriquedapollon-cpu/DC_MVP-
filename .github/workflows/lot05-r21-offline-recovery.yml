@@ -12,12 +12,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, windows-latest]
+        scenario: [negative, early_a, early_b]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    timeout-minutes: 150
     env:
       ENVIRONMENT: e2e_install_rehearsal
       PYTHONDONTWRITEBYTECODE: '1'
+      R21_SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,7 +53,7 @@ jobs:
           "$venv/bin/python" -m pip check
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery "$R21_SCENARIO"
           git diff --exit-code
       - name: Windows isolated runtime
         if: runner.os == 'Windows'
@@ -71,7 +73,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
             & $py -m pip check
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
-            & $py -B -m lab.lot05_r21_offline_recovery
+            & $py -B -m lab.lot05_r21_offline_recovery $env:R21_SCENARIO
             if ($LASTEXITCODE -ne 0) { throw 'R21_WINDOWS_FAILED' }
             git diff --exit-code
             if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }

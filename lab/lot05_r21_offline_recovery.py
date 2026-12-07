@@ -20,6 +20,19 @@ MARKS=("WORKER_CRASH","BINDING","WRONG_APPROVAL","WRONG_JOB","LOCK_REFUSAL",
        "IDEMPOTENT","EXACT_DB_ROWS","EXACT_MEDIA","RESCUES_UNCHANGED",
        "QUARANTINE_AND_APPLY_HOLD","SOURCE_UNCHANGED")
 TERMINAL="R21_19_CHECKS_COMPLETE_KEEP_HOLD"
+NEGATIVE_MARKS=("NEG_TARGET_SIDECARS","NEG_RESCUE_SIDECARS","NEG_VAULT",
+    "NEG_ARCHIVE","NEG_DUPLICATE_JOB","NEG_PREMATURE_DONE","NEG_WRONG_INTENT",
+    "NEG_TRUNCATED_INTENT","NEG_DB_STAGE","NEG_MEDIA_STAGE","NEG_WRONG_DONE",
+    "NEG_MISSING_INTENT","NEG_FINAL_RECOVERY")
+GROUPS={"negative":("negative",),"early_a":("before_db","after_db","before_media"),
+        "early_b":("media_moved","success","rollback")}
+EARLY_MARKS=("WORKER_STATE","RECOVERY_EXACT_HOLD")
+def expected_evidence(scenario):
+    if scenario=="baseline":
+        return ["R21_"+m+"_PASS" for m in MARKS]+[TERMINAL]
+    if scenario=="negative":
+        return ["R21_"+m+"_PASS" for m in NEGATIVE_MARKS]+["R21_13_NEGATIVES_COMPLETE_KEEP_HOLD"]
+    return ["R21_"+scenario.upper()+"_"+m+"_PASS" for m in EARLY_MARKS]+["R21_"+scenario.upper()+"_COMPLETE_KEEP_HOLD"]
 def need(ok, code):
     if not ok:
         raise AssertionError("R21_TEST_"+code)
@@ -37,9 +50,37 @@ import os,sys
 from backend.services.guided_restore_worker import GuidedRestoreWorker
 class CrashWorker(GuidedRestoreWorker):
     @staticmethod
+    def _apply_database(*args,**kwargs):
+        if sys.argv[3]=="before_db":
+            os._exit(73)
+        GuidedRestoreWorker._apply_database(*args,**kwargs)
+        if sys.argv[3]=="after_db":
+            os._exit(73)
+    @staticmethod
     def _apply_media(*args,**kwargs):
+        mode=sys.argv[3]
+        if mode=="before_media":
+            os._exit(73)
+        if mode=="media_moved":
+            # Interrupt the actual worker immediately after the real rename of
+            # the active media to its rescue. No replacement implementation.
+            original=os.replace
+            def interrupt(src,dst,*a,**kw):
+                result=original(src,dst,*a,**kw)
+                if Path(src)==args[1] and Path(dst)==args[2]:
+                    os._exit(73)
+                return result
+            os.replace=interrupt
+            try:
+                GuidedRestoreWorker._apply_media(*args,**kwargs)
+            finally:
+                os.replace=original
+            raise AssertionError("R21_EXPECTED_RENAME_NOT_OBSERVED")
         GuidedRestoreWorker._apply_media(*args,**kwargs)
-        os._exit(73)
+        if mode=="rollback":
+            raise RuntimeError("R21_SYNTHETIC_ROLLBACK_INJECTION")
+        if mode!="success":
+            os._exit(73)
     @staticmethod
     def _launch_app(*args,**kwargs):
         raise AssertionError("UNEXPECTED_RESTART")
@@ -103,7 +144,9 @@ sys.settrace(r21_trace)
 try:
     result=recover(*sys.argv[1:4],checkpoint=checkpoint)
 except Exception as exc:
-    print("R21_CHILD_REFUSED "+type(exc).__name__,flush=True)
+    reason=str(exc)
+    safe=(" "+reason) if type(exc).__name__=="RecoveryRefused" and re.fullmatch(r"R21_[A-Z_]+",reason) else ""
+    print("R21_CHILD_REFUSED "+type(exc).__name__+safe,flush=True)
     sys.exit(3)
 print(result,flush=True)
 """
@@ -122,7 +165,7 @@ def child(code,*args):
             print(line,flush=True)
     return p
 
-def fixture():
+def fixture(scenario):
     from sqlcipher3 import dbapi2 as cipher
     from cryptography.fernet import Fernet
     from backend.core.key_material import sqlcipher_passphrase
@@ -209,7 +252,12 @@ def fixture():
             print("R21DIAG_INHERITED_ACL_PASS",flush=True)
         finally:
             probe_dir.rmdir()
-    p=child(WORKER,job_id,str(dead.pid))
+    mode="post_media" if scenario in ("baseline","negative") else scenario
+    p=child(WORKER,job_id,str(dead.pid),mode)
+    if scenario not in ("baseline","negative"):
+        verify_early(scenario,p,root,case,data,media,db,other,original_db,original_media,
+                     directory,job_id,job_path,vault,sealed)
+        return
     if p.returncode!=73 or sha(db)!=sha(other) or not (media/"new.txt").exists():
         state=json.loads(job_path.read_text(encoding="utf-8")).get("status")
         if state in ("scheduled","rescue_verified","applying_quarantined","database_swapped","rolling_back_quarantined","rollback_recovery_required","recovery_failed","recovery_required"):
@@ -217,6 +265,9 @@ def fixture():
         print("R21DIAG_WORKER_EXIT "+str(p.returncode),flush=True)
         print("R21DIAG_BINDING_"+("PRESENT" if (data/".dc-r21-binding.json").is_file() else "ABSENT"),flush=True)
     need(p.returncode==73 and sha(db)==sha(other) and (media/"new.txt").exists(),"WORKER_CRASH")
+    if scenario=="negative":
+        verify_negatives(root,case,data,media,db,original_db,original_media,directory,job_id,job_path,vault,sealed)
+        return
     mark("WORKER_CRASH")
     binding=data/".dc-r21-binding.json"
     job_sha=sha(job_path)
@@ -321,7 +372,169 @@ def fixture():
     mark("SOURCE_UNCHANGED")
     print(TERMINAL,flush=True)
 
-def launch():
+
+def recovery_call(data,directory,job_id):
+    return child(RECOVER,job_id,sha(directory/"job.json"),sha(data/".dc-r21-binding.json"),"")
+
+def final_oracle(root,case,data,media,db,original_db,original_media,directory,vault,sealed):
+    from backend.core.restore_provenance import active_lock_paths,assert_not_restore_staging,DENIAL
+    from backend.services.guided_restore import GuidedRestoreService
+    from backend.core.key_material import sqlcipher_passphrase
+    from sqlcipher3 import dbapi2 as cipher
+    hold,lock=active_lock_paths(db)
+    need(sha(db)==original_db and snapshot(media)==original_media,"DELTA_FINAL")
+    need(vault.read_bytes()==b"SYNTHETIC_R21_VAULT" and all(sha(p)==h for p,h in sealed.items()),"DELTA_SOURCE")
+    need(hold.is_dir() and not any(hold.iterdir()) and lock.read_bytes()==b"RESTORE_ACTIVE_HOLD_V1\n","DELTA_HOLD")
+    need(GuidedRestoreService.runtime_apply_supported() is False,"DELTA_APPLY")
+    try:
+        assert_not_restore_staging(os.environ["DATABASE_URL"])
+    except RuntimeError as exc:
+        need(str(exc)==DENIAL,"DELTA_DENIAL")
+    else:
+        raise AssertionError("R21_DELTA_BOOT_ALLOWED")
+    con=cipher.connect(db.as_uri()+"?mode=ro",uri=True)
+    try:
+        con.execute("PRAGMA key = '"+sqlcipher_passphrase()+"'")
+        need(con.execute("PRAGMA integrity_check").fetchone()==("ok",)
+             and con.execute("PRAGMA foreign_key_check").fetchone() is None
+             and con.execute("SELECT * FROM users").fetchall()==[(1,"synthetic-before")]
+             and con.execute("SELECT * FROM patients").fetchall()==[(2,1,"synthetic-before")],"DELTA_ROWS")
+    finally:
+        con.close()
+    need(sha(db)==original_db and not any(Path(str(db)+s).exists() for s in ("-wal","-shm","-journal")),"DELTA_SIDECARS")
+
+def verify_early(scenario,p,root,case,data,media,db,other,original_db,original_media,directory,job_id,job_path,vault,sealed):
+    expected={
+        "before_db":(73,"applying_quarantined",original_db,"old",False),
+        "after_db":(73,"applying_quarantined",sha(other),"old",False),
+        "before_media":(73,"database_swapped",sha(other),"old",False),
+        "media_moved":(73,"database_swapped",sha(other),"absent",True),
+        "success":(4,"recovery_required",sha(other),"new",True),
+        "rollback":(2,"rollback_recovery_required",original_db,"old",False),
+    }[scenario]
+    rc,status,db_hash,media_state,live=expected
+    job=json.loads(job_path.read_text(encoding="utf-8"))
+    rescue=directory/"rescue"
+    binding=data/".dc-r21-binding.json"
+    if p.returncode!=rc:
+        print("R21DIAG_EARLY_EXIT "+str(p.returncode),flush=True)
+    need(p.returncode==rc and job["status"]==status and sha(db)==db_hash,"EARLY_STATE")
+    if media_state=="old":
+        need(snapshot(media)==original_media,"EARLY_MEDIA_OLD")
+    elif media_state=="new":
+        need((media/"new.txt").read_bytes()==b"synthetic-after-media" and not (media/"old.txt").exists(),"EARLY_MEDIA_NEW")
+    else:
+        need(not media.exists(),"EARLY_MEDIA_ABSENT")
+    need((rescue/"media-live").exists()==live,"EARLY_LIVE_RESCUE")
+    if live:
+        need(snapshot(rescue/"media-live")==original_media,"EARLY_LIVE_EXACT")
+    need(binding.is_file() and sha(rescue/"db"/"clinical_vault.db")==original_db
+         and snapshot(rescue/"media-before")==original_media,"EARLY_RESCUE")
+    rescues=snapshot(rescue)
+    journal_hash=sha(job_path)
+    bind_hash=sha(binding)
+    # The interrupted R20 prepared media is evidence, not a cleanup target.
+    orphan={p.name:snapshot(p) for p in case.glob(".guided-restore-media-*")}
+    need((len(orphan)==1)==(scenario=="media_moved"),"EARLY_ORPHAN")
+    mark(scenario.upper()+"_WORKER_STATE")
+    p=recovery_call(data,directory,job_id)
+    need(p.returncode==0 and "ROLLED_BACK_HOLD" in p.stdout.splitlines(),"EARLY_RECOVER")
+    final_oracle(root,case,data,media,db,original_db,original_media,directory,vault,sealed)
+    need(snapshot(rescue)==rescues and sha(job_path)==journal_hash and sha(binding)==bind_hash
+         and {p.name:snapshot(p) for p in case.glob(".guided-restore-media-*")}==orphan,"EARLY_IMMUTABLE")
+    complete=snapshot(root)
+    p=recovery_call(data,directory,job_id)
+    need(p.returncode==0 and "ALREADY_ROLLED_BACK_HOLD" in p.stdout.splitlines()
+         and snapshot(root)==complete,"EARLY_IDEMPOTENT")
+    mark(scenario.upper()+"_RECOVERY_EXACT_HOLD")
+    print("R21_"+scenario.upper()+"_COMPLETE_KEEP_HOLD",flush=True)
+
+def verify_negatives(root,case,data,media,db,original_db,original_media,directory,job_id,job_path,vault,sealed):
+    binding=data/".dc-r21-binding.json"
+    rescue=directory/"rescue"
+    intent=directory/"r21-intent.json"
+    done=directory/"r21-done.json"
+    db_stage=data/".r21-prepared.db"
+    media_stage=case/".r21-prepared-media"
+    record={"version":1,"decision":"ROLLBACK_ONLY_KEEP_HOLD","restore_id":job_id,
+            "job_sha256":sha(job_path),"binding_sha256":sha(binding)}
+    record_bytes=json.dumps(record,sort_keys=True,separators=(",",":")).encode()
+    clean=snapshot(root)
+    def refusal(expected):
+        before=snapshot(root)
+        p=recovery_call(data,directory,job_id)
+        need(p.returncode==3 and ("R21_CHILD_REFUSED "+expected) in p.stdout.splitlines(),"NEG_WRONG_REFUSAL")
+        need(snapshot(root)==before,"NEG_MUTATION")
+    def file_case(path,content,expected):
+        existed=path.exists()
+        original=path.read_bytes() if existed else None
+        path.write_bytes(content)
+        try:
+            refusal(expected)
+        finally:
+            if existed:
+                path.write_bytes(original)
+            else:
+                path.unlink()
+    for suffix in ("-wal","-shm","-journal"):
+        file_case(Path(str(db)+suffix),b"synthetic-sidecar","RecoveryRefused R21_SIDECAR")
+    mark("NEG_TARGET_SIDECARS")
+    for suffix in ("-wal","-shm","-journal"):
+        file_case(Path(str(rescue/"db"/"clinical_vault.db")+suffix),b"synthetic-sidecar","RecoveryRefused R21_SIDECAR")
+    mark("NEG_RESCUE_SIDECARS")
+    for target in (vault,rescue/"license_vault.bin"):
+        file_case(target,b"synthetic-bad-vault","RecoveryRefused R21_VAULT")
+    mark("NEG_VAULT")
+    for target in (directory/"source.upload",directory/"database.enc",directory/"media.enc"):
+        file_case(target,b"synthetic-bad-archive","ValueError")
+    mark("NEG_ARCHIVE")
+    duplicate=directory.parent/uuid.uuid4().hex
+    mkdir(duplicate)
+    try:
+        refusal("RecoveryRefused R21_AMBIGUOUS_JOB")
+    finally:
+        duplicate.rmdir()
+    mark("NEG_DUPLICATE_JOB")
+    file_case(done,record_bytes,"RecoveryRefused R21_INITIAL_STATE")
+    mark("NEG_PREMATURE_DONE")
+    file_case(intent,json.dumps({**record,"decision":"RELEASE"}).encode(),"RecoveryRefused R21_INTENT")
+    mark("NEG_WRONG_INTENT")
+    file_case(intent,b"{","JSONDecodeError")
+    mark("NEG_TRUNCATED_INTENT")
+    intent.write_bytes(record_bytes)
+    try:
+        file_case(db_stage,b"synthetic-partial-db","RecoveryRefused R21_DB_STAGE")
+        mark("NEG_DB_STAGE")
+        mkdir(media_stage)
+        try:
+            (media_stage/"partial").write_bytes(b"synthetic-partial-media")
+            refusal("RecoveryRefused R21_MEDIA_STAGE")
+        finally:
+            shutil.rmtree(media_stage)
+        mark("NEG_MEDIA_STAGE")
+    finally:
+        intent.unlink()
+    need(snapshot(root)==clean,"NEG_FIXTURE_RESTORED")
+    p=recovery_call(data,directory,job_id)
+    need(p.returncode==0 and "ROLLED_BACK_HOLD" in p.stdout.splitlines(),"NEG_RECOVER")
+    complete=snapshot(root)
+    file_case(done,json.dumps({**record,"decision":"RELEASE"}).encode(),"RecoveryRefused R21_DONE_MISMATCH")
+    mark("NEG_WRONG_DONE")
+    original=intent.read_bytes()
+    intent.unlink()
+    try:
+        refusal("RecoveryRefused R21_INITIAL_STATE")
+    finally:
+        intent.write_bytes(original)
+    mark("NEG_MISSING_INTENT")
+    p=recovery_call(data,directory,job_id)
+    need(p.returncode==0 and "ALREADY_ROLLED_BACK_HOLD" in p.stdout.splitlines()
+         and snapshot(root)==complete,"NEG_FINAL_IDEMPOTENT")
+    final_oracle(root,case,data,media,db,original_db,original_media,directory,vault,sealed)
+    mark("NEG_FINAL_RECOVERY")
+    print("R21_13_NEGATIVES_COMPLETE_KEEP_HOLD",flush=True)
+
+def launch(scenario):
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     prefix="dc-j41-win-r21-" if os.name=="nt" else "dc-r21-"
@@ -359,9 +572,9 @@ def launch():
             env=env,capture_output=True,text=True,timeout=90)
         need(p.returncode==0 and len(p.stdout.strip())==64,"FINGERPRINT")
         env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=p.stdout.strip()
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r21_offline_recovery","fixture"],
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r21_offline_recovery","fixture",scenario],
             env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=4200)
-        expected=["R21_"+m+"_PASS" for m in MARKS]+[TERMINAL]
+        expected=expected_evidence(scenario)
         observed=[line for line in p.stdout.splitlines() if line in expected]
         for line in observed:
             print(line,flush=True)
@@ -379,7 +592,16 @@ def launch():
 
 if __name__=="__main__":
     try:
-        fixture() if sys.argv[1:]==["fixture"] else launch()
+        if len(sys.argv)==3 and sys.argv[1]=="fixture":
+            need(sys.argv[2] in ("baseline","negative","before_db","after_db","before_media","media_moved","success","rollback"),"SCENARIO")
+            fixture(sys.argv[2])
+        elif len(sys.argv)==2 and sys.argv[1] in GROUPS:
+            for scenario in GROUPS[sys.argv[1]]:
+                launch(scenario)
+        elif len(sys.argv)==1:
+            launch("baseline")
+        else:
+            raise AssertionError("R21_UNKNOWN_SCENARIO")
     except BaseException as exc:
         import traceback
         for frame in traceback.extract_tb(exc.__traceback__):
