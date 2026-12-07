@@ -56,8 +56,12 @@ try{
     headless:false,viewport:null,
     args:['--disable-extensions-except='+ext,'--load-extension='+ext,
       '--window-size=1280,900','--disable-background-networking','--disable-sync',
-      '--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
-    proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1;localhost'}
+      '--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+      // Use Chromium's native proxy arguments, not the Playwright proxy wrapper.
+      // Subtract implicit loopback exemptions; allow only the Vite lab origin.
+      // The synthetic API is fulfilled by context.route, never sent to a server.
+      '--proxy-server=http://127.0.0.1:1',
+      '--proxy-bypass-list=<-loopback>;127.0.0.1:5173']
   });
   const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:20000});
   const page=ctx.pages()[0]||await ctx.newPage();
