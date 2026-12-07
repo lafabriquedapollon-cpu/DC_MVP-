@@ -46,6 +46,29 @@ class CrashWorker(GuidedRestoreWorker):
     @staticmethod
     def _smoke_check(*args,**kwargs):
         raise AssertionError("UNEXPECTED_SMOKE")
+
+# Diagnostics are deliberately limited to source location and exception class.
+from pathlib import Path
+import re
+def r21_trace(frame,event,arg):
+    name=Path(frame.f_code.co_filename).name
+    if name not in ("guided_restore_worker.py","offline_restore_human_lab.py","guided_restore.py","guided_restore_archive.py","restore_provenance.py","windows_pair_acl_lab.py","platform.py"):
+        return None
+    if event=="exception":
+        typ,exc,_=arg
+        code=getattr(exc,"winerror",None)
+        if not isinstance(code,int):
+            code=getattr(exc,"errno",None)
+        if not isinstance(code,int):
+            code=0
+        print("R21TRACE %s %s %d %s %d"%(name,frame.f_code.co_name,frame.f_lineno,typ.__name__,code),flush=True)
+        if name=="windows_pair_acl_lab.py" and typ is ValueError:
+            msg=str(exc)
+            if re.fullmatch(r"WINPAIR_(?:REPARSE|NONREGULAR|HARDLINK|LIMIT|ROOT|LAB_ONLY|ACL_REFUSED rc=\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z_]{1,48} hresult=-?\d{1,10}))",msg):
+                print("R21ACL "+msg,flush=True)
+    return r21_trace
+sys.settrace(r21_trace)
+
 sys.exit(CrashWorker.run(sys.argv[1],int(sys.argv[2])))
 """
 RECOVER=r"""
@@ -54,6 +77,29 @@ from backend.services.offline_restore_human_lab import recover
 def checkpoint(stage):
     if stage==sys.argv[4]:
         os._exit(74)
+
+# Diagnostics are deliberately limited to source location and exception class.
+from pathlib import Path
+import re
+def r21_trace(frame,event,arg):
+    name=Path(frame.f_code.co_filename).name
+    if name not in ("guided_restore_worker.py","offline_restore_human_lab.py","guided_restore.py","guided_restore_archive.py","restore_provenance.py","windows_pair_acl_lab.py","platform.py"):
+        return None
+    if event=="exception":
+        typ,exc,_=arg
+        code=getattr(exc,"winerror",None)
+        if not isinstance(code,int):
+            code=getattr(exc,"errno",None)
+        if not isinstance(code,int):
+            code=0
+        print("R21TRACE %s %s %d %s %d"%(name,frame.f_code.co_name,frame.f_lineno,typ.__name__,code),flush=True)
+        if name=="windows_pair_acl_lab.py" and typ is ValueError:
+            msg=str(exc)
+            if re.fullmatch(r"WINPAIR_(?:REPARSE|NONREGULAR|HARDLINK|LIMIT|ROOT|LAB_ONLY|ACL_REFUSED rc=\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z_]{1,48} hresult=-?\d{1,10}))",msg):
+                print("R21ACL "+msg,flush=True)
+    return r21_trace
+sys.settrace(r21_trace)
+
 try:
     result=recover(*sys.argv[1:4],checkpoint=checkpoint)
 except Exception as exc:
@@ -67,6 +113,12 @@ def child(code,*args):
     # Report only bounded diagnostic names, never arbitrary logs, paths or key data.
     for line in p.stdout.splitlines():
         if line in ("ROLLED_BACK_HOLD","ALREADY_ROLLED_BACK_HOLD") or line.startswith("R21_CHILD_REFUSED "):
+            print(line,flush=True)
+    if p.returncode not in (0,73,74):
+        import re
+        safe=[line for line in p.stdout.splitlines() if re.fullmatch(r"R21TRACE [a-z_]+\.py [A-Za-z_][A-Za-z0-9_]* \d+ [A-Za-z_][A-Za-z0-9_]* -?\d+|R21ACL WINPAIR_(?:REPARSE|NONREGULAR|HARDLINK|LIMIT|ROOT|LAB_ONLY|ACL_REFUSED rc=\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z_]{1,48} hresult=-?\d{1,10}))|WINPAIR_ACL_TIMING entries=\d+ elapsed_ms=\d+",line)]
+        print("R21DIAG_CHILD_EXIT "+str(p.returncode),flush=True)
+        for line in safe[-40:]:
             print(line,flush=True)
     return p
 
@@ -134,6 +186,12 @@ def fixture():
                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     dead.wait(timeout=30)
     p=child(WORKER,job_id,str(dead.pid))
+    if p.returncode!=73 or sha(db)!=sha(other) or not (media/"new.txt").exists():
+        state=json.loads(job_path.read_text(encoding="utf-8")).get("status")
+        if state in ("scheduled","rescue_verified","applying_quarantined","database_swapped","rolling_back_quarantined","rollback_recovery_required","recovery_failed","recovery_required"):
+            print("R21DIAG_WORKER_STATE "+state,flush=True)
+        print("R21DIAG_WORKER_EXIT "+str(p.returncode),flush=True)
+        print("R21DIAG_BINDING_"+("PRESENT" if (data/".dc-r21-binding.json").is_file() else "ABSENT"),flush=True)
     need(p.returncode==73 and sha(db)==sha(other) and (media/"new.txt").exists(),"WORKER_CRASH")
     mark("WORKER_CRASH")
     binding=data/".dc-r21-binding.json"
@@ -283,6 +341,9 @@ def launch():
         observed=[line for line in p.stdout.splitlines() if line in expected]
         for line in observed:
             print(line,flush=True)
+        for line in p.stdout.splitlines():
+            if line.startswith(("R21TRACE ","R21ACL ","R21DIAG_","WINPAIR_ACL_TIMING ")):
+                print(line,flush=True)
         for line in p.stderr.splitlines():
             if line.startswith("R21_SAFE_ERROR ") or line.startswith("R21_SAFE_FRAME "):
                 print(line,flush=True)
