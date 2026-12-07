@@ -8,7 +8,7 @@ import { api } from '../../services/api';
 import { PatientMediaTimeline } from '../patients/components/PatientMediaTimeline';
 import { OrthoLongitudinalComparePanel } from '../ortho/OrthoLongitudinalComparePanel';
 import { StudioLayoutFrame } from './StudioLayoutFrame';
-import { R3SplitWorkspace } from './R3SplitWorkspace';
+import { R3SplitWorkspace, R3ThreeWorkspace } from './R3SplitWorkspace';
 import { HistoricBilanReadonlyPanel } from './HistoricBilanReadonlyPanel';
 import { authorizeLayout, PRESETS, type Layout, type ModuleKey, type WorkspaceContext } from './studioLayouts';
 import { geometryGridStyle, geometrySlotStyle } from './studioGeometry';
@@ -441,7 +441,9 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
             className="min-w-0 rounded-xl border border-border-main bg-card-bg p-2">
             <PatientMediaTimeline patientId={trustedPatient.id} readOnly/>
           </section>
-        : (enableR3Split && import.meta.env.DEV &&
+        : (enableR3Split && import.meta.env.DEV && mounted.geometry==='three-columns'
+          ? <R3ThreeWorkspace key={mounted.id + ':' + splitResetEpoch} layout={mounted} context={context} renderSlot={renderSlot}/>
+          : enableR3Split && import.meta.env.DEV &&
             (mounted.geometry==='two-columns' || mounted.geometry==='two-rows')
           ? <R3SplitWorkspace key={mounted.id + ':' + splitResetEpoch} layout={mounted} context={context} renderSlot={renderSlot}/>
           : <StudioLayoutFrame layout={mounted} context={context} primaryRatio={ratio}
