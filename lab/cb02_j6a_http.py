@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import time
+import statistics
 
 import sqlalchemy as sa
 from sqlalchemy import event
@@ -74,6 +76,24 @@ def seed():
         accent=patient(owner.id,"ACCENTÉ","Accent","900005")
         plain=patient(owner.id,"ACCENTE","Plain","900006")
         single_accent=patient(owner.id,"SEULÉ","Single","900007")
+        accent_foreign=patient(other.id,"ACCENTÉ","Foreign","900008")
+        accent_deleted=patient(owner.id,"ACCENTÉ","Deleted","900009",True)
+        dossier_only=patient(owner.id,"AUTREFICTIF","Dossier","SEULÉ")
+        name_only=patient(owner.id,"SEULÉTEST","Name","900010")
+        # The dossier value must not become a name candidate.
+        name_collision=patient(owner.id,"AUTRENOM","Collision","SEULETEST")
+        # Synthetic volume, inserted before snapshots. Target at the end of scan.
+        db.execute(sa.insert(models.Patient), [
+            dict(nom="VOLUMEFICTIF", prenom=f"Fixture{i}", numero_dossier=str(1000000+i),
+                 date_naissance=datetime(2000,1,1), sexe="M", employer_id=owner.id)
+            for i in range(10000)
+        ])
+        db.execute(sa.insert(models.Patient), [
+            dict(nom="SEULÉTEST", prenom=f"Foreign{i}", numero_dossier=str(2000000+i),
+                 date_naissance=datetime(2000,1,1), sexe="M", employer_id=other.id)
+            for i in range(1000)
+        ])
+        last=patient(owner.id,"CIBLEFIN","Volume","900011")
         def station(user,label,mode=None):
             raw=secrets.token_urlsafe(32)
             row=_make_station(db,user.id,label)
@@ -86,7 +106,9 @@ def seed():
         db.commit()
         return dict(first=first.id,second=second.id,h1=h1.id,h2=h2.id,
                     foreign=foreign.id,deleted=deleted.id,accent=accent.id,
-                    plain=plain.id,single_accent=single_accent.id,station=st.id,
+                    plain=plain.id,single_accent=single_accent.id,accent_foreign=accent_foreign.id,
+                    accent_deleted=accent_deleted.id,name_only=name_only.id,name_collision=name_collision.id,
+                    last=last.id,station=st.id,
                     raw=raw,locked=locked,foreign_raw=foreign_raw,
                     actor=actor.id,tok=token(db,actor),fresh=token(db,actor),
                     agenda_tok=token(db,agenda_only),patient_tok=token(db,patient_only),
@@ -225,6 +247,51 @@ def main():
             def accent_unique():
                 patient_ok("Recherche Mme Seulé",ids["single_accent"])
             case("accent_unique_supported",accent_unique)
+            def exact_accent_candidates():
+                for phrase in ("Recherche Mme Accenté","Recherche Mme Accente","Recherche Mme ACCENTE"):
+                    data=status(phrase,"disambiguation")
+                    expect({p["id"] for p in data["candidates"]},{ids["accent"],ids["plain"]})
+                    expect(len(data["candidates"]),2)
+                    assert "patient" not in data
+                    expect(data["fields"]["patient"]["source"],"explicit_unverified")
+            case("accent_exact_candidate_set",exact_accent_candidates)
+            def select_each_variant():
+                for name in ("accent","plain"):
+                    data=status("Recherche Mme Accenté","read",chosen_patient_id=ids[name])
+                    expect(data["patient"]["id"],ids[name])
+                    expect(data["fields"]["patient"]["value"],f"id:{ids[name]}")
+                    expect(data["fields"]["patient"]["source"],"server_verified")
+            case("accent_both_choices_revalidated",select_each_variant)
+            for name in ("accent_foreign","accent_deleted","first"):
+                case("accent_choice_denied_"+name,lambda name=name:post(
+                    "Recherche Mme Accenté",code=409,chosen_patient_id=ids[name]))
+            case("name_not_dossier",lambda:patient_ok("Recherche Mme Seulétest",ids["name_only"]))
+            case("name_choice_not_dossier",lambda:post("Recherche Mme Seulétest",code=409,
+                                                       chosen_patient_id=ids["name_collision"]))
+            case("rdv_accent_ambiguous",lambda:status("Prépare RDV Mme Accenté demain 10h contrôle","disambiguation"))
+            def volume_benchmark():
+                workloads=[
+                    ("name_last",lambda:patient_ok("Recherche Mme Ciblefin",ids["last"])),
+                    ("name_absent",lambda:post("Recherche Mme Inexistant",code=404)),
+                    ("name_collision",exact_accent_candidates),
+                    ("explicit_id",lambda:patient_ok(f"Recherche patient {ids['last']}",ids["last"])),
+                ]
+                results={}
+                for label,run in workloads:
+                    run()
+                    durations=[]
+                    for _ in range(20):
+                        start=time.perf_counter()
+                        run()
+                        durations.append((time.perf_counter()-start)*1000)
+                    ordered=sorted(durations)
+                    results[label]={"n":len(ordered),"p50_ms":round(statistics.median(ordered),3),
+                                    "p95_ms":round(ordered[18],3),"max_ms":round(ordered[-1],3),
+                                    "http_requests_per_sample":3 if label=="name_collision" else 1}
+                print("CB02_J6A_VOLUME="+json.dumps({"synthetic_owner_bulk":10000,
+                      "synthetic_foreign_bulk":1000,"measure":"warm HTTP loopback client wall time, sequential",
+                      "results":results}),flush=True)
+            case("volume_correctness_and_latency",volume_benchmark)
             case("no_db_mutations",lambda:expect(dml,[]))
             case("all_tables_unchanged",lambda:expect(snapshot(),before))
             case("no_db_mutations_after_snapshot",lambda:expect(dml,[]))
