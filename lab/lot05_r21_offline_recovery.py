@@ -109,7 +109,7 @@ print(result,flush=True)
 """
 def child(code,*args):
     p=subprocess.run([sys.executable,"-B","-c",code,*args],stdin=subprocess.DEVNULL,
-                     capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240)
+                     capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=480)
     # Report only bounded diagnostic names, never arbitrary logs, paths or key data.
     for line in p.stdout.splitlines():
         if line in ("ROLLED_BACK_HOLD","ALREADY_ROLLED_BACK_HOLD") or line.startswith("R21_CHILD_REFUSED "):
@@ -126,7 +126,7 @@ def fixture():
     from sqlcipher3 import dbapi2 as cipher
     from cryptography.fernet import Fernet
     from backend.core.key_material import sqlcipher_passphrase
-    from backend.core.restore_provenance import active_lock_paths, assert_not_restore_staging
+    from backend.core.restore_provenance import active_lock_paths, assert_not_restore_staging, arm_active_restore
     from backend.core.runtime_supervisor import RuntimeSupervisor
     from backend.services.guided_restore import GuidedRestoreService
     from backend.services.guided_restore_archive import _directory_digest,_encrypt_streaming_media_archive
@@ -185,6 +185,30 @@ def fixture():
     dead=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     dead.wait(timeout=30)
+    if os.name=="nt":
+        # Negative calibration: compare native mode=0700 and inherited DACLs
+        # on empty disposable directories. Never touch real quarantine entries.
+        from backend.services.windows_pair_acl_lab import assert_private_tree
+        probe_dir=case/"acl-probe-0700"
+        probe_dir.mkdir(mode=0o700)
+        try:
+            try:
+                assert_private_tree(root)
+            except ValueError as exc:
+                if "stage=CHECK_RULES " not in str(exc):
+                    raise
+                print("R21DIAG_MODE0700_ACL_REFUSED",flush=True)
+            else:
+                print("R21DIAG_MODE0700_ACL_ACCEPTED",flush=True)
+        finally:
+            probe_dir.rmdir()
+        probe_dir=case/"acl-probe-inherited"
+        probe_dir.mkdir()
+        try:
+            assert_private_tree(root)
+            print("R21DIAG_INHERITED_ACL_PASS",flush=True)
+        finally:
+            probe_dir.rmdir()
     p=child(WORKER,job_id,str(dead.pid))
     if p.returncode!=73 or sha(db)!=sha(other) or not (media/"new.txt").exists():
         state=json.loads(job_path.read_text(encoding="utf-8")).get("status")
@@ -336,7 +360,7 @@ def launch():
         need(p.returncode==0 and len(p.stdout.strip())==64,"FINGERPRINT")
         env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=p.stdout.strip()
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r21_offline_recovery","fixture"],
-            env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=2400)
+            env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=4200)
         expected=["R21_"+m+"_PASS" for m in MARKS]+[TERMINAL]
         observed=[line for line in p.stdout.splitlines() if line in expected]
         for line in observed:

@@ -12,6 +12,8 @@ import shutil
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
+from uuid import uuid4
 
 from backend.core.restore_provenance import active_lock_paths, entry_exists, _sync_directory
 from backend.core.runtime_supervisor import RuntimeSupervisor
@@ -110,6 +112,22 @@ def lock_proof(target):
     need(hold.is_dir() and not any(hold.iterdir()) and lock.is_file()
          and lock.read_bytes()==b"RESTORE_ACTIVE_HOLD_V1\n", "LOCKS")
 
+@contextmanager
+def private_stage(case,prefix):
+    # Python 3.12 Windows mkdtemp uses mode 0700, which may introduce a
+    # non-inherited DACL. Reuse the same inherited creation rule as the LAB.
+    if os.name=="nt":
+        stage=case/(prefix+uuid4().hex)
+        stage.mkdir(exist_ok=False)
+        try:
+            tree_guard(case.parent)
+            yield stage
+        finally:
+            shutil.rmtree(stage)
+    else:
+        with tempfile.TemporaryDirectory(prefix=prefix,dir=case) as tmp:
+            yield Path(tmp)
+
 def bind_recovery(root,target,media,directory,job):
     actual,case,data,db,runtime,active_media=env_paths()
     need((actual,db,active_media)==(root,target,media) and job["status"]=="rescue_verified"
@@ -120,8 +138,7 @@ def bind_recovery(root,target,media,directory,job):
     before_media=rescue/"media-before"
     need(_sha256(before_db)==job["rescue_db_sha256"]
          and _directory_digest(before_media)==job["rescue_media_digest"], "BIND_RESCUE")
-    with tempfile.TemporaryDirectory(prefix="r21-bind-",dir=case) as tmp:
-        stage=Path(tmp)
+    with private_stage(case,"r21-bind-") as stage:
         candidate=stage/"candidate.db"
         _decrypt_backup_key(directory/"database.enc",candidate)
         _validate_database_file(candidate,"pysqlcipher")
@@ -225,8 +242,8 @@ def recover(restore_id, expected_job_sha, expected_binding_sha, *, checkpoint=la
         if entry_exists(media_stage):
             need(media_hash!=old_media and fingerprint(media_stage)==old_media,"MEDIA_STAGE")
         # Validate a disposable SQLCipher copy, never open the rescue read-write.
-        with tempfile.TemporaryDirectory(prefix="r21-check-",dir=case) as tmp:
-            check=Path(tmp)/"rescue.db"
+        with private_stage(case,"r21-check-") as stage:
+            check=stage/"rescue.db"
             shutil.copyfile(before_db,check)
             _validate_database_file(check,"pysqlcipher",require_referential_integrity=False)
             need(_sha256(check)==old_db,"RESCUE_VALIDATION_CHANGED")

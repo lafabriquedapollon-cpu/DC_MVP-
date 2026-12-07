@@ -309,7 +309,10 @@ class GuidedRestoreWorker:
                 GuidedRestoreService._verify_staged_job(job)
                 update("rescue_verified",rescue_db_sha256=old_hash,rescue_media_digest=old_media,
                        rescue_vault_sha256=vault_hash,smoke_check="not_run",rollback="not_needed")
-                arm_active_restore(target)
+                if os.name=="nt" and root.name.startswith("dc-j41-win-r21-"):
+                    arm_active_restore(target,private_r21_lab_root=root)
+                else:
+                    arm_active_restore(target)
                 armed=True
                 # R21 candidate binds the verified rescues before any active swap.
                 # The original R20 campaign remains unchanged outside the R21 LAB.
