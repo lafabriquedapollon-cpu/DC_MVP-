@@ -114,6 +114,7 @@ try{
   await page.getByTestId('synthetic-identity').waitFor();
   assert.equal(await zoom(1),1);
   await page.locator('[data-v15-071-viewslot]').first().waitFor();
+  await page.evaluate(()=>document.fonts.ready.then(()=>undefined));
   const before=await measure();
   assert.equal(await zoom(null),1);
   assert.ok(before.width>=1524,'desktop baseline too narrow');
@@ -171,6 +172,7 @@ try{
    assert.equal(await zoom(1),1);
    await page.waitForFunction(()=>innerWidth>=1524);
    await page.waitForFunction(({theme,density})=>document.documentElement.dataset.theme===(theme==='elite'?'':theme)&&document.documentElement.dataset.r5Density===density,{theme,density});
+   await page.evaluate(()=>document.fonts.ready.then(()=>undefined));
    const before=await d3Measure();checkD3(before);
    const representative=['elite','dark','high-contrast'].includes(theme);
    const beforeShot=representative?await shot('d3-native-'+theme+'-'+density+'-100',d3Measure):{};
@@ -196,7 +198,7 @@ try{
    console.log('D3_NATIVE_ZOOM_PASS '+theme+' '+density);
   }
  }
- assert.equal(report.d3Passed.length,16);assert.equal(report.errors.length,0);
+ assert.equal(report.d3Passed.length,16);assert.equal(report.errors.length,0);assert.deepEqual(report.blockedHosts,[],'remote request forbidden');
  console.log('D3_NATIVE_ZOOM 16/16 appearance combinations; real panel, synthetic read-only API');
 }finally{
  try{if(ctx)await ctx.close();}finally{

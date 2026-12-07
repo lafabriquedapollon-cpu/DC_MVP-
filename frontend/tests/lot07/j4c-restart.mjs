@@ -6,10 +6,7 @@ import assert from 'node:assert/strict';
 const {chromium}=createRequire(process.env.DC_BROWSER_TOOLS+'/package.json')('playwright-core');
 const phase=process.argv[2],s=JSON.parse(readFileSync(0,'utf8')),base='http://127.0.0.1:5198';
 const browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true,args:['--no-sandbox','--disable-background-networking','--disable-sync','--disable-quic']});
-// Product CSS declares one remote font stylesheet. Offline qualification blocks
-// it explicitly, records the attempted fetch, and never permits network egress.
-// Everything else outside the loopback origin remains a hard failure.
-const knownFont=new URL("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=JetBrains+Mono:wght@400;500;600;700;800&family=Lora:ital,wght@0,400..700;1,400..700&family=Amiri:ital,wght@0,400;0,700;1,400;1,700&display=swap").href;
+// Every non-loopback request, including a font, is a failure.
 const results={phase,pass:false,checks:[],external:0,blockedFont:0,unexpectedOrigins:[],shots:[]};
 const mark=x=>results.checks.push(x);
 try{
@@ -18,9 +15,7 @@ try{
   await ctx.route('**/*',route=>{
    const req=route.request(),u=new URL(req.url());
    if(u.origin===base)return route.continue();
-   if(u.href===knownFont&&req.method()==='GET'&&req.resourceType()==='stylesheet'){
-    results.blockedFont++;return route.abort();
-   }
+   if(/fonts\.(googleapis|gstatic)\.com$/i.test(u.hostname))results.blockedFont++;
    results.external++;
    results.unexpectedOrigins.push({origin:u.origin,method:req.method(),type:req.resourceType()});
    return route.abort();
@@ -32,6 +27,7 @@ try{
   page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/workstation/r5-preferences'))attempts.push(r.method())});
   page.on('response',r=>{if(new URL(r.url()).pathname.startsWith('/api/workstation/r5-preferences'))requests.push({method:r.request().method(),status:r.status()})});
   await page.goto(base+'/j4c-restart.html');
+  await page.evaluate(()=>document.fonts.ready.then(()=>undefined));
   return {ctx,page,requests,attempts};
  }
  async function rev(p,n){await p.getByText(new RegExp('poste vérifié · révision '+n+'$')).waitFor({timeout:12000})}
@@ -149,6 +145,7 @@ try{
  }else throw Error('unknown phase');
  await noStorage(p);
  assert.equal(results.external,0,'unexpected external request (blocked)');
+ assert.equal(results.blockedFont,0,'remote font request forbidden');
  results.pass=true;
 }catch(e){results.error=String(e?.name||'Error');console.log(JSON.stringify(results));process.exitCode=1}
 finally{await browser.close()}

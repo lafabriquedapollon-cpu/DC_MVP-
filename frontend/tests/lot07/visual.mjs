@@ -19,6 +19,7 @@ try{
    await page.goto(base+'visual.html?theme='+theme+(mode==='before'?'&before=1':''));
    await page.getByTestId('synthetic-identity').waitFor();
    await page.locator('[data-v15-071-viewslot]').first().waitFor();
+   await page.evaluate(()=>document.fonts.ready.then(()=>undefined));
    const metrics=await page.evaluate(()=>{
     const get=id=>{const e=document.querySelector('[data-testid="'+id+'"]'),s=getComputedStyle(e),r=e.getBoundingClientRect();return {color:s.color,bg:s.backgroundColor,height:r.height,clipped:e.scrollWidth>e.clientWidth+1};};
     return {identity:get('synthetic-identity'),alert:get('synthetic-alert'),command:get('synthetic-command'),bodyWidth:document.documentElement.scrollWidth,viewport:innerWidth,theme:document.body.dataset.theme,card:getComputedStyle(document.body).getPropertyValue('--card-bg').trim()};
@@ -35,6 +36,7 @@ try{
  const reflow=await page.evaluate(()=>({viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,identityVisible:!!document.querySelector('[data-testid="synthetic-identity"]')?.getBoundingClientRect().height}));
  rows.push({method:'half-width reflow proxy; native zoom NOT tested',...reflow});
  await page.screenshot({path:out+'/j4-reflow-proxy.png'});
+ assert.deepEqual(blocked,[],'remote request forbidden');
  console.log('J4_BASELINE rows='+rows.length+' blocked_hosts='+JSON.stringify([...new Set(blocked)]));
  await ctx.close();
 }finally{if(browser)await browser.close();server.kill();writeFileSync(out+'/j4-baseline.json',JSON.stringify({head:process.env.GITHUB_SHA,rows},null,2));}
