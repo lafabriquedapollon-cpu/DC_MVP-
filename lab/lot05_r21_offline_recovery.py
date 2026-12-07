@@ -1,0 +1,304 @@
+"""R21 subprocess fault injection on real SQLCipher + encrypted staged media.
+
+Uses the real R20 worker; no cabinet, model inference, network or API startup.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+import zipfile
+
+MARKS=("WORKER_CRASH","BINDING","WRONG_APPROVAL","WRONG_JOB","LOCK_REFUSAL",
+       "RESCUE_REFUSAL","AMBIGUOUS_TARGET","BUSY_LEASE","INTENT_CRASH",
+       "DB_CRASH","MEDIA_DISPLACED_CRASH","MEDIA_PUBLISHED_CRASH","DONE_CRASH",
+       "IDEMPOTENT","EXACT_DB_ROWS","EXACT_MEDIA","RESCUES_UNCHANGED",
+       "QUARANTINE_AND_APPLY_HOLD","SOURCE_UNCHANGED")
+TERMINAL="R21_19_CHECKS_COMPLETE_KEEP_HOLD"
+def need(ok, code):
+    if not ok:
+        raise AssertionError("R21_TEST_"+code)
+def mark(code):
+    print("R21_"+code+"_PASS",flush=True)
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def snapshot(p):
+    return {q.relative_to(p).as_posix():("dir" if q.is_dir() else sha(q)) for q in p.rglob("*")}
+def mkdir(p):
+    p.mkdir() if os.name=="nt" else p.mkdir(mode=0o700)
+
+WORKER=r"""
+import os,sys
+from backend.services.guided_restore_worker import GuidedRestoreWorker
+class CrashWorker(GuidedRestoreWorker):
+    @staticmethod
+    def _apply_media(*args,**kwargs):
+        GuidedRestoreWorker._apply_media(*args,**kwargs)
+        os._exit(73)
+    @staticmethod
+    def _launch_app(*args,**kwargs):
+        raise AssertionError("UNEXPECTED_RESTART")
+    @staticmethod
+    def _smoke_check(*args,**kwargs):
+        raise AssertionError("UNEXPECTED_SMOKE")
+sys.exit(CrashWorker.run(sys.argv[1],int(sys.argv[2])))
+"""
+RECOVER=r"""
+import os,sys
+from backend.services.offline_restore_human_lab import recover
+def checkpoint(stage):
+    if stage==sys.argv[4]:
+        os._exit(74)
+try:
+    result=recover(*sys.argv[1:4],checkpoint=checkpoint)
+except Exception as exc:
+    print("R21_CHILD_REFUSED "+type(exc).__name__,flush=True)
+    sys.exit(3)
+print(result,flush=True)
+"""
+def child(code,*args):
+    p=subprocess.run([sys.executable,"-B","-c",code,*args],stdin=subprocess.DEVNULL,
+                     capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=240)
+    # Report only bounded diagnostic names, never arbitrary logs, paths or key data.
+    for line in p.stdout.splitlines():
+        if line in ("ROLLED_BACK_HOLD","ALREADY_ROLLED_BACK_HOLD") or line.startswith("R21_CHILD_REFUSED "):
+            print(line,flush=True)
+    return p
+
+def fixture():
+    from sqlcipher3 import dbapi2 as cipher
+    from cryptography.fernet import Fernet
+    from backend.core.key_material import sqlcipher_passphrase
+    from backend.core.restore_provenance import active_lock_paths, assert_not_restore_staging
+    from backend.core.runtime_supervisor import RuntimeSupervisor
+    from backend.services.guided_restore import GuidedRestoreService
+    from backend.services.guided_restore_archive import _directory_digest,_encrypt_streaming_media_archive
+    root=Path(os.environ["DC_LAB_ROOT"])
+    case=root/"r20-crash"
+    data=case/"data"
+    runtime=case/"runtime"
+    media=case/"rehearsal-media"
+    db=data/"clinical_vault.db"
+    other=root/"synthetic-new.db"
+    key=sqlcipher_passphrase()
+    def create(path,label):
+        con=cipher.connect(str(path))
+        try:
+            con.execute("PRAGMA key = '"+key+"'")
+            con.execute("PRAGMA journal_mode=DELETE")
+            con.execute("CREATE TABLE users(id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+            con.execute("CREATE TABLE patients(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES users(id), label TEXT NOT NULL)")
+            con.execute("INSERT INTO users VALUES(1,?)",(label,))
+            con.execute("INSERT INTO patients VALUES(2,1,?)",(label,))
+            con.commit()
+        finally:
+            con.close()
+    create(db,"synthetic-before")
+    create(other,"synthetic-after")
+    original_db=sha(db)
+    (media/"old.txt").write_bytes(b"synthetic-before-media")
+    mkdir(media/"empty")
+    original_media=snapshot(media)
+    vault=data/"license_vault.bin"
+    vault.write_bytes(b"SYNTHETIC_R21_VAULT")
+    backup_key=Fernet.generate_key()
+    (data/"backup.key").write_bytes(backup_key)
+    jobs=data/"guided-restore"
+    mkdir(jobs)
+    job_id=uuid.uuid4().hex
+    directory=jobs/job_id
+    mkdir(directory)
+    source=directory/"source.upload"
+    source.write_bytes(b"SYNTHETIC_R21_STAGED")
+    enc=directory/"database.enc"
+    enc.write_bytes(Fernet(backup_key).encrypt(other.read_bytes()))
+    archive=root/"synthetic-media.zip"
+    with zipfile.ZipFile(archive,"w") as z:
+        z.writestr("new.txt",b"synthetic-after-media")
+        z.writestr("empty-new/",b"")
+    media_enc=directory/"media.enc"
+    _encrypt_streaming_media_archive(archive,media_enc)
+    job_path=directory/"job.json"
+    job={"restore_id":job_id,"status":"scheduled","compatible":True,
+         "active_driver":"pysqlcipher","target_db_path":str(db),"restore_media":True,
+         "source_sha256":sha(source),"database_sha256":sha(enc),
+         "media_sha256":sha(media_enc),"prepared_media_digest":_directory_digest(media),"steps":[]}
+    job_path.write_text(json.dumps(job),encoding="utf-8")
+    sealed={p:sha(p) for p in (other,archive,source,enc,media_enc,data/"backup.key")}
+    dead=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    dead.wait(timeout=30)
+    p=child(WORKER,job_id,str(dead.pid))
+    need(p.returncode==73 and sha(db)==sha(other) and (media/"new.txt").exists(),"WORKER_CRASH")
+    mark("WORKER_CRASH")
+    binding=data/".dc-r21-binding.json"
+    job_sha=sha(job_path)
+    binding_sha=sha(binding)
+    rescue=directory/"rescue"
+    rescues=snapshot(rescue)
+    need(json.loads(job_path.read_text())["status"]=="database_swapped"
+         and json.loads(binding.read_text())["job"]["restore_id"]==job_id
+         and sha(rescue/"db"/"clinical_vault.db")==original_db
+         and snapshot(rescue/"media-before")==original_media,"BINDING")
+    mark("BINDING")
+    def run(stage="",jid=job_id,jhash=job_sha,bhash=binding_sha):
+        return child(RECOVER,jid,jhash,bhash,stage)
+    def state():
+        return (sha(db),snapshot(media),snapshot(directory),sha(binding),sha(vault))
+    def refused(p):
+        need(p.returncode==3,"REFUSED_EXIT")
+    before=state()
+    refused(run(jhash="0"*64))
+    refused(run(bhash="0"*64))
+    need(state()==before,"APPROVAL_MUTATION")
+    mark("WRONG_APPROVAL")
+    refused(run(jid=uuid.uuid4().hex))
+    need(state()==before,"JOB_MUTATION")
+    mark("WRONG_JOB")
+    hold,lock=active_lock_paths(db)
+    saved=lock.read_bytes()
+    lock.unlink()
+    refused(run())
+    need(state()==before and hold.is_dir() and not lock.exists(),"LOCK_MUTATION")
+    lock.write_bytes(saved)
+    mark("LOCK_REFUSAL")
+    rdb=rescue/"db"/"clinical_vault.db"
+    saved=rdb.read_bytes()
+    rdb.write_bytes(b"synthetic-corruption")
+    corrupt=state()
+    refused(run())
+    need(state()==corrupt,"CORRUPT_MUTATION")
+    rdb.write_bytes(saved)
+    mark("RESCUE_REFUSAL")
+    (media/"unexpected.txt").write_bytes(b"unknown")
+    ambiguous=state()
+    refused(run())
+    need(state()==ambiguous,"AMBIGUOUS_MUTATION")
+    (media/"unexpected.txt").unlink()
+    mark("AMBIGUOUS_TARGET")
+    lease=RuntimeSupervisor(8765,runtime_dir=runtime).try_acquire_instance()
+    need(lease is not None,"LEASE")
+    with lease:
+        refused(run())
+        need(state()==before,"BUSY_MUTATION")
+    mark("BUSY_LEASE")
+    intent=directory/"r21-intent.json"
+    done=directory/"r21-done.json"
+    for stage,label in (("intent","INTENT_CRASH"),("db","DB_CRASH"),
+        ("media_displaced","MEDIA_DISPLACED_CRASH"),("media_published","MEDIA_PUBLISHED_CRASH"),("done","DONE_CRASH")):
+        p=run(stage=stage)
+        need(p.returncode==74 and intent.is_file() and hold.is_dir() and lock.is_file()
+             and snapshot(rescue)==rescues and sha(vault)==hashlib.sha256(b"SYNTHETIC_R21_VAULT").hexdigest(),"CHECKPOINT_"+stage)
+        if stage=="intent":
+            need(sha(db)==sha(other) and (media/"new.txt").exists(),"INTENT_STATE")
+        if stage=="db":
+            need(sha(db)==original_db and (media/"new.txt").exists(),"DB_STATE")
+        if stage=="media_displaced":
+            need(not media.exists() and (case/".r21-displaced-media"/"new.txt").exists(),"DISPLACED_STATE")
+        if stage in ("media_published","done"):
+            need(snapshot(media)==original_media and sha(db)==original_db,"PUBLISHED_STATE")
+        mark(label)
+    need(done.is_file(),"DONE")
+    complete=state()
+    for _ in range(2):
+        p=run()
+        need(p.returncode==0 and "ALREADY_ROLLED_BACK_HOLD" in p.stdout.splitlines()
+             and state()==complete,"REPLAY")
+    mark("IDEMPOTENT")
+    need(sha(db)==original_db,"DB_HASH")
+    con=cipher.connect(db.as_uri()+"?mode=ro",uri=True)
+    try:
+        con.execute("PRAGMA key = '"+key+"'")
+        need(con.execute("PRAGMA integrity_check").fetchone()==("ok",)
+             and con.execute("PRAGMA foreign_key_check").fetchone() is None
+             and con.execute("SELECT * FROM users").fetchall()==[(1,"synthetic-before")]
+             and con.execute("SELECT * FROM patients").fetchall()==[(2,1,"synthetic-before")],"ROWS")
+    finally:
+        con.close()
+    need(sha(db)==original_db,"READBACK_HASH")
+    mark("EXACT_DB_ROWS")
+    need(snapshot(media)==original_media,"MEDIA")
+    mark("EXACT_MEDIA")
+    need(snapshot(rescue)==rescues and sha(job_path)==job_sha and sha(binding)==binding_sha
+         and vault.read_bytes()==b"SYNTHETIC_R21_VAULT","RESCUES")
+    mark("RESCUES_UNCHANGED")
+    try:
+        assert_not_restore_staging(os.environ["DATABASE_URL"])
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("R21_BOOT_ALLOWED")
+    need(hold.is_dir() and lock.is_file() and GuidedRestoreService.runtime_apply_supported() is False,"HOLD")
+    mark("QUARANTINE_AND_APPLY_HOLD")
+    need(all(sha(p)==h for p,h in sealed.items()),"SOURCE")
+    mark("SOURCE_UNCHANGED")
+    print(TERMINAL,flush=True)
+
+def launch():
+    need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+    base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    prefix="dc-j41-win-r21-" if os.name=="nt" else "dc-r21-"
+    root=Path(tempfile.mkdtemp(prefix=prefix,dir=base)).resolve(strict=True)
+    try:
+        if os.name=="nt":
+            from backend.services.windows_pair_acl_lab import protect_new_root
+            protect_new_root(root)
+        case=root/"r20-crash"
+        mkdir(case)
+        home=root/"home"
+        mkdir(home)
+        for p in (case/"data",case/"runtime",case/"rehearsal-media"):
+            mkdir(p)
+        empty=root/"empty.env"
+        empty.touch()
+        keep=("SystemRoot","WINDIR","SystemDrive","PATH","PATHEXT","COMSPEC")
+        env={k:os.environ[k] for k in keep if k in os.environ}
+        env.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","TMPDIR",
+                   "DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
+        env.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),DC_LAB_ROOT=str(root),
+            DC_BUILT_REHEARSAL="true",ENVIRONMENT="e2e_install_rehearsal",
+            DIGITALCROWN_ENV_FILE=str(empty),DIGITALCROWN_ISOLATED_RUNTIME="true",
+            TELEMETRY_ENABLED="false",SUPERADMIN_EMAIL="ci-platform-admin@example.invalid",
+            ALLOWED_ORIGINS="http://127.0.0.1:5173",
+            DATABASE_URL=f"sqlite:///{case/'data'/'clinical_vault.db'}",
+            MEDIA_ROOT=str(case/"rehearsal-media"),DIGITALCROWN_USER_DATA_DIR=str(case/"data"),
+            DIGITALCROWN_RUNTIME_DIR=str(case/"runtime"),SECRET_KEY=secrets.token_hex(32),
+            CABINET_MASTER_KEY_HEX=secrets.token_hex(32),SQLCIPHER_KEY_HEX=secrets.token_hex(32),
+            MOBILE_PAIRING_KEY_HEX=secrets.token_hex(32),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",
+            PYTHONPATH=str(Path(__file__).resolve().parents[1]),GOOGLE_CLIENT_ID="",GOOGLE_CLIENT_SECRET="",
+            SMTP_HOST="",PATIENT_COMPANION_RELAY_URL="",PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET="")
+        p=subprocess.run([sys.executable,"-B","-c",
+            "import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ['DATABASE_URL']))"],
+            env=env,capture_output=True,text=True,timeout=90)
+        need(p.returncode==0 and len(p.stdout.strip())==64,"FINGERPRINT")
+        env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=p.stdout.strip()
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r21_offline_recovery","fixture"],
+            env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=2400)
+        expected=["R21_"+m+"_PASS" for m in MARKS]+[TERMINAL]
+        observed=[line for line in p.stdout.splitlines() if line in expected]
+        for line in observed:
+            print(line,flush=True)
+        for line in p.stderr.splitlines():
+            if line.startswith("R21_SAFE_ERROR ") or line.startswith("R21_SAFE_FRAME "):
+                print(line,flush=True)
+        need(p.returncode==0 and observed==expected,"EXACT_EVIDENCE")
+    finally:
+        shutil.rmtree(root)
+        need(not root.exists(),"CLEANUP")
+        print("R21_CLEANUP_PASS",flush=True)
+
+if __name__=="__main__":
+    try:
+        fixture() if sys.argv[1:]==["fixture"] else launch()
+    except BaseException as exc:
+        import traceback
+        for frame in traceback.extract_tb(exc.__traceback__):
+            if Path(frame.filename).name in ("lot05_r21_offline_recovery.py","offline_restore_human_lab.py","guided_restore_worker.py","windows_pair_acl_lab.py"):
+                print("R21_SAFE_FRAME "+Path(frame.filename).name+" "+str(frame.lineno),file=sys.stderr,flush=True)
+        print("R21_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+        sys.exit(1)
