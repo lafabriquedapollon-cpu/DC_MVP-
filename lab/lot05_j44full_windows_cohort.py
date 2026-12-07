@@ -152,6 +152,13 @@ def launch():
                 print(line,flush=True)
         expected=["J44COHORT_"+m+"_PASS" for m in MARKS]+[TERMINAL]
         observed=[line for line in p.stdout.splitlines() if line.startswith("J44COHORT_")]
+        from lab.lot05_j44full_admission import MARKS as ADMISSION_MARKS,TERMINAL as ADMISSION_TERMINAL
+        expected_admission=["J44ADMIT_"+m+"_PASS" for m in ADMISSION_MARKS]+[ADMISSION_TERMINAL]
+        observed_admission=[line for line in p.stdout.splitlines() if line.startswith("J44ADMIT_")]
+        for line in observed_admission:
+            if line in expected_admission:
+                print(line,flush=True)
+        require(observed_admission==expected_admission,"WINADMISSION_EXACT_EVIDENCE")
         for line in observed:
             if line in expected:
                 print(line,flush=True)
@@ -171,7 +178,7 @@ if __name__=="__main__":
             import traceback
             for frame in traceback.extract_tb(exc.__traceback__):
                 name=Path(frame.filename).name
-                if name in ("lot05_j44full_windows_cohort.py","lot05_j44full_cohort.py","lot05_j44a3_r3_photos.py","windows_pair_acl_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py"):
+                if name in ("lot05_j44full_windows_cohort.py","lot05_j44full_cohort.py","lot05_j44full_admission.py","lot05_j44a3_r3_photos.py","windows_pair_acl_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py"):
                     print("WINCOHORT_TRACE "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
             print("WINCOHORT_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
             sys.exit(1)
