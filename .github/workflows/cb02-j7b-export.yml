@@ -1,0 +1,69 @@
+name: Crown Bot CB02 J7B verified source delta export
+on:
+  push:
+    branches: [evidence/cb02-j7-convergence-20261207]
+    paths:
+      - '.github/workflows/cb02-j7b-export.yml'
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 79d4952e7b7f525c1be06a0017d840a939e8506c
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export exact Git blobs from approved candidate only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '79d4952e7b7f525c1be06a0017d840a939e8506c'
+          export CB02_BASE='32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b'
+          export CB02_HEAD='79d4952e7b7f525c1be06a0017d840a939e8506c'
+          export CB02_HARNESS='865a2da63cab3182a398b20bb7b3ee7e61aed30d'
+          export CB02_EXPECTED='[".github/workflows/cb02-j4-pure-contract.yml",".github/workflows/cb02-j5-benchmark.yml",".github/workflows/cb02-j6a-http.yml",".github/workflows/cb02-j6b-browser.yml",".github/workflows/cb02-j6b-windows-native.yml","backend/routers/bot_guided_nlu_cb02.py","backend/services/bot/guided_nlu_cb02.py","frontend/cb02-native-zoom-lab.html","frontend/labs/cb02-j6b/index.html","frontend/labs/cb02-j6b/main.tsx","frontend/scripts/cb02-j6b-browser.mjs","frontend/scripts/cb02-j6b-windows-native.mjs","frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx","lab/cb02_j4_contract.py","lab/cb02_j5_benchmark.py","lab/cb02_j6a_http.py","lab/cb02_j6b_browser.py","lab/cb02_synthetic_corpus_20261207.json"]'
+          export CB02_OUT="$RUNNER_TEMP/cb02-j7b-source"
+          python - <<'PY'
+          import os, subprocess, hashlib, json
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          base, head, harness = (os.environ[k] for k in ('CB02_BASE','CB02_HEAD','CB02_HARNESS'))
+          expected = json.loads(os.environ['CB02_EXPECTED'])
+          paths = sorted(git('diff','--name-only','--no-renames',base,head).decode().splitlines())
+          assert paths == expected
+          out = Path(os.environ['CB02_OUT'])
+          out.mkdir(exist_ok=False)
+          records = []
+          for rev, rel in [(head,p) for p in paths]+[(harness,'.github/workflows/cb02-j7-convergence.yml')]:
+              line = git('ls-tree',rev,'--',rel).decode().strip()
+              meta, name = line.split('\t',1)
+              mode, kind, blob = meta.split()
+              assert name == rel and kind == 'blob' and mode in ('100644','100755')
+              data = git('cat-file','blob',blob)
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest() == blob
+              assert len(data) < 2_000_000 and b'\0' not in data
+              dest = ('candidate/' if rev==head else 'evidence-harness/')+rel
+              target = out/dest
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(data)
+              records.append(dict(path=dest,repo_path=rel,revision=rev,git_blob=blob,mode=mode,bytes=len(data),sha256=hashlib.sha256(data).hexdigest()))
+          manifest=dict(base=base,head=head,base_tree=git('rev-parse',base+'^{tree}').decode().strip(),candidate_tree=git('rev-parse',head+'^{tree}').decode().strip(),qualification_run=47855835141,files=records)
+          (out/'DELTA_MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+          print('CB02_EXPORT_EXACT_HEAD='+head)
+          print('CB02_EXPORT_FILES='+str(len(records)))
+          print('CB02_EXPORT_TREE='+manifest['candidate_tree'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb02-j7b-exact-source-delta
+          path: ${{ runner.temp }}/cb02-j7b-source/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
