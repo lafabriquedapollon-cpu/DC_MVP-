@@ -1,7 +1,7 @@
-name: Crown Bot CB02 J6B Windows native NVDA LAB
+name: Crown Bot CB02 postmerge focus diagnostic
 on:
   push:
-    branches: [review/cb00-02-pure-nlu-20261207]
+    branches: [review/cb02-postmerge-focus-20261207]
     paths:
       - 'frontend/cb02-native-zoom-lab.html'
       - 'frontend/scripts/cb02-j6b-windows-native.mjs'
@@ -103,7 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cb02-j6b-windows-native-synthetic
+          name: cb02-postmerge-focus-diagnostic-synthetic
           path: ${{ runner.temp }}/cb02-native-evidence/
           if-no-files-found: warn
           retention-days: 3
