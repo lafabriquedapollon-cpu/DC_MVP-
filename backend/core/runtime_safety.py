@@ -149,6 +149,9 @@ def assert_runtime_startup_allowed(cfg) -> str:
     environment = str(getattr(cfg, "ENVIRONMENT", os.environ.get("ENVIRONMENT", ""))).strip().lower()
     database_url = str(getattr(cfg, "DATABASE_URL", os.environ.get("DATABASE_URL", ""))).strip()
 
+    from backend.core.restore_provenance import assert_not_restore_staging
+    assert_not_restore_staging(database_url)
+
     if environment in CABINET_ENVIRONMENTS:
         if "--reload" in {arg.lower() for arg in sys.argv}:
             raise RuntimeError("SECURITE : --reload est interdit pour un runtime cabinet/production.")

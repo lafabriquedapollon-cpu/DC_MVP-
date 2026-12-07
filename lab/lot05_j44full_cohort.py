@@ -156,6 +156,8 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
             mark("RESTORED_ADMISSION_REFUSED")
             from lab.lot05_j44full_iam_quarantine import campaign as iam_campaign
             iam_campaign(root,restored,recovered,key,rows)
+            from lab.lot05_j44full_iam_persistent_lock import campaign as lock_campaign
+            lock_campaign(root,restored,recovered,key,rows)
         require(pair.archive._sha256(stage)==stage_hash and pair._inventory(stage_media)==files,"STAGED_SOURCE_CHANGED")
         offline._sidecars(stage)
     finally:
