@@ -106,12 +106,12 @@ def check(s,rev,layout,ratio,previous,audit):
 def browser(phase,s):
     result=subprocess.run(["node","tests/lot07/j4c-restart.mjs",phase],cwd="frontend",input=json.dumps(s),text=True,
         stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=100)
-    if result.returncode:
-        # The driver writes safe step names, never emit stderr containing credentials.
-        raise AssertionError("browser phase failed: "+phase+"; "+result.stdout[-300:])
+    # Keep the structured proof even on RED; the driver emits only synthetic
+    # step names, screenshot hashes, status and sanitized external origins.
     data=json.loads(result.stdout)
-    assert data["phase"]==phase and data["pass"] and not data["external"]
+    assert data["phase"]==phase
     report["browser"].append(data)
+    assert result.returncode==0 and data["pass"] and not data["external"], "browser phase failed: "+phase
 try:
     assert app is not None and engine.dialect.driver=="pysqlcipher" and Path(engine.url.database).resolve()==path
     register_operator_baseline_metadata(models.Base.metadata)
