@@ -19,6 +19,8 @@ MARKS=("CABINET_APPLY_HOLD","BUSY_LEASE_NO_MUTATION","TAMPER_NO_MUTATION",
        "ROLLBACK_RESCUES_VAULT","CRASH_HOLD","CRASH_RESCUES",
        "NO_RUNTIME_RELEASE","SOURCE_UNCHANGED")
 TERMINAL="J44ORCH_14_CHECKS_COMPLETE_CANDIDATE_HOLD"
+REMAINING_MARKS=MARKS[7:]
+REMAINING_TERMINAL="J44ORCH_7_REMAINING_CHECKS_COMPLETE_CANDIDATE_HOLD"
 
 def need(ok,label):
     if not ok:
@@ -44,6 +46,27 @@ class Worker(GuidedRestoreWorker):
             raise RuntimeError("SYNTHETIC_POST_MEDIA_FAILURE")
         if sys.argv[2]=="crash":
             os._exit(73)
+# Exception events are emitted even when the product catches them.
+# Restrict diagnostics to source filename, function, line, exception class and
+# numeric Windows/OS error code. No exception messages or filesystem paths.
+from pathlib import Path
+import re
+def trace(frame,event,arg):
+    name=Path(frame.f_code.co_filename).name
+    if name not in ("guided_restore_worker.py","guided_restore.py","guided_restore_archive.py","restore_provenance.py"):
+        return None
+    if event=="exception":
+        typ,exc,_=arg
+        code=getattr(exc,"winerror",None)
+        if not isinstance(code,int):
+            code=getattr(exc,"errno",None)
+        if not isinstance(code,int):
+            code=0
+        fn=frame.f_code.co_name
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",fn) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",typ.__name__):
+            print(f"R20TRACE {name} {fn} {frame.f_lineno} {typ.__name__} {code}",flush=True)
+    return trace
+sys.settrace(trace)
 sys.exit(Worker.run(sys.argv[1],int(sys.argv[3])))
 """
 
@@ -62,7 +85,11 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
     else:
         need(offline.guard()[0]==root,"GUARD")
     need(GuidedRestoreService.runtime_apply_supported() is False,"CABINET_HOLD")
-    mark("CABINET_APPLY_HOLD")
+    targeted=os.name=="nt"
+    if not targeted:
+        mark("CABINET_APPLY_HOLD")
+    else:
+        print("R20DIAG_PREVIOUS_SEVEN_NOT_REPLAYED",flush=True)
     sha=pair.archive._sha256
     before={p:sha(p) for p in (original,restored,db_enc,media_enc)}
     old_rows=offline.inventory(original,key,check_scope=False)
@@ -73,7 +100,7 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
         exited=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         exited.wait(timeout=30)
         print("R20DIAG_PARENT_EXITED",flush=True)
-        for mode in ("busy","tamper","portable","success","rollback","crash"):
+        for mode in (("rollback","crash") if targeted else ("busy","tamper","portable","success","rollback","crash")):
             print("R20DIAG_"+mode.upper()+"_BEGIN",flush=True)
             case=scratch/("r20-"+mode)
             data=case/"data"
@@ -130,7 +157,17 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
                     lease.release()
             expected={"busy":3,"tamper":3,"portable":3,"success":4,"rollback":2,"crash":73}[mode]
             if p.returncode!=expected:
+                import re
                 print("R20DIAG_"+mode.upper()+"_UNEXPECTED_EXIT",flush=True)
+                print(f"R20EXIT {mode} {p.returncode} {expected}",flush=True)
+                for line in (case/"child.stdout").read_text(encoding="utf-8",errors="replace").splitlines():
+                    if re.fullmatch(r"R20TRACE [a-z_]+\.py [A-Za-z_][A-Za-z0-9_]* \d+ [A-Za-z_][A-Za-z0-9_]* -?\d+",line):
+                        print(line,flush=True)
+                result=json.loads(job_path.read_text(encoding="utf-8"))
+                status=result.get("status")
+                if status in ("scheduled","rescue_verified","applying_quarantined","database_swapped","rolling_back_quarantined","recovery_failed","rollback_recovery_required","recovery_required"):
+                    print("R20STATE "+status,flush=True)
+                print("R20DIAG_LOCK_PRESENT" if all(p.exists() for p in active_lock_paths(target)) else "R20DIAG_LOCK_INCOMPLETE",flush=True)
             need(p.returncode==expected,"EXIT_"+mode.upper())
             result=json.loads(job_path.read_text(encoding="utf-8"))
             rescue=directory/"rescue"
@@ -171,4 +208,4 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
     if os.name=="nt":
         acl.assert_private_tree(root)
     mark("SOURCE_UNCHANGED")
-    print(TERMINAL,flush=True)
+    print(REMAINING_TERMINAL if targeted else TERMINAL,flush=True)

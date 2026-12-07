@@ -159,7 +159,7 @@ def launch():
                 while True:
                     lines=out.read_text(encoding="utf-8",errors="replace").splitlines()
                     for line in lines[seen:]:
-                        if re.fullmatch(r"(?:J44[A-Z0-9_]+_(?:PASS|HOLD|ONLY|RELEASE|ADMISSION)|R20DIAG_[A-Z_]+|WINPAIR_ACL_TIMING entries=\d+ elapsed_ms=\d+)",line):
+                        if re.fullmatch(r"(?:J44[A-Z0-9_]+_(?:PASS|HOLD|ONLY|RELEASE|ADMISSION)|R20DIAG_[A-Z_]+|R20TRACE [a-z_]+\.py [A-Za-z_][A-Za-z0-9_]* \d+ [A-Za-z_][A-Za-z0-9_]* -?\d+|R20EXIT [a-z]+ -?\d+ -?\d+|R20STATE [a-z_]+|WINPAIR_ACL_TIMING entries=\d+ elapsed_ms=\d+)",line):
                             print("DIAG "+line,flush=True)
                     seen=len(lines)
                     if child.poll() is not None:
@@ -188,13 +188,14 @@ def launch():
         require(not any(line.startswith(("J44IAM_","J44LOCK_","J44ACTIVE_")) for line in p.stdout.splitlines()),"NO_HISTORICAL_REPLAY")
         require("R20DIAG_HISTORICAL_NEGATIVES_NOT_REPLAYED" in p.stdout.splitlines()
                 and "R20DIAG_HISTORICAL_IAM_LOCK_ACTIVE_NOT_REPLAYED" in p.stdout.splitlines(),"TARGETED_SCOPE")
-        from lab.lot05_j44full_restore_orchestration import MARKS as ORCH_MARKS,TERMINAL as ORCH_TERMINAL
+        from lab.lot05_j44full_restore_orchestration import REMAINING_MARKS as ORCH_MARKS,REMAINING_TERMINAL as ORCH_TERMINAL
         expected_orch=["J44ORCH_"+m+"_PASS" for m in ORCH_MARKS]+[ORCH_TERMINAL]
         observed_orch=[line for line in p.stdout.splitlines() if line.startswith("J44ORCH_")]
         for line in observed_orch:
             if line in expected_orch:
                 print(line,flush=True)
-        require(observed_orch==expected_orch,"WINORCH_EXACT_EVIDENCE")
+        require("R20DIAG_PREVIOUS_SEVEN_NOT_REPLAYED" in p.stdout.splitlines(),"WINORCH_REMAINING_SCOPE")
+        require(observed_orch==expected_orch,"WINORCH_REMAINING_EXACT_EVIDENCE")
         for line in observed:
             if line in expected:
                 print(line,flush=True)
