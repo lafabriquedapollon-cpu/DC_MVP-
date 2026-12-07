@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        scenario: [mobile]
+        scenario: [station, pocket, remote]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
