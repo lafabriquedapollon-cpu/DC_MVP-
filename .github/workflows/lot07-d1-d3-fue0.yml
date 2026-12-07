@@ -109,6 +109,7 @@ jobs:
           export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
           test ! -e "$DC_LAB_ROOT/r5-fresh.db"
           test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$DC_PYTHON" -B frontend/tests/lot07/j4c-race.py
           LAB
       - uses: actions/upload-artifact@v4

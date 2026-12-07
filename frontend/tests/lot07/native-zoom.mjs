@@ -21,7 +21,7 @@ writeFileSync(join(ext,'manifest.json'),JSON.stringify({
 writeFileSync(join(ext,'worker.js'),'chrome.runtime.onInstalled.addListener(()=>{});');
 const base='http://127.0.0.1:5198/';
 const server=spawn(process.execPath,['node_modules/vite/bin/vite.js','--config','tests/lot07/visual.config.ts','--host','127.0.0.1','--port','5198','--strictPort'],{stdio:'inherit'});
-const report={head:process.env.GITHUB_SHA,method:'native chromium.tabs.setZoom/getZoom; Xvfb; real product CSS and R3 component; synthetic header and slots',rows:[],blockedHosts:[],errors:[],passed:[]};
+const report={head:process.env.GITHUB_SHA,method:'native chromium.tabs.setZoom/getZoom; Xvfb; real product CSS and R3 component; synthetic header and slots',rows:[],blockedHosts:[],errors:[],passed:[],captureRetries:[]};
 let ctx;
 try{
  let ready=false;
@@ -62,8 +62,31 @@ try{
  });
  const shot=async name=>{
   const file=name+'.png',target=join(out,file);
-  await page.screenshot({path:target,scale:'device'});
-  return {file,sha256:createHash('sha256').update(readFileSync(target)).digest('hex')};
+  // The compositor can be temporarily unavailable on a newly foregrounded Xvfb tab.
+  // Retry ONLY the observed transport error, with a strict bound; never waive evidence.
+  const expectedZoom=await zoom(null);
+  const expected=await measure();
+  for(let attempt=1;attempt<=3;attempt++){
+   await page.bringToFront();
+   await page.evaluate(async()=>{
+    await document.fonts.ready;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   });
+   try{
+    await page.screenshot({path:target,scale:'device'});
+    break;
+   }catch(error){
+    if(attempt===3||!String(error).includes('Page.captureScreenshot): Unable to capture screenshot'))throw error;
+    report.captureRetries.push({file,attempt,reason:'compositor capture unavailable'});
+    console.log('J4_NATIVE_CAPTURE_RETRY '+file+' '+attempt);
+    await page.waitForTimeout(250);
+   }
+  }
+  assert.equal(await zoom(null),expectedZoom);
+  assert.deepEqual(await measure(),expected,'viewport changed during capture');
+  const bytes=readFileSync(target);
+  assert.ok(bytes.length>1000&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'invalid PNG');
+  return {file,sha256:createHash('sha256').update(bytes).digest('hex')};
  };
  const checkTargets=m=>{
   assert.ok(m.scrollWidth<=m.clientWidth+1,'horizontal overflow');
