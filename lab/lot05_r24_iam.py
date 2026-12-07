@@ -57,7 +57,14 @@ def bound_evidence(path,identity,target):
     except (OSError,sqlite3.Error,AssertionError):
         return False
 
-def mutate(mode,tenant):
+def marks(group):
+    if group=="pocket":
+        return MARKS
+    rename={"SHARED_IDENTITY_ACTIVE":"ACTIVE_CONTROL","ACCESS_REVOKED":"TARGET_CONSUMER_DENIED",
+            "INVITATION_REVOKED":"SECONDARY_DENIED"}
+    return tuple(rename.get(x,x) for x in MARKS)
+
+def mutate(mode,tenant,group):
     from backend.services import backup_pair_lab as pair
     from backend.core.key_material import sqlcipher_passphrase
     root=guard()
@@ -75,10 +82,14 @@ def mutate(mode,tenant):
         c.execute("PRAGMA synchronous=FULL")
         c.execute("BEGIN IMMEDIATE")
         now=datetime.utcnow().isoformat(" ")
-        need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL",
-                       (now,tenant)).rowcount==1,"ACCESS_COUNT")
-        need(c.execute("UPDATE patient_companion_invitations SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL AND consumed_at IS NULL",
-                       (now,tenant)).rowcount==2,"INVITE_COUNT")
+        if group=="pocket":
+            need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL",
+                           (now,tenant)).rowcount==1,"ACCESS_COUNT")
+            need(c.execute("UPDATE patient_companion_invitations SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL AND consumed_at IS NULL",
+                           (now,tenant)).rowcount==2,"INVITE_COUNT")
+        else:
+            from lab.lot05_r24_profiles import apply
+            apply(c,group,tenant,now)
         need(c.execute("PRAGMA foreign_key_check").fetchone() is None and not attempts,"FK")
         if mode=="before":
             os._exit(73)
@@ -86,15 +97,15 @@ def mutate(mode,tenant):
         c.commit()
         os._exit(74)
 
-def run_child(mode,tenant):
-    p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r24_iam","mutate",mode,str(tenant)],
+def run_child(mode,tenant,group):
+    p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r24_iam","mutate",mode,str(tenant),group],
                      capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=180)
     for line in p.stderr.splitlines():
         if re.fullmatch(r"R24_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R24_[A-Z_]+)",line):
             print(line,file=sys.stderr,flush=True)
     need(p.returncode==(73 if mode=="before" else 74),"CHILD_EXIT")
 
-def worker():
+def worker(group):
     from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
     from backend.core.key_material import sqlcipher_passphrase
     from backend.core.runtime_supervisor import RuntimeSupervisor
@@ -122,23 +133,27 @@ def worker():
         need(set(FAMILIES["D"])=={t for g in GROUPS.values() for t in g} and len(FAMILIES["D"])==23,"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as db:
-            a,b=seed("pocket",db)
-            db.execute(text("UPDATE patient_companion_accesses SET identity_id=:i,revoked_at=NULL WHERE id=:a"),
-                       {"i":a["identity"],"a":b["access"]})
-            db.commit()
-            identity=db.get(PatientCompanionIdentity,a["identity"])
-            aa=db.get(PatientCompanionAccess,a["access"])
-            ab=db.get(PatientCompanionAccess,b["access"])
-            ta,tb=pc.create_patient_device_token(identity,aa),pc.create_patient_device_token(identity,ab)
-            need(a["tenant"]!=b["tenant"] and pc._patient_device_identity(ta,db).id==identity.id
-                 and pc._patient_device_identity(tb,db).id==identity.id
-                 and pc.principal_for_access(db,identity,a["public"])[0].employer_id==a["tenant"]
-                 and pc.principal_for_access(db,identity,b["public"])[0].employer_id==b["tenant"],"ACTIVE")
+            if group=="pocket":
+                a,b=seed("pocket",db)
+                db.execute(text("UPDATE patient_companion_accesses SET identity_id=:i,revoked_at=NULL WHERE id=:a"),
+                           {"i":a["identity"],"a":b["access"]})
+                db.commit()
+                identity=db.get(PatientCompanionIdentity,a["identity"])
+                aa=db.get(PatientCompanionAccess,a["access"])
+                ab=db.get(PatientCompanionAccess,b["access"])
+                ta,tb=pc.create_patient_device_token(identity,aa),pc.create_patient_device_token(identity,ab)
+                need(a["tenant"]!=b["tenant"] and pc._patient_device_identity(ta,db).id==identity.id
+                     and pc._patient_device_identity(tb,db).id==identity.id
+                     and pc.principal_for_access(db,identity,a["public"])[0].employer_id==a["tenant"]
+                     and pc.principal_for_access(db,identity,b["public"])[0].employer_id==b["tenant"],"ACTIVE")
+            else:
+                from lab.lot05_r24_profiles import prepare
+                a,b,ta,tb=prepare(group,db)
         database.engine.dispose()
         offline._sidecars(source)
         before=sha(source)
         initial=offline.inventory(source,key,check_scope=False)
-        mark("SHARED_IDENTITY_ACTIVE")
+        mark("SHARED_IDENTITY_ACTIVE" if group=="pocket" else "ACTIVE_CONTROL")
         data=root/"data"
         stage=data/"cabinet.db"
         backups=data/"backups"
@@ -174,7 +189,7 @@ def worker():
         anchor_create(anchor,installation)
         need(not bound_evidence(anchor,installation,target),"PENDING")
         mark("ANCHOR_PENDING")
-        run_child("before",a["tenant"])
+        run_child("before",a["tenant"],group)
         mark("CRASH_BEFORE_COMMIT")
         # SQLite may retain a non-hot rollback journal after an abrupt exit.
         # First verify logical rollback on the existing DB, without deleting
@@ -193,46 +208,63 @@ def worker():
                 c.execute("PRAGMA synchronous=FULL")
                 c.execute("BEGIN IMMEDIATE")
                 try:
-                    need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE id=? AND employer_id=? AND revoked_at IS NULL",
-                                   ("2000-01-01 00:00:00",a["access"],a["tenant"])).rowcount==1,"RECOVERY_WRITE")
+                    if group=="pocket":
+                        need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE id=? AND employer_id=? AND revoked_at IS NULL",
+                                       ("2000-01-01 00:00:00",a["access"],a["tenant"])).rowcount==1,"RECOVERY_WRITE")
+                    else:
+                        from lab.lot05_r24_profiles import recover_write
+                        recover_write(c,group,a["tenant"])
                 finally:
                     c.rollback()
         offline._sidecars(target)
         need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK")
         mark("ROLLBACK_EXACT")
-        run_child("after",a["tenant"])
+        run_child("after",a["tenant"],group)
         mark("CRASH_AFTER_COMMIT")
         need(not bound_evidence(anchor,installation,target),"PENDING_RESTART")
         mark("PENDING_RESTART_DENIED")
         offline._sidecars(target)
         after=offline.inventory(target,key,check_scope=False)
         changed={t for t in initial[1] if initial[1][t]!=after[1][t]}
-        need(after[0]==initial[0] and changed=={"patient_companion_accesses","patient_companion_invitations"},"SCOPE")
+        if group=="pocket":
+            expected_tables={"patient_companion_accesses","patient_companion_invitations"}
+        else:
+            from lab.lot05_r24_profiles import SPECS
+            expected_tables={item[0] for item in SPECS[group]}
+        need(after[0]==initial[0] and changed==expected_tables,"SCOPE")
         with closing(offline._conn(old,key)) as c,closing(offline._conn(target,key)) as d:
-            for table in changed:
-                cols=[x[1] for x in c.execute("PRAGMA table_info("+table+")")]
-                select=",".join('"'+x+'"' for x in cols if x!="revoked_at")
-                need(c.execute("SELECT "+select+" FROM "+table+" ORDER BY id").fetchall()==
-                     d.execute("SELECT "+select+" FROM "+table+" ORDER BY id").fetchall(),"HISTORY")
-                need(c.execute("SELECT * FROM "+table+" WHERE employer_id=? ORDER BY id",(b["tenant"],)).fetchall()==
-                     d.execute("SELECT * FROM "+table+" WHERE employer_id=? ORDER BY id",(b["tenant"],)).fetchall(),"OTHER_TENANT")
+            if group=="pocket":
+                for table in changed:
+                    cols=[x[1] for x in c.execute("PRAGMA table_info("+table+")")]
+                    select=",".join('"'+x+'"' for x in cols if x!="revoked_at")
+                    need(c.execute("SELECT "+select+" FROM "+table+" ORDER BY id").fetchall()==
+                         d.execute("SELECT "+select+" FROM "+table+" ORDER BY id").fetchall(),"HISTORY")
+                    need(c.execute("SELECT * FROM "+table+" WHERE employer_id=? ORDER BY id",(b["tenant"],)).fetchall()==
+                         d.execute("SELECT * FROM "+table+" WHERE employer_id=? ORDER BY id",(b["tenant"],)).fetchall(),"OTHER_TENANT")
+            else:
+                from lab.lot05_r24_profiles import verify_scope
+                verify_scope(c,d,group,a,b)
         mark("TENANT_SCOPE")
         engine=create_engine(database.engine.url.set(database=str(target)),module=cipher,
                   creator=lambda:offline._conn(target,key),poolclass=NullPool,hide_parameters=True)
         try:
             with Session(engine) as db:
-                identity=db.get(PatientCompanionIdentity,a["identity"])
-                expect_http(401,lambda:pc._patient_device_identity(ta,db))
-                expect_http(404,lambda:pc.principal_for_access(db,identity,a["public"]))
-                mark("ACCESS_REVOKED")
-                req=Request({"type":"http","method":"POST","scheme":"http","path":"/synthetic","headers":[],
-                             "client":("127.0.0.1",12345),"server":("127.0.0.1",8765)})
-                expect_http(400,lambda:pairing.pair_local_patient_device(
-                    pairing.LocalPairRequest(token=a["invites"][0]),req,Response(),db))
-                mark("INVITATION_REVOKED")
-                need(pc._patient_device_identity(tb,db).id==identity.id and
-                     pc.principal_for_access(db,identity,b["public"])[0].employer_id==b["tenant"],"OTHER_ACTIVE")
-                mark("OTHER_TENANT_ACTIVE")
+                if group=="pocket":
+                    identity=db.get(PatientCompanionIdentity,a["identity"])
+                    expect_http(401,lambda:pc._patient_device_identity(ta,db))
+                    expect_http(404,lambda:pc.principal_for_access(db,identity,a["public"]))
+                    mark("ACCESS_REVOKED")
+                    req=Request({"type":"http","method":"POST","scheme":"http","path":"/synthetic","headers":[],
+                                 "client":("127.0.0.1",12345),"server":("127.0.0.1",8765)})
+                    expect_http(400,lambda:pairing.pair_local_patient_device(
+                        pairing.LocalPairRequest(token=a["invites"][0]),req,Response(),db))
+                    mark("INVITATION_REVOKED")
+                    need(pc._patient_device_identity(tb,db).id==identity.id and
+                         pc.principal_for_access(db,identity,b["public"])[0].employer_id==b["tenant"],"OTHER_ACTIVE")
+                    mark("OTHER_TENANT_ACTIVE")
+                else:
+                    from lab.lot05_r24_profiles import consumers
+                    consumers(group,db,a,b,ta,tb)
         finally:
             engine.dispose()
         need(offline.inventory(target,key,check_scope=False)==after,"HISTORY_READ")
@@ -262,9 +294,9 @@ def worker():
             assert_private_tree(root)
         need(not attempts,"NETWORK")
         mark("NO_NETWORK")
-    print("R24_POCKET_COMPLETE_KEEP_HOLD",flush=True)
+    print("R24_"+group.upper()+"_COMPLETE_KEEP_HOLD",flush=True)
 
-def launch():
+def launch(group):
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -283,9 +315,9 @@ def launch():
         need(p.returncode==0 and all(x in p.stdout.splitlines() for x in required),"BASELINE")
         for x in required:
             print(x,flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r24_iam","worker"],env=env,
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r24_iam","worker",group],env=env,
             capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
-        expected=["R24_"+x+"_PASS" for x in MARKS]+["R24_POCKET_COMPLETE_KEEP_HOLD"]
+        expected=["R24_"+x+"_PASS" for x in marks(group)]+["R24_"+group.upper()+"_COMPLETE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
@@ -300,12 +332,13 @@ def launch():
 
 if __name__=="__main__":
     try:
-        if sys.argv[1:]==["worker"]:
-            worker()
-        elif len(sys.argv)==4 and sys.argv[1]=="mutate":
-            mutate(sys.argv[2],int(sys.argv[3]))
-        elif len(sys.argv)==1:
-            launch()
+        groups=("pocket","mobile","station","remote")
+        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in groups:
+            worker(sys.argv[2])
+        elif len(sys.argv)==5 and sys.argv[1]=="mutate" and sys.argv[4] in groups:
+            mutate(sys.argv[2],int(sys.argv[3]),sys.argv[4])
+        elif len(sys.argv)==2 and sys.argv[1] in groups:
+            launch(sys.argv[1])
         else:
             raise AssertionError("R24_ARGS")
     except BaseException as exc:

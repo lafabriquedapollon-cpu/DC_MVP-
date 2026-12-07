@@ -1,4 +1,4 @@
-name: LOT05 R24 pocket transaction LAB
+name: LOT05 R24 four-surface transaction LAB
 on:
   push:
     branches: [review/lot05-r24-iam-20261207]
@@ -13,11 +13,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        scenario: [pocket, mobile, station, remote]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
       ENVIRONMENT: e2e_install_rehearsal
       PYTHONDONTWRITEBYTECODE: '1'
+      R24_GROUP: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD
-          test "$(git diff --name-only 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r24-iam.yml' 'lab/lot05_r24_iam.py' | sort)"
-          python -m py_compile lab/lot05_r24_iam.py
+          test "$(git diff --name-only 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r24-iam.yml' 'lab/lot05_r24_iam.py' 'lab/lot05_r24_profiles.py' | sort)"
+          python -m py_compile lab/lot05_r24_iam.py lab/lot05_r24_profiles.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash
@@ -51,7 +53,7 @@ jobs:
           "$venv/bin/python" -m pip check
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r24_iam
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r24_iam "$R24_GROUP"
           git diff --exit-code
       - name: Windows isolated runtime
         if: runner.os == 'Windows'
@@ -71,7 +73,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
             & $py -m pip check
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
-            & $py -B -m lab.lot05_r24_iam
+            & $py -B -m lab.lot05_r24_iam $env:R24_GROUP
             if ($LASTEXITCODE -ne 0) { throw 'R24_WINDOWS_FAILED' }
             git diff --exit-code
             if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
