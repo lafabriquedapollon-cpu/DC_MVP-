@@ -38,6 +38,14 @@ jobs:
           test -n "$DC_CHROME"
           node tests/lot07/browser.mjs
           node tests/lot07/visual.mjs
+      - name: Native Chromium tab zoom (synthetic, isolated Xvfb)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DC_BROWSER_TOOLS="$RUNNER_TEMP/lot07-browser"
+          export DC_EVIDENCE="$RUNNER_TEMP/lot07-evidence"
+          node "$DC_BROWSER_TOOLS/node_modules/playwright-core/cli.js" install chromium
+          xvfb-run -a -s "-screen 0 1920x1080x24" node tests/lot07/native-zoom.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
