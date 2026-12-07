@@ -30,7 +30,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'ANCESTRY_MISMATCH' }
           $delta = @(git diff --name-only a4a77f1d1979b064c67a8863251e3daf1f034750 HEAD | Sort-Object)
           if ($LASTEXITCODE -ne 0) { throw 'DELTA_READ_FAILED' }
-          $expected = @('.github/workflows/lot05-r20-windows-diagnostic.yml','lab/lot05_j44full_restore_orchestration.py','lab/lot05_j44full_windows_cohort.py') | Sort-Object
+          $expected = @('.github/workflows/lot05-r20-windows-diagnostic.yml','lab/lot05_j44full_restore_orchestration.py','lab/lot05_j44full_windows_cohort.py','lab/lot05_j44full_cohort.py') | Sort-Object
           if ($delta.Count -ne $expected.Count -or (Compare-Object -ReferenceObject $expected -DifferenceObject $delta -CaseSensitive)) { throw 'EXACT_DELTA_MISMATCH' }
           Write-Host 'J4W1_EXACT_CANDIDATE_PASS'
           $venv = Join-Path $env:RUNNER_TEMP ('dc-j4w1-venv-' + [guid]::NewGuid().ToString('N'))

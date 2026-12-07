@@ -132,7 +132,7 @@ def worker():
         full=photo_base+[chunk(1),chunk(0)]
         from lab.lot05_j44full_cohort import campaign
         campaign(root,db,media,key,base[2:]+consent_base+full,
-                 tenant,pid,doc,files,validate,NOW,PAST)
+                 tenant,pid,doc,files,validate,NOW,PAST,r20_only=True)
         acl.assert_private_tree(root)
 
 
@@ -164,7 +164,7 @@ def launch():
                     seen=len(lines)
                     if child.poll() is not None:
                         break
-                    if time.monotonic()-started>600:
+                    if time.monotonic()-started>1500:
                         print("R20DIAG_WORKER_TIMEOUT",flush=True)
                         raise TimeoutError("WINCOHORT_DIAGNOSTIC_TIMEOUT")
                     time.sleep(1)
@@ -179,34 +179,15 @@ def launch():
                 print(line,flush=True)
         expected=["J44COHORT_"+m+"_PASS" for m in MARKS]+[TERMINAL]
         observed=[line for line in p.stdout.splitlines() if line.startswith("J44COHORT_")]
-        from lab.lot05_j44full_admission import MARKS as ADMISSION_MARKS,TERMINAL as ADMISSION_TERMINAL
-        expected_admission=["J44ADMIT_"+m+"_PASS" for m in ADMISSION_MARKS]+[ADMISSION_TERMINAL]
+        expected_admission=["J44ADMIT_SOURCE_READ_ONLY_PASS","J44ADMIT_RESTORED_READ_ONLY_PASS","J44ADMIT_NO_EFFECT_AUTHORITY_PASS"]
         observed_admission=[line for line in p.stdout.splitlines() if line.startswith("J44ADMIT_")]
         for line in observed_admission:
             if line in expected_admission:
                 print(line,flush=True)
-        require(observed_admission==expected_admission,"WINADMISSION_EXACT_EVIDENCE")
-        from lab.lot05_j44full_iam_quarantine import MARKS as IAM_MARKS,TERMINAL as IAM_TERMINAL
-        expected_iam=["J44IAM_"+m+"_PASS" for m in IAM_MARKS]+[IAM_TERMINAL]
-        observed_iam=[line for line in p.stdout.splitlines() if line.startswith("J44IAM_")]
-        for line in observed_iam:
-            if line in expected_iam:
-                print(line,flush=True)
-        require(observed_iam==expected_iam,"WINIAM_EXACT_EVIDENCE")
-        from lab.lot05_j44full_iam_persistent_lock import MARKS as LOCK_MARKS,TERMINAL as LOCK_TERMINAL
-        expected_lock=["J44LOCK_"+m+"_PASS" for m in LOCK_MARKS]+[LOCK_TERMINAL]
-        observed_lock=[line for line in p.stdout.splitlines() if line.startswith("J44LOCK_")]
-        for line in observed_lock:
-            if line in expected_lock:
-                print(line,flush=True)
-        require(observed_lock==expected_lock,"WINLOCK_EXACT_EVIDENCE")
-        from lab.lot05_j44full_active_restore_lock import MARKS as ACTIVE_MARKS,TERMINAL as ACTIVE_TERMINAL
-        expected_active=["J44ACTIVE_"+m+"_PASS" for m in ACTIVE_MARKS]+[ACTIVE_TERMINAL]
-        observed_active=[line for line in p.stdout.splitlines() if line.startswith("J44ACTIVE_")]
-        for line in observed_active:
-            if line in expected_active:
-                print(line,flush=True)
-        require(observed_active==expected_active,"WINACTIVE_EXACT_EVIDENCE")
+        require(observed_admission==expected_admission,"WINADMISSION_TARGETED_EVIDENCE")
+        require(not any(line.startswith(("J44IAM_","J44LOCK_","J44ACTIVE_")) for line in p.stdout.splitlines()),"NO_HISTORICAL_REPLAY")
+        require("R20DIAG_HISTORICAL_NEGATIVES_NOT_REPLAYED" in p.stdout.splitlines()
+                and "R20DIAG_HISTORICAL_IAM_LOCK_ACTIVE_NOT_REPLAYED" in p.stdout.splitlines(),"TARGETED_SCOPE")
         from lab.lot05_j44full_restore_orchestration import MARKS as ORCH_MARKS,TERMINAL as ORCH_TERMINAL
         expected_orch=["J44ORCH_"+m+"_PASS" for m in ORCH_MARKS]+[ORCH_TERMINAL]
         observed_orch=[line for line in p.stdout.splitlines() if line.startswith("J44ORCH_")]

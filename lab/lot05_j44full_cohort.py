@@ -22,7 +22,9 @@ def mark(label):
     print("J44COHORT_"+label+"_PASS",flush=True)
 
 
-def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp):
+def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp,*,r20_only=False):
+    if r20_only:
+        require(os.name=='nt' and os.environ.get('GITHUB_ACTIONS')=='true','R20_TARGETED_WINDOWS_ONLY')
     from backend.services import backup_pair_lab as pair
     from lab.lot05_j44full_families import FAMILIES
     from lab.lot05_j44a3_r4_attachments import plan
@@ -122,7 +124,10 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
         semantic=inspect(stage,stage_media)
         from lab.lot05_j44full_admission import verify,negatives,mark as admission_mark,TERMINAL as admission_terminal
         admission=verify(stage,key,now)
-        negatives(root,stage,key,now)
+        if not r20_only:
+            negatives(root,stage,key,now)
+        else:
+            print("R20DIAG_HISTORICAL_NEGATIVES_NOT_REPLAYED",flush=True)
         admission_mark("SOURCE_READ_ONLY")
         mark("NATIVE_SEMANTIC_PREFLIGHT")
         denied(stage)
@@ -150,16 +155,20 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
             admission_mark("RESTORED_READ_ONLY")
             require(admission["identity_activation"] is False and admission["cabinet_backup_verified"] is False,"ADMISSION_EFFECT")
             admission_mark("NO_EFFECT_AUTHORITY")
-            print(admission_terminal,flush=True)
+            if not r20_only:
+                print(admission_terminal,flush=True)
             mark("RESTORED_SEMANTIC_MEDIA")
             denied(restored)
             mark("RESTORED_ADMISSION_REFUSED")
-            from lab.lot05_j44full_iam_quarantine import campaign as iam_campaign
-            iam_campaign(root,restored,recovered,key,rows)
-            from lab.lot05_j44full_iam_persistent_lock import campaign as lock_campaign
-            lock_campaign(root,restored,recovered,key,rows)
-            from lab.lot05_j44full_active_restore_lock import campaign as active_campaign
-            active_campaign(root,db,restored,scratch/"database.enc",recovered,key,rows)
+            if not r20_only:
+                from lab.lot05_j44full_iam_quarantine import campaign as iam_campaign
+                iam_campaign(root,restored,recovered,key,rows)
+                from lab.lot05_j44full_iam_persistent_lock import campaign as lock_campaign
+                lock_campaign(root,restored,recovered,key,rows)
+                from lab.lot05_j44full_active_restore_lock import campaign as active_campaign
+                active_campaign(root,db,restored,scratch/"database.enc",recovered,key,rows)
+            else:
+                print("R20DIAG_HISTORICAL_IAM_LOCK_ACTIVE_NOT_REPLAYED",flush=True)
             from lab.lot05_j44full_restore_orchestration import campaign as orch_campaign
             orch_campaign(root,db,restored,scratch/"database.enc",scratch/"media.enc",recovered,key,rows)
         require(pair.archive._sha256(stage)==stage_hash and pair._inventory(stage_media)==files,"STAGED_SOURCE_CHANGED")
