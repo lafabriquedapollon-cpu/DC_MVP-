@@ -145,8 +145,35 @@ def launch():
                          env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
         require(p.returncode==0 and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in p.stdout.splitlines(),"WINCOHORT_BASELINE")
         print("WINCOHORT_BASELINE_PASS",flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j44full_windows_cohort","worker"],
-                         env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1500)
+        # Redirect to private files, not inherited pipes. Poll only safe marker
+        # lines; on timeout retain last checkpoint, kill the child tree.
+        import time
+        out=root/"diagnostic.stdout"
+        err=root/"diagnostic.stderr"
+        seen=0
+        started=time.monotonic()
+        with out.open("wb") as stdout, err.open("wb") as stderr:
+            child=subprocess.Popen([sys.executable,"-B","-m","lab.lot05_j44full_windows_cohort","worker"],
+                                   env=env,stdout=stdout,stderr=stderr)
+            try:
+                while True:
+                    lines=out.read_text(encoding="utf-8",errors="replace").splitlines()
+                    for line in lines[seen:]:
+                        if re.fullmatch(r"(?:J44[A-Z0-9_]+_(?:PASS|HOLD|ONLY|RELEASE|ADMISSION)|R20DIAG_[A-Z_]+|WINPAIR_ACL_TIMING entries=\d+ elapsed_ms=\d+)",line):
+                            print("DIAG "+line,flush=True)
+                    seen=len(lines)
+                    if child.poll() is not None:
+                        break
+                    if time.monotonic()-started>600:
+                        print("R20DIAG_WORKER_TIMEOUT",flush=True)
+                        raise TimeoutError("WINCOHORT_DIAGNOSTIC_TIMEOUT")
+                    time.sleep(1)
+            finally:
+                if child.poll() is None:
+                    subprocess.run(["taskkill","/PID",str(child.pid),"/T","/F"],capture_output=True,timeout=30)
+                    child.wait(timeout=30)
+        p=subprocess.CompletedProcess(child.args,child.returncode,
+            out.read_text(encoding="utf-8",errors="replace"),err.read_text(encoding="utf-8",errors="replace"))
         for line in p.stderr.splitlines():
             if re.fullmatch(r"WINCOHORT_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|TRACE [a-z0-9_]+\.py [0-9]+)",line):
                 print(line,flush=True)

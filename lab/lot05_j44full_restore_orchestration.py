@@ -69,16 +69,21 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
     restored_files=pair._inventory(recovered)
     with pair._scratch_directory(prefix=".r20-orchestration-",dir=root) as tmp:
         scratch=Path(tmp)
-        exited=subprocess.Popen([sys.executable,"-B","-c","pass"])
+        print("R20DIAG_PARENT_START",flush=True)
+        exited=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         exited.wait(timeout=30)
+        print("R20DIAG_PARENT_EXITED",flush=True)
         for mode in ("busy","tamper","portable","success","rollback","crash"):
+            print("R20DIAG_"+mode.upper()+"_BEGIN",flush=True)
             case=scratch/("r20-"+mode)
             data=case/"data"
             runtime=case/"runtime"
             media=case/"rehearsal-media"
-            case.mkdir(mode=0o700)
+            # Windows 3.12 mode 0700 can create a non-inherited DACL; inherit
+            # the already-attested parent instead, as existing LAB ACL helper does.
+            case.mkdir() if os.name=="nt" else case.mkdir(mode=0o700)
             for p in (data,runtime,media):
-                p.mkdir(mode=0o700)
+                p.mkdir() if os.name=="nt" else p.mkdir(mode=0o700)
             target=data/"clinical_vault.db"
             shutil.copyfile(original,target)
             shutil.copyfile(root/"data"/"backup.key",data/"backup.key")
@@ -89,7 +94,7 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
             old_media=_directory_digest(media)
             job_id=uuid4().hex
             directory=data/"guided-restore"/job_id
-            directory.mkdir(parents=True,mode=0o700)
+            directory.mkdir(parents=True) if os.name=="nt" else directory.mkdir(parents=True,mode=0o700)
             source=directory/"source.upload"
             if mode=="portable":
                 with zipfile.ZipFile(source,"w") as z:
@@ -115,12 +120,17 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
                 lease=RuntimeSupervisor(8765,runtime_dir=runtime).try_acquire_instance()
                 need(lease is not None,"PARENT_LEASE")
             try:
-                p=subprocess.run([sys.executable,"-B","-c",CHILD,job_id,mode,str(exited.pid)],
-                                 env=env,capture_output=True,timeout=180)
+                print("R20DIAG_"+mode.upper()+"_CHILD_START",flush=True)
+                with (case/"child.stdout").open("wb") as out, (case/"child.stderr").open("wb") as err:
+                    p=subprocess.run([sys.executable,"-B","-c",CHILD,job_id,mode,str(exited.pid)],
+                                     env=env,stdin=subprocess.DEVNULL,stdout=out,stderr=err,timeout=180)
+                print("R20DIAG_"+mode.upper()+"_CHILD_EXIT",flush=True)
             finally:
                 if lease is not None:
                     lease.release()
             expected={"busy":3,"tamper":3,"portable":3,"success":4,"rollback":2,"crash":73}[mode]
+            if p.returncode!=expected:
+                print("R20DIAG_"+mode.upper()+"_UNEXPECTED_EXIT",flush=True)
             need(p.returncode==expected,"EXIT_"+mode.upper())
             result=json.loads(job_path.read_text(encoding="utf-8"))
             rescue=directory/"rescue"
