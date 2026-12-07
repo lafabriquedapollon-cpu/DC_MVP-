@@ -1,0 +1,70 @@
+name: LOT07 J5 exact public source delta for private backup
+on:
+  push:
+    branches: [evidence/lot07-j5-convergence-20261207]
+    paths: ['.github/workflows/lot07-j5-backup-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9de46a9e3df11e91db3b084fac097731646076d2
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export only allowlisted already-public tracked blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '9de46a9e3df11e91db3b084fac097731646076d2'
+          export DC_BASE='32e8bd7a39e0f0f72d32b10ab2ce94382c44db0b'
+          export DC_HEAD='9de46a9e3df11e91db3b084fac097731646076d2'
+          export DC_HARNESS='bcf48bddf6bdf721e9c9299c8186a8ce349e0948'
+          export DC_EXPECTED='[".github/workflows/lot07-d1-d3-fue0.yml","backend/routers/r5_preferences.py","frontend/public/fonts/amiri-OFL.txt","frontend/public/fonts/inter-OFL.txt","frontend/public/fonts/jetbrainsmono-OFL.txt","frontend/public/fonts/lora-OFL.txt","frontend/public/fonts/outfit-OFL.txt","frontend/public/fonts/playfairdisplay-OFL.txt","frontend/public/fonts/provenance.json","frontend/scripts/verify-ui-fonts.mjs","frontend/src/assets/fonts/amiri-bold-italic.ttf","frontend/src/assets/fonts/amiri-bold.ttf","frontend/src/assets/fonts/amiri-italic.ttf","frontend/src/assets/fonts/amiri.ttf","frontend/src/assets/fonts/inter-italic.ttf","frontend/src/assets/fonts/inter.ttf","frontend/src/assets/fonts/jetbrains-mono-italic.ttf","frontend/src/assets/fonts/jetbrains-mono.ttf","frontend/src/assets/fonts/lora-italic.ttf","frontend/src/assets/fonts/lora.ttf","frontend/src/assets/fonts/outfit.ttf","frontend/src/assets/fonts/playfair-italic.ttf","frontend/src/assets/fonts/playfair.ttf","frontend/src/features/desktop-experience/R5SignaturePreferencesPanel.tsx","frontend/src/features/desktop-experience/SignatureIconicCabinetPreview.css","frontend/src/features/multiview/CabinetMultiViewLab.css","frontend/src/features/multiview/CabinetMultiViewLab.tsx","frontend/src/features/multiview/R3SplitWorkspace.tsx","frontend/src/features/multiview/R5MultiViewPreferencesPanel.tsx","frontend/src/features/multiview/R5PreferencesPolicy.ts","frontend/src/features/multiview/R5PreferencesService.ts","frontend/src/features/multiview/studioGeometry.ts","frontend/src/features/multiview/studioLayouts.ts","frontend/src/index.css","frontend/src/services/runtimeTheme.ts","frontend/tests/lot07/browser.config.ts","frontend/tests/lot07/browser.mjs","frontend/tests/lot07/browser.tsx","frontend/tests/lot07/d3-contract.test.ts","frontend/tests/lot07/fonts-offline.mjs","frontend/tests/lot07/fue0.test.ts","frontend/tests/lot07/index.html","frontend/tests/lot07/j3a.test.ts","frontend/tests/lot07/j4a.test.ts","frontend/tests/lot07/j4b-r5.test.ts","frontend/tests/lot07/j4c-race.py","frontend/tests/lot07/j4c-restart.config.ts","frontend/tests/lot07/j4c-restart.html","frontend/tests/lot07/j4c-restart.mjs","frontend/tests/lot07/j4c-restart.py","frontend/tests/lot07/j4c-restart.tsx","frontend/tests/lot07/native-zoom.mjs","frontend/tests/lot07/tsconfig.j3.json","frontend/tests/lot07/visual.config.ts","frontend/tests/lot07/visual.html","frontend/tests/lot07/visual.mjs","frontend/tests/lot07/visual.tsx","frontend/tests/lot07/vitest.config.ts","frontend/vite.config.ts"]'
+          export DC_OUT="$RUNNER_TEMP/lot07-j5-source"
+          python - <<'PY'
+          import os, subprocess, hashlib, json, re
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          base, head, harness = (os.environ[k] for k in ('DC_BASE','DC_HEAD','DC_HARNESS'))
+          paths = sorted(git('diff','--name-only','--no-renames',base,head).decode().splitlines())
+          assert paths == json.loads(os.environ['DC_EXPECTED'])
+          out=Path(os.environ['DC_OUT']); out.mkdir(exist_ok=False)
+          records=[]
+          for rev,rel in [(head,p) for p in paths]+[(harness,p) for p in ('.github/workflows/lot07-j5-cross-theme.yml','.github/workflows/lot07-j5-cross-02.yml','.github/workflows/lot07-j5-preview-render.yml')]:
+              meta,name=git('ls-tree',rev,'--',rel).decode().strip().split('\t',1)
+              mode,kind,blob=meta.split()
+              assert name==rel and kind=='blob' and mode in ('100644','100755')
+              data=git('cat-file','blob',blob)
+              assert hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==blob
+              assert len(data)<2_000_000
+              if rel.endswith('.ttf'):
+                  assert rel.startswith('frontend/src/assets/fonts/') and data[:4]==b'\x00\x01\x00\x00'
+              else:
+                  assert b'\0' not in data
+                  data.decode('utf-8')
+                  assert not re.search(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[A-Za-z0-9_-]{35}',data)
+              dest=('candidate/' if rev==head else 'evidence-harness/')+rel
+              target=out/dest;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+              records.append(dict(path=dest,repo_path=rel,revision=rev,git_blob=blob,mode=mode,bytes=len(data),sha256=hashlib.sha256(data).hexdigest()))
+          manifest=dict(base=base,head=head,base_tree=git('rev-parse',base+'^{tree}').decode().strip(),candidate_tree=git('rev-parse',head+'^{tree}').decode().strip(),qualification_runs=[47921861020,47927924525,47927924416,47931612630],files=records)
+          assert manifest['candidate_tree']=='fd1a616a9468de4135529cb2233bec34e5d853ad'
+          (out/'DELTA_MANIFEST.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+          print('LOT07_EXPORT_EXACT_HEAD='+head)
+          print('LOT07_EXPORT_FILES='+str(len(records)))
+          print('LOT07_EXPORT_TREE='+manifest['candidate_tree'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot07-j5-exact-public-delta
+          path: ${{ runner.temp }}/lot07-j5-source/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
