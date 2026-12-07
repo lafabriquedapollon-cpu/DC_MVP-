@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {authorizeLayout,type Layout} from './studioLayouts';
 import type {R5VerifiedScope} from './R5PreferencesPolicy';
 // R5 API and strict preference policy remain completely separate from clinical views.
@@ -7,19 +7,39 @@ import {createR5Preference as projectR5,readR5Preference as readR5,
 import {r5PreferencesService,type R5PersistedState} from './R5PreferencesService';
 import {geometryGridStyle,geometrySlotStyle} from './studioGeometry';
 
-export function R5MultiViewPreferencesPanel({context,layouts,onApply,ratio}:{
+type Props={
   context:R5VerifiedScope;layouts:readonly Layout[];
   ratio:number;onApply:(layout:Layout,ratio:number)=>void;
-}) {
+};
+
+export function R5MultiViewPreferencesPanel(props:Props) {
+  const {context,layouts}=props;
+  // A committed scope change destroys the previous UI lifetime, including A -> B -> A.
+  // Structured identity avoids ambiguous delimiters; no browser persistence.
+  const scopeKey=JSON.stringify([context.tenantId,context.userId,context.workstationId,
+    context.authenticated,context.workstationVerified,context.patientId,
+    context.allowedModules,context.independentlyMountable,context.cssViewportWidth,layouts]);
+  return <ScopedPreferences key={scopeKey} {...props}/>;
+}
+
+function ScopedPreferences({context,layouts,onApply,ratio}:Props) {
   const [state,setState]=useState<R5PersistedState|null>(null);
   const [choice,setChoice]=useState(layouts[0]?.id||'');
   const [preview,setPreview]=useState(false);
   const [expanded,setExpanded]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
-  const scopeKey=[context.tenantId,context.userId,context.workstationId,
-    context.authenticated,context.workstationVerified,context.patientId,
-    context.allowedModules.join(','),context.cssViewportWidth].join(':');
+  const lifetime=useRef<object|null>(null);
+  const pending=useRef<object|null>(null);
+  const applyRef=useRef(onApply);
+  useLayoutEffect(()=>{applyRef.current=onApply;},[onApply]);
+  useLayoutEffect(()=>{
+    const token={};
+    lifetime.current=token;
+    return ()=>{lifetime.current=null;pending.current=null;};
+  },[]);
+  const verified=context.authenticated===true&&context.workstationVerified===true&&
+    Boolean(context.tenantId?.trim()&&context.userId?.trim()&&context.workstationId?.trim());
 
   function matching(record:R5PreferenceRecord|null):Layout|null{
     if(!record?.layout)return null;
@@ -31,56 +51,75 @@ export function R5MultiViewPreferencesPanel({context,layouts,onApply,ratio}:{
     return null;
   }
   useEffect(()=>{
+    const token=lifetime.current;
+    if(!verified||!token)return;
     let active=true;
+    const current=()=>active&&lifetime.current===token;
     setState(null);setPreview(false);setExpanded(false);setError(null);
     const load=async()=>{
       try{
         const persisted=await r5PreferencesService.load();
-        if(!active)return;
+        if(!current())return;
         if(persisted.record&&!readR5(persisted.record,context))return;
         setState(persisted);
         const selected=matching(persisted.record);
-        if(selected){setChoice(selected.id);onApply(selected,persisted.record!.layout!.ratio);}
-      }catch{if(active)setError('Préférences indisponibles.');}
+        if(selected){setChoice(selected.id);applyRef.current(selected,persisted.record!.layout!.ratio);}
+      }catch{if(current())setError('Préférences indisponibles.');}
     };
     void load();
     return ()=>{active=false;};
-  },[scopeKey]);
+  },[]);
 
   const selected=layouts.find(l=>l.id===choice);
   const allowed=selected?authorizeLayout(selected,context,ratio).ok:false;
-  async function validate():Promise<boolean>{
-    // Force the parent to drop saved views as soon as its trusted scope fails.
-    return context.authenticated===true&&context.workstationVerified===true&&
-      Boolean(context.tenantId&&context.userId&&context.workstationId)&&
-      Boolean(selected&&authorizeLayout(selected,context,ratio).ok);
+  function begin(){
+    const token=lifetime.current;
+    if(!verified||!token||pending.current)return null;
+    const operation={};
+    pending.current=operation;
+    setBusy(true);setError(null);
+    return {current:()=>lifetime.current===token&&pending.current===operation,
+      finish:()=>{
+        if(lifetime.current===token&&pending.current===operation){
+          pending.current=null;setBusy(false);
+        }
+      }};
   }
   async function save(){
-    if(!state||!selected||busy||!await validate())return;
-    setBusy(true);setError(null);
+    if(!state||!selected||!allowed||!verified)return;
+    const pref=projectR5(context,state.record?.signature||'core',selected,ratio);
+    if(!pref)return;
+    const operation=begin();
+    if(!operation)return;
     try{
-      const pref=projectR5(context,state.record?.signature||'core',selected,ratio);
-      if(!pref)throw new Error('invalid');
       const result=await r5PreferencesService.save(pref,state.revision);
+      if(!operation.current())return;
       const validated=readR5(result.record,context);
-      if(!validated)throw new Error('scope');
-      setState(result);onApply(selected,ratio);setPreview(false);setExpanded(false);
-    }catch{setPreview(false);setError('Enregistrement refusé : utilisateur, poste ou révision à vérifier.');}
-    finally{setBusy(false);}
+      const saved=matching(validated);
+      if(!saved||!validated?.layout)throw new Error('scope');
+      setState(result);setChoice(saved.id);applyRef.current(saved,validated.layout.ratio);
+      setPreview(false);setExpanded(false);
+    }catch{
+      if(operation.current()){
+        setPreview(false);setError('Enregistrement refusé : utilisateur, poste ou révision à vérifier.');
+      }
+    }finally{operation.finish();}
   }
   async function rollback(){
-    if(!state?.canRollback||busy)return;
-    setBusy(true);setError(null);
+    if(!state?.canRollback||!verified)return;
+    const operation=begin();
+    if(!operation)return;
     try{
       const result=await r5PreferencesService.rollback(state.revision);
+      if(!operation.current())return;
       if(result.record&&!readR5(result.record,context))throw new Error('scope');
       setState(result);const previous=matching(result.record);
-      if(previous){setChoice(previous.id);onApply(previous,result.record!.layout!.ratio);}
+      if(previous){setChoice(previous.id);applyRef.current(previous,result.record!.layout!.ratio);}
       setPreview(false);setExpanded(false);
-    }catch{setError('Rollback refusé.');}finally{setBusy(false);}
+    }catch{if(operation.current())setError('Rollback refusé.');}
+    finally{operation.finish();}
   }
-  if(!context.authenticated||!context.workstationVerified||!context.workstationId||
-      !context.userId||!context.tenantId||!state)return null;
+  if(!verified||!state)return null;
   return <section data-testid="r5-multiview-prefs" aria-label="R5 dispositions persistantes"
     className="mb-2 rounded-xl border border-border-main bg-card px-3 py-3 text-text-main lg:mb-1 lg:py-1.5 lg:border-transparent lg:bg-medical-pearl/40">
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -88,7 +127,7 @@ export function R5MultiViewPreferencesPanel({context,layouts,onApply,ratio}:{
         <strong className="text-sm">Disposition du cabinet · R5</strong>
         <span className="text-text-muted">{matching(state.record)?.label||'Disposition standard'} · poste vérifié · révision {state.revision}</span>
       </div>
-      <button type="button" data-testid="r5-multiview-toggle"
+      <button type="button" data-testid="r5-multiview-toggle" disabled={busy}
         aria-expanded={expanded} aria-controls="r5-multiview-settings"
         onClick={()=>{setExpanded(value=>!value);setPreview(false);}}
         className="min-h-9 rounded-lg border border-border-main px-3 py-1.5 font-semibold text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
@@ -98,7 +137,7 @@ export function R5MultiViewPreferencesPanel({context,layouts,onApply,ratio}:{
     {expanded && <div id="r5-multiview-settings" className="mt-3 flex flex-col gap-3 text-xs">
       <p className="text-text-muted">Une disposition par compte et poste, sans données patient.</p>
       <label className="flex flex-wrap items-center gap-2 font-semibold">Disposition
-        <select value={choice} aria-label="Disposition R5" onChange={e=>{setChoice(e.target.value);setPreview(false);}}
+        <select value={choice} disabled={busy} aria-label="Disposition R5" onChange={e=>{setChoice(e.target.value);setPreview(false);}}
           className="min-h-10 max-w-full rounded-lg border border-border-main bg-card px-3 py-2 font-normal">
           {layouts.map(l=><option key={l.id} value={l.id}
              disabled={!authorizeLayout(l,context,ratio).ok}>{l.label}</option>)}
