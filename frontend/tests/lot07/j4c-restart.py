@@ -178,6 +178,43 @@ try:
     assert req(foreign,url="/api/patients/"+str(s["patientId"])).status_code in (403,404)
     mark("REAL_MIDDLEWARE_LICENSE_RBAC_TENANT_STATION")
     assert snap(s)==q and unrelated()==untouched and media()==media_before
+    # D3 adds the real workstation bootstrap, whose only expected side effect
+    # is its existing heartbeat (last_seen_at and updated_at on this exact station).
+    def d3_unrelated():
+        with engine.connect() as c:
+            result={}
+            for name in sa.inspect(c).get_table_names():
+                if name in {models.AuditLog.__tablename__,models.R5DesktopPreference.__tablename__}:continue
+                rows=[]
+                for row in c.execute(sa.text('SELECT * FROM "'+name.replace('"','""')+'"')).mappings():
+                    values=dict(row)
+                    if name==models.WorkstationMode.__tablename__ and values["id"]==s["workstationId"]:
+                        for field in ("last_seen_at","updated_at"):values.pop(field)
+                    rows.append(repr(values))
+                result[name]=hashlib.sha256(repr(sorted(rows)).encode()).hexdigest()
+            return result
+    d3_before=d3_unrelated()
+    original=q["record"]
+    def check_d3(rev,theme,density):
+        q=snap(s)
+        expected={**original,"version":2,"appearance":{"theme":theme,"density":density}}
+        assert q["revision"]==rev and q["audit"]==rev and q["record"]==expected
+        v2=req(s,url=prefix+"?contractVersion=2")
+        assert v2.status_code==200 and v2.json()=={"revision":rev,"record":expected,"canRollback":True}
+        v1=req(s)
+        assert v1.status_code==200 and v1.json()["record"]==original
+        return q
+    browser("d3-save",s);q=check_d3(5,"dark","compact")
+    mark("D3_REAL_UI_MATRIX_AND_SAVE")
+    stop();start();assert snap(s)==q
+    browser("d3-restore-rollback",s);q=check_d3(6,"elite","comfortable")
+    mark("D3_PROCESS_RESTART_AND_ROLLBACK")
+    stop();start();assert snap(s)==q
+    browser("d3-restore-conflict-offline",s);q=check_d3(7,"rose","compact")
+    assert len({p["pid"] for p in report["processes"]})==5
+    mark("D3_SECOND_RESTART_CONFLICT_OFFLINE_SCOPE_EXIT")
+    assert d3_unrelated()==d3_before and media()==media_before
+    mark("D3_UNRELATED_DATA_EXCEPT_EXACT_STATION_HEARTBEAT")
     with engine.connect() as c:
         assert c.execute(sa.text("PRAGMA cipher_version")).scalar()
         assert c.execute(sa.text("PRAGMA integrity_check")).scalar()=="ok"

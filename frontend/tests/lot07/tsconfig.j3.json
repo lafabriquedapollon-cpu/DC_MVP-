@@ -8,6 +8,9 @@
     "../../src/features/multiview/R3SplitWorkspace.tsx",
     "../../src/features/multiview/studioGeometry.ts",
     "../../src/features/multiview/studioLayouts.ts",
-    "../../src/features/multiview/StudioLayoutFrame.tsx"
+    "../../src/features/multiview/StudioLayoutFrame.tsx",
+    "j4c-restart.tsx",
+    "../../src/features/desktop-experience/R5SignaturePreferencesPanel.tsx",
+    "../../src/features/multiview/R5PreferencesPolicy.ts"
   ]
 }

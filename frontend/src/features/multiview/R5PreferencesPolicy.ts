@@ -170,14 +170,15 @@ export function readR5V2Preference(raw:unknown,scope:R5VerifiedScope):R5Preferen
       p.version!==1||p.userId!==scope.userId||p.workstationId!==scope.workstationId||
       typeof p.id!=='string'||typeof p.geometry!=='string'||!Array.isArray(p.slots)||
       !Number.isInteger(p.ratio)||(p.ratio as number)<37||(p.ratio as number)>63)return null;
-  if(!p.slots.every((s,i)=>object(s)&&onlyKeys(s,['id','module'])&&
+  const slots=p.slots;
+  if(!slots.every((s,i)=>object(s)&&onlyKeys(s,['id','module'])&&
       s.id==='slot-'+(i+1)&&typeof s.module==='string')||
-      new Set(p.slots.map(s=>s.module)).size!==p.slots.length)return null;
+      new Set(slots.map(s=>s.module)).size!==slots.length)return null;
   const projected=projectLayoutPreference({id:p.id,label:'Préférence R5',geometry:p.geometry as Geometry,
-    slots:p.slots as Slot[]},base.userId,base.workstationId,p.ratio as number);
+    slots:slots as Slot[]},base.userId,base.workstationId,p.ratio as number);
   if(!projected||projected.id!==p.id||projected.geometry!==p.geometry||projected.ratio!==p.ratio||
-      projected.slots.length!==p.slots.length||
-      projected.slots.some((s,i)=>s.id!==p.slots[i].id||s.module!==p.slots[i].module))return null;
+      projected.slots.length!==slots.length||
+      projected.slots.some((s,i)=>s.id!==slots[i].id||s.module!==slots[i].module))return null;
   return {...base,version:2,layout:projected,appearance};
 }
 

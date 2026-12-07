@@ -3,6 +3,7 @@ import type { AppUser } from '../../types';
 import {useAuthStore} from '../../stores/useAuthStore';
 import {workstationModeService,type WorkstationBootstrapState} from '../../services/workstationMode';
 import {mountR5RuntimeAppearance} from '../../services/runtimeTheme';
+import {DESKTOP_SESSION_EXIT_EVENT} from '../../services/api';
 import {createR5V2Preference,readR5Appearance,readR5V2State,R5_THEMES,R5_DEFAULT_APPEARANCE,
   type R5Appearance,type R5PersistedV2,type R5Signature,type R5VerifiedScope} from '../multiview/R5PreferencesPolicy';
 import {r5PreferencesV2Service} from '../multiview/R5PreferencesService';
@@ -70,6 +71,7 @@ function ScopedSignature({user,mode,onChange,compactOnPatientRoute=false}:Props)
     };
     const unsub=workstationModeService.subscribe(invalidate);
     window.addEventListener('dc-r5-layout-updated',invalidate);
+    window.addEventListener(DESKTOP_SESSION_EXIT_EVENT,invalidate);
     async function load(){
       if(!user||!tenantId(user)||!live())return;
       try{
@@ -91,6 +93,7 @@ function ScopedSignature({user,mode,onChange,compactOnPatientRoute=false}:Props)
       if(lifetime.current===token)lifetime.current=null;
       pending.current=null;release.current?.();unsub();
       window.removeEventListener('dc-r5-layout-updated',invalidate);
+      window.removeEventListener(DESKTOP_SESSION_EXIT_EVENT,invalidate);
     };
   },[epoch]);
   useEffect(()=>{setDetailsOpen(false)},[compactOnPatientRoute]);
@@ -166,7 +169,7 @@ function ScopedSignature({user,mode,onChange,compactOnPatientRoute=false}:Props)
       </div>
       <p className="text-xs text-text-muted">Compact réduit les espacements du bureau à partir de 1280 px, jamais la taille du texte ni les cibles cliniques.</p>
       <div className="flex flex-wrap items-center gap-2 border-t border-border-main pt-3">
-        <button type="button" disabled={!dirty&&(mode===draft&&display&&equal(display,appearance))||busy}
+        <button type="button" disabled={busy||(!dirty&&mode===draft&&(!display||equal(display,appearance)))}
           onClick={()=>{setDisplay(appearance);change.current(draft)}} className="dc-r5-action rounded-lg border border-border-main px-3 text-xs font-semibold disabled:opacity-50">Aperçu</button>
         <button type="button" disabled={!dirty||busy} onClick={()=>void mutate(false)}
           className="dc-r5-action rounded-lg bg-primary px-4 text-xs font-bold text-on-primary disabled:opacity-50">Appliquer et enregistrer</button>
