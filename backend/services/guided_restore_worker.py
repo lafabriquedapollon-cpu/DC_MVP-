@@ -311,6 +311,11 @@ class GuidedRestoreWorker:
                        rescue_vault_sha256=vault_hash,smoke_check="not_run",rollback="not_needed")
                 arm_active_restore(target)
                 armed=True
+                # R21 candidate binds the verified rescues before any active swap.
+                # The original R20 campaign remains unchanged outside the R21 LAB.
+                if root.name.startswith(("dc-r21-", "dc-j41-win-r21-")):
+                    from backend.services.offline_restore_human_lab import bind_recovery
+                    bind_recovery(root, target, media, directory, job)
                 update("applying_quarantined")
                 cls._apply_database(directory/"database.enc",target,"pysqlcipher")
                 update("database_swapped")
