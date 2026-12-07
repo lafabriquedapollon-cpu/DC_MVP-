@@ -1,0 +1,35 @@
+name: Crown Bot CB02 J5 parser baseline
+on:
+  push:
+    branches: [review/cb00-02-pure-nlu-20261207]
+    paths:
+      - 'lab/cb02_j5_benchmark.py'
+      - '.github/workflows/cb02-j5-benchmark.yml'
+permissions:
+  contents: read
+jobs:
+  parser-baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and source identity
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object backend/services/bot/guided_nlu_cb02.py)" = "f0bfa51fa43277a2d773691c98ca5d8fe921815d"
+          test "$(git hash-object lab/cb02_synthetic_corpus_20261207.json)" = "6c1ca11430042eb28a99ece37b62f8f590b9e1bf"
+          echo "CB02_J5_EXACT_SHA=$GITHUB_SHA"
+      - name: Reattest contract
+        run: python -I -B lab/cb02_j4_contract.py
+      - name: Measure pure parser
+        run: python -I -B lab/cb02_j5_benchmark.py

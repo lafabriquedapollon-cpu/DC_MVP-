@@ -19,7 +19,7 @@ const VALID_STATUS = new Set([
   'preview_only', 'read', 'disambiguation',
 ]);
 const FIELD_NAMES: Record<string, string> = {
-  patient: 'Synthetic Patient', date: 'Date', time: 'Heure', motif: 'Motif',
+  patient: 'Patient', date: 'Date', time: 'Heure', motif: 'Motif',
 };
 const SOURCE_NAMES: Record<string, string> = {
   explicit_unverified: 'mention non vérifiée',
@@ -27,11 +27,47 @@ const SOURCE_NAMES: Record<string, string> = {
   explicit: 'saisie explicitement',
   server_verified: 'vérifiée par le serveur du cabinet',
 };
-function isResponse(value: GuidedResponse): boolean {
-  return !!value && VALID_STATUS.has(value.status)
-    && value.proposal === null && value.executable === false
-    && typeof value.message === 'string'
-    && value.fields !== null && typeof value.fields === 'object';
+const VALID_INTENT = new Set(['AGENDA_READ', 'PATIENT_LOOKUP', 'RDV_PREPARE']);
+const VALID_SOURCES = new Set([...Object.keys(SOURCE_NAMES), 'carried_unverified']);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function isPatient(value: unknown): value is PatientChoice {
+  return isRecord(value) && typeof value.id === 'number'
+    && Number.isSafeInteger(value.id) && value.id > 0
+    && typeof value.nom === 'string' && typeof value.prenom === 'string'
+    && (value.numero_dossier === null || typeof value.numero_dossier === 'string');
+}
+function isResponse(value: unknown): value is GuidedResponse {
+  if (!isRecord(value) || typeof value.status !== 'string' || !VALID_STATUS.has(value.status)
+      || value.proposal !== null || value.executable !== false
+      || typeof value.message !== 'string' || !isRecord(value.fields)
+      || Object.keys(value).some(key => !['status','intent','fields','message','proposal','executable','patient','candidates'].includes(key))
+      || !(value.intent === null || (typeof value.intent === 'string' && VALID_INTENT.has(value.intent)))) return false;
+  for (const [key, field] of Object.entries(value.fields)) {
+    if (!Object.hasOwn(FIELD_NAMES, key) || !isRecord(field)
+        || typeof field.value !== 'string' || typeof field.source !== 'string'
+        || !VALID_SOURCES.has(field.source) || typeof field.rule !== 'string') return false;
+    if (field.source === 'server_verified' && key !== 'patient') return false;
+  }
+  const patient = value.patient;
+  const candidates = value.candidates;
+  const slot = value.fields.patient;
+  const verified = isRecord(slot) && slot.source === 'server_verified';
+  if (patient !== undefined) {
+    if (!isPatient(patient) || !verified || !isRecord(slot)
+        || slot.value !== `id:${patient.id}`
+        || !['PATIENT_LOOKUP','RDV_PREPARE'].includes(String(value.intent))
+        || !['read','preview_only','clarification'].includes(value.status)) return false;
+  } else if (verified || value.status === 'read') return false;
+  if (value.status === 'disambiguation') {
+    if (!Array.isArray(candidates) || candidates.length < 2 || candidates.length > 5
+        || !candidates.every(isPatient) || new Set(candidates.map(p => p.id)).size !== candidates.length
+        || patient !== undefined || !isRecord(slot) || slot.source !== 'explicit_unverified'
+        || !['PATIENT_LOOKUP','RDV_PREPARE'].includes(String(value.intent))) return false;
+  } else if (candidates !== undefined) return false;
+  if (value.status === 'refused' && (Object.keys(value.fields).length !== 0 || patient !== undefined)) return false;
+  return true;
 }
 
 /** CB-02 read-only experimental input, no /execute route or action UUID. */
@@ -56,7 +92,7 @@ export function CrownBotGuidedNluCb02() {
     setResult(null);
     setError('');
     try {
-      const data = (await api.post<GuidedResponse>('/bot/guided/preview', {
+      const data = (await api.post<unknown>('/bot/guided/preview', {
         utterance: text,
         ...(chosenPatientId ? { chosen_patient_id: chosenPatientId } : {}),
       })).data;

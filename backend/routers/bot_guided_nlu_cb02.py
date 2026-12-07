@@ -10,13 +10,15 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
+
+from backend import models
 
 from backend.config import settings
 from backend.database import get_db
 from backend.routers.auth import get_current_user, has_permission
-from backend.services.bot.guided_nlu_cb02 import parse_guided_french
-from backend.services.bot.patient_selector import lookup_patient_candidates
+from backend.services.bot.guided_nlu_cb02 import _normalize, parse_guided_french
+from backend.services.bot.patient_selector import MAX_CHOICES, lookup_patient_candidates
 from backend.routers.bot_workflows import cabinet_day_context
 
 router = APIRouter(tags=["bot-cb02-guided-experimental"])
@@ -41,6 +43,38 @@ def _candidate(patient):
         "id": patient.id, "nom": patient.nom, "prenom": patient.prenom,
         "numero_dossier": patient.numero_dossier,
     }
+
+
+def _lookup_cb02_name_candidates(db: Session, *, employer_id: int, name: str):
+    """Match the parser's normalized name, never infer a unique accent variant.
+
+    Only active patients of the authorized cabinet are read. Stream the
+    minimal identity projection and stop at the first overflow. A name
+    selector must not match a dossier number. No schema or shared selector
+    change, and no fuzzy matching.
+    """
+    if not isinstance(name, str) or not 1 <= len(name) <= 80:
+        return [], False
+    needle = _normalize(name)
+    if not needle:
+        return [], False
+    patient = models.Patient
+    rows = db.query(patient).options(load_only(
+        patient.id, patient.nom, patient.prenom, patient.numero_dossier,
+    )).filter(
+        patient.employer_id == employer_id,
+        patient.deleted_at.is_(None),
+    ).order_by(patient.id).yield_per(128)
+    matches = []
+    for row in rows:
+        first = _normalize(row.prenom or "")
+        last = _normalize(row.nom or "")
+        if needle not in {first, last, f"{first} {last}".strip(), f"{last} {first}".strip()}:
+            continue
+        matches.append(row)
+        if len(matches) > MAX_CHOICES:
+            return matches[:MAX_CHOICES], True
+    return matches, False
 
 
 @router.post("/guided/preview")
@@ -111,17 +145,15 @@ def guided_nlu_preview(
     # to the current authenticated principal's employer and non-deleted rows.
     selector = patient_slot["value"]
     if selector.startswith("name:"):
-        selector = selector[5:]
-    elif selector.startswith("dossier:"):
-        selector = selector
-    elif selector.startswith("id:"):
-        selector = selector
+        matches, truncated = _lookup_cb02_name_candidates(
+            db, employer_id=owner, name=selector[5:]
+        )
+    elif selector.startswith(("dossier:", "id:")):
+        matches, truncated = lookup_patient_candidates(
+            db, employer_id=owner, selector=selector
+        )
     else:
         raise HTTPException(status_code=422, detail="Sélecteur invalide.")
-
-    matches, truncated = lookup_patient_candidates(
-        db, employer_id=owner, selector=selector
-    )
     if not matches:
         # Foreign, unknown or soft-deleted ID have the SAME denial.
         raise HTTPException(status_code=404, detail="Patient introuvable.")

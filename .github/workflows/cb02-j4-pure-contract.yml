@@ -1,0 +1,34 @@
+name: Crown Bot CB02 J4 pure contract
+on:
+  push:
+    branches: [review/cb00-02-pure-nlu-20261207]
+    paths:
+      - 'backend/services/bot/guided_nlu_cb02.py'
+      - 'lab/cb02*'
+      - '.github/workflows/cb02-j4-pure-contract.yml'
+permissions:
+  contents: read
+jobs:
+  pure-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CB02_J4_EXACT_SHA=$GITHUB_SHA"
+          git hash-object lab/cb02_synthetic_corpus_20261207.json
+          git hash-object backend/services/bot/guided_nlu_cb02.py
+      - name: Execute pure synthetic contract
+        run: python -I -B lab/cb02_j4_contract.py
