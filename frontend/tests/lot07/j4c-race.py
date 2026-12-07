@@ -28,9 +28,15 @@ import sqlalchemy as sa
 import httpx
 import uvicorn
 from fastapi import FastAPI
-from backend import database, models
 from backend.config import settings
 from backend.core.runtime_safety import assert_runtime_startup_allowed, DEV_BOOTSTRAP
+assert assert_runtime_startup_allowed(settings)==DEV_BOOTSTRAP
+# Exact registry and operator metadata used by ci_fresh_backend_rehearsal.
+# Import only: do not run the full application's lifespan or activate workers.
+from backend.main import app as registry_app
+from backend import database, models
+from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+from backend.core.print_audit_ddl import PROTECTED_PRINT_AUDITS
 from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
 from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
 from backend.security import create_access_token
@@ -152,11 +158,22 @@ try:
     assert assert_runtime_startup_allowed(settings)==DEV_BOOTSTRAP
     assert engine.dialect.driver=="pysqlcipher"
     assert Path(engine.url.database).resolve()==path
+    assert registry_app is not None
+    register_operator_baseline_metadata(models.Base.metadata)
+    assert set(PROTECTED_PRINT_AUDITS)<=set(models.Base.metadata.tables)
+    mark("OPERATOR_BASELINE_METADATA")
     with engine.begin() as c:
         assert c.execute(sa.text("PRAGMA cipher_version")).scalar()
         assert c.execute(sa.text("PRAGMA foreign_keys")).scalar()==1
         assert bootstrap_empty_sqlite_to_head(c,models.Base.metadata,[CURRENT_ALEMBIC_HEAD])
     assert_database_at_current_head(engine)
+    with engine.connect() as c:
+        assert set(models.Base.metadata.tables)<=set(sa.inspect(c).get_table_names())
+        expected_guards={f"dc_immutable_{t}_{op}" for t in PROTECTED_PRINT_AUDITS for op in ("update","delete")}
+        assert expected_guards<=set(c.execute(sa.text("SELECT name FROM sqlite_master WHERE type='trigger'")).scalars())
+        for t in (models.User.__tablename__,models.Patient.__tablename__,models.R5DesktopPreference.__tablename__):
+            assert c.execute(sa.text('SELECT COUNT(*) FROM "'+t+'"')).scalar()==0
+    mark("FULL_BASELINE_SCHEMA_AND_GUARDS")
     with sqlite3.connect(path) as plain:
         try: plain.execute("SELECT count(*) FROM sqlite_master").fetchone()
         except sqlite3.DatabaseError: pass
@@ -183,6 +200,12 @@ try:
         cases=[(i,headers(db,owner,t)) for i,t in scenarios]
         db.commit()
     unchanged=clinical_snapshot()
+    import hashlib
+    def media_snapshot():
+        return {str(p.relative_to(root/"media")):("directory" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest())
+                for p in (root/"media").rglob("*")}
+    media_before=media_snapshot()
+    assert all(v=="directory" for v in media_before.values())
     sock=socket.socket()
     sock.bind(("127.0.0.1",0))
     sock.listen(128)
@@ -229,7 +252,7 @@ try:
         race(name,actor,case_sid,case_h,record(tenant,actor,case_sid,"core",46),
              record(tenant,actor,case_sid,"iconic",58),rev,ops)
     assert clinical_snapshot()==unchanged
-    assert not any((root/"media").rglob("*"))
+    assert media_snapshot()==media_before
     with engine.connect() as c:
         assert c.execute(sa.text("PRAGMA integrity_check")).scalar()=="ok"
         assert not c.execute(sa.text("PRAGMA foreign_key_check")).fetchall()
