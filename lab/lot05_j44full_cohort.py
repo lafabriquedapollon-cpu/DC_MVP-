@@ -158,6 +158,8 @@ def campaign(root,db,media,key,actions,tenant,pid,doc,files,validator,now,stamp)
             iam_campaign(root,restored,recovered,key,rows)
             from lab.lot05_j44full_iam_persistent_lock import campaign as lock_campaign
             lock_campaign(root,restored,recovered,key,rows)
+            from lab.lot05_j44full_active_restore_lock import campaign as active_campaign
+            active_campaign(root,db,restored,scratch/"database.enc",recovered,key,rows)
         require(pair.archive._sha256(stage)==stage_hash and pair._inventory(stage_media)==files,"STAGED_SOURCE_CHANGED")
         offline._sidecars(stage)
     finally:

@@ -95,6 +95,17 @@ class GuidedRestoreWorker:
             if temp.exists():
                 temp.unlink()
 
+    @classmethod
+    def apply_database_quarantined(cls, source_enc: Path, target: Path, driver: str) -> None:
+        """Offline candidate primitive; caller owns rescue and exclusive lease.
+
+        No boot, licence rebind or unlock. Not yet wired into run(), whose
+        automatic restart/rollback protocol needs separate qualification.
+        """
+        from backend.core.restore_provenance import arm_active_restore
+        arm_active_restore(target)
+        cls._apply_database(source_enc, target, driver)
+
     @staticmethod
     def _apply_media(
         source_enc: Path,

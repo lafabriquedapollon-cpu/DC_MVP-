@@ -173,6 +173,13 @@ def launch():
             if line in expected_lock:
                 print(line,flush=True)
         require(observed_lock==expected_lock,"WINLOCK_EXACT_EVIDENCE")
+        from lab.lot05_j44full_active_restore_lock import MARKS as ACTIVE_MARKS,TERMINAL as ACTIVE_TERMINAL
+        expected_active=["J44ACTIVE_"+m+"_PASS" for m in ACTIVE_MARKS]+[ACTIVE_TERMINAL]
+        observed_active=[line for line in p.stdout.splitlines() if line.startswith("J44ACTIVE_")]
+        for line in observed_active:
+            if line in expected_active:
+                print(line,flush=True)
+        require(observed_active==expected_active,"WINACTIVE_EXACT_EVIDENCE")
         for line in observed:
             if line in expected:
                 print(line,flush=True)
@@ -192,7 +199,7 @@ if __name__=="__main__":
             import traceback
             for frame in traceback.extract_tb(exc.__traceback__):
                 name=Path(frame.filename).name
-                if name in ("lot05_j44full_windows_cohort.py","lot05_j44full_cohort.py","lot05_j44full_admission.py","lot05_j44full_iam_quarantine.py","lot05_j44full_iam_persistent_lock.py","lot05_j44a3_r3_photos.py","windows_pair_acl_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py"):
+                if name in ("lot05_j44full_windows_cohort.py","lot05_j44full_cohort.py","lot05_j44full_admission.py","lot05_j44full_iam_quarantine.py","lot05_j44full_iam_persistent_lock.py","lot05_j44full_active_restore_lock.py","lot05_j44a3_r3_photos.py","windows_pair_acl_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py"):
                     print("WINCOHORT_TRACE "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
             print("WINCOHORT_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
             sys.exit(1)
