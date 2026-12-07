@@ -1,0 +1,289 @@
+name: Crown Bot CB02 postmerge exact main convergence
+on:
+  push:
+    branches: [evidence/cb02-j7-convergence-20261207]
+    paths:
+      - '.github/workflows/cb02-postmerge.yml'
+permissions:
+  contents: read
+env:
+  CB02_CANDIDATE_SHA: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+jobs:
+  parser-baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and source identity
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CB02_CANDIDATE_SHA"
+          test "$(git hash-object backend/services/bot/guided_nlu_cb02.py)" = "f0bfa51fa43277a2d773691c98ca5d8fe921815d"
+          test "$(git hash-object lab/cb02_synthetic_corpus_20261207.json)" = "6c1ca11430042eb28a99ece37b62f8f590b9e1bf"
+          echo "CB02_J5_EXACT_SHA=$CB02_CANDIDATE_SHA"
+      - name: Reattest contract
+        run: python -I -B lab/cb02_j4_contract.py
+      - name: Measure pure parser
+        run: python -I -B lab/cb02_j5_benchmark.py
+  real-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and pure non-regression
+        run: |
+          test "$(git rev-parse HEAD)" = "$CB02_CANDIDATE_SHA"
+          echo "CB02_J6A_EXACT_SHA=$CB02_CANDIDATE_SHA"
+          python -I -B lab/cb02_j4_contract.py
+          python -m py_compile lab/cb02_j6a_http.py
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned repository dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Fresh encrypted LAB and real HTTP isolated from external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-cb02-j6a.XXXXXXXX")
+          ns="dc-cb02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false
+          export CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.cb02_j6a_http
+          git diff --exit-code
+          LAB
+  real-browser-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and pure non-regression
+        run: |
+          test "$(git rev-parse HEAD)" = "$CB02_CANDIDATE_SHA"
+          echo "CB02_J6B_EXACT_SHA=$CB02_CANDIDATE_SHA"
+          python -I -B lab/cb02_j4_contract.py
+          python -m py_compile lab/cb02_j6b_browser.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Locked frontend and browser tooling
+        run: |
+          cd frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --check scripts/cb02-j6b-browser.mjs
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          mkdir -p "$RUNNER_TEMP/cb02-j6b-evidence"
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned repository dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Fresh encrypted LAB and real browser isolated from external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-cb02-j6b.XXXXXXXX")
+          ns="dc-cb02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true CB02_HEAD="$CB02_CANDIDATE_SHA" DC_EVIDENCE="$RUNNER_TEMP/cb02-j6b-evidence" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173,http://127.0.0.1:5174,http://127.0.0.1:5175
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false
+          export CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.cb02_j6b_browser
+          git diff --exit-code
+          LAB
+      - name: Upload synthetic screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb02-j6b-browser-synthetic
+          path: ${{ runner.temp }}/cb02-j6b-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source and pinned browser tooling
+        run: |
+          if ((git rev-parse HEAD) -ne $env:CB02_CANDIDATE_SHA) { throw 'HEAD mismatch' }
+          Write-Host "CB02_NATIVE_EXACT_SHA=$env:CB02_CANDIDATE_SHA"
+          Push-Location frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          node --check scripts/cb02-j6b-windows-native.mjs
+          if ($LASTEXITCODE) { throw 'syntax check failed' }
+          Pop-Location
+          $tools = Join-Path $env:RUNNER_TEMP 'cb02-browser-tools'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE) { throw 'browser tools failed' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'cb02-browsers'
+          node "$tools/node_modules/playwright-core/cli.js" install chromium
+          if ($LASTEXITCODE) { throw 'Chromium download failed' }
+          "DC_BROWSER_TOOLS=$tools" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
+      - name: Prepare pinned official portable NVDA
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "cb02-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path $root) { throw 'Expected fresh directory' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $evidence = Join-Path $env:RUNNER_TEMP 'cb02-native-evidence'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          "DC_LAB_ROOT=$root" >> $env:GITHUB_ENV
+          "DC_EVIDENCE=$evidence" >> $env:GITHUB_ENV
+          $installer = Join-Path $root 'nvda-installer.exe'
+          Invoke-WebRequest -Uri 'https://github.com/nvaccess/nvda/releases/download/release-2026.3.2/nvda_2026.3.2.exe' -OutFile $installer
+          $expected = 'daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'NVDA SHA256 mismatch' }
+          Write-Host "CB02_NVDA_OFFICIAL_SHA256=$expected"
+          $portable = Join-Path $root 'nvda-portable'
+          $p = Start-Process -FilePath $installer -ArgumentList @('--create-portable-silent', ('--portable-path="'+$portable+'"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Portable preparation timed out' }
+          if ($p.ExitCode -ne 0) { throw 'Portable preparation failed' }
+          if (-not (Test-Path (Join-Path $portable 'nvda.exe'))) { throw 'Portable executable absent' }
+          "CB02_NVDA_EXE=$(Join-Path $portable 'nvda.exe')" >> $env:GITHUB_ENV
+      - name: Native Chrome zoom and actual NVDA speech in synthetic LAB
+        run: |
+          $env:CB02_HEAD = $env:CB02_CANDIDATE_SHA
+          $env:VITE_CB02_NATIVE_A11Y_LAB = 'true'
+          $env:VITE_API_URL = 'http://127.0.0.1:8005'
+          $env:VITE_CROWN_BOT_GUIDED_NLU_ENABLED = 'true'
+          $env:VITE_CROWN_BOT_CB03_G3_ENABLED = 'false'
+          $env:VITE_CROWN_BOT_CB03_CHAT_ENABLED = 'false'
+          $env:VITE_ENABLE_HTTPS = 'false'
+          $env:CB02_NVDA_LOG = Join-Path $env:DC_LAB_ROOT 'nvda.log'
+          $config = Join-Path $env:DC_LAB_ROOT 'nvda-config'
+          New-Item -ItemType Directory -Path $config | Out-Null
+          @'
+          [general]
+              language = en
+              showWelcomeDialog = False
+          [update]
+              autoCheck = False
+              startupNotification = False
+          '@ | Set-Content -Path (Join-Path $config 'nvda.ini') -Encoding utf8
+          $nvda = $null
+          $vite = $null
+          try {
+            if (Get-Process -Name nvda -ErrorAction SilentlyContinue) { throw 'Unexpected existing NVDA process' }
+            $nvda = Start-Process -FilePath $env:CB02_NVDA_EXE -ArgumentList @('--minimal','--disable-addons','--log-level=12',('--log-file="'+$env:CB02_NVDA_LOG+'"'),('--config-path="'+$config+'"')) -PassThru
+            Start-Sleep -Seconds 8
+            if (-not (Test-Path $env:CB02_NVDA_LOG)) { throw 'NVDA log missing' }
+            $vite = Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -PassThru -WindowStyle Hidden
+            node frontend/scripts/cb02-j6b-windows-native.mjs
+            if ($LASTEXITCODE) { throw 'Native qualification failed' }
+            git diff --exit-code
+            if ($LASTEXITCODE) { throw 'Product checkout changed' }
+          } finally {
+            if ($vite -and -not $vite.HasExited) { Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue }
+            if ($nvda -and -not $nvda.HasExited) { Stop-Process -Id $nvda.Id -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload synthetic screenshots and filtered report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb02-j6b-windows-native-synthetic
+          path: ${{ runner.temp }}/cb02-native-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Clean isolated portable LAB
+        if: always()
+        run: |
+          if ($env:DC_LAB_ROOT -and (Test-Path $env:DC_LAB_ROOT)) {
+            $expected = Join-Path $env:RUNNER_TEMP "cb02-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            if ($env:DC_LAB_ROOT -ne $expected) { throw 'Unexpected cleanup target' }
+            Remove-Item -LiteralPath $expected -Recurse -Force
+          }
