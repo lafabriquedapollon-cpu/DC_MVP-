@@ -1,0 +1,117 @@
+name: Crown Bot CB02 J6B Windows native NVDA LAB
+on:
+  push:
+    branches: [review/cb00-02-pure-nlu-20261207]
+    paths:
+      - 'frontend/cb02-native-zoom-lab.html'
+      - 'frontend/scripts/cb02-j6b-windows-native.mjs'
+      - 'frontend/src/components/CrownBot/CB02NativeZoomLab.tsx'
+      - 'frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx'
+      - '.github/workflows/cb02-j6b-windows-native.yml'
+permissions:
+  contents: read
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source and pinned browser tooling
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
+          Write-Host "CB02_NATIVE_EXACT_SHA=$env:GITHUB_SHA"
+          Push-Location frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          node --check scripts/cb02-j6b-windows-native.mjs
+          if ($LASTEXITCODE) { throw 'syntax check failed' }
+          Pop-Location
+          $tools = Join-Path $env:RUNNER_TEMP 'cb02-browser-tools'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE) { throw 'browser tools failed' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'cb02-browsers'
+          node "$tools/node_modules/playwright-core/cli.js" install chromium
+          if ($LASTEXITCODE) { throw 'Chromium download failed' }
+          "DC_BROWSER_TOOLS=$tools" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
+      - name: Prepare pinned official portable NVDA
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "cb02-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path $root) { throw 'Expected fresh directory' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $evidence = Join-Path $env:RUNNER_TEMP 'cb02-native-evidence'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          "DC_LAB_ROOT=$root" >> $env:GITHUB_ENV
+          "DC_EVIDENCE=$evidence" >> $env:GITHUB_ENV
+          $installer = Join-Path $root 'nvda-installer.exe'
+          Invoke-WebRequest -Uri 'https://github.com/nvaccess/nvda/releases/download/release-2026.3.2/nvda_2026.3.2.exe' -OutFile $installer
+          $expected = 'daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'NVDA SHA256 mismatch' }
+          Write-Host "CB02_NVDA_OFFICIAL_SHA256=$expected"
+          $portable = Join-Path $root 'nvda-portable'
+          $p = Start-Process -FilePath $installer -ArgumentList @('--create-portable-silent', ('--portable-path="'+$portable+'"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Portable preparation timed out' }
+          if ($p.ExitCode -ne 0) { throw 'Portable preparation failed' }
+          if (-not (Test-Path (Join-Path $portable 'nvda.exe'))) { throw 'Portable executable absent' }
+          "CB02_NVDA_EXE=$(Join-Path $portable 'nvda.exe')" >> $env:GITHUB_ENV
+      - name: Native Chrome zoom and actual NVDA speech in synthetic LAB
+        run: |
+          $env:CB02_HEAD = $env:GITHUB_SHA
+          $env:VITE_CB02_NATIVE_A11Y_LAB = 'true'
+          $env:VITE_API_URL = 'http://127.0.0.1:8005'
+          $env:VITE_CROWN_BOT_GUIDED_NLU_ENABLED = 'true'
+          $env:VITE_CROWN_BOT_CB03_G3_ENABLED = 'false'
+          $env:VITE_CROWN_BOT_CB03_CHAT_ENABLED = 'false'
+          $env:VITE_ENABLE_HTTPS = 'false'
+          $env:CB02_NVDA_LOG = Join-Path $env:DC_LAB_ROOT 'nvda.log'
+          $config = Join-Path $env:DC_LAB_ROOT 'nvda-config'
+          New-Item -ItemType Directory -Path $config | Out-Null
+          @'
+          [general]
+              language = en
+              showWelcomeDialog = False
+          [update]
+              autoCheck = False
+              startupNotification = False
+          '@ | Set-Content -Path (Join-Path $config 'nvda.ini') -Encoding utf8
+          $nvda = $null
+          $vite = $null
+          try {
+            if (Get-Process -Name nvda -ErrorAction SilentlyContinue) { throw 'Unexpected existing NVDA process' }
+            $nvda = Start-Process -FilePath $env:CB02_NVDA_EXE -ArgumentList @('--minimal','--disable-addons','--log-level=12',('--log-file="'+$env:CB02_NVDA_LOG+'"'),('--config-path="'+$config+'"')) -PassThru
+            Start-Sleep -Seconds 8
+            if (-not (Test-Path $env:CB02_NVDA_LOG)) { throw 'NVDA log missing' }
+            $vite = Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -PassThru -WindowStyle Hidden
+            node frontend/scripts/cb02-j6b-windows-native.mjs
+            if ($LASTEXITCODE) { throw 'Native qualification failed' }
+            git diff --exit-code
+            if ($LASTEXITCODE) { throw 'Product checkout changed' }
+          } finally {
+            if ($vite -and -not $vite.HasExited) { Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue }
+            if ($nvda -and -not $nvda.HasExited) { Stop-Process -Id $nvda.Id -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload synthetic screenshots and filtered report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb02-j6b-windows-native-synthetic
+          path: ${{ runner.temp }}/cb02-native-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Clean isolated portable LAB
+        if: always()
+        run: |
+          if ($env:DC_LAB_ROOT -and (Test-Path $env:DC_LAB_ROOT)) {
+            $expected = Join-Path $env:RUNNER_TEMP "cb02-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            if ($env:DC_LAB_ROOT -ne $expected) { throw 'Unexpected cleanup target' }
+            Remove-Item -LiteralPath $expected -Recurse -Force
+          }
