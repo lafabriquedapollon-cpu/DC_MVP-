@@ -92,7 +92,17 @@ def prepare(group,db):
         from backend.routers import mobile_legacy
         db.execute(text("UPDATE mobile_paired_devices SET revoked_at=NULL WHERE employer_id=:t"),{"t":b["tenant"]})
         db.commit()
-        ta,tb=mobile_bearer(a),mobile_bearer(b)
+        from backend.services import mobile_biometric as bio
+        from backend.security import token_blacklist
+        # The active A credential requires a bound UV claim. Preserve the
+        # actual installed decoder and demonstrate its negative control.
+        expect_http(423,lambda:mobile_legacy._decode_mobile_identity(mobile_bearer(a),db))
+        cred=bio.credential_for_device(db,user_id=a["tenant"],employer_id=a["tenant"],device_id=a["device"])
+        need(cred is not None and cred.enabled_at is not None,"MOBILE_UV_FIXTURE")
+        raw,_=bio.issue_biometric_access_token(
+            user=db.get(models.User,a["tenant"]),employer_id=a["tenant"],device_id=a["device"],
+            binding=bio.credential_uv_binding(cred),mobile_epoch=token_blacklist.current_mobile_epoch(a["tenant"],db))
+        ta,tb="Bearer "+raw,mobile_bearer(b)
         for d,token in ((a,ta),(b,tb)):
             need(mobile_legacy._decode_mobile_identity(token,db)[1]==d["tenant"],"MOBILE_ACTIVE")
     elif group=="station":
