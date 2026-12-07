@@ -1,4 +1,4 @@
-name: Crown Bot CB02 postmerge focus diagnostic
+name: Crown Bot CB02 postmerge exact-main confirmation
 on:
   push:
     branches: [review/cb02-postmerge-focus-20261207]
@@ -17,22 +17,36 @@ jobs:
     defaults:
       run:
         shell: pwsh
+        working-directory: product-src
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d
+          path: product-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 3fae65ad896b90a05cc4d3741633a64fa5fe3f5c
+          path: harness-src
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Exact source and pinned browser tooling
         run: |
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
-          Write-Host "CB02_NATIVE_EXACT_SHA=$env:GITHUB_SHA"
+          if ((git rev-parse HEAD) -ne 'c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d') { throw 'Product HEAD mismatch' }
+          $harnessRoot = Join-Path $env:GITHUB_WORKSPACE 'harness-src'
+          if ((git -C $harnessRoot rev-parse HEAD) -ne '3fae65ad896b90a05cc4d3741633a64fa5fe3f5c') { throw 'Harness HEAD mismatch' }
+          $harness = Join-Path $harnessRoot 'frontend/scripts/cb02-j6b-windows-native.mjs'
+          if ((git -C $harnessRoot rev-parse HEAD:frontend/scripts/cb02-j6b-windows-native.mjs) -ne '1e97f633d7069278fef29930181e3b51c422bdd4') { throw 'Harness blob mismatch' }
+          Write-Host 'CB02_NATIVE_EXACT_SHA=c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d'
+          Write-Host 'CB02_NATIVE_HARNESS_SHA=3fae65ad896b90a05cc4d3741633a64fa5fe3f5c'
+          Write-Host "CB02_NATIVE_WORKFLOW_SHA=$env:GITHUB_SHA"
+          "CB02_HARNESS=$harness" >> $env:GITHUB_ENV
           Push-Location frontend
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE) { throw 'npm ci failed' }
-          node --check scripts/cb02-j6b-windows-native.mjs
+          node --check $harness
           if ($LASTEXITCODE) { throw 'syntax check failed' }
           Pop-Location
           $tools = Join-Path $env:RUNNER_TEMP 'cb02-browser-tools'
@@ -65,7 +79,8 @@ jobs:
           "CB02_NVDA_EXE=$(Join-Path $portable 'nvda.exe')" >> $env:GITHUB_ENV
       - name: Native Chrome zoom and actual NVDA speech in synthetic LAB
         run: |
-          $env:CB02_HEAD = $env:GITHUB_SHA
+          $env:CB02_HEAD = 'c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d'
+          if ((git rev-parse HEAD) -ne $env:CB02_HEAD) { throw 'Product HEAD mismatch before execution' }
           $env:VITE_CB02_NATIVE_A11Y_LAB = 'true'
           $env:VITE_API_URL = 'http://127.0.0.1:8005'
           $env:VITE_CROWN_BOT_GUIDED_NLU_ENABLED = 'true'
@@ -90,11 +105,13 @@ jobs:
             $nvda = Start-Process -FilePath $env:CB02_NVDA_EXE -ArgumentList @('--minimal','--disable-addons','--log-level=12',('--log-file="'+$env:CB02_NVDA_LOG+'"'),('--config-path="'+$config+'"')) -PassThru
             Start-Sleep -Seconds 8
             if (-not (Test-Path $env:CB02_NVDA_LOG)) { throw 'NVDA log missing' }
-            $vite = Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -PassThru -WindowStyle Hidden
-            node frontend/scripts/cb02-j6b-windows-native.mjs
+            $vite = Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'product-src/frontend') -PassThru -WindowStyle Hidden
+            node $env:CB02_HARNESS
             if ($LASTEXITCODE) { throw 'Native qualification failed' }
-            git diff --exit-code
+            git diff --exit-code HEAD
             if ($LASTEXITCODE) { throw 'Product checkout changed' }
+            if ((git rev-parse HEAD) -ne $env:CB02_HEAD) { throw 'Product HEAD changed' }
+            if ((git -C (Join-Path $env:GITHUB_WORKSPACE 'harness-src') rev-parse HEAD) -ne '3fae65ad896b90a05cc4d3741633a64fa5fe3f5c') { throw 'Harness HEAD changed' }
           } finally {
             if ($vite -and -not $vite.HasExited) { Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue }
             if ($nvda -and -not $nvda.HasExited) { Stop-Process -Id $nvda.Id -Force -ErrorAction SilentlyContinue }
@@ -103,7 +120,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cb02-postmerge-focus-diagnostic-synthetic
+          name: cb02-postmerge-exact-main-synthetic
           path: ${{ runner.temp }}/cb02-native-evidence/
           if-no-files-found: warn
           retention-days: 3
