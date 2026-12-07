@@ -1,0 +1,26 @@
+name: LOT07 D1-D3 FUE-0
+on:
+  push:
+    branches: [review/lot07-d1-d3-multiview-20261207]
+    paths:
+      - 'frontend/tests/lot07/**'
+      - '.github/workflows/lot07-d1-d3-fue0.yml'
+      - 'frontend/src/features/multiview/**'
+permissions:
+  contents: read
+jobs:
+  fue0:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run --config tests/lot07/vitest.config.ts --reporter verbose
