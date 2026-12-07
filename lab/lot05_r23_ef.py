@@ -226,6 +226,9 @@ def profile(group):
         from lab import lot05_r23_g3 as g3,lot05_r23_g4 as g4,lot05_r23_g5 as g5
         mod,label={"agenda":(g3,"AGENDA_RELATIONS"),"finance":(g4,"FINANCE_RELATIONS"),"effects":(g5,"EFFECT_RELATIONS")}[group]
         return mod.TABLES,mod.DEPS,mod.SEMANTIC,mod.seed,mod.consumer_checks,mod.relations,mod.negative_scope,label
+    if group=="assignment":
+        from lab import lot05_r23_assignment as assignment
+        return assignment.TABLES,assignment.DEPS,assignment.SEMANTIC,assignment.seed,assignment.consumer_checks,assignment.relations,assignment.negative_scope,"ASSIGNMENT_RELATIONS"
     raise AssertionError("R23_GROUP")
 
 def expected_markers(group):
@@ -243,7 +246,7 @@ def worker(group):
     from lab.lot05_j44full_iam_persistent_lock import probe,create_marker
     from backend.core.restore_provenance import MARKER
     root=guard()
-    need("r22-r23-" in root.name and group in ("clinical","catalog","agenda","finance","effects"),"LAB_CONTEXT")
+    need("r22-r23-" in root.name and group in ("clinical","catalog","agenda","finance","effects","assignment"),"LAB_CONTEXT")
     tables,deps,semantic,seed_fn,consumer_fn,relations_fn,negative_fn,relation_label=profile(group)
     attempts=network_guard()
     from backend.main import app
@@ -266,7 +269,7 @@ def worker(group):
         expected=set(tables)
         counts={"station_print_claim_events":4} if group=="effects" else {}
         need(len(expected)==len(tables),"GROUP_UNIQUE")
-        need(len(ef)==90 and len(expected)==({"clinical":20,"catalog":17,"agenda":13,"finance":21,"effects":18}[group]) and
+        need(len(ef)==90 and len(expected)==({"clinical":20,"catalog":17,"agenda":13,"finance":21,"effects":18,"assignment":1}[group]) and
              expected<=ef and deps.isdisjoint(ef) and expected|deps<=set(schema) and ef<=set(schema),"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as session:
@@ -400,9 +403,9 @@ def launch(group):
 
 if __name__=="__main__":
     try:
-        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in ("clinical","catalog","agenda","finance","effects"):
+        if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in ("clinical","catalog","agenda","finance","effects","assignment"):
             worker(sys.argv[2])
-        elif len(sys.argv)==2 and sys.argv[1] in ("clinical","catalog","agenda","finance","effects"):
+        elif len(sys.argv)==2 and sys.argv[1] in ("clinical","catalog","agenda","finance","effects","assignment"):
             launch(sys.argv[1])
         else:
             raise AssertionError("R23_GROUP")
