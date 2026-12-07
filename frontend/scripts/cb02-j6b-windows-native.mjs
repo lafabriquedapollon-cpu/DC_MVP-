@@ -21,8 +21,15 @@ const mark=name=>{report.cases.push(name);console.log('CB02_NATIVE_PASS '+name)}
 const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
 const send=keys=>{
   assert(['{TAB}','+{TAB}','{ENTER}'].includes(keys));
-  const activated=ps("$w=New-Object -ComObject WScript.Shell; if(-not $w.AppActivate('CB02 Native Windows LAB')){throw 'Chrome window not active'}; Start-Sleep -Milliseconds 250; $w.SendKeys('"+keys+"'); 'KEY_SENT'");
-  assert(activated.includes('KEY_SENT'));
+  const activated=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+
+    "using System; using System.Runtime.InteropServices; using System.Text;\n"+
+    "public static class CB02FocusProbe { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n); }\n'@\n"+
+    "function IsLabForeground { $h=[CB02FocusProbe]::GetForegroundWindow(); [uint32]$id=0; [CB02FocusProbe]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB02FocusProbe]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('CB02 Native Windows LAB')) }; "+
+    "$w=New-Object -ComObject WScript.Shell; $before=IsLabForeground; if(-not $w.AppActivate('CB02 Native Windows LAB')){throw 'Chrome window not active'}; Start-Sleep -Milliseconds 250; $pre=IsLabForeground; if(-not $pre){throw 'LAB not foreground before key'}; $w.SendKeys('"+keys+"'); $after=IsLabForeground; @{before=$before;pre=$pre;after=$after;sent=$true}|ConvertTo-Json -Compress");
+  const native=JSON.parse(activated.trim());
+  report.diagnostics.push({stage,key:keys,native});
+  console.log('CB02_FOCUS_NATIVE='+JSON.stringify({stage,key:keys,native}));
+  assert.equal(native.sent,true);
 };
 const logPath=process.env.CB02_NVDA_LOG;
 const readLog=()=>fs.existsSync(logPath)?fs.readFileSync(logPath,'utf8'):'';
@@ -105,6 +112,32 @@ try{
   await input.waitFor();
   await input.fill('Mon agenda demain');
   assert(await button.isEnabled());
+  // Observe focus only; never change focus or consume keyboard events here.
+  await page.evaluate(()=>{
+    const trace=[];
+    const identify=e=>{
+      if(e===document.body)return 'body';
+      if(e?.matches?.('input,textarea') && e.getAttribute('aria-label')==='Votre demande en français')return 'input';
+      if(e?.matches?.('button') && e.textContent?.trim()==='Comprendre la demande')return 'button';
+      return e?.tagName?.toLowerCase()||'none';
+    };
+    window.__cb02FocusTrace=trace;
+    window.__cb02FocusSnapshot=()=>({active:identify(document.activeElement),documentHasFocus:document.hasFocus(),visibility:document.visibilityState,events:trace.slice(-40)});
+    for(const type of ['focusin','focusout','keydown','keyup']){
+      document.addEventListener(type,e=>{
+        if(type.startsWith('key')&&!['Tab','Enter'].includes(e.key))return;
+        trace.push({type,target:identify(e.target),key:type.startsWith('key')?e.key:null,shift:!!e.shiftKey,trusted:e.isTrusted,time:Math.round(performance.now())});
+        if(trace.length>80)trace.shift();
+      },true);
+    }
+    for(const type of ['focus','blur'])window.addEventListener(type,()=>{trace.push({type,target:'window',time:Math.round(performance.now())});if(trace.length>80)trace.shift();});
+  });
+  const focusSnapshot=async label=>{
+    const dom=await page.evaluate(()=>window.__cb02FocusSnapshot());
+    const diag={stage,label,dom,inputFocused:await input.evaluate(e=>document.activeElement===e),buttonFocused:await button.evaluate(e=>document.activeElement===e)};
+    report.diagnostics.push(diag);
+    console.log('CB02_FOCUS_DOM='+JSON.stringify(diag));
+  };
   const zoom=async factor=>worker.evaluate(async ({url,factor})=>{
     const tab=(await chrome.tabs.query({})).find(t=>t.url===url);
     if(!tab||tab.id===undefined)throw Error('Target tab missing');
@@ -187,9 +220,12 @@ try{
   await page.bringToFront();
   await button.focus();
   await sleep(1000);
+  await focusSnapshot('calibration_before_shift_tab');
   let calibrationCheckpoint=readLog().length;
   send('+{TAB}');
   await sleep(500);
+  await focusSnapshot('calibration_after_shift_tab');
+  speechDiagnostic(calibrationCheckpoint,'calibration_focus_probe');
   assert(await input.evaluate(e=>document.activeElement===e));
   await announced(calibrationCheckpoint,targets[0],'calibration_100');
   assert.equal(await zoom(null),1);
@@ -211,15 +247,18 @@ try{
   await page.bringToFront();
   await button.focus();
   await sleep(1000);
+  await focusSnapshot('200_before_shift_tab');
   let checkpoint=readLog().length;
   send('+{TAB}');
   await sleep(500);
+  await focusSnapshot('200_after_shift_tab');
   assert(await input.evaluate(e=>document.activeElement===e));
   await announced(checkpoint,'Votre demande en français','native_200_input');
   assert.equal(await zoom(null),2);
   checkpoint=readLog().length;
   send('{TAB}');
   await sleep(500);
+  await focusSnapshot('200_after_tab');
   assert(await button.evaluate(e=>document.activeElement===e));
   await announced(checkpoint,'Comprendre la demande','native_200_button');
   assert.equal(await zoom(null),2);
