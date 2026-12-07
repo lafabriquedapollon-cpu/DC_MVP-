@@ -39,7 +39,28 @@ try {
   await page.setViewportSize({width:width+100,height:1000});
   await page.waitForFunction(w=>document.querySelector('[data-testid="r3-three-grid"]').getBoundingClientRect().width===w,width+100);
   check('resize focus retained '+width,await s0.evaluate(el=>el===document.activeElement));
-  await page.getByRole('button',{name:'Changer patient synthétique'}).click();
+  await s1.focus();
+  await s1.evaluate(el=>el.blur());
+  check('focus actually lost '+width,await page.evaluate(()=>document.activeElement===document.body));
+  await page.setViewportSize({width:width+120,height:1000});
+  await page.waitForFunction(w=>Array.from(document.querySelectorAll('[data-testid^="r3-three-pane-"]')).reduce((sum,el)=>sum+Math.round(el.getBoundingClientRect().width),0)===w-24,width+120);
+  check('forced focus restoration same scope '+width,await s1.evaluate(el=>el===document.activeElement));
+  const externalControl=page.getByRole('button',{name:'Changer patient synthétique'});
+  await externalControl.focus();
+  await page.setViewportSize({width:width+140,height:1000});
+  await page.waitForFunction(w=>Array.from(document.querySelectorAll('[data-testid^="r3-three-pane-"]')).reduce((sum,el)=>sum+Math.round(el.getBoundingClientRect().width),0)===w-24,width+140);
+  check('external focus not stolen '+width,await externalControl.evaluate(el=>el===document.activeElement));
+  for(const label of ['Changer tenant','Changer compte','Changer poste']){
+   await s0.focus();
+   const old=await s0.elementHandle();
+   await page.getByRole('button',{name:label,exact:true}).evaluate(el=>el.click());
+   await page.waitForFunction(el=>!el.isConnected,old);
+   check(label+' old node detached '+width,await old.evaluate(el=>!el.isConnected));
+   check(label+' focus not transferred '+width,!(await s0.evaluate(el=>el===document.activeElement)));
+   await old.dispose();
+  }
+  await s0.focus();
+  await externalControl.evaluate(el=>el.click());
   await page.getByText('SYNTHETIC 2').first().waitFor();
   check('old patient removed '+width,await page.getByText('SYNTHETIC 1',{exact:true}).count()===0);
   check('no old separator focus '+width,!(await s0.evaluate(el=>el===document.activeElement)));

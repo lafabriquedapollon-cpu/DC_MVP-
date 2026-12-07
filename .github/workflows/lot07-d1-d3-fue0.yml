@@ -24,6 +24,8 @@ jobs:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx --no-install vitest run --config tests/lot07/vitest.config.ts --reporter verbose
+      - name: Targeted strict TypeScript check
+        run: npx --no-install tsc --project tests/lot07/tsconfig.j3.json --pretty false
       - name: Browser tools (isolated from lockfile)
         run: npm install --prefix "$RUNNER_TEMP/lot07-browser" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
       - name: Synthetic real Chromium BEFORE and AFTER
