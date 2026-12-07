@@ -20,7 +20,7 @@ CASES = (
     ("TEMPLATE_JSON", "UPDATE document_templates SET design_config='{}'", "DESIGN_UNQUALIFIED"),
     ("DOCUMENT_JSON", "UPDATE document_archives SET clinical_data='{\"unknown\":1}'", "DOCUMENT_JSON"),
     ("DOCUMENT_DUPLICATE_JSON", "UPDATE document_archives SET clinical_data='{\"cephalo_analysis_id\":1,\"cephalo_analysis_id\":1}'", "JSON_DUPLICATE"),
-    ("CASE_STATE", "UPDATE ortho_cases SET lifecycle_status='UNKNOWN'", "CASE_STATE"),
+    ("CASE_STATE", "UPDATE ortho_cases SET lifecycle_status='INTERRUPTED'", "CASE_STATE"),
     ("TIMEPOINT_BINDING", "UPDATE ortho_timepoints SET employer_id=(SELECT employer_id FROM patients ORDER BY id DESC LIMIT 1)", "TIMEPOINT_BINDING"),
     ("IDENTITY_PROVIDER", "UPDATE patient_companion_identities SET provider='UNKNOWN'", "IDENTITY_STATE"),
     ("ACCESS_RELATION", "UPDATE patient_companion_accesses SET relationship_type='UNKNOWN'", "ACCESS_STATE"),
@@ -114,6 +114,19 @@ def negatives(root,path,key,now):
             with closing(cipher.connect(copy.as_uri()+"?mode=rw",uri=True)) as c:
                 c.execute("PRAGMA key = '"+key.replace("'","''")+"'")
                 c.execute("PRAGMA foreign_keys=ON")
+                if label=="CASE_STATE":
+                    # Distinguish native CHECK protection from candidate scope.
+                    # UNKNOWN is invalid in SQL; INTERRUPTED is valid SQL but
+                    # outside this intentionally ACTIVE-only LAB contract.
+                    need(c.execute("PRAGMA ignore_check_constraints").fetchone()==(0,),"CHECK_DISABLED")
+                    try:
+                        c.execute("UPDATE ortho_cases SET lifecycle_status='UNKNOWN'")
+                    except cipher.IntegrityError as exc:
+                        need("ck_ortho_cases_lifecycle_status" in str(exc),"CASE_CHECK_REASON")
+                        c.rollback()
+                    else:
+                        raise AssertionError("CASE_CHECK_ALLOWED")
+                    need(c.execute("SELECT lifecycle_status FROM ortho_cases").fetchall()==[("ACTIVE",)],"CASE_CHECK_MUTATED")
                 need(c.execute(sql).rowcount==1,"NEGATIVE_FIXTURE")
                 c.commit()
                 need(c.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"NEGATIVE_INTEGRITY")
