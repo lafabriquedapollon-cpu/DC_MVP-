@@ -108,6 +108,10 @@ jobs:
           test "$(git rev-parse HEAD)" = 9de46a9e3df11e91db3b084fac097731646076d2
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           echo LAB_TLS_BACKEND_LOOPBACK_ONLY
+          # Provision and qualify pinned PDF assets before importing backend.main.
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
+          cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
           # Deterministic regression of the receive/deadline contract in the LAB.
@@ -479,6 +483,10 @@ jobs:
           test "$(git rev-parse HEAD)" = 9de46a9e3df11e91db3b084fac097731646076d2
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           echo LAB_LOOPBACK_ONLY
+          # Provision and qualify pinned PDF assets before importing backend.main.
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
+          cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
           # Deterministic regression of the receive/deadline contract in the LAB.
@@ -677,9 +685,6 @@ jobs:
           print('BACKEND_HTTP_PASS: /health, /api/health, /api/health/db, /api/health/storage')
           PY
           # Provision original LAB PDF font dependency; no clinical issue route or flags.
-          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
-          export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
-          cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           # Actual candidate UI; test only preview/read routes.
           export VITE_CB02_NATIVE_A11Y_LAB=true
           (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
