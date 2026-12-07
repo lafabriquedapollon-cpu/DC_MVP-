@@ -14,7 +14,7 @@ const {chromium}=require('playwright-core');
 const lab=process.env.DC_LAB_ROOT, evidence=process.env.DC_EVIDENCE;
 const web='http://127.0.0.1:5173', api='http://127.0.0.1:8005';
 const url=web+'/cb02-native-zoom-lab.html';
-const report={schema:'CB02_J6B_WINDOWS_NATIVE_R4',head:process.env.CB02_HEAD,
+const report={schema:'CB02_J6B_WINDOWS_NATIVE_R5',head:process.env.CB02_HEAD,
   scope:'real React component; real Windows Chromium native tab zoom; actual NVDA speech log; synthetic intercepted API only',
   cases:[],screenshots:[],requests:[],speech:[],pageErrors:[],diagnostics:[]};
 const mark=name=>{report.cases.push(name);console.log('CB02_NATIVE_PASS '+name)};
@@ -146,7 +146,7 @@ try{
       "$r=New-Object CB02Capture+RECT; if(-not [CB02Capture]::GetWindowRect($h,[ref]$r)){throw 'No window rect'}; "+
       "$w=$r.Right-$r.Left; $ht=$r.Bottom-$r.Top; $bounds=[System.Drawing.Rectangle]::new($r.Left,$r.Top,$w,$ht); "+
       "$screen=[System.Windows.Forms.Screen]::FromHandle($h).Bounds; $visible=[System.Drawing.Rectangle]::Intersect($bounds,$screen); "+
-      "if($w -lt 400 -or $ht -lt 300 -or $w -gt 4000 -or $ht -gt 4000 -or $visible.Width -lt ($w-16) -or $visible.Height -lt ($ht-16)){throw 'Window not sufficiently visible'}; "+
+      "if($w -lt 400 -or $ht -lt 300 -or $w -gt 4000 -or $ht -gt 4000 -or $visible.Width -lt ($w-16) -or $visible.Height -lt ($ht-16)){throw ('Window not sufficiently visible: window='+$w+'x'+$ht+' visible='+$visible.Width+'x'+$visible.Height+' monitor='+$screen.Width+'x'+$screen.Height)}; "+
       "$bmp=New-Object System.Drawing.Bitmap($visible.Width,$visible.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); "+
       "try { $g.CopyFromScreen($visible.Location,[System.Drawing.Point]::Empty,$visible.Size); $bmp.Save('"+target.replaceAll("'","''")+"',[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $bmp.Dispose() }; "+
       "@{width=$visible.Width;height=$visible.Height;process='chrome';method='GDI.CopyFromScreen foreground window';titleVerified=$true}|ConvertTo-Json -Compress");
@@ -155,6 +155,17 @@ try{
     assert.equal(await zoom(null),expectedZoom);
     report.screenshots.push({file:filename,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex'),native:true,zoom:expectedZoom,...meta});
   };
+  // Fit the actual OS window BEFORE the 100% baseline, not between zooms.
+  // CDP window bounds are only placement; actual pixels are still Win32/GDI.
+  stage='fit_native_window';
+  const placement=await ctx.newCDPSession(page);
+  const {windowId}=await placement.send('Browser.getWindowForTarget');
+  await placement.send('Browser.setWindowBounds',{windowId,bounds:{windowState:'maximized'}});
+  await page.bringToFront();
+  await sleep(700);
+  report.windowPlacement=await placement.send('Browser.getWindowBounds',{windowId});
+  assert.equal(report.windowPlacement.bounds.windowState,'maximized');
+  await placement.detach();
   stage='native_zoom';
   assert.equal(await zoom(1),1);
   await sleep(500);
