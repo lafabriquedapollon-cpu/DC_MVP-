@@ -1,0 +1,77 @@
+name: Crown Bot CB02 J6A authenticated SQLCipher LAB
+on:
+  push:
+    branches: [review/cb00-02-pure-nlu-20261207]
+    paths:
+      - 'lab/cb02_j6a_http.py'
+      - 'backend/routers/bot_guided_nlu_cb02.py'
+      - 'backend/services/bot/guided_nlu_cb02.py'
+      - '.github/workflows/cb02-j6a-http.yml'
+permissions:
+  contents: read
+jobs:
+  real-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and pure non-regression
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CB02_J6A_EXACT_SHA=$GITHUB_SHA"
+          python -I -B lab/cb02_j4_contract.py
+          python -m py_compile lab/cb02_j6a_http.py
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned repository dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Fresh encrypted LAB and real HTTP isolated from external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-cb02-j6a.XXXXXXXX")
+          ns="dc-cb02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false
+          export CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.cb02_j6a_http
+          git diff --exit-code
+          LAB
