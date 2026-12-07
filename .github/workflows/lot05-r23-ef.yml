@@ -1,4 +1,4 @@
-name: LOT05 R23 residual assignment LAB
+name: LOT05 R23 final convergence LAB
 on:
   push:
     branches: [review/lot05-r23-ef-20261207]
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        scenario: [assignment]
+        scenario: [clinical, catalog, agenda, finance, effects, assignment]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
