@@ -278,6 +278,58 @@ try:
     assert expect(put(h,b,3),200)=={"revision":4,"record":b,"canRollback":True}
     assert snapshot(actor,sid)=={"revision":4,"record":b,"previous":a,"audit":4}
     mark("STALE_ROLLBACK_AND_RETRY_AFTER_AUDIT_FAILURE")
+    # D3: same real route, authenticated scope and SQLCipher; no new schema.
+    def get2(h):
+        return expect(req("GET",h,suffix="?contractVersion=2"),200)
+    def put2(h,r,rev):
+        return req("PUT",h,{"record":r,"expectedRevision":rev},"?contractVersion=2")
+    def undo2(h,rev):
+        return req("POST",h,{"expectedRevision":rev},"/rollback?contractVersion=2")
+    defaults={"theme":"elite","density":"comfortable"}
+    dark={"theme":"dark","density":"compact"}
+    assert get2(h)=={"revision":4,"record":{**b,"version":2,"appearance":defaults},"canRollback":True}
+    assert snapshot(actor,sid)=={"revision":4,"record":b,"previous":a,"audit":4}
+    mark("D3_V1_READ_PROJECTION_NO_WRITE")
+    d3={**b,"version":2,"appearance":dark}
+    assert expect(put2(h,d3,4),200)=={"revision":5,"record":d3,"canRollback":True}
+    assert expect(req("GET",h),200)=={"revision":5,"record":b,"canRollback":False}
+    before=snapshot(actor,sid)
+    assert expect(undo(h,5),409)["detail"]=="APPEARANCE_REQUIRES_V2"
+    for bad in ({**d3,"appearance":{"theme":"nope","density":"compact"}},
+                {**d3,"appearance":{"theme":"dark","density":"small"}},
+                {**d3,"appearance":{**dark,"patientId":1}},
+                {**d3,"appearance":None}):
+        expect(put2(h,bad,5),422)
+    expect(put(h,d3,5),422)
+    expect(put2(h,b,5),422)
+    expect(req("GET",h,suffix="?contractVersion=3"),422)
+    expect(put2(h2,d3,0),403)
+    assert snapshot(actor,sid)==before
+    mark("D3_LEGACY_ROLLBACK_AND_INVALID_MUTATIONS_REFUSED")
+    # Legacy writer keeps the hidden v2 fields and receives only its v1 view.
+    assert expect(put(h,a,5),200)=={"revision":6,"record":a,"canRollback":True}
+    assert get2(h)["record"]=={**a,"version":2,"appearance":dark}
+    assert expect(undo(h,6),200)["record"]==b
+    assert get2(h)["record"]==d3
+    assert snapshot(actor,sid)["audit"]==7
+    mark("D3_LEGACY_SAVE_ROLLBACK_PRESERVES_APPEARANCE")
+    # Change appearance only, then rollback restores full previous v2 snapshot.
+    rose={**d3,"appearance":{"theme":"rose","density":"comfortable"}}
+    assert expect(put2(h,rose,7),200)["record"]==rose
+    assert expect(undo2(h,8),200)["record"]==d3
+    assert expect(put2(h,rose,8),409)["detail"]=="REVISION_CONFLICT"
+    engine.dispose()
+    assert get2(h)=={"revision":9,"record":d3,"canRollback":True}
+    assert snapshot(actor,sid)=={"revision":9,"record":d3,"previous":rose,"audit":9}
+    mark("D3_V2_ROLLBACK_CAS_AND_DB_REOPEN")
+    # Upgrade a legacy v1 snapshot and restore its default appearance via v2.
+    legacy=record(tenant,actor,sid2)
+    assert expect(put(h2,legacy,0),200)["record"]==legacy
+    upgraded={**legacy,"version":2,"appearance":dark}
+    assert expect(put2(h2,upgraded,1),200)["record"]==upgraded
+    assert expect(undo2(h2,2),200)["record"]=={**legacy,"version":2,"appearance":defaults}
+    assert get2(hp)==empty and get2(hf)==empty
+    mark("D3_V1_SNAPSHOT_ROLLBACK_AND_SCOPE")
     assert clinical_snapshot()==unchanged
     assert media_snapshot()==media_before
     with engine.connect() as c:
