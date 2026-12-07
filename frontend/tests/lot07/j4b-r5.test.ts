@@ -11,8 +11,8 @@ const layout={id:'synthetic',label:'Disposition synthétique',geometry:'two-colu
 const scope:R5VerifiedScope={authenticated:true,workstationVerified:true,tenantId:'tenant-test',userId:'user-test',workstationId:'station-test',patientId:1,cssViewportWidth:1920,allowedModules:['dossier','imagerie']};
 function deferred(){let resolve!:(s:R5PersistedState)=>void;const promise=new Promise<R5PersistedState>(r=>{resolve=r;});return {promise,resolve};}
 afterEach(()=>{cleanup();vi.resetAllMocks();});
-describe('R5 late response characterization; service double, no server claim',()=>{
- it.each(['save','rollback'] as const)('observes whether a late %s invokes obsolete onApply',async operation=>{
+describe('R5 late response admission gate; service double, no server claim',()=>{
+ it.each(['save','rollback'] as const)('rejects late %s after patient context changes',async operation=>{
   const record=createR5Preference(scope,'core',layout)!;
   expect(record).not.toBeNull();
   const initial={record,revision:1,canRollback:true};
@@ -30,10 +30,9 @@ describe('R5 late response characterization; service double, no server claim',()
   view.rerender(createElement(R5MultiViewPreferencesPanel,{context:{...scope,patientId:2},layouts:[layout],ratio:50,onApply:newApply}));
   await waitFor(()=>expect(api.load).toHaveBeenCalledTimes(2));
   await act(async()=>{late.resolve({...initial,revision:2});});
-  // Characterize existing source, deliberately not an admission test.
-  const obsolete=oldApply.mock.calls.length;
-  console.log('R5_CHARACTERIZATION '+operation+' obsolete_onApply='+obsolete+' current_onApply='+newApply.mock.calls.length);
-  expect(newApply).not.toHaveBeenCalled();
-  expect(obsolete).toBeLessThanOrEqual(1);
+  // A late operation must not apply to either context or replace the current revision.
+  expect.soft(oldApply).not.toHaveBeenCalled();
+  expect.soft(newApply).not.toHaveBeenCalled();
+  expect.soft(screen.getByText(/Disposition standard · poste vérifié · révision 0/)).toBeTruthy();
  });
 });
