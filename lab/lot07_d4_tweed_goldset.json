@@ -1,0 +1,1502 @@
+{
+  "schema": "TWEED_V2_SYNTHETIC_ORACLE_1",
+  "cases": [
+    {
+      "id": "25-90-65",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "25-110-45",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            74.74873734152916,
+            125.25126265847084
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 110,
+        "FMIA": 45
+      }
+    },
+    {
+      "id": "raw-precision",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.60125229930568,
+            142.32508808966094
+          ],
+          "Go": [
+            8.686047870406512,
+            84.96744445455633
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.81378083138134,
+            118.28956169524301
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25.04,
+        "IMPA": 90.00000000000001,
+        "FMIA": 64.96
+      }
+    },
+    {
+      "id": "acute-impa",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            86.60254037844388,
+            150
+          ],
+          "Go": [
+            4.687335949544703,
+            92.64235636489539
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            59.05866657858823,
+            116.1925960798826
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 30,
+        "IMPA": 75,
+        "FMIA": 75
+      }
+    },
+    {
+      "id": "explicit-tangent",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": "LOWER_BORDER_TANGENT_ME_V2"
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "explicit-go-me",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": false,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": "DC_GO_ME_V1"
+      },
+      "expected": {
+        "plane": "DC_GO_ME_V1",
+        "FMA": 35,
+        "IMPA": 80,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "go-me-no-tangent",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": "DC_GO_ME_V1"
+      },
+      "expected": {
+        "plane": "DC_GO_ME_V1",
+        "FMA": 35,
+        "IMPA": 80,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "default-no-go",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "translation",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            250,
+            -120
+          ],
+          "Or": [
+            350,
+            -120
+          ],
+          "TangentPosterior": [
+            250,
+            -20
+          ],
+          "Me": [
+            340.630778703665,
+            22.261826174069938
+          ],
+          "Go": [
+            258.7155742747658,
+            -35.09581746103467
+          ],
+          "L1_apex": [
+            300,
+            30
+          ],
+          "L1_incisal": [
+            314.7916391609245,
+            -1.7207725462827455
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "scale",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            1,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            1
+          ],
+          "Me": [
+            0.9063077870366499,
+            1.4226182617406995
+          ],
+          "Go": [
+            0.08715574274765814,
+            0.8490418253896533
+          ],
+          "L1_apex": [
+            0.5,
+            1.5
+          ],
+          "L1_incisal": [
+            0.6479163916092447,
+            1.1827922745371726
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "rotation-30",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            86.60254037844388,
+            49.99999999999999
+          ],
+          "TangentPosterior": [
+            -49.99999999999999,
+            86.60254037844388
+          ],
+          "Me": [
+            7.357643635104623,
+            168.51774480734304
+          ],
+          "Go": [
+            -34.90418253896533,
+            77.88696610367803
+          ],
+          "L1_apex": [
+            -31.698729810778048,
+            154.9038105676658
+          ],
+          "L1_incisal": [
+            -3.0284082606633476,
+            134.82863529537917
+          ]
+        }
+      },
+      "expected": {
+        "plane": "LOWER_BORDER_TANGENT_ME_V2",
+        "FMA": 25,
+        "IMPA": 90,
+        "FMIA": 65
+      }
+    },
+    {
+      "id": "missing-tangent-no-fallback",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "unconfirmed-tangent-no-fallback",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": false,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "missing-confirmation",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "string-confirmation",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": "true",
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "unconfirmed-source",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": false,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "missing-orientation",
+      "input": {
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "unknown-orientation",
+      "input": {
+        "orientation": "UNKNOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "mirror-horizontal",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            -100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            -90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            -8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            -50,
+            150
+          ],
+          "L1_incisal": [
+            -64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "mirror-vertical",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            -100
+          ],
+          "Me": [
+            90.63077870366499,
+            -142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            -84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            -150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            -118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "unknown-plane",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": "AUTO"
+      },
+      "expected": null
+    },
+    {
+      "id": "null-plane",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": null
+      },
+      "expected": null
+    },
+    {
+      "id": "go-me-missing-go",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        },
+        "plane": "DC_GO_ME_V1"
+      },
+      "expected": null
+    },
+    {
+      "id": "coincident-tangent-me",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "reversed-fh",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            100,
+            0
+          ],
+          "Or": [
+            0,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "reversed-incisor",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            64.79163916092448,
+            118.27922745371725
+          ],
+          "L1_incisal": [
+            50,
+            150
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "reversed-mandibular",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Me": [
+            0,
+            100
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "parallel-mp",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            100,
+            100
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "parallel-incisor",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            90,
+            150
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "opposite-sector",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            80,
+            170
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "zero-fh",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            0,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "zero-incisor",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            50,
+            150
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "bad-length",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            1,
+            2,
+            3
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "numeric-string",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            "1",
+            2
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "boolean",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            true,
+            2
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "unknown-key",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            0,
+            0
+          ],
+          "Or": [
+            100,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ],
+          "Other": [
+            1,
+            2
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "overflow",
+      "input": {
+        "orientation": "ANTERIOR_RIGHT_Y_DOWN",
+        "source_confirmed": true,
+        "tangent_confirmed": true,
+        "landmarks": {
+          "Po": [
+            -1e+308,
+            0
+          ],
+          "Or": [
+            1e+308,
+            0
+          ],
+          "TangentPosterior": [
+            0,
+            100
+          ],
+          "Me": [
+            90.63077870366499,
+            142.26182617406994
+          ],
+          "Go": [
+            8.715574274765814,
+            84.90418253896533
+          ],
+          "L1_apex": [
+            50,
+            150
+          ],
+          "L1_incisal": [
+            64.79163916092448,
+            118.27922745371725
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "null",
+      "input": null,
+      "expected": null
+    }
+  ],
+  "tolerance_deg": 1e-9
+}

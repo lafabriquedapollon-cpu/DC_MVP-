@@ -1,0 +1,48 @@
+name: LOT07 D4 Tweed V2 synthetic convergence
+on:
+  push:
+    branches: [review/lot07-d4-steiner-20261207]
+    paths: ['.github/workflows/lot07-d4-tweed-01.yml','backend/services/cephalo_tweed_triplet_v2.py','frontend/src/features/ortho/tweedTripletG2.ts','lab/lot07_d4_tweed*','frontend/tests/lot07/tweedTripletG2.test.ts']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exact scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import subprocess,json
+          paths=json.loads('["backend/services/cephalo_tweed_triplet_v2.py","frontend/src/features/ortho/tweedTripletG2.ts","lab/lot07_d4_tweed_goldset.json","lab/lot07_d4_tweed_test.py","frontend/tests/lot07/tweedTripletG2.test.ts","docs/lot07/LOT07-D4-TWEED-01.md",".github/workflows/lot07-d4-tweed-01.yml"]')
+          actual=subprocess.check_output(['git','diff','--name-status','5b507c50d29d2f9c92b1cbabe4821efa5067d516','HEAD'],text=True).splitlines()
+          assert sorted(actual)==sorted('A\t'+p for p in paths),actual
+          print('TWEED_SCOPE_PASS '+str(len(paths)))
+          PY
+      - name: Python both contracts
+        run: |
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+      - name: Locked dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Strict TypeScript and both goldsets
+        working-directory: frontend
+        run: |
+          npx --no-install tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution Bundler src/features/ortho/steinerGeometryG2.ts src/features/ortho/tweedTripletG2.ts
+          npx --no-install vitest run --config tests/lot07/vitest.config.ts tests/lot07/steinerGeometryG2.test.ts tests/lot07/tweedTripletG2.test.ts --reporter=verbose
+      - name: Bounded verdict
+        run: echo STEINER_TWEED_SYNTHETIC_GEOMETRY_ONLY_PASS
