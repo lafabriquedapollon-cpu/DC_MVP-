@@ -194,7 +194,7 @@ def launch():
         for line in observed_orch:
             if line in expected_orch:
                 print(line,flush=True)
-        require("R20DIAG_PREVIOUS_SEVEN_NOT_REPLAYED" in p.stdout.splitlines(),"WINORCH_REMAINING_SCOPE")
+        require("R20DIAG_PREVIOUS_TEN_NOT_REPLAYED" in p.stdout.splitlines(),"WINORCH_REMAINING_SCOPE")
         require(observed_orch==expected_orch,"WINORCH_REMAINING_EXACT_EVIDENCE")
         for line in observed:
             if line in expected:

@@ -19,8 +19,8 @@ MARKS=("CABINET_APPLY_HOLD","BUSY_LEASE_NO_MUTATION","TAMPER_NO_MUTATION",
        "ROLLBACK_RESCUES_VAULT","CRASH_HOLD","CRASH_RESCUES",
        "NO_RUNTIME_RELEASE","SOURCE_UNCHANGED")
 TERMINAL="J44ORCH_14_CHECKS_COMPLETE_CANDIDATE_HOLD"
-REMAINING_MARKS=MARKS[7:]
-REMAINING_TERMINAL="J44ORCH_7_REMAINING_CHECKS_COMPLETE_CANDIDATE_HOLD"
+REMAINING_MARKS=MARKS[10:]
+REMAINING_TERMINAL="J44ORCH_4_REMAINING_CHECKS_COMPLETE_CANDIDATE_HOLD"
 
 def need(ok,label):
     if not ok:
@@ -53,7 +53,7 @@ from pathlib import Path
 import re
 def trace(frame,event,arg):
     name=Path(frame.f_code.co_filename).name
-    if name not in ("guided_restore_worker.py","guided_restore.py","guided_restore_archive.py","restore_provenance.py"):
+    if name not in ("guided_restore_worker.py","guided_restore.py","guided_restore_archive.py","restore_provenance.py","windows_pair_acl_lab.py"):
         return None
     if event=="exception":
         typ,exc,_=arg
@@ -65,6 +65,11 @@ def trace(frame,event,arg):
         fn=frame.f_code.co_name
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",fn) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",typ.__name__):
             print(f"R20TRACE {name} {fn} {frame.f_lineno} {typ.__name__} {code}",flush=True)
+            if name=="windows_pair_acl_lab.py" and typ is ValueError:
+                # Existing ACL helper generates a strictly bounded diagnostic.
+                msg=str(exc)
+                if re.fullmatch(r"WINPAIR_(?:REPARSE|NONREGULAR|HARDLINK|LIMIT|ROOT|LAB_ONLY|ACL_REFUSED rc=\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10}))",msg):
+                    print("R20ACL "+msg,flush=True)
     return trace
 sys.settrace(trace)
 sys.exit(Worker.run(sys.argv[1],int(sys.argv[3])))
@@ -89,7 +94,7 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
     if not targeted:
         mark("CABINET_APPLY_HOLD")
     else:
-        print("R20DIAG_PREVIOUS_SEVEN_NOT_REPLAYED",flush=True)
+        print("R20DIAG_PREVIOUS_TEN_NOT_REPLAYED",flush=True)
     sha=pair.archive._sha256
     before={p:sha(p) for p in (original,restored,db_enc,media_enc)}
     old_rows=offline.inventory(original,key,check_scope=False)
@@ -100,7 +105,7 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
         exited=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         exited.wait(timeout=30)
         print("R20DIAG_PARENT_EXITED",flush=True)
-        for mode in (("rollback","crash") if targeted else ("busy","tamper","portable","success","rollback","crash")):
+        for mode in (("crash",) if targeted else ("busy","tamper","portable","success","rollback","crash")):
             print("R20DIAG_"+mode.upper()+"_BEGIN",flush=True)
             case=scratch/("r20-"+mode)
             data=case/"data"
@@ -162,6 +167,8 @@ def campaign(root,original,restored,db_enc,media_enc,recovered,key,rows):
                 print(f"R20EXIT {mode} {p.returncode} {expected}",flush=True)
                 for line in (case/"child.stdout").read_text(encoding="utf-8",errors="replace").splitlines():
                     if re.fullmatch(r"R20TRACE [a-z_]+\.py [A-Za-z_][A-Za-z0-9_]* \d+ [A-Za-z_][A-Za-z0-9_]* -?\d+",line):
+                        print(line,flush=True)
+                    elif re.fullmatch(r"R20ACL WINPAIR_(?:REPARSE|NONREGULAR|HARDLINK|LIMIT|ROOT|LAB_ONLY|ACL_REFUSED rc=\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10}))",line):
                         print(line,flush=True)
                 result=json.loads(job_path.read_text(encoding="utf-8"))
                 status=result.get("status")
