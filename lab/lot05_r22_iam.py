@@ -458,6 +458,14 @@ def worker(group):
         mark("NO_NETWORK")
     print("R22_"+group.upper()+"_COMPLETE_KEEP_HOLD",flush=True)
 
+def baseline():
+    # Catch at the LAB boundary, including import-time exceptions.
+    # No raw exception messages, locals, paths or configuration in logs.
+    attempts=network_guard()
+    from backend.scripts.ci_fresh_backend_rehearsal import main
+    main()
+    need(not attempts,"BASELINE_NETWORK_ATTEMPTS")
+
 def launch(group):
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
@@ -471,8 +479,13 @@ def launch(group):
         if os.name!="nt":
             for name in ("data","rehearsal-media","runtime","home"):
                 (root/name).chmod(0o700)
-        p=subprocess.run([sys.executable,"-B","-m","backend.scripts.ci_fresh_backend_rehearsal"],
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],
                          env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+        allowed=re.compile(r"(?:FASTAPI_IMPORT_PASS|OPERATOR_BASELINE_METADATA_PASS|PRINT_AUDIT_[A-Z_]+_PASS (?:count|tables)=\d+|SQLCIPHER_WRONG_KEY_DENIED_PASS|NONEMPTY_BASELINE_REFUSED_PASS|SYNTHETIC_FIXTURE_FK_INTEGRITY_PASS|FRESH_SQLCIPHER_BASELINE_PASS tables=\d+ revision=[a-z0-9]+ users=\d+ patients=\d+|R22_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R22_[A-Z_]+|ERRNO \d+|WINERROR \d+))")
+        for line in p.stdout.splitlines()+p.stderr.splitlines():
+            if allowed.fullmatch(line):
+                print(line,flush=True)
+        print("R22DIAG_BASELINE_EXIT "+str(p.returncode),flush=True)
         need(p.returncode==0 and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in p.stdout.splitlines(),"BASELINE")
         print("R22_BASELINE_PASS",flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","worker",group],
@@ -495,6 +508,8 @@ if __name__=="__main__":
     try:
         if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in GROUPS:
             worker(sys.argv[2])
+        elif sys.argv[1:]==["baseline"]:
+            baseline()
         elif len(sys.argv)==2 and sys.argv[1] in GROUPS:
             launch(sys.argv[1])
         else:
@@ -506,6 +521,10 @@ if __name__=="__main__":
             if re.fullmatch(r"[a-z_0-9]+\.py",name):
                 print("R22_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
         print("R22_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+        for attr,label in (("errno","ERRNO"),("winerror","WINERROR")):
+            number=getattr(exc,attr,None)
+            if isinstance(number,int) and number>=0:
+                print("R22_SAFE_"+label+" "+str(number),file=sys.stderr,flush=True)
         if isinstance(exc,AssertionError) and re.fullmatch(r"R22_[A-Z_]+",str(exc)):
             print("R22_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
         sys.exit(1)
