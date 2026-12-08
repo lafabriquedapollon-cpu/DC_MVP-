@@ -716,13 +716,105 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(card).to_have_count(0)
                             expect(page).to_have_url(front+"/dashboard")
                             full_shot("final-app-revoked")
+                    # R14: the previous revocation left accounting granted and
+                    # prescriptions denied. Restore the latter, then exercise
+                    # a real staff ordonnance and an in-flight stale response.
+                    with oracle_session() as db:
+                        staff=db.get(models.User,secretary_id)
+                        staff.permissions={**original,"accounting":True,"prescriptions":True}
+                        # Separate surname: never alter any R13 Benali fixture.
+                        patients=[]
+                        for index,tenant in enumerate((owner_id,owner_id,foreign_id)):
+                            patient=models.Patient(numero_dossier="G501-DOC-HOM-"+str(index),nom="HOMONYME",prenom="SYNTHETIC"+str(index),sexe="F",date_naissance=datetime(1990,1,1),employer_id=tenant)
+                            db.add(patient);db.flush();patients.append(patient.id)
+                        db.commit()
+                    page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().refreshProfile()""")
+                    expect(launch).to_be_visible(timeout=30000)
+                    launch.click()
+                    doc_endpoint="/api/bot/guided/document-handoff"
+                    doc_summary=panel.locator('[aria-label="Document à ouvrir"]')
+                    # Independent oracle after fixture setup (not counting fixture inserts).
+                    doc_initial=document_oracle()
+                    panel.get_by_role("textbox",name="Votre message à Crown Bot").fill("Ouvrir une ordonnance pour Mme Homonyme")
+                    with page.expect_response(lambda r:urlsplit(r.url).path==doc_endpoint and r.request.method=="POST") as ambiguous:
+                        panel.get_by_role("button",name="Envoyer",exact=True).click()
+                    result=ambiguous.value.json()
+                    need(ambiguous.value.status==200 and result["status"]=="disambiguation" and {x["id"] for x in result["candidates"]}==set(patients[:2]),"R14_HOMONYMS_TENANT_EXACT")
+                    expect(panel.get_by_text("Choisissez le dossier vérifié",exact=True)).to_be_visible()
+                    expect(doc_summary).to_have_count(0)
+                    expect(panel.get_by_role("button",name="Confirmer et ouvrir le brouillon")).to_have_count(0)
+                    full_shot("r14-homonyms")
+                    chosen=panel.get_by_role("button",name="SYNTHETIC1 HOMONYME · Dossier G501-DOC-HOM-1",exact=True)
+                    with page.expect_response(lambda r:urlsplit(r.url).path==doc_endpoint and r.request.method=="POST") as picked:
+                        chosen.click()
+                    need(picked.value.status==200 and picked.value.json()["patient"]["id"]==patients[1],"R14_HOMONYM_EXPLICIT_CHOICE")
+                    expect(doc_summary).to_be_visible()
+                    expect(doc_summary.get_by_role("checkbox")).not_to_be_checked()
+                    expect(doc_summary.get_by_role("button",name="Confirmer et ouvrir le brouillon")).to_be_disabled()
+                    doc_summary.get_by_role("checkbox").check()
+                    with page.expect_response(lambda r:urlsplit(r.url).path==doc_endpoint and r.request.method=="POST") as authorized:
+                        doc_summary.get_by_role("button",name="Confirmer et ouvrir le brouillon").click()
+                    need(authorized.value.status==200 and authorized.value.json()["patient"]["id"]==patients[1] and authorized.value.json()["status"]=="authorized","R14_STAFF_PRESCRIPTION_AUTHORIZED")
+                    expect(page).to_have_url(front+"/patients/"+str(patients[1])+"?tab=admin&documentTab=ordonnance",timeout=60000)
+                    expect(page.locator('[aria-label="Types de documents"]').get_by_role("button",name="Ordonnance",exact=True)).to_have_attribute("aria-pressed","true",timeout=60000)
+                    full_shot("r14-staff-prescription")
+                    final_doc=document_oracle()
+                    need({k:v for k,v in final_doc.items() if "audit" not in k}=={k:v for k,v in doc_initial.items() if "audit" not in k},"R14_STAFF_PRESCRIPTION_NO_MUTATION")
+                    page.goto(front+"/dashboard",wait_until="domcontentloaded",timeout=60000)
+                    expect(launch).to_be_visible(timeout=60000)
+                    launch.click()
+                    # Obtain a genuine authorized response, but keep it in the
+                    # browser transport until an actual profile refresh revokes
+                    # the right. The response is not fabricated or edited.
+                    held=[]
+                    def hold_handoff(route):
+                        request=route.request
+                        if request.method!="POST" or not request.post_data_json.get("confirm"):
+                            return route.fallback()
+                        full_writes.append(("POST",doc_endpoint))
+                        upstream=route.fetch()
+                        held.append((route,upstream))
+                    page.route("**"+doc_endpoint,hold_handoff)
+                    try:
+                        panel.get_by_role("textbox",name="Votre message à Crown Bot").fill("Ouvrir une ordonnance pour dossier:G501-DOC-HOM-1")
+                        panel.get_by_role("button",name="Envoyer",exact=True).click()
+                        expect(doc_summary).to_be_visible(timeout=30000)
+                        doc_summary.get_by_role("checkbox").check()
+                        doc_summary.get_by_role("button",name="Confirmer et ouvrir le brouillon").click()
+                        # Pump Playwright events with a bounded wait, not a retry.
+                        import time
+                        deadline=time.monotonic()+20
+                        while not held and time.monotonic()<deadline:
+                            page.wait_for_timeout(50)
+                        need(len(held)==1 and held[0][1].status==200 and held[0][1].json()["status"]=="authorized","R14_REAL_RESPONSE_HELD")
+                        with oracle_session() as db:
+                            staff=db.get(models.User,secretary_id)
+                            staff.permissions={**original,"accounting":True,"prescriptions":False}
+                            db.commit()
+                        page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().refreshProfile()""")
+                        need(page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().user.permissions.prescriptions""") is False,"R14_LIVE_REVOKED_PROFILE")
+                        expect(doc_summary).to_have_count(0)
+                        held[0][0].fulfill(response=held[0][1])
+                        held[0][1].dispose()
+                        held.clear()
+                        # Observe after release, with no confirm retry or user navigation.
+                        page.wait_for_timeout(500)
+                        expect(page).to_have_url(front+"/dashboard")
+                        expect(doc_summary).to_have_count(0)
+                        need(page.locator('[aria-label="Types de documents"]').count()==0,"R14_STALE_AUTHORIZED_RESPONSE_NO_NAVIGATION")
+                        full_shot("r14-revoked-in-flight")
+                    finally:
+                        for route,upstream in held:
+                            route.abort()
+                            upstream.dispose()
+                        page.unroute("**"+doc_endpoint,hold_handoff)
                     need(all(path in ("/api/auth/login","/api/auth/refresh","/api/auth/logout","/api/bot/guided/document-handoff") for _,path in full_writes),"FINAL_APP_NO_DOCUMENT_WRITE")
                 finally:
                     with oracle_session() as db:
                         db.get(models.User,secretary_id).permissions=original
                         db.commit()
                     ctx.close()
-                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA canonical refresh of existing real secretary session, HttpOnly cookie identity verified + checkAuth (fixture credential transition, not a second UI login); synthetic permission fixture"}
+                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","staffPrescription":"PASS","homonyms":"PASS","inFlightRevocation":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA canonical refresh of existing real secretary session, HttpOnly cookie identity verified + checkAuth (fixture credential transition, not a second UI login); synthetic permission fixture"}
             finally:browser.close()
     finally:
         vite.terminate()
@@ -971,6 +1063,7 @@ try:
                 ("handoff","/api/bot/guided/document-handoff",{"document":"devis","selector":"Mme Benali","confirm":False})):
                 need(owner.post(path,json=body).status_code==404,"FINAL_FLAGS_OFF_"+label)
             need(owner.get("/api/bot/guided/actions/"+aid).status_code==404 and counts()==off_before,"FINAL_FLAGS_OFF_READ_NO_WRITE")
+    report["historicalCorpusInventory"]={"trackedCandidates":[name for name in subprocess.check_output(["git","ls-files"],text=True).splitlines() if "cb03" in name.lower() and ("test" in name.lower() or "g4" in name.lower())],"status":"HISTORICAL_EXACT_CORPUS_NOT_ATTESTED"}
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)

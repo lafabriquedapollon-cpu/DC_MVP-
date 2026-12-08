@@ -207,6 +207,13 @@ public static class CB03NativeInput {
         if(role==='secretary'&&mode==='appointment'&&!req.postDataJSON().praticien_id)return r.fulfill({status:422,json:{detail:'praticien_id est requis pour ce rendez-vous'}});
         return r.fulfill({json:{status:'prepared',executable:false,preparation_id:id,expires_at:'2026-12-09T12:00:00Z',summary:summary()}});
       }
+      if(method==='POST'&&u.pathname==='/api/bot/guided/document-handoff'){
+        const body=req.postDataJSON();
+        assert(['devis','ordonnance'].includes(body.document));
+        assert.equal(typeof body.confirm,'boolean');
+        if(body.confirm)assert.equal(body.chosen_patient_id,patient.id);
+        return r.fulfill({json:{status:body.confirm?'authorized':'verified',document:body.document,patient}});
+      }
       if(method==='POST'&&u.pathname==='/api/bot/guided/confirm'){
         assert.deepEqual(req.postDataJSON(),{preparation_id:id,confirm:true});
         if(scenario==='conflict')return r.fulfill({status:409,json:{detail:'synthetic conflict'}});
@@ -284,7 +291,7 @@ public static class CB03NativeInput {
         stage=name;
         if(factor===1)check('accurate_action_header',await page.getByText('Actions guidées — confirmation explicite requise',{exact:true}).isVisible()&&await page.getByText('Aperçu expérimental — aucune écriture',{exact:true}).count()===0);
         if(calibration){
-          const preceding=chat.getByRole('button',{name:'Changer un statut',exact:true});
+          const preceding=chat.getByRole('button',{name:'Ouvrir une ordonnance',exact:true});
           await reach(preceding);await page.bringToFront();await sleep(700);
           const checkpoint=readLog().length;await send('{TAB}');await sleep(300);
           assert(await active(input),'Native calibration focus');
@@ -399,5 +406,55 @@ public static class CB03NativeInput {
       console.log('CB03_G501_CASE '+JSON.stringify(entry));
     }
   }
+  for(const doc of ['devis','ordonnance']){
+    role='dentist';mode='document';scenario=doc;calls=[];
+    const name='2-dentist-document-'+doc;
+    const entry={role,mode,scenario,zoom:2,checks:[],status:'FAIL'};
+    report.cases.push(entry);stage=name;
+    const check=(label,pass)=>{entry.checks.push({label,pass:!!pass});assert(pass,label);};
+    try{
+      await page.goto('about:blank',{waitUntil:'load'});
+      const reset=await ctx.newCDPSession(page);
+      try{await reset.send('Storage.clearDataForOrigin',{origin,storageTypes:'all'});}finally{await reset.detach();}
+      url=origin+'/cb03-g5-01-mainlayout-lab.html?role=dentist&case='+String(++counter);
+      assert((await page.goto(url,{waitUntil:'load',timeout:45000}))?.ok());
+      await page.bringToFront();assert.equal(await zoom(2),2);
+      await page.locator('[data-cb03-g501-workspace]').waitFor({state:'visible',timeout:30000});
+      await press(page.getByRole('button',{name:'Ouvrir CrownBot',exact:true}));
+      await input.waitFor();await reach(input);
+      await page.keyboard.insertText('Ouvrir '+(doc==='devis'?'un devis':'une ordonnance')+' pour Mme Benali');
+      const submit=chat.getByRole('button',{name:'Envoyer',exact:true});
+      await send('{TAB}');assert(await waitActive(submit));
+      let checkpoint=readLog().length;
+      await send('{ENTER}');
+      const card=chat.locator('[aria-label="Document à ouvrir"]');
+      await card.waitFor({state:'visible',timeout:12000});
+      await announced(checkpoint,'Patient vérifié',name+'-prepared');
+      check('prepared_focus_visible',await focusVisible());
+      const consent=card.getByRole('checkbox');
+      const open=card.getByRole('button',{name:'Confirmer et ouvrir le brouillon'});
+      check('consent_required',await open.isDisabled()&&!(await consent.isChecked())&&calls.length===1&&calls[0].body.confirm===false);
+      await nativeShot(name+'-prepared',2);
+      await nativeReach(consent,'document-consent');
+      check('consent_visible',await focusVisible());
+      await send(' ');assert(await consent.isChecked());assert(await open.isEnabled());
+      checkpoint=readLog().length;
+      await send('{TAB}');assert(await waitActive(open));
+      await announced(checkpoint,'Confirmer et ouvrir le brouillon',name+'-confirm');
+      check('confirmation_visible',await focusVisible());
+      await nativeShot(name+'-confirm',2);
+      await send('+{TAB}');check('reverse_tab',await waitActive(consent));
+      await send('{TAB}');assert(await waitActive(open));
+      await send('{ENTER}');
+      await page.getByRole('button',{name:'Ouvrir CrownBot',exact:true}).waitFor({state:'visible',timeout:12000});
+      check('exact_read_only_handoff',calls.length===2&&calls.every(c=>c.path==='/api/bot/guided/document-handoff')&&calls[1].body.confirm===true&&calls[1].body.chosen_patient_id===patient.id);
+      const dim=await measure();check('no_horizontal_overflow',dim.scrollWidth<=dim.clientWidth+1);
+      check('native_zoom_readback',await zoom(null)===2);
+      await nativeShot(name+'-handoff',2);
+      entry.status='PASS';
+    }catch(e){entry.error={type:e.name,message:String(e.message).slice(0,200)};report.failures.push({role,mode,scenario,check:'journey',error:entry.error});}
+    entry.calls=calls.map(c=>({method:c.method,path:c.path,confirm:c.body?.confirm??null}));
+    console.log('CB03_G501_CASE '+JSON.stringify(entry));
+  }
 }catch(e){report.failures.push({stage:'setup',type:e.name,message:String(e.message).slice(0,200)});}
-finally{await ctx?.close();report.status=report.cases.length===12&&report.cases.every(c=>c.status==='PASS')&&report.speech.length===19?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/12');if(report.status!=='PASS')process.exitCode=1;}
+finally{await ctx?.close();report.status=report.cases.length===14&&report.cases.every(c=>c.status==='PASS')&&report.speech.length===23?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/14');if(report.status!=='PASS')process.exitCode=1;}

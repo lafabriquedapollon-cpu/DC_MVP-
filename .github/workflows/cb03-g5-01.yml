@@ -61,6 +61,7 @@ jobs:
           $env:VITE_CB03_G4_NATIVE_A11Y_LAB='true'
           $env:VITE_CROWN_BOT_CB03_G3_ENABLED='true'
           $env:VITE_CROWN_BOT_CB03_CHAT_ENABLED='true'
+          $env:VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED='true'
           $env:VITE_API_URL='http://127.0.0.1:5173'
           $env:VITE_ENABLE_HTTPS='false'
           $installer = Join-Path $root 'nvda-installer.exe'
