@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from lab.lot07_d5_integrated_browser import run_integrated
+from lab.lot07_d5_screen_fixture import install_screen_fixture
 from playwright.sync_api import sync_playwright
 from backend.config import settings
 from backend.core.runtime_safety import assert_runtime_startup_allowed, DEV_BOOTSTRAP
@@ -93,6 +94,7 @@ def clinical_digest():
         return hashlib.sha256(repr([(n,sorted(map(repr,c.execute(sa.text('SELECT * FROM "'+n+'"')).fetchall()))) for n in names]).encode()).hexdigest()
 def browser_context(browser,t,raw,pid):
     ctx=browser.new_context()
+    install_screen_fixture(ctx)
     ctx.add_cookies([{"name":"access_token","value":t,"url":base,"httpOnly":True},{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
     page=ctx.new_page();page.goto(base+"/d5-lab?patient="+str(pid))
     page.get_by_role("button",name="Ouvrir sur un autre écran").wait_for(timeout=12000)
@@ -235,6 +237,7 @@ try:
         # Real login through application middleware; only enrolled synthetic
         # workstation cookie is supplied by the harness, not access/refresh.
         ctx=browser.new_context()
+        install_screen_fixture(ctx)
         ctx.add_cookies([{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
         login=ctx.request.post(base+"/api/auth/login",form={"username":"d5-actor@example.com","password":login_password})
         cookies={c["name"]:c for c in ctx.cookies()}

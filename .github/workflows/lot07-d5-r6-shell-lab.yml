@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py', 'lab/lot07_d5_visual.py', 'lab/lot07_d5_integrated_browser.py', 'frontend/tests/lot07/d5-integrated*', 'frontend/tests/lot07/tsconfig.d5.json']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py', 'lab/lot07_d5_visual.py', 'lab/lot07_d5_screen_fixture.py', 'frontend/src/features/ortho/r6ScreenGuard.ts', 'lab/lot07_d5_integrated_browser.py', 'frontend/tests/lot07/d5-integrated*', 'frontend/tests/lot07/tsconfig.d5.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -246,7 +246,7 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 3e50f1f8bddc3a30ace6f6c0315f57d7db66855c
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 0e44d026c55f923708d8c3a6240996f336aa4252
           git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
@@ -291,7 +291,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
           git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
-          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 3e50f1f8bddc3a30ace6f6c0315f57d7db66855c
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 0e44d026c55f923708d8c3a6240996f336aa4252
           test "$(git hash-object backend/routers/ortho_presenter_authority.py)" = 98fbb57e0aa7045d891bd90597aaa6b15fbf4a9f
           git hash-object backend/routers/ortho_presenter_authority.py
           mkdir "$RUNNER_TEMP/d5-authority-build"

@@ -5,6 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 from backend import database,models
+from lab.lot07_d5_screen_fixture import install_screen_fixture
 
 def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
     out=Path(os.environ["DC_EVIDENCE"])/"d5-integrated";out.mkdir()
@@ -56,6 +57,7 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         with sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True)
             ctx=browser.new_context(viewport={"width":1920,"height":1080},service_workers="block")
+            install_screen_fixture(ctx)
             def guard(route):
                 if route.request.url.startswith(base+"/"):route.continue_()
                 else:
@@ -188,6 +190,15 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
             page.evaluate("window.dispatchEvent(new Event('dc-workstation-mode-changed'))")
             expect(button(page)).to_be_enabled(timeout=20000)
             check("POSTE_RESTORED_NO_REOPEN",no_reopen(ctx,page))
+            child=opened(page)
+            page.evaluate("labScreens.unplug()")
+            check("INTEGRATED_SCREEN_UNPLUG_CLOSE",closed(child) and no_reopen(ctx,page) and page.locator("[data-v15-071-viewslot]").count()==3)
+            page.evaluate("labScreens.replug()")
+            check("INTEGRATED_SCREEN_REPLUG_NO_REOPEN",no_reopen(ctx,page) and page.locator("[data-v15-071-viewslot]").count()==3)
+            child=opened(page)
+            check("INTEGRATED_SCREEN_EXPLICIT_REOPEN",child.locator("article").count()==3)
+            child.close()
+            shot(page,"screen-replug-practitioner")
             ctx.close();browser.close()
         check("NO_EXTERNAL_REQUEST",not blocked)
         check("NO_PAGE_ERRORS",not errors)
@@ -196,4 +207,4 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         report["externalRequests"]=len(blocked);report["pageErrorCount"]=len(errors)
         (out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(f"D5_INTEGRATED_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
-    assert len(report["checks"])==28 and all(report["checks"].values())
+    assert len(report["checks"])==31 and all(report["checks"].values())

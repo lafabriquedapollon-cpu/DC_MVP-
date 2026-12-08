@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 import uvicorn
 from playwright.sync_api import sync_playwright
+from lot07_d5_screen_fixture import install_screen_fixture
 
 spec=importlib.util.spec_from_file_location("r6_shell","backend/routers/ortho_presenter_sandbox.py")
 shell=importlib.util.module_from_spec(spec); spec.loader.exec_module(shell)
@@ -75,7 +76,7 @@ def check(name,condition):
     results[name]=bool(condition)
     print("D5_CONTROL_"+name+"="+("PASS" if condition else "FAIL"),flush=True)
 def new(browser):
-    reset();ctx=browser.new_context();p=ctx.new_page();p.goto(base)
+    reset();ctx=browser.new_context();install_screen_fixture(ctx);p=ctx.new_page();p.goto(base)
     p.get_by_role("button",name="Ouvrir sur un autre écran").wait_for()
     return ctx,p
 def click(p):
@@ -150,8 +151,35 @@ try:
         check("DEDICATED_STALE_PROJECTION_DENIED",no_popup(ctx,p));ctx.close()
         ctx,p=new(browser);c=open_child(p);state["authority_deny"]=True
         check("DEDICATED_REVOKED_CLOSE",closed(c,p,timeout=14000) and p.evaluate("window.labWire.length")==1);ctx.close()
+        # All display scenarios below use injected API fixtures, not physical
+        # screens. Real React controller, real browser popup and CSP shell.
+        ctx,p=new(browser)
+        check("SCREEN_PERMISSION_NOT_REQUESTED_ON_MOUNT",p.evaluate("labScreens.requests()")==0)
+        p.evaluate("labScreens.unsupported()");click(p)
+        check("SCREEN_API_UNAVAILABLE_DENIED",no_popup(ctx,p) and state["authority_count"]==0);ctx.close()
+        for action,name in [("reject","SCREEN_PERMISSION_REFUSED"),("deny","SCREEN_PERMISSION_NOT_GRANTED"),("unplug","SCREEN_MONO_DENIED"),("ambiguous","SCREEN_AMBIGUOUS_DENIED"),("overlap","SCREEN_OVERLAP_DENIED")]:
+            ctx,p=new(browser);p.evaluate("labScreens."+action+"()");click(p)
+            check(name,no_popup(ctx,p) and state["authority_count"]==0);ctx.close()
+        ctx,p=new(browser);c=open_child(p)
+        p.evaluate("labScreens.unplug()")
+        check("SCREEN_UNPLUG_CLOSE",closed(c,p) and p.evaluate("labWire.length")==1)
+        p.evaluate("labScreens.replug()");p.wait_for_timeout(10000)
+        check("SCREEN_REPLUG_NO_AUTO_REOPEN",len(ctx.pages)==1 and p.evaluate("labWire.length")==1)
+        c=open_child(p);check("SCREEN_EXPLICIT_REOPEN",c.locator("article").count()==3);ctx.close()
+        for action,name in [("deny","SCREEN_PERMISSION_REVOKED_CLOSE"),("moveParent","SCREEN_PARENT_MOVED_CLOSE"),("change","SCREEN_DPI_CHANGE_CLOSE"),("silent","SCREEN_SILENT_CHANGE_CLOSE"),("ambiguous","SCREEN_THIRD_DISPLAY_CLOSE")]:
+            ctx,p=new(browser);c=open_child(p);p.evaluate("labScreens."+action+"()")
+            check(name,closed(c,p) and p.evaluate("labWire.length")==1);ctx.close()
+        ctx,p=new(browser);state["delay"]=1.2
+        with p.expect_request(lambda r:"/compare?" in r.url,timeout=5000):click(p)
+        p.evaluate("labScreens.unplug();labScreens.replug()")
+        p.wait_for_timeout(1700)
+        check("SCREEN_ABA_DURING_AUTHORITY_DENIED",len(ctx.pages)==1 and p.evaluate("labWire.length")==0);ctx.close()
+        ctx,p=new(browser);p.evaluate("labScreens.late()");click(p)
+        p.wait_for_function("labScreens.requests()===1")
+        p.evaluate("labRender(12,[0,1]);labRender(11,[0,1])");p.wait_for_timeout(1600)
+        check("SCREEN_LATE_PERMISSION_DENIED",len(ctx.pages)==1 and p.evaluate("labWire.length")==0 and state["authority_count"]==0);ctx.close()
         browser.close()
 finally:
     server.should_exit=True;worker.join(timeout=5)
 print(f"D5_CONTROL_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-assert len(results)==24 and all(results.values()),"controller qualification failed"
+assert len(results)==41 and all(results.values()),"controller qualification failed"

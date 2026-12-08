@@ -9,6 +9,7 @@ import {
   type OrthoLongitudinalCompare,
 } from './orthoLongitudinalCompare';
 import { gateR6ThreeTimepoints, type R6Trajectory } from './r6ThreeTimepoints';
+import { acquireR6ScreenGuard, type R6ScreenGuard } from './r6ScreenGuard';
 import { normalizeR6PresenterUserId, projectR6Presenter, R6PresenterWindow, type R6PresenterPayload } from './r6PatientPresenter';
 
 type Props = {
@@ -101,6 +102,7 @@ export const R6PatientPresenterControl = ({
 }: Props) => {
   const presenter=useRef<R6PresenterWindow | null>(null);
   const epoch=useRef(0);
+  const screenGuard=useRef<R6ScreenGuard|null>(null);
   const timer=useRef<number | undefined>(undefined);
   const deadline=useRef<number | undefined>(undefined);
   const [opened,setOpened]=useState(false);
@@ -113,6 +115,8 @@ export const R6PatientPresenterControl = ({
     epoch.current++;
     window.clearTimeout(timer.current);
     window.clearTimeout(deadline.current);
+    screenGuard.current?.release();
+    screenGuard.current=null;
     presenter.current?.close();
     presenter.current=null;
     setOpened(false);
@@ -154,9 +158,19 @@ export const R6PatientPresenterControl = ({
     };
     const deny=()=>{if(serial===epoch.current){close();setBlocked(true);}};
     if(!principal || !current()){deny();return;}
+    // Permission prompt is initiated only on this explicit click. A late
+    // permission result cannot resurrect a superseded attempt.
+    deadline.current=window.setTimeout(deny,AUTHORITY_TIMEOUT_MS);
+    try {
+      const guard=await acquireR6ScreenGuard(deny);
+      if(!current()){guard.release();return;}
+      screenGuard.current=guard;
+      window.clearTimeout(deadline.current);
+      if(!guard.valid()){deny();return;}
+    } catch {deny();return;}
     let boundScope:string|null=null;
     const verify=async()=>{
-      if(!current()){deny();return;}
+      if(!current()||!screenGuard.current?.valid()){deny();return;}
       deadline.current=window.setTimeout(deny,AUTHORITY_TIMEOUT_MS);
       try {
         const before=await authority(userId,principal);
@@ -176,6 +190,7 @@ export const R6PatientPresenterControl = ({
         if(!verified){deny();return;}
         const projection=await serverProjection(patientId,caseId,principal,before,verified);
         if(!current())return;
+        if(!screenGuard.current?.valid()){deny();return;}
         boundScope=before;
         window.clearTimeout(deadline.current);
         if(presenter.current){
@@ -201,7 +216,7 @@ export const R6PatientPresenterControl = ({
         <div>
           <p className="text-xs font-black text-text-main">Présentation patient · second écran</p>
           <p className="mt-1 text-[11px] text-text-muted">
-            Fenêtre détachable, lecture seule, sans données de connexion ni interprétation automatique.
+            Fenêtre détachable en lecture seule. Deux écrans étendus vérifiés requis ; aucun placement automatique.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -219,7 +234,7 @@ export const R6PatientPresenterControl = ({
         Présentation indisponible : accès, sources ou comparaison canonique non vérifiés.
       </p>}
       {blocked && <p role="alert" className="mt-2 text-xs text-text-muted">
-        Présentation bloquée : contexte ou accès non vérifié, ou fenêtre indisponible. Réessayez après vérification.
+        Présentation bloquée : accès, écrans ou fenêtre non vérifiés. Réessayez explicitement après vérification.
       </p>}
     </div>
   );
