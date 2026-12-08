@@ -35,8 +35,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
-          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_r30_reference_contract.py' 'lab/lot05_r30final_registry.py' 'lab/lot05_r30final_legacy.py' 'lab/lot05_r30final_campaign.py' '.github/workflows/lot05-r30final-legacy.yml' | sort)"
-          python -m py_compile lab/lot05_r30_reference_contract.py lab/lot05_r30final_registry.py lab/lot05_r30final_legacy.py lab/lot05_r30final_campaign.py
+          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_r30_reference_contract.py' 'lab/lot05_r30final_registry.py' 'lab/lot05_r30final_legacy.py' 'lab/lot05_r30final_campaign.py' 'lab/lot05_r30final_recovery.py' '.github/workflows/lot05-r30final-legacy.yml' | sort)"
+          python -m py_compile lab/lot05_r30_reference_contract.py lab/lot05_r30final_registry.py lab/lot05_r30final_legacy.py lab/lot05_r30final_campaign.py lab/lot05_r30final_recovery.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash

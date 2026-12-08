@@ -8,8 +8,8 @@ from uuid import uuid4
 from lab.lot05_r22_iam import guard,network_guard,sha
 from lab.lot05_r29_convergence import seed_extra,native_hold
 MARKS=("REGISTER","MIXED","CONTEXT_TYPES","SOURCE_PLAN","LEGACY_DEFAULT_REFUSED","MISSING_SOURCE",
-       "EXTERNAL_ROOT_REFUSED","SOURCE_STAGE","CHANGED_SOURCE_REFUSED","CROSS_TENANT_REFUSED","CONTEXT_ABSENT_REFUSED","CONTEXT_CROSS_TENANT_REFUSED",
-       "ENTRY","READBACK","LEGACY_PRODUCT_PATH","CORRUPT_RESTORED_REFUSED","HOLD","SOURCE_UNCHANGED","NO_NETWORK")
+       "EXTERNAL_ROOT_REFUSED","SOURCE_STAGE","CHANGED_SOURCE_REFUSED","CROSS_TENANT_REFUSED","CONTEXT_ABSENT_REFUSED","CONTEXT_CROSS_TENANT_REFUSED","ARCHIVE_LEGACY_REFUSED",
+       "ENTRY","READBACK","LEGACY_PRODUCT_PATH","CORRUPT_RESTORED_REFUSED","HOLD","ENVELOPE_ENTRY","TRANSFER_BOUND","TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","INDEPENDENT_LEGACY_PATH","TARGET_HOLD","OLD_ARCHIVES","SOURCE_UNCHANGED","NO_NETWORK")
 def need(ok,label):
     if not ok:
         raise AssertionError("R30FINAL_"+label)
@@ -24,7 +24,7 @@ def refused(fn,reason):
         raise AssertionError("R30FINAL_NEGATIVE_ALLOWED")
 def worker():
     root=guard()
-    need("r28-r30-final-" in root.name,"ROOT")
+    need("r28-r30-c-final-" in root.name,"ROOT")
     attempts=network_guard()
     from backend.main import app
     from backend import database
@@ -177,6 +177,15 @@ def worker():
             finally:
                 shutil.copyfile(saved,source)
         mark("CONTEXT_CROSS_TENANT_REFUSED")
+        for historical in ("static/legacy-documents/fixture.pdf",str(root/"historical-fixture.pdf")):
+            try:
+                write("UPDATE document_archives SET file_path=?",(historical,))
+                refused(lambda:references(source,media,key),"OFFLINE_LEGACY_REFERENCE")
+                result=BackupService.backup_active_database()
+                need(result["status"]=="FAILED" and result["backup_filename"] is None and not result["cabinet_backup_verified"],"ARCHIVE_FAIL_CLOSED")
+            finally:
+                shutil.copyfile(saved,source)
+        mark("ARCHIVE_LEGACY_REFUSED")
     need(sha(source)==original,"SOURCE_RESET_DB")
     entry._guard()
     result=BackupService.backup_active_database()
@@ -217,6 +226,9 @@ def worker():
         native_hold(restored,key,blockers[0])
         probe(restored)
         mark("HOLD")
+    from lab.lot05_r30final_recovery import convergence
+    old={p.name:sha(p) for p in (data/"backups").iterdir() if p.is_file()}
+    convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,url[len(storage.PREFIX):],png,old,originals)
     need(sha(source)==original and offline.inventory(source,key,check_scope=False)==(schema,rows)
          and references(source,media,key)==(refs,files) and inventory(root,media,oldroot,bindings)==originals,"UNCHANGED")
     mark("SOURCE_UNCHANGED")
@@ -228,7 +240,7 @@ def launch():
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-final-",dir=base)).resolve(strict=True)
+    root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=base)).resolve(strict=True)
     try:
         if os.name=="nt":
             from backend.services.windows_pair_acl_lab import protect_new_root

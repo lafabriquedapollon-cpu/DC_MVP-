@@ -22,7 +22,7 @@ def guard(root):
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal"
          and not getattr(sys,"frozen",False) and root==Path(os.environ["DC_LAB_ROOT"])
          and root.resolve(strict=True)==root and root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-         and root.name.startswith(("dc-j41-r22-r28-r30-final-","dc-j41-win-r22-r28-r30-final-")),"ROOT")
+         and root.name.startswith(("dc-j41-r22-r28-r30-final-","dc-j41-win-r22-r28-r30-final-","dc-j41-r22-r28-r30-c-final-","dc-j41-win-r22-r28-r30-c-final-")),"ROOT")
     if os.name=="nt":
         from backend.services.windows_pair_acl_lab import assert_private_tree
         assert_private_tree(root)
