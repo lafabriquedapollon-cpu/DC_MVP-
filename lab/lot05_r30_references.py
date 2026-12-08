@@ -16,7 +16,9 @@ def mark(label):
 
 B_MARKS=("DOCUMENT_CONTEXT_SOURCE","TEMPLATE_EXTERNAL","TEMPLATE_DESIGN","DOCUMENT_JSON_UNKNOWN","CONTEXT_CROSS_TENANT","CONTEXT_UNKNOWN")
 
-def worker(documents=False):
+C_MARKS=("ENVELOPE_ENTRY","TRANSFER_BOUND","TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRODUCT_ATTACHMENT","TARGET_HOLD","OLD_ARCHIVES","INDEPENDENT_SOURCE_UNCHANGED")
+
+def worker(documents=False,independent=False):
     root=guard()
     need("r28-r30-" in root.name,"ROOT")
     attempts=network_guard()
@@ -171,15 +173,22 @@ def worker(documents=False):
     need(sha(source)==original and offline.inventory(source,key,check_scope=False)==(schema,rows)
          and references(source,media,key)==(refs,files) and archives()==old,"SOURCE")
     mark("SOURCE_UNCHANGED")
+    if independent:
+        from lab.lot05_r30c_recovery import convergence
+        convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,name,plain,old)
+        need(sha(source)==original and offline.inventory(source,key,check_scope=False)==(schema,rows)
+             and references(source,media,key)==(refs,files),"INDEPENDENT_SOURCE_UNCHANGED")
+        mark("INDEPENDENT_SOURCE_UNCHANGED")
     need(not attempts,"NETWORK")
     mark("NO_NETWORK")
     print("R30_PREFLIGHT_COMPLETE_KEEP_HOLD",flush=True)
 
-def launch(documents=False):
+def launch(documents=False,independent=False):
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-" if os.name=="nt" else "dc-j41-r22-r28-r30-",dir=base)).resolve(strict=True)
+    prefix="dc-j41-win-r22-r28-r30-" if os.name=="nt" else "dc-j41-r22-r28-r30-"
+    root=Path(tempfile.mkdtemp(prefix=prefix+("c-" if independent else ""),dir=base)).resolve(strict=True)
     try:
         if os.name=="nt":
             from backend.services.windows_pair_acl_lab import protect_new_root
@@ -194,13 +203,16 @@ def launch(documents=False):
         need(p.returncode==0 and all(x in p.stdout.splitlines() for x in required),"BASELINE")
         for x in required:
             print(x,flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30_references","worker"]+(["documents"] if documents else []),env=env,
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30_references","worker"]+(["independent"] if independent else ["documents"] if documents else []),env=env,
             capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
         marks=list(MARKS)
         if documents:
             marks.insert(marks.index("BC_SOURCE")+1,B_MARKS[0])
             at=marks.index("SOURCE_UNCHANGED")
             marks[at:at]=B_MARKS[1:]
+        if independent:
+            at=marks.index("NO_NETWORK")
+            marks[at:at]=C_MARKS
         expected=["R30_"+x+"_PASS" for x in marks]+["R30_PREFLIGHT_COMPLETE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
@@ -220,6 +232,10 @@ if __name__=="__main__":
     try:
         if sys.argv[1:]==["worker"]:
             worker()
+        elif sys.argv[1:]==["worker","independent"]:
+            worker(True,True)
+        elif sys.argv[1:]==["independent"]:
+            launch(True,True)
         elif sys.argv[1:]==["worker","documents"]:
             worker(True)
         elif sys.argv[1:]==["documents"]:
