@@ -335,3 +335,42 @@ def confirm_preparation(
         "result": outcome,
         "safe_to_retry_automatically": False,
     }
+
+
+@router.post("/guided/actions/{preparation_id}/cancel")
+def cancel_preparation(
+    preparation_id: UUID,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """Explicit abandon: atomic prepared-only cancellation, no business write."""
+    owner = _gate(user)
+    action, _ = _owned_action(db, owner, user.id, str(preparation_id))
+    _permissions(user, action.action_type)
+    if action.status != "prepared":
+        raise HTTPException(status_code=409, detail="Action déjà traitée ; consultez son état.")
+    now = datetime.utcnow()
+    if action.expires_at <= now:
+        raise HTTPException(status_code=410, detail="Préparation expirée.")
+    try:
+        updated = db.query(models.BotPendingAction).filter(
+            models.BotPendingAction.id == str(preparation_id),
+            models.BotPendingAction.user_id == user.id,
+            models.BotPendingAction.employer_id == owner,
+            models.BotPendingAction.status == "prepared",
+            models.BotPendingAction.expires_at > now,
+        ).update({"status": "cancelled"}, synchronize_session=False)
+        if updated != 1:
+            raise HTTPException(status_code=409, detail="Action déjà traitée ou expirée.")
+        db.add(models.AuditLog(user_id=user.id, employer_id=owner,
+            action="CB03_ACTION_CANCELLED", resource_type="BotPendingAction",
+            resource_id=str(preparation_id), details="Annulation explicite sans exécution clinique."))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Résultat incertain ; consultez l’état.")
+    return {"preparation_id": str(preparation_id), "status": "cancelled",
+            "safe_to_retry_automatically": False}

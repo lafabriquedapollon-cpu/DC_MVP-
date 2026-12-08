@@ -317,11 +317,36 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
     await prepare(phrase, candidate.id);
   }
 
-  function discard() {
+  async function discard() {
     if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose' && phase?.kind !== 'docChoose' && phase?.kind !== 'docReady')) return;
     pendingFocus.current = true;
-    setPhase(null);setChecked(false);setError('');
-    add('bot', phase?.kind === 'docReady' || phase?.kind === 'docChoose' ? 'Ouverture abandonnée. Aucun document généré.' : 'Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.');
+    setChecked(false);setError('');
+    if (phase.kind !== 'prepared') {
+      setPhase(null);
+      add('bot', 'Ouverture ou sélection abandonnée. Aucune exécution clinique.');
+      return;
+    }
+    const {receipt,mode}=phase;
+    const scope=liveScope();
+    const op=++epoch.current;
+    locked.current=true;setBusy(true);
+    // A lost cancellation response can race a confirmation in another tab.
+    // Never show success or re-enable confirmation without server evidence.
+    setPhase({kind:'uncertain',mode,id:receipt.preparation_id});
+    try {
+      const data=(await api.post('/bot/guided/actions/'+encodeURIComponent(receipt.preparation_id)+'/cancel')).data;
+      if (op!==epoch.current || liveScope()!==scope) return;
+      if (data?.status!=='cancelled' || data.preparation_id!==receipt.preparation_id || data.safe_to_retry_automatically!==false) throw Error('Invalid cancellation receipt');
+      setPhase(null);
+      add('bot','Proposition annulée par le serveur. Aucune exécution clinique.');
+    } catch(err) {
+      if (op!==epoch.current || liveScope()!==scope) return;
+      if (DENIED.has(codeOf(err) ?? 0)) scrub();
+      else setError('Annulation incertaine. Vérifiez uniquement l’état (GET).');
+    } finally {
+      locked.current=false;
+      if (op===epoch.current) setBusy(false);
+    }
   }
 
   async function confirm() {

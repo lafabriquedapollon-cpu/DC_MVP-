@@ -10,7 +10,7 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","backend/routers/bot_cb03_confirm_g2.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -45,7 +45,7 @@ class RestartableServer:
             sock.bind(("127.0.0.1",0))
             self.port=sock.getsockname()[1]
         self.process=None
-    def start(self):
+    def start(self, flags_on=True):
         assert self.process is None
         child="""
 import os, sys, uvicorn
@@ -81,7 +81,7 @@ uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[1]),lifespan="off",
             access_log=False,log_level="warning",proxy_headers=False,workers=1)
 """
         env=os.environ.copy()
-        env.update({n:"true" for n in flags})
+        env.update({n:"true" if flags_on else "false" for n in flags})
         self.process=subprocess.Popen([os.environ["DC_PYTHON"],"-B","-c",child,str(self.port)],env=env)
         try:
             deadline=time.monotonic()+90
@@ -158,6 +158,7 @@ with database.SessionLocal() as db:
     foreign_id=seed_user(db,"foreign",models.UserRole.DENTISTE)
     db.add(models.Patient(numero_dossier="G501-1",nom="BENALI",prenom="SYNTHETIC",sexe="F",
                date_naissance=datetime(1990,1,1),employer_id=owner_id))
+    db.add(models.CabinetConfig(owner_id=owner_id,nom_cabinet="Synthetic G501",nom_praticien="Synthetic owner",is_initialized=True))
     db.commit()
 flags=("CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED","CROWN_BOT_GUIDED_NLU_ENABLED",
        "CROWN_BOT_CB03_PREPARATION_ENABLED","CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED","CROWN_BOT_CB03_CONFIRMATION_ENABLED")
@@ -274,7 +275,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         u=urlsplit(route.request.url)
                         origin=f"{u.scheme}://{u.netloc}"
                         if origin not in (base,front):return route.abort()
-                        if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm","/api/bot/guided/document-handoff"):
+                        if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm","/api/bot/guided/document-handoff") and not (u.path.startswith("/api/bot/guided/actions/") and u.path.endswith("/cancel")):
                             return route.abort()
                         if origin==base and route.request.method=="POST" and u.path=="/api/bot/guided/confirm" and fault["id"] is not None:
                             # Forward exactly once to the REAL backend. Drop only the
@@ -436,8 +437,11 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(confirm).to_be_enabled()
                             shot("life-"+life+"-prepared")
                             if life=="abandon":
-                                panel.get_by_role("button",name="Abandonner sans exécuter").click()
-                                expect(panel.get_by_text("Crown Bot : Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.",exact=True)).to_be_visible()
+                                cancel_path="/api/bot/guided/actions/"+life_id+"/cancel"
+                                with page.expect_response(lambda r:urlsplit(r.url).path==cancel_path and r.request.method=="POST") as cancelled:
+                                    panel.get_by_role("button",name="Abandonner sans exécuter").click()
+                                need(cancelled.value.status==200 and cancelled.value.json()["status"]=="cancelled","FINAL_CANCEL_HTTP")
+                                expect(panel.get_by_text("Crown Bot : Proposition annulée par le serveur. Aucune exécution clinique.",exact=True)).to_be_visible()
                             else:
                                 page.get_by_role("button",name="Fermer Crown Bot",exact=True).click()
                                 expect(panel).to_have_count(0)
@@ -448,21 +452,30 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(draft).to_be_enabled()
                             expect(draft).to_have_value("")
                             expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_have_count(0)
-                            need(counts()==(life_before[0],life_before[1]+1,life_before[2]) and calls==[("POST","/api/bot/guided/prepare-appointment")],"LIFE_NO_CONFIRM_"+life)
+                            need(counts()==(life_before[0],life_before[1]+1,life_before[2]) and calls==[("POST","/api/bot/guided/prepare-appointment")]+([("POST",cancel_path)] if life=="abandon" else []),"LIFE_NO_CONFIRM_"+life)
                             shot("life-"+life+"-cleared")
                             read=owner_client.get("/api/bot/guided/actions/"+life_id)
-                            need(read.status_code==200 and read.json()["status"]=="prepared" and read.json()["safe_to_retry_automatically"] is False,"LIFE_LOCAL_ONLY_"+life)
+                            need(read.status_code==200 and read.json()["status"]==("cancelled" if life=="abandon" else "prepared") and read.json()["safe_to_retry_automatically"] is False,"LIFE_SERVER_STATE_"+life)
                             need(competitor.get("/api/bot/guided/actions/"+life_id).status_code==404,"LIFE_OTHER_ACTOR_GET_DENIED_"+life)
                             need(competitor.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==404,"LIFE_OTHER_ACTOR_CONFIRM_DENIED_"+life)
                             need(owner_client.post("/api/bot/execute",json={"pending_action_id":life_id}).status_code==409,"LIFE_LEGACY_EXECUTE_DENIED_"+life)
-                            with oracle_session() as db:
-                                action=db.get(models.BotPendingAction,life_id)
-                                need(action.status=="prepared" and action.expires_at>datetime.utcnow(),"LIFE_REAL_TTL_"+life)
-                                action.expires_at=datetime.utcnow()-timedelta(seconds=1)
-                                db.commit()
-                            read=owner_client.get("/api/bot/guided/actions/"+life_id)
-                            need(read.status_code==200 and read.json()["status"]=="expired" and read.json()["result"] is None and read.json()["safe_to_retry_automatically"] is False,"LIFE_EXPIRED_GET_"+life)
-                            need(owner_client.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==410,"LIFE_EXPIRED_CONFIRM_DENIED_"+life)
+                            need(competitor.post("/api/bot/guided/actions/"+life_id+"/cancel").status_code==404,"FINAL_CANCEL_OTHER_ACTOR_"+life)
+                            if life=="abandon":
+                                need(owner_client.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==409,"FINAL_CANCEL_CANNOT_CONFIRM")
+                                need(owner_client.post(cancel_path).status_code==409,"FINAL_CANCEL_NO_REPLAY")
+                                with oracle_session() as db:
+                                    action=db.get(models.BotPendingAction,life_id)
+                                    need(action.status=="cancelled" and action.expires_at>datetime.utcnow() and "_cb03_receipt" not in action.params_json and db.query(models.AuditLog).filter_by(action="CB03_ACTION_CANCELLED",resource_id=life_id).count()==1,"FINAL_CANCEL_DURABLE_AUDIT")
+                            else:
+                                with oracle_session() as db:
+                                    action=db.get(models.BotPendingAction,life_id)
+                                    need(action.status=="prepared" and action.expires_at>datetime.utcnow(),"LIFE_REAL_TTL_"+life)
+                                    action.expires_at=datetime.utcnow()-timedelta(seconds=1)
+                                    db.commit()
+                                read=owner_client.get("/api/bot/guided/actions/"+life_id)
+                                need(read.status_code==200 and read.json()["status"]=="expired" and read.json()["result"] is None and read.json()["safe_to_retry_automatically"] is False,"LIFE_EXPIRED_GET_"+life)
+                                need(owner_client.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==410,"LIFE_EXPIRED_CONFIRM_DENIED_"+life)
+                                need(owner_client.post("/api/bot/guided/actions/"+life_id+"/cancel").status_code==410,"FINAL_CANCEL_EXPIRED")
                             need(counts()==(life_before[0],life_before[1]+1,life_before[2]),"LIFE_NO_CLINICAL_WRITE_"+life)
                             report["browser"]["scenarios"].append("life_"+life)
                     # Real conflict and post-commit response loss; keep all nominal
@@ -574,6 +587,119 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             report["browser"]["scenarios"].append(name)
                     need(not page_errors,"BROWSER_NO_PAGE_ERRORS_"+role)
                     ctx.close()
+                # Actual App entry, actual login form and ProtectedRoute. Reuse
+                # the genuinely enrolled workstation, not an injected auth store.
+                # Previous outage has already restarted the isolated API; never
+                # reset or bypass the login limiter for this qualification.
+                ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block")
+                ctx.add_cookies(workstation)
+                page=ctx.new_page()
+                full_writes=[]
+                def full_guard(route):
+                    u=urlsplit(route.request.url)
+                    origin=f"{u.scheme}://{u.netloc}"
+                    if origin not in (base,front):return route.abort()
+                    if origin==base and route.request.method not in ("GET","HEAD","OPTIONS"):
+                        full_writes.append((route.request.method,u.path))
+                        if u.path not in ("/api/auth/login","/api/auth/refresh","/api/auth/logout","/api/bot/guided/document-handoff"):
+                            return route.abort()
+                    return route.continue_()
+                ctx.route("**/*",full_guard)
+                page.goto(front+"/dashboard",wait_until="domcontentloaded",timeout=60000)
+                expect(page).to_have_url(front+"/login",timeout=60000)
+                expect(page.locator('input[type="email"]')).to_be_visible(timeout=60000)
+                need(not page.get_by_role("button",name="Ouvrir CrownBot",exact=True).count(),"FINAL_APP_ANONYMOUS_DENIED")
+                def full_shot(label):
+                    file=label+".png"
+                    page.screenshot(path=str(evidence/file))
+                    report["browser"]["screenshots"].append({"file":file,"sha256":hashlib.sha256((evidence/file).read_bytes()).hexdigest()})
+                full_shot("final-app-anonymous")
+                page.locator('input[type="email"]').fill("cb03-owner@example.com")
+                page.locator('input[type="password"]').fill(password)
+                with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/login" and r.request.method=="POST") as login:
+                    page.get_by_role("button",name="Se connecter",exact=True).click()
+                need(login.value.status==200,"FINAL_APP_REAL_LOGIN")
+                expect(page).to_have_url(front+"/dashboard",timeout=60000)
+                launch=page.get_by_role("button",name="Ouvrir CrownBot",exact=True)
+                expect(launch).to_be_visible(timeout=60000)
+                launch.click()
+                panel=page.get_by_role("region",name="Conversation Crown Bot — actions guidées CB-03")
+                expect(panel).to_be_visible()
+                draft=panel.get_by_role("textbox",name="Votre message à Crown Bot")
+                draft.fill("Ouvrir un devis pour Mme Benali")
+                panel.get_by_role("button",name="Envoyer",exact=True).click()
+                card=panel.locator('[aria-label="Document à ouvrir"]')
+                expect(card).to_be_visible(timeout=30000)
+                ack=card.get_by_role("checkbox",name="J’ai vérifié le patient et le type de document.")
+                button=card.get_by_role("button",name="Confirmer et ouvrir le brouillon")
+                expect(button).to_be_disabled()
+                ack.focus()
+                page.keyboard.press("Space")
+                expect(ack).to_be_checked()
+                expect(button).to_be_enabled()
+                full_shot("final-app-owner-consent")
+                # Same SPA: call the genuine auth service and profile refresh,
+                # not setState or token injection. A different principal must
+                # remove the old patient's proposal and explicit consent.
+                page.evaluate("""async (password) => {
+                    const {authService}=await import('/src/services/auth.ts');
+                    const {useAuthStore}=await import('/src/stores/useAuthStore.ts');
+                    await authService.login('cb03-secretary@example.com',password);
+                    await useAuthStore.getState().checkAuth();
+                }""",password)
+                expect(launch).to_be_visible(timeout=30000)
+                launch.click()
+                expect(panel).to_be_visible()
+                expect(panel.locator('[aria-label="Document à ouvrir"]')).to_have_count(0)
+                expect(panel.get_by_role("textbox",name="Votre message à Crown Bot")).to_have_value("")
+                need(not panel.get_by_text("SYNTHETIC BENALI",exact=False).count(),"FINAL_APP_PRINCIPAL_SCRUB")
+                need(page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().user.id""")==secretary_id,"FINAL_APP_PRINCIPAL_REAL")
+                full_shot("final-app-principal-switch")
+                # Explicit staff rights are a fixture change only; the normal
+                # backend auth/profile and UI policy must reflect them live.
+                with oracle_session() as db:
+                    staff=db.get(models.User,secretary_id)
+                    original=dict(staff.permissions)
+                    staff.permissions={**original,"accounting":True,"prescriptions":True}
+                    db.commit()
+                try:
+                    page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().refreshProfile()""")
+                    expect(launch).to_be_visible(timeout=30000)
+                    launch.click()
+                    for doc in ("devis","ordonnance"):
+                        expect(panel).to_be_visible()
+                        panel.get_by_role("textbox",name="Votre message à Crown Bot").fill("Ouvrir "+("un devis" if doc=="devis" else "une ordonnance")+" pour Mme Benali")
+                        panel.get_by_role("button",name="Envoyer",exact=True).click()
+                        card=panel.locator('[aria-label="Document à ouvrir"]')
+                        expect(card).to_be_visible(timeout=30000)
+                        card.get_by_role("checkbox").check()
+                        if doc=="devis":
+                            card.get_by_role("button",name="Confirmer et ouvrir le brouillon").click()
+                            expect(page.locator('[aria-label="Types de documents"]').get_by_role("button",name="Devis",exact=True)).to_have_attribute("aria-pressed","true",timeout=60000)
+                            full_shot("final-app-staff-devis")
+                            page.goto(front+"/dashboard",wait_until="domcontentloaded",timeout=60000)
+                            expect(launch).to_be_visible(timeout=60000)
+                            launch.click()
+                        else:
+                            # Revoke after a verified summary and consent, but
+                            # before confirmation; no cached authority accepted.
+                            with oracle_session() as db:
+                                staff=db.get(models.User,secretary_id)
+                                staff.permissions={**original,"accounting":True,"prescriptions":False}
+                                db.commit()
+                            with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/document-handoff" and r.request.method=="POST") as denied:
+                                card.get_by_role("button",name="Confirmer et ouvrir le brouillon").click()
+                            need(denied.value.status==403,"FINAL_APP_REVOKED_CONFIRM")
+                            expect(card).to_have_count(0)
+                            expect(page).to_have_url(front+"/dashboard")
+                            full_shot("final-app-revoked")
+                    need(all(path in ("/api/auth/login","/api/auth/refresh","/api/auth/logout","/api/bot/guided/document-handoff") for _,path in full_writes),"FINAL_APP_NO_DOCUMENT_WRITE")
+                finally:
+                    with oracle_session() as db:
+                        db.get(models.User,secretary_id).permissions=original
+                        db.commit()
+                    ctx.close()
+                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA auth service secretary login + checkAuth; synthetic permission fixture"}
             finally:browser.close()
     finally:
         vite.terminate()
@@ -789,6 +915,39 @@ try:
                     need(read.status_code==200 and data["safe_to_retry_automatically"] is False and data["status"]==("executed" if aid==winner else "prepared") and data["result"]==(receipt if aid==winner else None),"FINAL_RACE_GET_"+variant+"_"+str(index))
                 need(counts()==race_after,"FINAL_RACE_READ_ONLY_"+variant)
             report["finalTransactions"]={"preCommitKill":"PASS","sameActionRace":"PASS","distinctActionsRace":"PASS","raceScope":"concurrent client HTTP barrier; no claim-level barrier","faultScope":"SQLAlchemy observation after final receipt UPDATE before commit; no product SQL changed"}
+            # Genuine cancel/confirm race on a single preparation; one winner,
+            # one terminal audit, no clinical write if cancellation wins.
+            before=counts()
+            r=owner.post("/api/bot/guided/prepare-appointment",json=payload(day+timedelta(days=56)))
+            need(r.status_code==200 and r.json()["status"]=="prepared","FINAL_CANCEL_RACE_PREPARE")
+            aid=r.json()["preparation_id"]
+            gate=threading.Barrier(2,timeout=10)
+            def compete_cancel(confirm):
+                with httpx.Client(base_url=primary.base_url,headers={"Authorization":owner.headers["Authorization"]},cookies={"dc_workstation":owner.cookies.get("dc_workstation")},trust_env=False,timeout=45) as http:
+                    gate.wait()
+                    return http.post("/api/bot/guided/confirm",json={"preparation_id":aid,"confirm":True}) if confirm else http.post("/api/bot/guided/actions/"+aid+"/cancel")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fs=[pool.submit(compete_cancel,x) for x in (True,False)]
+                responses=[f.result(timeout=55) for f in fs]
+            need(sorted(x.status_code for x in responses)==[200,409],"FINAL_CANCEL_RACE_ONE_WINNER")
+            executed=responses[0].status_code==200
+            with oracle_session() as db:
+                row=db.get(models.BotPendingAction,aid)
+                expected_status="executed" if executed else "cancelled"
+                need(row.status==expected_status and ("_cb03_receipt" in row.params_json)==executed,"FINAL_CANCEL_RACE_TERMINAL")
+                need(db.query(models.AuditLog).filter(models.AuditLog.resource_id==aid,models.AuditLog.action.in_(["CB03_ACTION_CONFIRMED","CB03_ACTION_CANCELLED"])).count()==1,"FINAL_CANCEL_RACE_ONE_AUDIT")
+            need(counts()==(before[0]+int(executed),before[1]+1,before[2]+int(executed)),"FINAL_CANCEL_RACE_COUNTS")
+            # Defaults OFF on a real fresh API process, not merely parent settings.
+            service.stop()
+            service.start(flags_on=False)
+            off_before=counts()
+            for label,path,body in (
+                ("prepare","/api/bot/guided/prepare-appointment",payload(day)),
+                ("confirm","/api/bot/guided/confirm",{"preparation_id":aid,"confirm":True}),
+                ("cancel","/api/bot/guided/actions/"+aid+"/cancel",None),
+                ("handoff","/api/bot/guided/document-handoff",{"document":"devis","selector":"Mme Benali","confirm":False})):
+                need(owner.post(path,json=body).status_code==404,"FINAL_FLAGS_OFF_"+label)
+            need(owner.get("/api/bot/guided/actions/"+aid).status_code==404 and counts()==off_before,"FINAL_FLAGS_OFF_READ_NO_WRITE")
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)
