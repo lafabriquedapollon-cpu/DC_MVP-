@@ -18,11 +18,24 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         page.screenshot(path=f,animations="disabled",full_page=True)
         report["captures"].append({"file":f.name,"sha256":hashlib.sha256(f.read_bytes()).hexdigest(),"viewport":page.viewport_size})
     def layout(page,value,count):
-        page.get_by_label("Disposition MultiView").select_option(value)
-        box=page.locator("[data-testid=r3-1-premium-actions], [data-testid=multiview-legacy-selection]")
-        box.get_by_role("button",name="Aperçu",exact=True).click()
-        box.get_by_role("button",name="Appliquer",exact=True).click()
+        # R8.3 intentionally hides legacy controls whenever the persisted
+        # R5 panel is rendered. Exercise the real, visible authority only.
+        prefs=page.get_by_test_id("r5-multiview-prefs")
+        expect(prefs).to_be_visible(timeout=15000)
+        toggle=prefs.get_by_test_id("r5-multiview-toggle")
+        if toggle.get_attribute("aria-expanded")!="true":toggle.click()
+        select=prefs.get_by_label("Disposition R5")
+        expect(select).to_be_visible()
+        select.select_option(value)
+        prefs.get_by_role("button",name="Aperçu",exact=True).click()
+        expect(prefs.get_by_test_id("r5-multiview-preview")).to_be_visible()
+        with page.expect_response(lambda r:"/workstation/r5-preferences" in r.url and r.request.method=="PUT",timeout=15000) as saved:
+            prefs.get_by_role("button",name="Appliquer",exact=True).click()
+        assert saved.value.status==200,"R5 layout persistence refused"
+        record=saved.value.json()["record"]
         expect(page.locator("[data-v15-071-viewslot]")).to_have_count(count,timeout=12000)
+        expect(toggle).to_have_attribute("aria-expanded","false",timeout=12000)
+        return record
     def button(page):return page.get_by_role("button",name="Ouvrir sur un autre écran")
     def opened(page):
         expect(button(page)).to_be_enabled(timeout=15000)
@@ -57,6 +70,7 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
             expect(page.get_by_test_id("multiview-real-dossier")).to_be_visible(timeout=20000)
             expect(page.get_by_test_id("r5-multiview-prefs")).to_be_visible(timeout=15000)
             check("DEFAULT_NO_PRESENTATION",len(ctx.pages)==1 and button(page).count()==0)
+            check("R5_SINGLE_VISIBLE_AUTHORITY",page.get_by_test_id("r5-multiview-toggle").is_visible() and not page.get_by_label("Disposition MultiView").is_visible())
             shot(page,"before-two-pane")
             layout(page,"dossier-media-suivi-3cols",3)
             expect(page.get_by_test_id("r6-longitudinal-three-points")).to_be_visible(timeout=15000)
@@ -80,8 +94,8 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
             shot(page,"fallback-1280")
             page.set_viewport_size({"width":1920,"height":1080})
             # R5 may safely reset to standard after scope/width change.
-            expect(page.get_by_label("Disposition MultiView")).to_be_visible(timeout=12000)
-            if button(page).count()==0:layout(page,"dossier-media-suivi-3cols",3)
+            expect(page.get_by_test_id("r5-multiview-prefs")).to_be_visible(timeout=15000)
+            layout(page,"dossier-media-suivi-3cols",3)
             expect(button(page)).to_be_enabled(timeout=15000)
             check("RESTORE_WIDTH_NO_REOPEN",no_reopen(ctx,page))
             child=opened(page)
@@ -100,12 +114,7 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
             page.get_by_role("button",name="Relire profil LAB").click()
             expect(page.get_by_test_id("r5-multiview-prefs")).to_be_visible(timeout=15000)
             # Persisted R5 layout, not popup state. Reload real API preference.
-            prefs=page.get_by_test_id("r5-multiview-prefs")
-            prefs.get_by_test_id("r5-multiview-toggle").click()
-            prefs.get_by_label("Disposition R5").select_option("dossier-media-suivi-3cols")
-            with page.expect_response(lambda r:"/workstation/r5-preferences" in r.url and r.request.method=="PUT" and r.status==200,timeout=15000) as saved:
-                prefs.get_by_role("button",name="Appliquer",exact=True).click()
-            record=saved.value.json()["record"]
+            record=layout(page,"dossier-media-suivi-3cols",3)
             check("R5_PERSISTED_METADATA_ONLY",set(record)=={"version","tenantId","userId","workstationId","signature","layout"} and set(record["layout"])=={"version","userId","workstationId","id","geometry","slots","ratio"} and all(set(slot)=={"id","module"} for slot in record["layout"]["slots"]))
             expect(button(page)).to_be_enabled(timeout=15000)
             check("R5_APPLY_NO_REOPEN",no_reopen(ctx,page))
@@ -124,4 +133,4 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         report["externalRequests"]=len(blocked);report["pageErrorCount"]=len(errors)
         (out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(f"D5_INTEGRATED_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
-    assert len(report["checks"])==18 and all(report["checks"].values())
+    assert len(report["checks"])==19 and all(report["checks"].values())
