@@ -234,6 +234,7 @@ def worker():
         mark("PAIR_READBACK")
         with pair._scratch_directory(prefix=".r26-",dir=root) as tmp:
             scratch=Path(tmp)
+            pair._unpack(archive,scratch)
             q=scratch/"dc-restore-quarantine"
             mkdir(q)
             create_marker(q)
