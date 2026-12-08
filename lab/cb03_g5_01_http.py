@@ -636,26 +636,47 @@ def browser_fue(primary, day, owner_client, competitor, service):
                 expect(ack).to_be_checked()
                 expect(button).to_be_enabled()
                 full_shot("final-app-owner-consent")
-                # Switch to the pre-existing, genuinely authenticated secretary
-                # bearer in the SAME SPA; resolve the profile through real
-                # checkAuth / auth/me. No fabricated user/store state or extra
-                # login. This is a fixture credential transition, not a second
-                # LoginPage submission or a product account-switch feature.
-                secretary_token=competitor.headers["Authorization"].removeprefix("Bearer ")
-                need(bool(secretary_token) and secretary_token!=owner_client.headers["Authorization"].removeprefix("Bearer "),"FINAL_APP_DISTINCT_REAL_CREDENTIAL")
-                page.evaluate("""async (token) => {
+                # Desktop authentication intentionally gives HttpOnly access
+                # cookies precedence over bearer headers. Rotate the real
+                # secretary session through the canonical refresh endpoint,
+                # which issues both cookies; never spoof a user or bypass
+                # the login limiter. This is a LAB credential transition.
+                secretary_refresh=competitor.cookies.get("refresh_token")
+                need(bool(secretary_refresh),"FINAL_APP_REAL_STAFF_REFRESH_CREDENTIAL")
+                with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/refresh" and r.request.method=="POST") as refreshed:
+                    result=page.evaluate("""async ({base,refresh}) => {
+                        const response=await fetch(base+'/api/auth/refresh',{
+                            method:'POST',credentials:'include',
+                            headers:{'Content-Type':'application/json'},
+                            body:JSON.stringify({refresh_token:refresh})
+                        });
+                        if (!response.ok) return {status:response.status};
+                        const data=await response.json();
+                        if (!data.access_token || !data.refresh_token) return {status:0};
+                        localStorage.setItem('token',data.access_token);
+                        localStorage.setItem('refresh_token',data.refresh_token);
+                        return {status:response.status};
+                    }""",{"base":base,"refresh":secretary_refresh})
+                need(refreshed.value.status==200 and result["status"]==200,"FINAL_APP_REAL_STAFF_REFRESH")
+                profile=ctx.request.get(base+"/api/auth/me")
+                need(profile.status==200 and profile.json()["id"]==secretary_id and profile.json()["role"]=="SECRETAIRE","FINAL_APP_COOKIE_PRINCIPAL")
+                need(any(c["name"]=="access_token" and c["httpOnly"] for c in ctx.cookies(base)),"FINAL_APP_HTTPONLY_PRESERVED")
+                page.evaluate("""async () => {
                     const {useAuthStore}=await import('/src/stores/useAuthStore.ts');
-                    localStorage.setItem('token',token);
-                    localStorage.removeItem('refresh_token');
                     await useAuthStore.getState().checkAuth();
-                }""",secretary_token)
-                expect(launch).to_be_visible(timeout=30000)
-                launch.click()
+                }""")
+                need(page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().user?.id""")==secretary_id,"FINAL_APP_PRINCIPAL_REAL")
+                # If the keyed layout resets to closed, reopen only AFTER
+                # asserting that the old consent/card is absent. Do not close
+                # the old panel ourselves and thereby hide a failed scrub.
+                expect(panel.locator('[aria-label="Document à ouvrir"]')).to_have_count(0)
+                if not panel.is_visible():
+                    expect(launch).to_be_visible(timeout=30000)
+                    launch.click()
                 expect(panel).to_be_visible()
                 expect(panel.locator('[aria-label="Document à ouvrir"]')).to_have_count(0)
                 expect(panel.get_by_role("textbox",name="Votre message à Crown Bot")).to_have_value("")
                 need(not panel.get_by_text("SYNTHETIC BENALI",exact=False).count(),"FINAL_APP_PRINCIPAL_SCRUB")
-                need(page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().user.id""")==secretary_id,"FINAL_APP_PRINCIPAL_REAL")
                 full_shot("final-app-principal-switch")
                 # Explicit staff rights are a fixture change only; the normal
                 # backend auth/profile and UI policy must reflect them live.
@@ -701,7 +722,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         db.get(models.User,secretary_id).permissions=original
                         db.commit()
                     ctx.close()
-                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA switch to existing real secretary bearer + checkAuth (fixture credential transition, not a second UI login); synthetic permission fixture"}
+                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA canonical refresh of existing real secretary session, HttpOnly cookie identity verified + checkAuth (fixture credential transition, not a second UI login); synthetic permission fixture"}
             finally:browser.close()
     finally:
         vite.terminate()
