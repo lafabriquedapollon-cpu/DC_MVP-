@@ -1,0 +1,1 @@
+{"extends":"../../tsconfig.app.json","include":["d5-integrated.tsx","../../src/vite-env.d.ts"]}

@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py', 'lab/lot07_d5_visual.py']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py', 'lab/lot07_d5_visual.py', 'lab/lot07_d5_integrated_browser.py', 'frontend/tests/lot07/d5-integrated*', 'frontend/tests/lot07/tsconfig.d5.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -299,6 +299,13 @@ jobs:
           cd "$RUNNER_TEMP/d5-authority-build"
           npm install --no-audit --no-fund --ignore-scripts esbuild@0.25.5 react@19.2.0 react-dom@19.2.0
           DC_CONTROLLER_ENTRY=lab/lot07_d5_authority_entry.tsx node build.mjs
+      - name: Build real integrated MultiView LAB with product lockfile and CSS
+        working-directory: frontend
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install tsc --project tests/lot07/tsconfig.d5.json --pretty false
+          DC_D5_DIST="$RUNNER_TEMP/d5-integrated-dist" VITE_API_URL=http://127.0.0.1:8005 npx --no-install vite build --config tests/lot07/d5-integrated.config.ts
       - name: Isolated real R6 authority HTTP and SQLCipher gate
         shell: bash
         run: |
@@ -338,6 +345,13 @@ jobs:
           "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$DC_PYTHON" -B lab/lot07_d5_authority_browser.py
           LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d5-gate02-integrated-evidence
+          path: ${{ runner.temp }}/lot07-race-evidence/d5-integrated/
+          if-no-files-found: warn
+          retention-days: 7
 
   visual:
     runs-on: ubuntu-24.04

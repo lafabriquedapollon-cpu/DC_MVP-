@@ -16,6 +16,8 @@ import sqlalchemy as sa
 import httpx, uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from lab.lot07_d5_integrated_browser import run_integrated
 from playwright.sync_api import sync_playwright
 from backend.config import settings
 from backend.core.runtime_safety import assert_runtime_startup_allowed, DEV_BOOTSTRAP
@@ -35,6 +37,7 @@ unmounted=not any("/presenter-authority/" in getattr(r,"path","") for r in app.r
 assert unmounted
 original_route_count=len(app.routes)
 app.include_router(ortho_presenter_authority.router,prefix="/api/ortho")
+app.mount("/d5-integrated",StaticFiles(directory=Path(os.environ["RUNNER_TEMP"],"d5-integrated-dist"),html=True),name="d5-integrated-lab")
 @app.get("/d5-lab")
 def index():
     return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/d5-lab-controller.js'></script></body></html>")
@@ -66,7 +69,7 @@ def station(db,owner,mode="cabinet",revoked=False):
         revoked_at=datetime.now(timezone.utc).replace(tzinfo=None) if revoked else None)
     db.add(row);db.flush();return row.id,raw
 def patient_case(db,owner,label):
-    p=models.Patient(nom="SYNTHETIC-"+label,prenom="LAB",date_naissance=datetime(2000,1,1),sexe="M",employer_id=owner.id)
+    p=models.Patient(nom="SYNTHETIC-"+label,prenom="LAB",numero_dossier="D5-LAB-"+label,date_naissance=datetime(2000,1,1),sexe="M",employer_id=owner.id)
     db.add(p);db.flush()
     c=models.OrthoCase(employer_id=owner.id,patient_id=p.id,started_at=datetime(2025,1,1),lifecycle_status="ACTIVE",created_by=owner.id)
     db.add(c);db.flush()
@@ -120,13 +123,14 @@ try:
     check("FRESH_SQLCIPHER",encrypted)
     with database.SessionLocal() as db:
         a=account(db,"a");b=account(db,"b")
-        actor=account(db,"actor",a.id,{"patients":True,"clinical":True})
+        actor=account(db,"actor",a.id,{"patients":True,"clinical":True,"cephalo":True})
         limited=account(db,"limited",a.id,{"patients":True,"clinical":False})
         denied=account(db,"denied",a.id,{"patients":False,"clinical":False})
         clinical_only=account(db,"clinical-only",a.id,{"patients":False,"clinical":True})
         actor.hashed_password=get_password_hash(login_password)
         aid=actor.id;tenant_id=a.id
         p,cid=patient_case(db,a,"A")
+        p2,cid2=patient_case(db,a,"A2")
         fp,fc=patient_case(db,b,"B")
         sid,raw=station(db,a);sid2,raw2=station(db,a)
         fsid,fraw=station(db,b);_,locked=station(db,a,"station");_,revoked=station(db,a,revoked=True)
@@ -136,7 +140,7 @@ try:
         db.commit()
     before=clinical_digest()
     check("SERVER_CANDIDATE_NOT_MOUNTED_IN_PRODUCT",unmounted)
-    sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
+    sock=socket.socket();sock.bind(("127.0.0.1",8005));sock.listen(128)
     base="http://127.0.0.1:"+str(sock.getsockname()[1])
     server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,lifespan="off"))
     worker=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);worker.start()
@@ -221,7 +225,7 @@ try:
         check("DB_PERMISSION_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1)
         ctx.close()
         with database.SessionLocal() as db:
-            db.get(models.User,aid).permissions={"patients":True,"clinical":True};db.commit()
+            db.get(models.User,aid).permissions={"patients":True,"clinical":True,"cephalo":True};db.commit()
         ctx,page=browser_context(browser,t,raw2,p);child=open_child(page)
         with database.SessionLocal() as db:
             db.get(models.WorkstationMode,sid2).revoked_at=datetime.now(timezone.utc).replace(tzinfo=None);db.commit()
@@ -246,6 +250,7 @@ try:
         check("REAL_LOGOUT_REPLAY_DENIED",code(authority_route,hdr(tokens["access_token"],raw),401))
         check("REAL_LOGOUT_CLOSES_PRESENTATION",wait_close(child) and page.evaluate("window.labWire.length")==1)
         ctx.close();browser.close()
+    run_integrated(base,p,p2,aid,raw,login_password,WORKSTATION_COOKIE,clinical_digest,before)
     engine.dispose()
     check("NO_CLINICAL_MUTATION",clinical_digest()==before)
     with engine.connect() as c:
