@@ -55,6 +55,9 @@ def _need(ok,reason):
 def _capture():
     root,source,media,data,runtime=_guard()
     preserve=_preservation()
+    extended=os.environ.get("DC_R30_REFERENCES_LAB")=="1"
+    if extended:
+        _need(preserve and root.name.startswith(("dc-j41-r22-r28-r30-","dc-j41-win-r22-r28-r30-")),"R30_CONTEXT")
     envelope=os.environ.get("DC_R29_ENVELOPE_LAB")=="1"
     if envelope:
         # R29 is a strictly narrower opt-in inside R28's isolated CI root.
@@ -79,6 +82,11 @@ def _capture():
     _need(get_media_root()==media,"R27_ACTIVE_MEDIA_PATH")
     _need(database.engine.dialect.name=="sqlite" and database.engine.dialect.driver=="pysqlcipher","R27_ENGINE")
     key=sqlcipher_passphrase()
+    def reference_inventory(path, media_root):
+        if extended:
+            from lab.lot05_r30_reference_contract import references
+            return references(path,media_root,key)
+        return offline.references(path,media_root,key)
     # Scope exception is local to guarded evidence capture, not admission.
     def evidence_inventory(path):
         value=offline.inventory(path,key,check_scope=not preserve)
@@ -116,7 +124,7 @@ def _capture():
                 owners=lock.execute("SELECT id FROM cabinet_configs").fetchall()
                 _need(len(owners)==1,"R27_CABINET")
                 cabinet=pair._identity(owners[0][0])
-                refs,files=offline.references(source,media,key)
+                refs,files=reference_inventory(source,media)
                 with stage.open("xb") as out:
                     owned_db=True
                     with source.open("rb") as src:
@@ -150,7 +158,7 @@ def _capture():
                     recovered=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
                     _need(pair.archive._sha256(restored)==manifest["snapshot_sha256"]
                           and evidence_inventory(restored)==(schema,rows)
-                          and offline.references(restored,recovered,key)==(refs,files),"R27_RESTORED")
+                          and reference_inventory(restored,recovered)==(refs,files),"R27_RESTORED")
                 _need(pair.archive._sha256(source)==original and pair._inventory(media)==files
                       and evidence_inventory(source)==(schema,rows),"R27_SOURCE_CHANGED")
                 offline._sidecars(source)
@@ -174,7 +182,7 @@ def _capture():
                             "table_counts":{n:len(v) for n,v in sorted(rows.items())},
                             "blockers":[n for n,v in sorted(rows.items()) if v and n not in offline.REVIEWED],
                             "database_verified":True,"media_pair_verified":True,
-                            "references_scope":"A_ONLY","cabinet_backup_verified":False,
+                            "references_scope":"A_PLUS_BC_BOUNDED" if extended else "A_ONLY","cabinet_backup_verified":False,
                             "lab_envelope_verified":envelope,
                             "apply_permitted":False,"boot_permitted":False,"identity_activation":False}
                 return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
