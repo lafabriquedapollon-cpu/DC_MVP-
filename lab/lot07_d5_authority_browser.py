@@ -48,10 +48,14 @@ def check(name,condition):
     print("D5_AUTH_"+name+"="+("PASS" if condition else "FAIL"),flush=True)
     assert condition,name
 def account(db,label,employer=None,permissions=None):
-    row=models.User(email="d5-"+label+"@example.invalid",hashed_password="SYNTHETIC-NOT-A-LOGIN",
+    row=models.User(email="d5-"+label+"@example.com",hashed_password="SYNTHETIC-NOT-A-LOGIN",
         role=models.UserRole.DENTISTE,is_active=True,is_licensed=True,
         approval_status=models.ApprovalStatus.APPROVED.value,employer_id=employer,permissions=permissions)
-    db.add(row);db.flush();return row
+    db.add(row);db.flush()
+    # Validate synthetic fixture against the exact response schema before the HTTP gate.
+    from backend.schemas.auth import UserOut
+    UserOut(id=row.id,email=row.email,role='DENTISTE',is_active=True,employer_id=employer,permissions=permissions)
+    return row
 def station(db,owner,mode="cabinet",revoked=False):
     raw=secrets.token_hex(32)
     row=models.WorkstationMode(id=str(uuid4()),employer_id=owner.id,token_hash=_token_hash(raw),
@@ -134,6 +138,7 @@ try:
     h=hdr(t,raw);route=f"/patients/{p}/ortho-case";cp=route+f"/{cid}"
     comp=cp+"/compare?from_ordinal=0&to_ordinal=1"
     profile=request("/auth/me",h)
+    print("D5_AUTH_PROFILE_HTTP_STATUS="+str(profile.status_code),flush=True)
     check("REAL_JWT_PROFILE",profile.status_code==200 and profile.json()["id"]==aid and profile.json()["permissions"]["clinical"] is True)
     boot=request("/workstation/bootstrap",h)
     check("REAL_COOKIE_BOUND_POSTE",boot.status_code==200 and boot.json()["workstationId"]==sid and boot.json()["defaultExperience"]=="cabinet")
