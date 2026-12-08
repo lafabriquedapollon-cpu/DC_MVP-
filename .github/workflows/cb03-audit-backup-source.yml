@@ -1,0 +1,59 @@
+name: CB03 AUDIT-01 source recovery proof
+on:
+  push:
+    branches: [review/cb03-audit-backup-source-20261208]
+    paths: ['.github/workflows/cb03-audit-backup-source.yml']
+permissions:
+  contents: read
+jobs:
+  source-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export exact public tracked source delta only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 7913e67d0f2f8f303965111e26682eaa4df5ab33 HEAD
+          test "$(git diff --name-only 7913e67d0f2f8f303965111e26682eaa4df5ab33 HEAD)" = ".github/workflows/cb03-audit-backup-source.yml"
+          export OUT="$RUNNER_TEMP/cb03-audit-delta"
+          mkdir -p "$OUT"
+          python - <<'PY'
+          import os,json,hashlib,subprocess
+          from pathlib import Path
+          old="3164feb05ad82fc3ceb8bbb8c65d76256c66cfe4"
+          head="7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          def git(*args):
+              return subprocess.check_output(["git",*args])
+          expected={".github/workflows/cb03-audit-01.yml","backend/routers/bot_cb03_confirm_g2.py","lab/cb03_audit_01_http.py"}
+          changed=git("diff","--name-only",old,head).decode().splitlines()
+          assert set(changed)==expected
+          out=Path(os.environ["OUT"])
+          records=[]
+          for name in sorted(expected):
+              meta=git("ls-tree",head,"--",name).decode().split("\t",1)[0].split()
+              mode,kind,blob=meta
+              assert mode=="100644" and kind=="blob"
+              data=git("show",head+":"+name)
+              assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\x00"+data).hexdigest()==blob
+              p=out/"source"/name
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_bytes(data)
+              records.append({"path":"source/"+name,"mode":mode,"git_blob":blob,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+          tree=git("rev-parse",head+"^{tree}").decode().strip()
+          oldtree=git("rev-parse",old+"^{tree}").decode().strip()
+          manifest={"lot":"CB03-AUDIT-01","base_head":old,"base_tree":oldtree,"head":head,"tree":tree,"source":records}
+          (out/"DELTA_MANIFEST.json").write_text(json.dumps(manifest,indent=2)+"\n")
+          print("CB03_AUDIT_SOURCE_TREE",tree)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb03-audit-exact-source-delta
+          path: ${{ runner.temp }}/cb03-audit-delta/
+          include-hidden-files: true
+          if-no-files-found: error
