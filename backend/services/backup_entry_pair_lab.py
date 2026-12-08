@@ -52,7 +52,15 @@ def _capture():
     from backend.core.media_paths import get_media_root
     from backend import database
     from backend.services import offline_backup_runtime_lab as offline,backup_pair_lab as pair
-    _need(database.engine.url.database==str(source) and get_media_root()==media,"R27_ACTIVE_PATH")
+    # database.py normalizes the SQLCipher URL to forward slashes on Windows.
+    # Compare native absolute paths, not separator-dependent strings. Keep
+    # the exact attested target and reject aliases or a different file.
+    engine_path=database.engine.url.database
+    _need(isinstance(engine_path,str) and bool(engine_path),"R27_ACTIVE_DB_PATH")
+    actual=Path(engine_path)
+    _need(actual.is_absolute() and actual==source and actual.resolve(strict=True)==source,
+          "R27_ACTIVE_DB_PATH")
+    _need(get_media_root()==media,"R27_ACTIVE_MEDIA_PATH")
     _need(database.engine.dialect.name=="sqlite" and database.engine.dialect.driver=="pysqlcipher","R27_ENGINE")
     key=sqlcipher_passphrase()
     supervisor=RuntimeSupervisor(8765,runtime_dir=runtime)
