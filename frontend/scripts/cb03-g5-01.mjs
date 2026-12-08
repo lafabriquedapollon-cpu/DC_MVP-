@@ -29,6 +29,19 @@ try {
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--proxy-server=http://127.0.0.1:1','--proxy-bypass-list=<-loopback>;127.0.0.1:5173']});
   const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:20000});
   const page=ctx.pages()[0]||await ctx.newPage();
+  await page.addInitScript(()=>{
+    // Diagnostic only: never synthesize events, change focus or record typed text.
+    const trace=[];
+    Object.defineProperty(window,'__cb03NativeTrace',{value:trace});
+    const target=e=>({tag:e?.tagName||'',id:e?.id||'',type:e?.getAttribute?.('type')||'',
+      marker:e?.getAttribute?.('data-cb03-focus')||'',
+      checked:e?.type==='checkbox'?e.checked:undefined});
+    for(const name of ['keydown','keyup','focusin','change'])document.addEventListener(name,e=>{
+      if((name==='keydown'||name==='keyup')&&!['Tab','Enter',' ','Shift'].includes(e.key))return;
+      trace.push({event:name,key:e.key,shift:e.shiftKey,trusted:e.isTrusted,target:target(e.target),active:target(document.activeElement)});
+      if(trace.length>100)trace.shift();
+    },true);
+  });
   const cdp=await ctx.newCDPSession(page);
   const {windowId}=await cdp.send('Browser.getWindowForTarget');
   await cdp.send('Browser.setWindowBounds',{windowId,bounds:{windowState:'maximized'}});
@@ -40,22 +53,70 @@ try {
     return chrome.tabs.getZoom(tab.id);
   },{url,factor});
   const measure=()=>page.evaluate(()=>({width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth}));
-  const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||'',target:document.activeElement?.getAttribute('data-cb03-focus')||''}));
+  const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||'',target:document.activeElement?.getAttribute('data-cb03-focus')||'',type:document.activeElement?.getAttribute('type')||'',checked:document.activeElement?.type==='checkbox'?document.activeElement.checked:undefined}));
   const shot=async name=>{const file=name+'.png',target=path.join(evidence,file);await page.screenshot({path:target,fullPage:true,scale:'device'});report.screenshots.push({file,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});};
   const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
   let stage='setup';
-  const send=keys=>{
-  assert(['{TAB}','+{TAB}','{ENTER}',' '].includes(keys));
-  const activated=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+
-    "using System; using System.Runtime.InteropServices; using System.Text;\n"+
-    "public static class CB03FocusProbe { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n); }\n'@\n"+
-    "function IsLabForeground { $h=[CB03FocusProbe]::GetForegroundWindow(); [uint32]$id=0; [CB03FocusProbe]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB03FocusProbe]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('CB03 G5 Windows LAB')) }; "+
-    "$w=New-Object -ComObject WScript.Shell; $before=IsLabForeground; if(-not $w.AppActivate('CB03 G5 Windows LAB')){throw 'Chrome window not active'}; Start-Sleep -Milliseconds 250; $pre=IsLabForeground; if(-not $pre){throw 'LAB not foreground before key'}; $w.SendKeys('"+keys+"'); $after=IsLabForeground; @{before=$before;pre=$pre;after=$after;sent=$true}|ConvertTo-Json -Compress");
-  const native=JSON.parse(activated.trim());
-  report.diagnostics.push({stage,key:keys,native});
-  console.log('CB03_G501_FOCUS_NATIVE='+JSON.stringify({stage,key:keys,native}));
-  assert.equal(native.sent,true);
-};
+  // Native Windows INPUT records with a checked return count. Never reactivate
+  // the window between keystrokes: that can desynchronize NVDA virtual focus.
+  const nativeSource = `using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class CB03NativeInput {
+ [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT {
+   public ushort wVk,wScan; public uint dwFlags,time; public UIntPtr dwExtraInfo;
+ }
+ [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT {
+   public int dx,dy; public uint mouseData,dwFlags,time; public UIntPtr dwExtraInfo;
+ }
+ [StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT {
+   public uint uMsg; public ushort wParamL,wParamH;
+ }
+ [StructLayout(LayoutKind.Explicit)] public struct UNION {
+   [FieldOffset(0)] public KEYBDINPUT ki;
+   [FieldOffset(0)] public MOUSEINPUT mi;
+   [FieldOffset(0)] public HARDWAREINPUT hi;
+ }
+ [StructLayout(LayoutKind.Sequential)] public struct INPUT {
+   public uint type; public UNION u;
+ }
+ [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n,INPUT[] inputs,int size);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
+ [DllImport("user32.dll")] static extern short GetAsyncKeyState(int v);
+ static void Edge(ushort vk,bool up) {
+   INPUT i=new INPUT(); i.type=1; i.u.ki.wVk=vk; i.u.ki.dwFlags=up?2u:0u;
+   if(SendInput(1,new INPUT[]{i},Marshal.SizeOf(typeof(INPUT)))!=1)
+     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"SendInput");
+ }
+ public static void Tap(ushort vk,bool shift) {
+   if((GetAsyncKeyState(0x10)&0x8000)!=0||(GetAsyncKeyState(0x11)&0x8000)!=0||(GetAsyncKeyState(0x12)&0x8000)!=0)
+     throw new InvalidOperationException("Unexpected held modifier");
+   if(shift)Edge(0x10,false);
+   try {Edge(vk,false);Thread.Sleep(90);Edge(vk,true);}
+   finally {if(shift)Edge(0x10,true);}
+ }
+}`;
+  const keyTrace = async()=>page.evaluate(()=>window.__cb03NativeTrace?.slice(-24)||[]);
+  async function send(keys) {
+    const codes={'{TAB}':9,'+{TAB}':9,'{ENTER}':13,' ':32};
+    assert(Object.hasOwn(codes,keys),'Unknown native key');
+    const beforeFocus=await focus();
+    const beforeTrace=await keyTrace();
+    const raw=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+nativeSource+"\n'@\n"+
+      "function IsLabForeground { $h=[CB03NativeInput]::GetForegroundWindow(); [uint32]$id=0; [CB03NativeInput]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB03NativeInput]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('CB03 G5 Windows LAB')) }; "+
+      "if(-not (IsLabForeground)){throw 'LAB not foreground before SendInput'}; "+
+      "[CB03NativeInput]::Tap("+codes[keys]+","+(keys==='+{TAB}'?'$true':'$false')+"); "+
+      "if(-not (IsLabForeground)){throw 'LAB lost foreground after SendInput'}; @{pre=$true;after=$true;sent=$true;transport='Win32 SendInput'}|ConvertTo-Json -Compress");
+    const native=JSON.parse(raw.trim());
+    await sleep(450);
+    const diag={stage,key:keys,native,beforeFocus,afterFocus:await focus(),beforeTrace,afterTrace:await keyTrace()};
+    report.diagnostics.push(diag);
+    console.log('CB03_G501_FOCUS_NATIVE='+JSON.stringify(diag));
+    assert.equal(native.sent,true);
+  }
 
   const logPath=process.env.CB02_NVDA_LOG;
   assert(logPath&&fs.existsSync(logPath),'NVDA log unavailable');
@@ -76,7 +137,7 @@ try {
   const nativeShot=async(name,expectedZoom,control)=>{
     assert.equal(await zoom(null),expectedZoom);
     if(control)await control.scrollIntoViewIfNeeded();
-    await page.bringToFront();
+    // Capture only; do not reactivate the window and disturb NVDA focus.
     await sleep(350);
     const filename=name+'.png';
     const target=path.join(evidence,filename);
@@ -157,7 +218,7 @@ try {
     await l.waitFor({state:'visible',timeout:12000});
     for(let i=0;i<16;i++){
       if(await active(l))return;
-      send('{TAB}');await sleep(350);
+      await send('{TAB}');await sleep(350);
       report.diagnostics.push({stage,label,step:i+1,focus:await focus()});
     }
     throw Error('Native keyboard target unreachable: '+label);
@@ -182,6 +243,7 @@ try {
       try{
         url=origin+'/cb03-g5-01-mainlayout-lab.html?role='+role;
         await page.goto(url);
+        await page.bringToFront();
         const launcher=page.getByRole('button',{name:'Ouvrir CrownBot',exact:true});
         await launcher.waitFor();assert.equal(await zoom(factor),factor);await sleep(400);
         await press(launcher);await input.waitFor();
@@ -192,7 +254,7 @@ try {
         if(calibration){
           const preceding=chat.getByRole('button',{name:'Changer un statut',exact:true});
           await reach(preceding);await page.bringToFront();await sleep(700);
-          const checkpoint=readLog().length;send('{TAB}');await sleep(300);
+          const checkpoint=readLog().length;await send('{TAB}');await sleep(300);
           assert(await active(input),'Native calibration focus');
           await announced(checkpoint,'Votre message à Crown Bot',name+'-input-calibration');
         }
@@ -207,7 +269,7 @@ try {
         await reach(input);
         await page.keyboard.insertText(mode==='appointment'?'Prépare un RDV demain 10h pour Mme Benali contrôle':"Statut RDV 501 en salle d'attente");
         const prepareCheckpoint=readLog().length;
-        if(nvdaCase)send('{ENTER}');else await page.keyboard.press('Enter');
+        if(nvdaCase)await send('{ENTER}');else await page.keyboard.press('Enter');
           await prepared.waitFor({timeout:12000});await sleep(250);
           entry.focus.prepared=await focus();
           if(nvdaCase)await announced(prepareCheckpoint,'Préparation vérifiée',name+'-prepared');
@@ -224,22 +286,22 @@ try {
             // Do not mix CDP Space with OS Tab while NVDA owns the keyboard.
             // Observe native focus, native checkbox activation and React state before moving.
             assert(await active(ack),'Native consent focus lost before Space');
-            send(' ');await sleep(500);
-            assert(await ack.isChecked(),'Native consent not checked');
+            await send(' ');await sleep(500);
+            assert(await ack.isChecked(),'Native consent not checked: '+JSON.stringify(await keyTrace()));
             assert(await active(ack),'Native consent focus lost after Space');
             assert(await confirm.isEnabled(),'Confirmation not enabled after native consent');
             report.diagnostics.push({stage,label:'native_consent_before_tab',focus:await focus(),checked:true,confirmEnabled:true});
           }else{await page.keyboard.press('Space');assert(await ack.isChecked());}
           const confirmCheckpoint=readLog().length;
-          if(nvdaCase){send('{TAB}');await waitActive(confirm);report.diagnostics.push({stage,label:'native_after_tab',focus:await focus()});}else await page.keyboard.press('Tab');
+          if(nvdaCase){await send('{TAB}');await waitActive(confirm);report.diagnostics.push({stage,label:'native_after_tab',focus:await focus()});}else await page.keyboard.press('Tab');
           check('tab_to_confirm',await active(confirm));
           assert(await active(confirm),'Tab did not reach confirmation: '+JSON.stringify(await focus()));
           if(nvdaCase)await announced(confirmCheckpoint,'Confirmer explicitement cette action',name+'-confirm');
           check('confirm_visible_unobscured',await focusVisible());await nativeShot(name+'-confirm',factor);
-          if(nvdaCase){send('+{TAB}');await waitActive(ack);}else await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
+          if(nvdaCase){await send('+{TAB}');await waitActive(ack);}else await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
           assert(await active(ack),'Shift+Tab did not return to consent');
           const outcomeCheckpoint=readLog().length;
-          if(nvdaCase){send('{TAB}');assert(await waitActive(confirm),'Native confirmation focus absent');send('{ENTER}');}else await press(confirm);
+          if(nvdaCase){await send('{TAB}');assert(await waitActive(confirm),'Native confirmation focus absent: '+JSON.stringify(await focus()));await send('{ENTER}');}else await press(confirm);
           await reconcile.waitFor();await sleep(300);
           entry.focus.confirmed=await focus();
           if(nvdaCase)await announced(outcomeCheckpoint,scenario==='conflict'?'Résultat incertain':'Exécution déjà vérifiée',name+'-outcome');
@@ -251,7 +313,7 @@ try {
           if(nvdaCase)await nativeReach(reconcile,'reconcile');else await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());
           if(nvdaCase)await announced(verifyCheckpoint,'Vérifier l’état',name+'-verify');await nativeShot(name+'-verify',factor);
           const getCheckpoint=readLog().length;
-          if(nvdaCase)send('{ENTER}');else await page.keyboard.press('Enter');await sleep(350);
+          if(nvdaCase)await send('{ENTER}');else await page.keyboard.press('Enter');await sleep(350);
           entry.focus.reconciled=await focus();
           if(nvdaCase)await announced(getCheckpoint,scenario==='conflict'?'Résultat à réconcilier':'Exécution déjà vérifiée',name+'-reconciled');
           check('reconciliation_focus_in_chat',entry.focus.reconciled.target==='result');
