@@ -28,6 +28,9 @@ const channel=params.get('channel');
 if(!origin || !/^https?:\/\/[^/]+$/.test(origin) ||
    !channel || !/^[0-9a-f-]{36}$/.test(channel)) return;
 let attached=false;
+let terminated=false;
+let activePort=null;
+let lastSeq=0;
 let expiry;
 let heartbeatExpiry;
 const HEARTBEAT_TIMEOUT_MS=8000;
@@ -42,27 +45,34 @@ const make=(tag,value,attr)=>{
   if(attr)el.setAttribute('data-testid',attr);
   return el;
 };
+const exactKeys=(value,keys)=>Boolean(value && typeof value==='object' &&
+  !Array.isArray(value) && Object.keys(value).length===keys.length &&
+  keys.every(k=>Object.prototype.hasOwnProperty.call(value,k)));
 const valid=(snapshot)=>{
-  if(!snapshot || !Array.isArray(snapshot.pair) ||
+  if(!exactKeys(snapshot,['pair','points']) || !Array.isArray(snapshot.pair) ||
       snapshot.pair.length!==2 || ![0,1].includes(snapshot.pair[0]) ||
       ![1,2].includes(snapshot.pair[1]) ||
       snapshot.pair[0]>=snapshot.pair[1] ||
       !Array.isArray(snapshot.points) || snapshot.points.length!==3)return false;
   return snapshot.points.every((p,i)=>
-    p && p.ordinal===i && typeof p.occurred_at==='string' &&
+    exactKeys(p,['ordinal','occurred_at','sources']) &&
+    p.ordinal===i && typeof p.occurred_at==='string' && p.occurred_at.length<=64 &&
     Number.isFinite(Date.parse(p.occurred_at)) &&
-    Array.isArray(p.sources) && p.sources.length<=32 &&
-    p.sources.every(s=>s && ['CLINICAL_ASSET','CEPHALO','PANORAMIC'].includes(s.kind) &&
-      Number.isSafeInteger(s.refId) && s.refId>0));
+    Array.isArray(p.sources) && p.sources.length>0 && p.sources.length<=32 &&
+    p.sources.every(s=>exactKeys(s,['kind']) &&
+      ['CLINICAL_ASSET','CEPHALO','PANORAMIC'].includes(s.kind)));
 };
 const close=()=>{
+  if(terminated)return;
+  terminated=true;
   clearTimeout(expiry);
   clearTimeout(heartbeatExpiry);
+  activePort?.close();
+  activePort=null;
   document.body.replaceChildren();
   window.close();
 };
 const render=(snapshot)=>{
-  if(!valid(snapshot)){close();return;}
   const header=document.createElement('header');
   header.append(
     make('small','Digital Crown · Présentation en lecture seule'),
@@ -81,7 +91,7 @@ const render=(snapshot)=>{
     for(const source of point.sources){
       const label=source.kind==='CEPHALO'?'Céphalo':
         source.kind==='PANORAMIC'?'Panoramique':'Média';
-      sources.append(make('li',label+' · source #'+source.refId));
+      sources.append(make('li',label));
     }
     card.append(sources);
     main.append(card);
@@ -92,14 +102,15 @@ const render=(snapshot)=>{
   expiry=setTimeout(close,28000);
 };
 window.addEventListener('message',(event)=>{
-  if(attached || !parent || event.source!==parent ||
+  if(terminated || attached || !parent || event.source!==parent ||
      event.origin!==origin || event.data?.type!=='DC_PRESENTER_INIT' ||
      event.data.channel!==channel || event.ports?.length!==1)return;
   const port=event.ports[0];
+  activePort=port;
   attached=true;
   port.onmessage=(message)=>{
     const data=message.data;
-    if(!data || data.channel!==channel)return;
+    if(terminated || !data || data.channel!==channel)return;
     if(data.type==='DC_PRESENTER_CLOSE'){close();return;}
     if(data.type==='DC_PRESENTER_HEARTBEAT'){
       armHeartbeat();
@@ -107,6 +118,10 @@ window.addEventListener('message',(event)=>{
       return;
     }
     if(data.type!=='DC_PRESENTER_UPDATE')return;
+    if(!Number.isSafeInteger(data.seq) || data.seq!==lastSeq+1 || !valid(data.snapshot)){
+      close();return;
+    }
+    lastSeq=data.seq;
     render(data.snapshot);
     armHeartbeat();
     port.postMessage({type:'DC_PRESENTER_ACK',channel,seq:data.seq});

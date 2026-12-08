@@ -22,18 +22,22 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 42e248849f04e81a04a5b8391a1bf6b5e48bc170
+          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 0d5fa607944e192a5179bf3e13b9c1d13c63f03c
           git hash-object backend/routers/ortho_presenter_sandbox.py
+          test "$(git hash-object frontend/src/features/ortho/r6PatientPresenter.ts)" = 52dfaef63c2423a7d8ce0517188f558cd04d68d3
+          git hash-object frontend/src/features/ortho/r6PatientPresenter.ts
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
+          npx --yes --package=esbuild@0.25.5 esbuild frontend/src/features/ortho/r6PatientPresenter.ts --bundle --format=esm --platform=browser --external:../../services/api --outfile="$RUNNER_TEMP/r6-d5-presenter.js"
       - name: Real HTTP CSP and synthetic browser controls
         run: |
           set -eu
           export PYTHONDONTWRITEBYTECODE=1
           python - <<'PY'
-          import importlib.util, threading, time, urllib.request, socket, uuid
+          import importlib.util, threading, time, urllib.request, socket, uuid, os
+          from pathlib import Path
           from fastapi import FastAPI
-          from fastapi.responses import HTMLResponse
+          from fastapi.responses import HTMLResponse, Response
           import uvicorn
           from playwright.sync_api import sync_playwright
 
@@ -45,6 +49,12 @@ jobs:
           @app.get("/")
           def parent():
               return HTMLResponse("<!doctype html><html><body>Synthetic parent harness only</body></html>")
+          @app.get("/features/ortho/r6PatientPresenter.js")
+          def sender_module():
+              return Response(Path(os.environ["RUNNER_TEMP"],"r6-d5-presenter.js").read_text(), media_type="text/javascript")
+          @app.get("/services/api")
+          def isolated_api_base():
+              return Response("export const API_BASE=location.origin;", media_type="text/javascript")
           sock = socket.socket()
           sock.bind(("127.0.0.1",0))
           sock.listen(128)
@@ -64,7 +74,7 @@ jobs:
               results[name] = bool(condition)
               print("D5_SHELL_" + name + "=" + ("PASS" if condition else "FAIL"), flush=True)
           def snapshot(pair):
-              return {"pair":pair,"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00Z","sources":[{"kind":"CEPHALO","refId":80001+i}]} for i in range(3)]}
+              return {"pair":pair,"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00Z","sources":[{"kind":"CEPHALO"}]} for i in range(3)]}
           def open_child(ctx, handshake=True):
               p = ctx.new_page()
               p.goto(base)
@@ -126,7 +136,7 @@ jobs:
                   send(p,1,snapshot([0,1]))
                   c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
                   check("TRAJECTORY_RENDER", c.locator("article").count()==3 and shown(c,"T0 → T1"))
-                  check("MINIMIZED_IDENTIFIERS", "80001" not in c.locator("body").inner_text())
+                  check("MINIMIZED_IDENTIFIERS", all(str(i) not in c.locator("body").inner_text() for i in [80001,80002,80003]) and "source #" not in c.locator("body").inner_text())
                   send(p,2,snapshot([1,2]))
                   c.wait_for_function("document.querySelector('[data-testid=r6d-pair]')?.textContent.endsWith('T1 → T2')")
                   send(p,3,snapshot([0,1]),wrong=True)
@@ -134,14 +144,14 @@ jobs:
                   check("WRONG_CHANNEL_IGNORED", shown(c,"T1 → T2"))
                   send(p,1,snapshot([0,1]))
                   p.wait_for_timeout(300)
-                  check("STALE_SEQUENCE_REFUSED", c.is_closed() or shown(c,"T1 → T2"))
+                  check("STALE_SEQUENCE_REFUSED", c.is_closed())
                   cleanup(p,c)
                   p,c=open_child(ctx)
                   send(p,1,snapshot([0,1]))
                   c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
                   send(p,1,snapshot([1,2]))
                   p.wait_for_timeout(300)
-                  check("DUPLICATE_SEQUENCE_REFUSED", c.is_closed() or shown(c,"T0 → T1"))
+                  check("DUPLICATE_SEQUENCE_REFUSED", c.is_closed())
                   cleanup(p,c)
                   p,c=open_child(ctx)
                   send(p,1,{"pair":[0,2],"points":[]})
@@ -158,12 +168,60 @@ jobs:
                   c.wait_for_event("close",timeout=13000)
                   check("NO_HANDSHAKE_CLOSE", c.is_closed())
                   cleanup(p,c)
+                  # New negative oracles: reject internal fields rather than merely hiding them.
+                  for name,seq,data in [
+                      ("LEGACY_REF_REJECTED",1,{"pair":[0,1],"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00Z","sources":[{"kind":"CEPHALO","refId":80001+i}]} for i in range(3)]}),
+                      ("EXTRA_CONTEXT_REJECTED",1,{**snapshot([0,1]),"patientId":99001}),
+                      ("INVALID_SEQUENCE_REJECTED","1",snapshot([0,1])),
+                      ("SEQUENCE_GAP_REJECTED",2,snapshot([0,1])),
+                  ]:
+                      p,c=open_child(ctx)
+                      with c.expect_event("close",timeout=5000):
+                          send(p,seq,data)
+                      check(name,c.is_closed())
+                      cleanup(p,c)
+                  p,c=open_child(ctx)
+                  send(p,1,snapshot([0,1]))
+                  c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+                  with c.expect_event("close",timeout=5000):
+                      p.evaluate("window.labPort.postMessage({type:'DC_PRESENTER_CLOSE',channel:window.labChannel})")
+                  check("EXPLICIT_CLOSE",c.is_closed())
+                  cleanup(p,c)
+                  # Real bundled R6 sender class; only API_BASE is a loopback fixture.
+                  p=ctx.new_page()
+                  p.goto(base)
+                  p.evaluate("""async()=>{
+                    window.labWire=[];
+                    const original=MessagePort.prototype.postMessage;
+                    MessagePort.prototype.postMessage=function(message,...args){
+                      if(message?.type==='DC_PRESENTER_UPDATE')window.labWire.push(structuredClone(message));
+                      return original.call(this,message,...args);
+                    };
+                    window.labRealSender=(await import('/features/ortho/r6PatientPresenter.js')).R6PresenterWindow;
+                  }""")
+                  internal={**snapshot([0,1]),"patientId":99001,"caseId":99002,"userId":"SYNTHETIC-USER"}
+                  for i,point in enumerate(internal["points"]):
+                      point["sources"][0]["refId"]=80001+i
+                  with p.expect_popup() as popup:
+                      p.evaluate("data=>{window.labReal=window.labRealSender.open(data);if(!window.labReal)throw Error('open refused')}",internal)
+                  c=popup.value
+                  c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+                  check("REAL_SENDER_RENDER",shown(c,"T0 → T1") and c.locator("article").count()==3)
+                  internal["pair"]=[1,2]
+                  p.evaluate("data=>{if(!window.labReal.update(data))throw Error('update refused')}",internal)
+                  c.wait_for_function("document.querySelector('[data-testid=r6d-pair]')?.textContent.endsWith('T1 → T2')")
+                  wire=p.evaluate("window.labWire")
+                  check("REAL_SENDER_WIRE_MINIMAL", len(wire)==2 and [m["seq"] for m in wire]==[1,2] and all(m["snapshot"]==snapshot(pair) for m,pair in zip(wire,([0,1],[1,2]))))
+                  with c.expect_event("close",timeout=5000):
+                      p.evaluate("window.labReal.close()")
+                  check("REAL_SENDER_CLOSE",c.is_closed())
+                  cleanup(p,c)
                   ctx.close()
                   browser.close()
           finally:
               server.should_exit=True
               worker.join(timeout=5)
           print(f"D5_SHELL_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-          assert len(results)==15, "incomplete test collection"
+          assert len(results)==23, "incomplete test collection"
           assert all(results.values()), "one or more required shell controls failed"
           PY

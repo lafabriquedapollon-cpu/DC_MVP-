@@ -64,6 +64,17 @@ export function projectR6Presenter(
   };
 }
 
+// Internal references remain in the controller's verified snapshot only.
+// The cross-origin display protocol carries source categories, never IDs.
+type R6PresenterPayload = Readonly<{
+  pair: readonly [number, number];
+  points: readonly Readonly<{
+    ordinal: number;
+    occurred_at: string;
+    sources: readonly Pick<R6SourceRef,'kind'>[];
+  }>[];
+}>;
+
 const STALE_WINDOW_MS = 28_000;
 
 /**
@@ -82,7 +93,7 @@ export class R6PresenterWindow {
   private port: MessagePort | null = null;
   private ready=false;
   private seq=0;
-  private latest: Pick<R6PresenterSnapshot,'pair'|'points'> | null=null;
+  private latest: R6PresenterPayload | null=null;
   private expiry: number | undefined;
   private heartbeatTimer: number | undefined;
 
@@ -161,7 +172,7 @@ export class R6PresenterWindow {
       pair:[...snapshot.pair] as [number,number],
       points:snapshot.points.map(p=>({
         ordinal:p.ordinal,occurred_at:p.occurred_at,
-        sources:p.sources.map(s=>({kind:s.kind,refId:s.refId})),
+        sources:p.sources.map(s=>({kind:s.kind})),
       })),
     };
     this.sendLatest();
