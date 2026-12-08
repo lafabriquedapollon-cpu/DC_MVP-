@@ -81,8 +81,14 @@ if kind=="sqlcipher":assert (root/"race.db").read_bytes()[:16]!=b"SQLite format 
 print("RACE_DB_READY",kind,CURRENT_ALEMBIC_HEAD,flush=True)
 
 password=secrets.token_urlsafe(28)
+# Reserved documentation domain accepted by EmailStr. Namespace has loopback only;
+# no email delivery or external DNS.
+from pydantic import TypeAdapter, EmailStr
+for label in ("owner","secretary","denied","foreign"):
+    email=f"cb03-{label}@example.com"
+    assert TypeAdapter(EmailStr).validate_python(email)==email
 def seed_user(db,label,role,owner=None,permissions=None):
-    u=models.User(email=f"cb03-{label}@example.test",hashed_password=get_password_hash(password),role=role,
+    u=models.User(email=f"cb03-{label}@example.com",hashed_password=get_password_hash(password),role=role,
         employer_id=owner,nom_complet="Synthetic "+label,is_active=True,is_licensed=True,
         approval_status=models.ApprovalStatus.APPROVED.value)
     if permissions is not None:u.permissions=permissions
@@ -105,7 +111,7 @@ def need(ok,label):
     if not ok:raise AssertionError(label)
     print("G501_HTTP_PASS",kind,label,flush=True)
 def connect(client,label):
-    login=client.post("/api/auth/login",data={"username":f"cb03-{label}@example.test","password":password})
+    login=client.post("/api/auth/login",data={"username":f"cb03-{label}@example.com","password":password})
     need(login.status_code==200,"LOGIN_"+label)
     client.headers["Authorization"]="Bearer "+login.json()["access_token"]
     enroll=client.post("/api/workstation/enroll",json={"accountPassword":password})
@@ -147,7 +153,7 @@ def browser_fue(primary, day):
             try:
                 for role,actor,actor_id,offset in (("dentist","owner",owner_id,7),("secretary","secretary",secretary_id,14)):
                     ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block")
-                    login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.test","password":password})
+                    login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.com","password":password})
                     need(login.status==200,"BROWSER_LOGIN_"+role)
                     token=login.json()["access_token"]
                     if actor=="owner":
@@ -265,6 +271,9 @@ try:
             for label,client in clients.items():connect(client,label)
             for label in ("secretary","denied"):
                 clients[label].cookies.set("dc_workstation",clients["owner"].cookies.get("dc_workstation"))
+            for label, expected_id in (("owner",owner_id),("secretary",secretary_id),("foreign",foreign_id)):
+                me=clients[label].get("/api/auth/me")
+                need(me.status_code==200 and me.json()["id"]==expected_id and me.json()["email"]==f"cb03-{label}@example.com","PROFILE_CONTRACT_"+label)
             for label in ("owner","secretary","denied","foreign"):
                 r=clients[label].get("/api/bot/guided/practitioners")
                 if label=="denied":need(r.status_code==403,"DIRECTORY_DENIED")

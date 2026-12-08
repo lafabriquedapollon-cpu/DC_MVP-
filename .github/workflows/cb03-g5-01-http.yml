@@ -53,7 +53,8 @@ jobs:
           trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB'
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB' || lab_rc=$?
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -85,12 +86,14 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -B -m lab.cb03_g5_01_http
           LAB
-          cp "$lab/report.json" "$RUNNER_TEMP/cb03-race-report.json"
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb03-race-report.json"; fi
           if test -d "$lab/browser-evidence"; then
             mkdir -p "$RUNNER_TEMP/cb03-browser-evidence"
-            cp "$lab/browser-evidence/"*.png "$RUNNER_TEMP/cb03-browser-evidence/"
+            find "$lab/browser-evidence" -maxdepth 1 -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/cb03-browser-evidence/" \;
           fi
+          exit "$lab_rc"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: cb03-g5-01-http-${{ matrix.db }}
           path: |
