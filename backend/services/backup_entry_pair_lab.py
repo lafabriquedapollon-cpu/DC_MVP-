@@ -1,0 +1,133 @@
+"""R27 opt-in product-entry candidate: offline synthetic CI, never cabinet backup.
+The proven LAB pair engine retains its own guards. No activation or release.
+Only the existing eight-table scope is admissible in this pilot.
+"""
+from contextlib import closing
+from datetime import datetime
+import os
+from pathlib import Path
+import shutil
+import sys
+from uuid import uuid4
+
+FLAG="DC_R27_PAIR_LAB"
+
+def _guard():
+    from backend.core.paths import AppPaths
+    from backend.core.runtime_safety import is_explicitly_isolated
+    if (os.environ.get(FLAG)!="1" or os.environ.get("GITHUB_ACTIONS")!="true"
+            or os.environ.get("ENVIRONMENT")!="e2e_install_rehearsal"
+            or getattr(sys,"frozen",False)):
+        raise ValueError("R27_GUARD")
+    root=Path(os.environ["DC_LAB_ROOT"])
+    if (root.resolve(strict=True)!=root or root.parent!=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+            or not root.name.startswith(("dc-j41-r22-r27-","dc-j41-win-r22-r27-"))):
+        raise ValueError("R27_ROOT")
+    db,media,data,runtime=root/"fresh-rehearsal.db",root/"rehearsal-media",root/"data",root/"runtime"
+    if (os.environ.get("DATABASE_URL")!=f"sqlite:///{db}" or os.environ.get("MEDIA_ROOT")!=str(media)
+            or os.environ.get("DIGITALCROWN_USER_DATA_DIR")!=str(data)
+            or os.environ.get("DIGITALCROWN_RUNTIME_DIR")!=str(runtime)
+            or AppPaths.get_user_data_dir()!=data or AppPaths.get_runtime_dir()!=runtime
+            or not is_explicitly_isolated(os.environ["DATABASE_URL"])
+            or os.environ.get("PATIENT_COMPANION_RELAY_URL")
+            or os.environ.get("PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET")):
+        raise ValueError("R27_CONFIG")
+    if os.name=="nt":
+        from backend.services.windows_pair_acl_lab import assert_private_tree
+        assert_private_tree(root)
+    else:
+        from backend.services.offline_backup_runtime_lab import guard
+        if guard()!=(root,db,media):
+            raise ValueError("R27_POSIX")
+    return root,db,media,data,runtime
+
+def _need(ok,reason):
+    if not ok:
+        raise ValueError(reason)
+
+def _capture():
+    root,source,media,data,runtime=_guard()
+    from backend.core.key_material import sqlcipher_passphrase
+    from backend.core.runtime_supervisor import RuntimeSupervisor
+    from backend.core.media_paths import get_media_root
+    from backend import database
+    from backend.services import offline_backup_runtime_lab as offline,backup_pair_lab as pair
+    _need(database.engine.url.database==str(source) and get_media_root()==media,"R27_ACTIVE_PATH")
+    _need(database.engine.dialect.name=="sqlite" and database.engine.dialect.driver=="pysqlcipher","R27_ENGINE")
+    key=sqlcipher_passphrase()
+    supervisor=RuntimeSupervisor(8765,runtime_dir=runtime)
+    _need(not supervisor.lock_path.is_symlink(),"R27_LOCK_PATH")
+    lease=supervisor.try_acquire_instance()
+    _need(lease is not None,"R27_RUNTIME_BUSY")
+    with lease:
+        database.engine.dispose()
+        offline._sidecars(source)
+        pair._regular(source)
+        stage,stage_media,backups=data/"cabinet.db",data/"media",data/"backups"
+        _need(not any(os.path.lexists(x) for x in (stage,stage_media)),"R27_STAGE_EXISTS")
+        if not backups.exists():
+            backups.mkdir(mode=0o700)
+        _need(backups.is_dir() and not backups.is_symlink(),"R27_BACKUPS")
+        original=pair.archive._sha256(source)
+        owned_db=owned_media=False
+        with closing(pair._open_db(source,key)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            try:
+                offline._sidecars(source)
+                schema,rows=offline.inventory(source,key)
+                _need(len(rows)==130 and set(offline.REVIEWED)<=set(rows),"R27_BASELINE")
+                owners=lock.execute("SELECT public_id FROM cabinet_configs").fetchall()
+                _need(len(owners)==1,"R27_CABINET")
+                cabinet=pair._identity(owners[0][0])
+                refs,files=offline.references(source,media,key)
+                with stage.open("xb") as out:
+                    owned_db=True
+                    with source.open("rb") as src:
+                        shutil.copyfileobj(src,out)
+                stage_media.mkdir(mode=0o700)
+                owned_media=True
+                for name in files:
+                    dst=stage_media/name
+                    dst.parent.mkdir(parents=True,exist_ok=True)
+                    with dst.open("xb") as out,(media/name).open("rb") as src:
+                        shutil.copyfileobj(src,out)
+                _need(pair.archive._sha256(stage)==original and pair._inventory(stage_media)==files,"R27_STAGE")
+                point=str(uuid4())
+                result=pair.build_pair(root,cabinet_id=cabinet,pair_id=point,passphrase=key)
+                target=backups/("pair-"+point+".zip")
+                manifest=pair.verify_pair(root,cabinet_id=cabinet,pair_id=point,passphrase=key)
+                _need(result["sha256"]==pair.archive._sha256(target) and manifest["inventory"]==files
+                      and not result["cabinet_backup_verified"],"R27_MANIFEST")
+                with pair._scratch_directory(prefix=".r27-oracle-",dir=root) as tmp:
+                    scratch=Path(tmp)
+                    pair._unpack(target,scratch)
+                    restored=scratch/"restored.db"
+                    restored.write_bytes(pair.BackupService._load_existing_key().decrypt((scratch/"database.enc").read_bytes()))
+                    recovered=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
+                    _need(pair.archive._sha256(restored)==manifest["snapshot_sha256"]
+                          and offline.inventory(restored,key)==(schema,rows)
+                          and offline.references(restored,recovered,key)==(refs,files),"R27_RESTORED")
+                _need(pair.archive._sha256(source)==original and pair._inventory(media)==files
+                      and offline.inventory(source,key)==(schema,rows),"R27_SOURCE_CHANGED")
+                offline._sidecars(source)
+                return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
+                        "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
+                        "database_verified":True,"media_pair_verified":True,"cabinet_backup_verified":False,
+                        "apply_permitted":False,"boot_permitted":False}
+            finally:
+                lock.rollback()
+                if owned_db:
+                    stage.unlink()
+                if owned_media:
+                    shutil.rmtree(stage_media)
+
+def capture():
+    # Bounded result: never expose a DB path, key or SQL from an exception.
+    # No fallback to database-only success when a pair was requested.
+    try:
+        result=_capture()
+    except Exception:
+        return {"status":"FAILED","error_code":"R27_PAIR_REFUSED","backup_scope":"LAB_DB_MEDIA_PAIR",
+                "backup_filename":None,"database_verified":False,"media_pair_verified":False,
+                "cabinet_backup_verified":False,"apply_permitted":False,"boot_permitted":False}
+    return result
