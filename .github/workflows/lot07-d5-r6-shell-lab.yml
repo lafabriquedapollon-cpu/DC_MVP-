@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   chromium:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +22,7 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
+          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 42e248849f04e81a04a5b8391a1bf6b5e48bc170
           git hash-object backend/routers/ortho_presenter_sandbox.py
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
