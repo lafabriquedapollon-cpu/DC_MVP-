@@ -1,5 +1,5 @@
 """Synthetic CI-only CB03 distinct-slot competition, no route overrides."""
-import os, json, secrets, socket, subprocess, threading
+import os, json, secrets, socket, subprocess, threading, hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -117,6 +117,145 @@ def counts():
     with database.SessionLocal() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
+def browser_fue(primary, day):
+    """Actual G5 component -> FastAPI -> independent DB reads; no clinical API stubs."""
+    from playwright.sync_api import sync_playwright, expect
+    base=str(primary.base_url).rstrip("/")
+    front="http://127.0.0.1:5173"
+    evidence=root/"browser-evidence"
+    evidence.mkdir()
+    report["browser"]={"scope":"actual MainLayout/G5; login/enrollment via real HTTP; /auth/me in wrapper; no full LoginPage or ProtectedRoute; headless Chromium", "scenarios":[], "screenshots":[]}
+    env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","XDG_DATA_HOME") if k in os.environ}
+    env.update(VITE_API_URL=base,VITE_CB03_G501_MAINLAYOUT_LAB="true",VITE_CB03_G501_REAL_HTTP_LAB="true",
+        VITE_CB03_G501_SYNTHETIC_OWNER_ID=str(owner_id),VITE_CB03_G501_SYNTHETIC_SECRETARY_ID=str(secretary_id),
+        VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED="true",VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED="true",
+        VITE_CROWN_BOT_GUIDED_NLU_ENABLED="true",VITE_CROWN_BOT_CB03_G3_ENABLED="true",
+        VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false")
+    vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        with httpx.Client(trust_env=False,timeout=2) as readiness:
+            for _ in range(100):
+                try:
+                    if readiness.get(front+"/cb03-g5-01-mainlayout-lab.html").status_code==200:break
+                except httpx.HTTPError:pass
+                assert vite.poll() is None,"Vite exited"
+                time.sleep(.3)
+            else:raise AssertionError("Vite not ready")
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ["DC_CHROME"],headless=True,args=["--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            workstation=None
+            try:
+                for role,actor,actor_id,offset in (("dentist","owner",owner_id,7),("secretary","secretary",secretary_id,14)):
+                    ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block")
+                    login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.test","password":password})
+                    need(login.status==200,"BROWSER_LOGIN_"+role)
+                    token=login.json()["access_token"]
+                    if actor=="owner":
+                        enroll=ctx.request.post(base+"/api/workstation/enroll",headers={"Authorization":"Bearer "+token},data={"accountPassword":password})
+                        need(enroll.status==200,"BROWSER_OWNER_ENROLL")
+                        workstation=[c for c in ctx.cookies(base) if c["name"]=="dc_workstation"]
+                        assert len(workstation)==1 and workstation[0]["httpOnly"]
+                    else:
+                        assert workstation is not None
+                        ctx.add_cookies(workstation)
+                    ctx.add_init_script("localStorage.setItem('token',"+json.dumps(token)+");")
+                    page=ctx.new_page()
+                    calls=[]
+                    page_errors=[]
+                    page.on("pageerror",lambda e:page_errors.append(type(e).__name__))
+                    def guard(route):
+                        u=urlsplit(route.request.url)
+                        origin=f"{u.scheme}://{u.netloc}"
+                        if origin not in (base,front):return route.abort()
+                        if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm"):
+                            return route.abort()
+                        return route.continue_()
+                    ctx.route("**/*",guard)
+                    def observe(req):
+                        u=urlsplit(req.url)
+                        if u.path.startswith("/api/bot/guided/") and req.method!="OPTIONS" and u.path!="/api/bot/guided/practitioners":
+                            calls.append((req.method,u.path))
+                    page.on("request",observe)
+                    page.goto(front+"/cb03-g5-01-mainlayout-lab.html?role="+role,wait_until="load",timeout=60000)
+                    expect(page.locator("[data-cb03-g501-workspace]")).to_have_attribute("data-role",role,timeout=30000)
+                    page.get_by_role("button",name="Ouvrir CrownBot",exact=True).click()
+                    panel=page.get_by_role("region",name="Conversation Crown Bot — actions guidées CB-03")
+                    panel.wait_for(timeout=20000)
+                    draft=panel.get_by_role("textbox",name="Votre message à Crown Bot")
+                    submit=panel.get_by_role("button",name="Envoyer",exact=True)
+                    ack=panel.get_by_role("checkbox",name="J’ai vérifié le patient, la date, le rendez-vous et l’opération.")
+                    confirm=panel.get_by_role("button",name="Confirmer explicitement cette action")
+                    verify=panel.get_by_role("button",name="Vérifier l’état (lecture seule)")
+                    if role=="secretary":
+                        choice=panel.get_by_label("Praticien pour le RDV")
+                        expect(choice.locator(f'option[value="{owner_id}"]')).to_have_count(1)
+                        expect(choice).to_have_value("")
+                        choice.select_option(str(owner_id))
+                        need(choice.input_value()==str(owner_id),"BROWSER_EXPLICIT_PRACTITIONER")
+                    def shot(label):
+                        file=label+".png"
+                        page.screenshot(path=str(evidence/file))
+                        report["browser"]["screenshots"].append({"file":file,"sha256":hashlib.sha256((evidence/file).read_bytes()).hexdigest()})
+                    appt=None
+                    for mode in ("appointment","status"):
+                        name=role+"_"+mode
+                        before=counts()
+                        calls.clear()
+                        text=(f"Prépare un RDV le {(day+timedelta(days=offset)).isoformat()} à 10h pour Mme Benali contrôle" if mode=="appointment" else f"Statut RDV {appt} en salle d'attente")
+                        draft.fill(text)
+                        with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/prepare-"+mode and r.request.method=="POST") as pending:
+                            submit.click()
+                        res=pending.value
+                        need(res.status==200,"BROWSER_PREPARE_"+name)
+                        data=res.json()
+                        action_id=data["preparation_id"]
+                        expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_be_visible()
+                        expect(confirm).to_be_disabled()
+                        need(data["status"]=="prepared" and data["executable"] is False and counts()==(before[0],before[1]+1,before[2]),"BROWSER_NO_WRITE_BEFORE_CONSENT_"+name)
+                        with database.SessionLocal() as db:
+                            action=db.get(models.BotPendingAction,action_id)
+                            need(action.status=="prepared" and action.user_id==actor_id and action.employer_id==owner_id,"BROWSER_SCOPED_PREPARATION_"+name)
+                            if mode=="status":
+                                row=db.get(models.Appointment,appt)
+                                need(row.clinical_revision==data["summary"]["expected_revision"] and row.status.name==data["summary"]["expected_status"],"BROWSER_STATUS_UNCHANGED_"+name)
+                        shot(name+"-prepared")
+                        ack.check()
+                        with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/confirm" and r.request.method=="POST") as pending:
+                            confirm.click()
+                        res=pending.value
+                        need(res.status==200,"BROWSER_CONFIRM_"+name)
+                        receipt=res.json()["result"]
+                        appt=receipt["appointment_id"]
+                        expected="CREATED" if mode=="appointment" else "EN_SALLE_ATTENTE"
+                        need(receipt["status"]==expected,"BROWSER_RECEIPT_"+name)
+                        expect(panel.get_by_text(f"Action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
+                        expect(confirm).to_have_count(0)
+                        after=counts()
+                        need(after==(before[0]+(mode=="appointment"),before[1]+1,before[2]+1),"BROWSER_ATOMIC_COUNTS_"+name)
+                        with database.SessionLocal() as db:
+                            action=db.get(models.BotPendingAction,action_id)
+                            row=db.get(models.Appointment,appt)
+                            audit=db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=action_id,user_id=actor_id,employer_id=owner_id).count()
+                            need(action.status=="executed" and action.params_json["_cb03_receipt"]==receipt and audit==1 and row.employer_id==owner_id,"BROWSER_DURABLE_RECEIPT_AUDIT_"+name)
+                            if mode=="status":
+                                need(row.status.name==expected and row.clinical_revision>data["summary"]["expected_revision"],"BROWSER_DURABLE_REVISION_"+name)
+                        shot(name+"-executed")
+                        with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/actions/"+action_id and r.request.method=="GET") as pending:
+                            verify.click()
+                        res=pending.value
+                        need(res.status==200 and res.json()["result"]==receipt and res.json()["safe_to_retry_automatically"] is False,"BROWSER_READ_ONLY_RECEIPT_"+name)
+                        expect(panel.get_by_text(f"Reçu retrouvé en lecture seule : action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
+                        need(counts()==after and calls==[("POST","/api/bot/guided/prepare-"+mode),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+action_id)],"BROWSER_EXACT_HTTP_NO_RETRY_"+name)
+                        shot(name+"-reconciled")
+                        report["browser"]["scenarios"].append(name)
+                    need(not page_errors,"BROWSER_NO_PAGE_ERRORS_"+role)
+                    ctx.close()
+            finally:browser.close()
+    finally:
+        vite.terminate()
+        try:vite.wait(timeout=10)
+        except subprocess.TimeoutExpired:vite.kill();vite.wait()
+
 try:
     for n in flags:setattr(settings,n,True)
     with server() as primary:
@@ -168,6 +307,7 @@ try:
                 row=db.get(models.Appointment,appt)
                 need(row.status==models.AppointmentStatus.EN_SALLE_ATTENTE and row.clinical_revision>j["summary"]["expected_revision"],"STATUS_PERSISTED_REVISION")
             need(counts()==(after[0],after[1]+1,after[2]+1),"STATUS_ONE_AUDIT_NO_NEW_RDV")
+            browser_fue(primary,day)
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)

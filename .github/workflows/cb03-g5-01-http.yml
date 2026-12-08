@@ -1,4 +1,4 @@
-name: CB03 G5 role and status real HTTP baseline
+name: CB03 G5 integrated browser and real HTTP
 on:
   push:
     branches: [review/cb03-g5-01-20261208]
@@ -23,6 +23,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Check exact base and syntax
         run: |
           git merge-base --is-ancestor "7fabccad0eb5c75313664a1b912374055e66a833" HEAD
@@ -34,7 +37,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
           python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
           python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple 'playwright==1.61.0'
           python -m pip check
+          test -n "$(command -v google-chrome || command -v chromium)"
+          (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
       - name: Dedicated disposable DB and concurrent HTTP
         shell: bash
         env:
@@ -47,7 +53,7 @@ jobs:
           trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -80,8 +86,14 @@ jobs:
           "$DC_PYTHON" -B -m lab.cb03_g5_01_http
           LAB
           cp "$lab/report.json" "$RUNNER_TEMP/cb03-race-report.json"
+          if test -d "$lab/browser-evidence"; then
+            mkdir -p "$RUNNER_TEMP/cb03-browser-evidence"
+            cp "$lab/browser-evidence/"*.png "$RUNNER_TEMP/cb03-browser-evidence/"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: cb03-g5-01-http-${{ matrix.db }}
-          path: ${{ runner.temp }}/cb03-race-report.json
+          path: |
+            ${{ runner.temp }}/cb03-race-report.json
+            ${{ runner.temp }}/cb03-browser-evidence/
           if-no-files-found: error

@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { authService } from '../../services/auth';
 import { MainLayout } from '../Layout/MainLayout';
 import '../../index.css';
 
@@ -20,7 +21,17 @@ if (!Number.isSafeInteger(ownerId) || ownerId <= 0) {
 }
 const role = new URLSearchParams(location.search).get('role');
 if (role !== 'dentist' && role !== 'secretary') throw new Error('REFUSED: role');
-useAuthStore.setState({
+const realHttp = import.meta.env.VITE_CB03_G501_REAL_HTTP_LAB === 'true';
+async function mount() {
+if (realHttp) {
+  const user = await authService.getCurrentUser();
+  if (!user || user.id !== (role === 'dentist' ? ownerId : Number(import.meta.env.VITE_CB03_G501_SYNTHETIC_SECRETARY_ID))
+      || user.role !== (role === 'dentist' ? 'DENTISTE' : 'SECRETAIRE')
+      || (user.employer_id ?? user.id) !== ownerId) {
+    throw new Error('REFUSED: real server principal mismatch');
+  }
+  useAuthStore.setState({user, isAuthenticated:true, isLoading:false, error:null});
+} else useAuthStore.setState({
   user: {id: role === 'dentist' ? ownerId : ownerId + 1, employer_id: ownerId, role: role === 'dentist' ? 'DENTISTE' : 'SECRETAIRE', nom_complet: "Synthetic Person", is_licensed: true, permissions: {agenda:true,patients:true,settings:false}} as never,
   isAuthenticated: true,
   isLoading: false,
@@ -34,9 +45,11 @@ createRoot(root).render(
       <MainLayout>
         <section aria-label="Espace clinique synthétique G501" data-cb03-g501-workspace data-role={role}>
           <h1>Cabinet synthétique — certification MainLayout</h1>
-          <p>Patient fictif. API interceptée dans ce banc navigateur ; aucune base clinique connectée.</p>
+          <p>{realHttp ? 'Patient fictif. API réelle et base temporaire isolée.' : 'Patient fictif. API interceptée dans ce banc navigateur ; aucune base clinique connectée.'}</p>
         </section>
       </MainLayout>
     </MemoryRouter>
   </QueryClientProvider>
 );
+}
+void mount();
