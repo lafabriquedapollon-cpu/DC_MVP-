@@ -11,6 +11,9 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { useAuthStore } from '../../stores/useAuthStore';
+
+type DocumentKind = 'devis' | 'ordonnance';
 
 type Mode = 'appointment' | 'status';
 type Patient = { id: number; prenom: string; nom: string; numero_dossier: string | null };
@@ -31,6 +34,8 @@ type Result = { appointment_id: number; status: string };
 type Turn = { id: number; author: 'user' | 'bot'; text: string };
 type Phase =
   | { kind: 'choose'; phrase: string; candidates: Patient[] }
+  | { kind: 'docChoose'; document: DocumentKind; selector: string; candidates: Patient[] }
+  | { kind: 'docReady'; document: DocumentKind; selector: string; patient: Patient }
   | { kind: 'prepared'; mode: Mode; receipt: Prepared }
   | { kind: 'uncertain'; mode: Mode; id: string }
   | { kind: 'finished'; mode: Mode; id: string; result: Result }
@@ -53,7 +58,7 @@ const validSummary = (value: unknown, mode: Mode): boolean => {
   if (!validPatient(a.patient) || typeof a.datetime_start !== 'string'
       || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(a.datetime_start)) return false;
   if (mode === 'appointment') {
-    return POSITIVE(a.praticien_id) && (a.resource_id == null || POSITIVE(a.resource_id))
+    return POSITIVE(a.praticien_id) && (a.resource_id === null || POSITIVE(a.resource_id))
       && POSITIVE(a.duration_minutes) && typeof a.motif === 'string' && !!a.motif;
   }
   return POSITIVE(a.appointment_id) && typeof a.expected_status === 'string'
@@ -91,10 +96,17 @@ const normalize = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u03
 type Command =
   | { type: 'appointment'; phrase: string }
   | { type: 'status'; appointmentId: number; target: string }
+  | { type: 'document'; document: DocumentKind; selector: string }
   | { type: 'unsupported' };
 export function parseCB03ChatCommand(raw: string): Command {
   const phrase = raw.trim();
   const normalized = normalize(phrase).replace(/[’]/g, "'");
+  const documentMatch = phrase.match(/^(?:ouvrir|ouvre)\s+(?:(?:un|une|le|la|l['’])\s*)?(devis|ordonnance)\s+pour\s+(.+)$/i);
+  if (documentMatch) {
+    const selector = documentMatch[2].trim();
+    if (selector.length > 80 || !selector) return { type: 'unsupported' };
+    return { type: 'document', document: documentMatch[1].toLowerCase() as DocumentKind, selector };
+  }
   // Deliberately strict. Unrecognized language cannot mutate clinical data.
   if (/\bstatut\b/.test(normalized)) {
     const match = normalized.match(/(?:^|\s)statut\s+(?:du\s+)?(?:rdv|rendez[\s-]?vous)\s*#?\s*(\d{1,15})\s+(?:en|a|vers)\s+(salle d'attente|fauteuil|termine|annule)\s*$/);
@@ -110,7 +122,14 @@ export function parseCB03ChatCommand(raw: string): Command {
   return { type: 'unsupported' };
 }
 
-export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerId?: number } = {}) {
+export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }: {
+  practitionerId?: number; onOpenDocument?: (id: number, kind: DocumentKind) => void;
+} = {}) {
+  const documentsEnabled = import.meta.env.VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED === 'true' && !!onOpenDocument;
+  const liveScope = () => {
+    const u = useAuthStore.getState().user;
+    return u ? JSON.stringify([u.id,u.employer_id,u.role,u.permissions]) : null;
+  };
   const [turns, setTurns] = useState<Turn[]>([{
     id: 0, author: 'bot',
     text: 'Je peux préparer un rendez-vous ou un changement de statut, ici dans Crown Bot. Je vérifie les données auprès du serveur avant toute confirmation.',
@@ -120,6 +139,23 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [practitioners, setPractitioners] = useState<{id:number;name:string}[]>([]);
+  const [selectedPractitioner, setSelectedPractitioner] = useState('');
+  const [directoryError, setDirectoryError] = useState('');
+  const [directoryLoading, setDirectoryLoading] = useState(!POSITIVE(practitionerId));
+  const panel = useRef<HTMLElement>(null);
+  const pendingFocus = useRef(false);
+  useEffect(() => {
+    if (POSITIVE(practitionerId)) return;
+    let live = true;
+    api.get('/bot/guided/practitioners').then(({data}) => {
+      if (!live) return;
+      if (!Array.isArray(data) || !data.every(p => p && POSITIVE(p.id) && typeof p.name === 'string')) throw Error('Invalid directory');
+      setPractitioners(data.map(p => ({id:p.id,name:p.name})));
+    }).catch(() => { if (live) setDirectoryError('Liste des praticiens indisponible. Aucun RDV ne sera préparé sans choix valide.'); })
+      .finally(() => { if (live) setDirectoryLoading(false); });
+    return () => { live = false; };
+  }, [practitionerId]);
   const locked = useRef(false);
   const sequence = useRef(0);
   const epoch = useRef(0);
@@ -128,6 +164,17 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     setTurns(previous => [...previous, { id: ++sequence.current, author, text }]);
   useEffect(() => () => { epoch.current++; }, []);
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }); }, [turns, phase, error]);
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    pendingFocus.current = false;
+    const root = panel.current;
+    const active = document.activeElement;
+    if (!root || (active && active !== document.body && active !== document.documentElement && !root.contains(active))) return;
+    const target = root.querySelector<HTMLElement>('[data-cb03-focus="error"]')
+      ?? root.querySelector<HTMLElement>('[data-cb03-focus="result"]')
+      ?? root.querySelector<HTMLElement>('[data-cb03-focus="draft"]');
+    target?.focus();
+  }, [busy, phase, error, turns]);
 
   function scrub(): void {
     epoch.current++;
@@ -139,14 +186,64 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     setBusy(false);
   }
 
+  async function documentHandoff(document: DocumentKind, selector: string, patient?: Patient, consent = false) {
+    if (!documentsEnabled || locked.current || (consent && (!checked || !patient))) return;
+    const scope = liveScope();
+    if (!scope) return;
+    const op = ++epoch.current;
+    locked.current = true; setBusy(true); setChecked(false); setError('');
+    pendingFocus.current = true;
+    try {
+      const data = (await api.post('/bot/guided/document-handoff', {
+        document, selector, confirm: consent, ...(patient ? {chosen_patient_id:patient.id} : {}),
+      })).data as {status?: unknown; document?: unknown; patient?: unknown; candidates?: unknown};
+      if (op !== epoch.current || liveScope() !== scope) return;
+      if (!data || data.document !== document) throw Error('Invalid document response');
+      if (consent) {
+        if (data.status !== 'authorized' || !validPatient(data.patient) || !patient
+            || data.patient.id !== patient.id || person(data.patient) !== person(patient)) throw Error('Patient changed');
+        setPhase(null);
+        // No backend-controlled URL, no generated document, no auto retry.
+        onOpenDocument?.(data.patient.id, document);
+        return;
+      }
+      if (data.status === 'disambiguation' && Array.isArray(data.candidates)
+          && data.candidates.length > 1 && data.candidates.every(validPatient)) {
+        setPhase({kind:'docChoose',document,selector,candidates:data.candidates});
+      } else if (data.status === 'clarification') {
+        setPhase(null); setError('Précisez le numéro de dossier.');
+      } else if (data.status === 'verified' && validPatient(data.patient)
+                 && (!patient || patient.id === data.patient.id)) {
+        setPhase({kind:'docReady',document,selector,patient:data.patient});
+      } else throw Error('Invalid document response');
+    } catch (err) {
+      if (op !== epoch.current || liveScope() !== scope) return;
+      if (DENIED.has(codeOf(err) ?? 0)) scrub();
+      else { setPhase(null); setError('Ouverture non autorisée ou patient modifié. Aucun document généré.'); }
+    } finally {
+      locked.current = false;
+      if (op === epoch.current) setBusy(false);
+    }
+  }
+
   async function prepare(phrase: string, choiceId?: number) {
     if (locked.current || phrase.length > 160 || !phrase.trim()) return;
     const command = parseCB03ChatCommand(phrase);
-    if (command.type === 'unsupported') {
+    if (command.type === 'document' && documentsEnabled) {
+      setPhase(null); await documentHandoff(command.document, command.selector); return;
+    }
+    if (command.type === 'unsupported' || command.type === 'document') {
       setError('');
       add('bot', 'Pour un RDV : « Prépare un RDV demain 10h pour Mme Benali contrôle ». Pour un statut : « Statut RDV 32 en fauteuil ». Je ne peux pas exécuter d’autres demandes dans ce pilote sécurisé.');
       return;
     }
+    const selectedId = POSITIVE(practitionerId) ? practitionerId : practitioners.find(p=>String(p.id)===selectedPractitioner)?.id;
+    if (command.type === 'appointment' && !POSITIVE(selectedId)) {
+      pendingFocus.current = true;
+      setError('Choisissez explicitement un praticien avant de préparer le RDV.');
+      return;
+    }
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);
@@ -160,7 +257,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
       const payload = command.type === 'appointment'
         ? {
           utterance: command.phrase, duration_minutes: 30,
-          ...(practitionerId && POSITIVE(practitionerId) ? { praticien_id: practitionerId } : {}),
+          ...(POSITIVE(selectedId) ? { praticien_id: selectedId } : {}),
           ...(choiceId && POSITIVE(choiceId) ? { chosen_patient_id: choiceId } : {}),
         }
         : {
@@ -203,7 +300,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   function send() {
     const message = draft.trim();
     if (!message || busy || locked.current || message.length > 160) return;
-    if (phase?.kind === 'prepared' || phase?.kind === 'uncertain' || phase?.kind === 'choose') {
+    if (phase?.kind === 'prepared' || phase?.kind === 'uncertain' || phase?.kind === 'choose' || phase?.kind === 'docChoose' || phase?.kind === 'docReady') {
       add('bot', 'Terminez ou abandonnez la proposition en cours avant de formuler une autre demande. Une confirmation incertaine doit être réconciliée.');
       return;
     }
@@ -220,15 +317,42 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     await prepare(phrase, candidate.id);
   }
 
-  function discard() {
-    if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose')) return;
-    setPhase(null);setChecked(false);setError('');
-    add('bot', 'Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.');
+  async function discard() {
+    if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose' && phase?.kind !== 'docChoose' && phase?.kind !== 'docReady')) return;
+    pendingFocus.current = true;
+    setChecked(false);setError('');
+    if (phase.kind !== 'prepared') {
+      setPhase(null);
+      add('bot', 'Ouverture ou sélection abandonnée. Aucune exécution clinique.');
+      return;
+    }
+    const {receipt,mode}=phase;
+    const scope=liveScope();
+    const op=++epoch.current;
+    locked.current=true;setBusy(true);
+    // A lost cancellation response can race a confirmation in another tab.
+    // Never show success or re-enable confirmation without server evidence.
+    setPhase({kind:'uncertain',mode,id:receipt.preparation_id});
+    try {
+      const data=(await api.post('/bot/guided/actions/'+encodeURIComponent(receipt.preparation_id)+'/cancel')).data;
+      if (op!==epoch.current || liveScope()!==scope) return;
+      if (data?.status!=='cancelled' || data.preparation_id!==receipt.preparation_id || data.safe_to_retry_automatically!==false) throw Error('Invalid cancellation receipt');
+      setPhase(null);
+      add('bot','Proposition annulée par le serveur. Aucune exécution clinique.');
+    } catch(err) {
+      if (op!==epoch.current || liveScope()!==scope) return;
+      if (DENIED.has(codeOf(err) ?? 0)) scrub();
+      else setError('Annulation incertaine. Vérifiez uniquement l’état (GET).');
+    } finally {
+      locked.current=false;
+      if (op===epoch.current) setBusy(false);
+    }
   }
 
   async function confirm() {
     if (locked.current || !checked || phase?.kind !== 'prepared') return;
     const { receipt, mode } = phase;
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);setChecked(false);setError('');
@@ -260,6 +384,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   async function reconcile() {
     if (locked.current || !phase || !['uncertain', 'finished'].includes(phase.kind)) return;
     const known = phase as Extract<Phase, { kind: 'uncertain' | 'finished' }>;
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);setError('');
@@ -306,12 +431,12 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   const status = prepared && phase?.kind === 'prepared' && phase.mode === 'status'
     ? prepared.summary as StatusSummary : null;
   const composerDisabled = busy || phase?.kind === 'prepared' || phase?.kind === 'choose'
-    || phase?.kind === 'uncertain';
+    || phase?.kind === 'uncertain' || phase?.kind === 'docChoose' || phase?.kind === 'docReady';
 
   return (
-    <section aria-label="Conversation Crown Bot — actions guidées CB-03"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-50 text-slate-900">
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3" role="log"
+    <section ref={panel} aria-label="Conversation Crown Bot — actions guidées CB-03"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-slate-50 text-slate-900">
+      <div className="flex-auto shrink-0 p-3 space-y-3" role="log"
         aria-label="Échanges Crown Bot sécurisés" aria-live="polite" aria-relevant="additions">
         {turns.map(turn => (
           <div key={turn.id} className={turn.author === 'user' ? 'flex justify-end' : 'flex justify-start'}>
@@ -324,7 +449,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         ))}
         {phase?.kind === 'choose' && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
-            <p className="text-xs font-bold">Quel dossier souhaitez-vous utiliser ?</p>
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-xs font-bold">Quel dossier souhaitez-vous utiliser ?</p>
             {phase.candidates.map(p => (
               <button type="button" key={p.id} disabled={busy}
                 onClick={() => { void select(p); }}
@@ -336,10 +461,33 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
               className="min-h-11 text-xs font-semibold underline">Annuler la proposition</button>
           </div>
         )}
+        {phase?.kind === 'docChoose' && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+            <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-semibold">Choisissez le dossier vérifié</p>
+            {phase.candidates.map(p => <button key={p.id} type="button" disabled={busy}
+              className="block min-h-11 w-full rounded-lg border bg-white p-2 text-left text-xs"
+              onClick={() => { void documentHandoff(phase.document,phase.selector,p); }}>{person(p)}</button>)}
+            <button type="button" disabled={busy} onClick={discard} className="min-h-11 text-xs underline">Annuler l’ouverture</button>
+          </div>
+        )}
+        {phase?.kind === 'docReady' && (
+          <div aria-label="Document à ouvrir" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+            <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-bold">Patient vérifié · ouverture manuelle uniquement</p>
+            <p className="text-xs break-words">{person(phase.patient)} · {phase.document === 'devis' ? 'Devis' : 'Ordonnance'}</p>
+            <p className="text-xs">Aucun médicament, acte, montant, signature ou document généré automatiquement.</p>
+            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-white p-2 text-xs">
+              <input type="checkbox" disabled={busy} checked={checked} onChange={e=>setChecked(e.target.checked)} />
+              J’ai vérifié le patient et le type de document.
+            </label>
+            <button type="button" disabled={!checked || busy} className="min-h-11 w-full rounded-lg bg-emerald-700 p-2 text-xs font-bold text-white disabled:opacity-50"
+              onClick={() => { void documentHandoff(phase.document,phase.selector,phase.patient,true); }}>Confirmer et ouvrir le brouillon</button>
+            <button type="button" disabled={busy} onClick={discard} className="min-h-11 w-full text-xs underline">Annuler l’ouverture</button>
+          </div>
+        )}
         {prepared && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"
             aria-label="Récapitulatif vérifié par le serveur">
-            <p className="text-sm font-bold">Préparation vérifiée · non exécutée</p>
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-sm font-bold">Préparation vérifiée · non exécutée</p>
             <dl className="space-y-1 text-xs">
               <div><dt className="inline font-semibold">Patient : </dt>
                 <dd className="inline">{person(prepared.summary.patient)}</dd></div>
@@ -352,6 +500,8 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
                   <dd className="inline">{appointment.duration_minutes} min</dd></div>
                 <div><dt className="inline font-semibold">Praticien : </dt>
                   <dd className="inline">#{appointment.praticien_id}</dd></div>
+                <div><dt className="inline font-semibold">Ressource : </dt>
+                  <dd className="inline">{appointment.resource_id === null ? "Non attribuée" : "#" + appointment.resource_id}</dd></div>
               </>}
               {status && <>
                 <div><dt className="inline font-semibold">RDV : </dt>
@@ -379,26 +529,27 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         )}
         {(phase?.kind === 'uncertain' || phase?.kind === 'finished') && (
           <div className="rounded-xl border border-slate-300 bg-white p-3 space-y-2">
-            <p className="text-xs font-semibold">
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-xs font-semibold">
               {phase.kind === 'uncertain' ? 'Résultat à réconcilier · ne pas confirmer une deuxième fois'
                 : 'Exécution déjà vérifiée · aucune répétition'}
             </p>
             <p className="text-xs break-all">Identifiant de suivi : {phase.id}</p>
+            {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
             <button type="button" disabled={busy} onClick={()=>{void reconcile();}}
               className="min-h-11 w-full rounded-lg border border-indigo-300 bg-indigo-50 p-2 text-xs font-bold text-indigo-900">
               Vérifier l’état (lecture seule)
             </button>
           </div>
         )}
-        {phase?.kind === 'blocked' && <p role="status"
-          className="rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
+        {phase?.kind === 'blocked' && <p role="status" tabIndex={-1} data-cb03-focus="result"
+          className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
           Action terminée sans exécution : {phase.status}
         </p>}
-        {!!error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
+        {phase?.kind !== 'uncertain' && phase?.kind !== 'finished' && !!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
         {busy && <p role="status" className="text-xs text-slate-600">Vérification en cours…</p>}
         <div ref={bottom}/>
       </div>
-      <div className="shrink-0 border-t border-slate-200 bg-white p-3">
+      <div className="mt-auto shrink-0 border-t border-slate-200 bg-white p-3">
         <div className="flex gap-2 overflow-x-auto pb-2">
           <button type="button" disabled={composerDisabled}
             onClick={()=>setDraft('Prépare un RDV ')}
@@ -410,13 +561,28 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
             className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">
             Changer un statut
           </button>
+          {documentsEnabled && <>
+            <button type="button" disabled={composerDisabled} onClick={()=>setDraft('Ouvrir un devis pour ')} className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">Ouvrir un devis</button>
+            <button type="button" disabled={composerDisabled} onClick={()=>setDraft('Ouvrir une ordonnance pour ')} className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">Ouvrir une ordonnance</button>
+          </>}
         </div>
+        {!POSITIVE(practitionerId) && <div className="mb-2 min-w-0">
+          <label htmlFor="cb03-g5-practitioner" className="block text-xs font-semibold">Praticien pour le RDV</label>
+          <select id="cb03-g5-practitioner" value={selectedPractitioner}
+            disabled={composerDisabled || directoryLoading || !!directoryError}
+            onChange={e=>setSelectedPractitioner(e.target.value)}
+            className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700">
+            <option value="">{directoryLoading ? 'Chargement…' : 'Choisir un praticien'}</option>
+            {practitioners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          {directoryError && <p className="text-xs text-rose-800">{directoryError}</p>}
+        </div>}
         <form onSubmit={e=>{e.preventDefault();send();}} className="flex items-end gap-2">
           <label htmlFor="cb03-g5-input" className="sr-only">Votre message à Crown Bot</label>
-          <textarea id="cb03-g5-input" rows={2} maxLength={160} disabled={composerDisabled}
+          <textarea data-cb03-focus="draft" id="cb03-g5-input" rows={2} maxLength={160} disabled={composerDisabled}
             value={draft} onChange={e=>setDraft(e.target.value)}
             placeholder="Décrivez votre demande…"
-            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700"
             onKeyDown={e=>{
               if(e.key==='Enter'&&!e.shiftKey){
                 e.preventDefault();send();

@@ -45,7 +45,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
   // CrownBotChat tree (sessions, insights, patient previews). Revoking a right
   // without logging out must not leave cached patient data on-screen.
   // The key remains stable across viewport resize, preserving in-progress drafts.
-  const crownBotEffectiveRights = (['patients', 'agenda', 'accounting'] as const)
+  const crownBotEffectiveRights = (['patients', 'agenda', 'accounting', 'prescriptions'] as const)
     .map(permission => hasAccess(user, permission) ? '1' : '0').join('');
   const crownBotPrincipalKey = user
     ? `${user.id}:${user.employer_id ?? user.id}:${user.role}:${crownBotEffectiveRights}`
@@ -107,6 +107,10 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
   const showAssociateSidecar = associateSidecarEnabled && isWideDesktop;
   const showWorkspaceDock = associateSidecarEnabled && isDockableDesktop && !isWideDesktop;
   const showStructuredPanel = showAssociateSidecar || showWorkspaceDock;
+  const guidedActionsLayout = associateSidecarEnabled
+    && import.meta.env.VITE_CROWN_BOT_GUIDED_NLU_ENABLED === 'true'
+    && import.meta.env.VITE_CROWN_BOT_CB03_G3_ENABLED === 'true'
+    && import.meta.env.VITE_CROWN_BOT_CB03_CHAT_ENABLED === 'true';
   const sidecarCloseButtonRef = React.useRef<HTMLButtonElement>(null);
   const associatePanelRef = React.useRef<HTMLDivElement>(null);
   const wasSidecarOpenRef = React.useRef(false);
@@ -265,7 +269,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           className={showAssociateSidecar
             ? 'relative z-20 flex h-full min-h-0 w-[clamp(360px,30vw,480px)] shrink-0 flex-col border-l border-slate-200 bg-white shadow-2xl'
             : showWorkspaceDock
-              ? 'relative z-20 flex h-[clamp(250px,36dvh,340px)] min-h-0 w-full shrink-0 flex-col border-t border-slate-200 bg-white shadow-2xl'
+              ? `relative z-20 flex ${guidedActionsLayout ? 'h-[clamp(300px,52dvh,440px)]' : 'h-[clamp(250px,36dvh,340px)]'} min-h-0 w-full shrink-0 flex-col border-t border-slate-200 bg-white shadow-2xl`
               : `fixed z-[1000] rounded-[24px] overflow-hidden shadow-2xl border border-white/20 bg-white/5 backdrop-blur-3xl ${
                 isPatientRoute
                   ? 'inset-3 lg:inset-auto lg:bottom-28 lg:right-8 lg:w-[400px] lg:h-[600px]'
@@ -276,7 +280,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
             <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-slate-800">Crown Bot · Associate</p>
-                <p className="text-[11px] text-slate-500">Aperçu expérimental — aucune écriture</p>
+                <p className="text-[11px] text-slate-500">{guidedActionsLayout ? "Actions guidées — confirmation explicite requise" : "Aperçu expérimental — aucune écriture"}</p>
               </div>
               <button
                 type="button"
@@ -292,7 +296,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           <div className={showStructuredPanel ? 'min-h-0 flex-1' : 'h-full'}>
             <CrownBotChat
               key={crownBotPrincipalKey}
-              onClose={showStructuredPanel ? closeAssociateSidecar : () => setIsBotOpen(false)}
+              onClose={showStructuredPanel || guidedActionsLayout ? closeAssociateSidecar : () => setIsBotOpen(false)}
               onUnreadChange={onCrownBotUnreadChange}
             />
           </div>
@@ -302,7 +306,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
 
       {!isCommandCabinetLab && <div
         data-ux1-c-crownbot-floating
-        className={`${showStructuredPanel && isBotOpen ? 'hidden lg:hidden' : (isPatientRoute ? 'hidden lg:block' : '')} fixed right-4 z-50 bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-8 sm:right-8`}
+        className={`${(showStructuredPanel || guidedActionsLayout) && isBotOpen ? 'hidden lg:hidden' : (isPatientRoute ? 'hidden lg:block' : '')} fixed right-4 z-50 bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-8 sm:right-8`}
       >
         <button
           ref={crownBotLauncherRef}

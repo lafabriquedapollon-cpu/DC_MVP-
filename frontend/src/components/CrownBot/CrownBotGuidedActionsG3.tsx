@@ -132,6 +132,8 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
   const epoch = useRef(0);
   const busyRef = useRef(false);
   const resultRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<'result' | 'draft' | null>(null);
 
   useEffect(() => () => { epoch.current += 1; }, []);
   useEffect(() => {
@@ -140,8 +142,28 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
     }
   }, [phase, error, candidates.length]);
 
+  // An async action disables or removes the focused control. Restore a
+  // meaningful reading position only after it settles; never focus Confirm.
+  // Do not steal focus if the user has moved outside this component.
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    const request = pendingFocus.current;
+    pendingFocus.current = null;
+    const section = sectionRef.current;
+    const active = document.activeElement;
+    if (!section || (active && active !== document.body &&
+        active !== document.documentElement && !section.contains(active))) return;
+    const target = request === 'draft'
+      ? section.querySelector<HTMLElement>('[data-cb03-focus="draft"]')
+      : resultRef.current?.querySelector<HTMLElement>('[data-cb03-focus="error"]')
+        ?? resultRef.current?.querySelector<HTMLElement>('[data-cb03-focus="result"]')
+        ?? resultRef.current?.querySelector<HTMLElement>('[data-cb03-focus="info"]');
+    target?.focus();
+  }, [busy, phase, mode, error, info, candidates]);
+
   const reset = (nextMode = mode) => {
     if (busyRef.current) return;
+    if (phase) pendingFocus.current = 'draft';
     epoch.current += 1;
     setMode(nextMode);
     setPhase(null);
@@ -191,6 +213,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
       payload.utterance = 'Prépare le statut du RDV en ' + targetStatus;
     }
 
+    pendingFocus.current = 'result';
     busyRef.current = true;
     const op = ++epoch.current;
     setBusy(true);
@@ -229,6 +252,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
     if (busyRef.current || !acknowledged || phase?.kind !== 'prepared') return;
     const { preparation_id: id } = phase.data;
     const confirmedMode = phase.mode;
+    pendingFocus.current = 'result';
     busyRef.current = true;
     const op = ++epoch.current;
     setBusy(true);
@@ -268,6 +292,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
   const checkState = async () => {
     if (busyRef.current || !phase || phase.kind === 'prepared') return;
     const { id, mode: readMode } = phase;
+    pendingFocus.current = 'result';
     busyRef.current = true;
     const op = ++epoch.current;
     setBusy(true);
@@ -312,7 +337,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
   };
 
   return (
-    <section aria-label="CB-03 G3 — actions guidées"
+    <section ref={sectionRef} aria-label="CB-03 G3 — actions guidées"
       className="min-w-0 space-y-3 rounded-2xl border border-indigo-200 bg-white p-3 text-slate-900 shadow-sm">
       <div className="flex min-w-0 items-start gap-2">
         <ShieldCheck size={20} className="mt-0.5 shrink-0 text-indigo-700" aria-hidden="true" />
@@ -348,7 +373,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
           {mode === 'appointment' ? (
             <>
               <label htmlFor="cb03-utterance" className="block text-xs font-semibold">Votre demande en français</label>
-              <textarea id="cb03-utterance" rows={2} maxLength={160} required disabled={busy}
+              <textarea data-cb03-focus="draft" id="cb03-utterance" rows={2} maxLength={160} required disabled={busy}
                 value={utterance} onChange={e => edit(setUtterance, e.target.value)}
                 placeholder="Prépare un RDV demain 10h pour Mme Benali contrôle"
                 className="w-full min-w-0 rounded-lg border border-slate-300 p-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600" />
@@ -378,7 +403,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
           ) : (
             <>
               <label className="block text-xs font-semibold">Identifiant du RDV sélectionné dans l’agenda
-                <input type="text" inputMode="numeric" required disabled={busy} value={appointmentId}
+                <input data-cb03-focus="draft" type="text" inputMode="numeric" required disabled={busy} value={appointmentId}
                   onChange={e => edit(setAppointmentId, e.target.value)}
                   placeholder="ID du rendez-vous"
                   className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-300 p-2 text-sm" />
@@ -400,12 +425,12 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
         </form>
       )}
       <div ref={resultRef} className="space-y-2" aria-live="polite" aria-atomic="true">
-        {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs font-medium text-rose-900">{error}</p>}
-        {info && <p role="status" className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800">{info}</p>}
+        {error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs font-medium text-rose-900">{error}</p>}
+        {info && <p role="status" tabIndex={-1} data-cb03-focus="info" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800">{info}</p>}
         {candidates.length > 0 && !phase && (
           <fieldset className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-2">
             <legend className="text-xs font-semibold text-amber-900">Sélectionnez explicitement le dossier</legend>
-            {candidates.map(p => <button key={p.id} type="button" disabled={busy}
+            {candidates.map(p => <button key={p.id} data-cb03-focus="result" type="button" disabled={busy}
               onClick={() => { setChosenPatientId(String(p.id)); void prepare(p.id); }}
               className="block min-h-11 w-full rounded-lg border border-amber-300 bg-white p-2 text-left text-xs text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700">
               {person(p)}
@@ -416,7 +441,7 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
           <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-3" aria-label="Récapitulatif de préparation vérifiée">
             <div className="flex items-center gap-2">
               <Clock3 size={16} aria-hidden="true" className="text-amber-800" />
-              <h4 className="text-sm font-bold text-amber-950">Préparation prête · non exécutée</h4>
+              <h4 tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-sm font-bold text-amber-950">Préparation prête · non exécutée</h4>
             </div>
             <dl className="grid min-w-0 grid-cols-1 gap-1 text-xs text-slate-800">
               <div><dt className="inline font-bold">Patient : </dt><dd className="inline">{person(phase.data.summary.patient)}</dd></div>
@@ -450,19 +475,19 @@ export function CrownBotGuidedActionsG3({ practitionerId }: { practitionerId?: n
         )}
         {phase?.kind === 'uncertain' && (
           <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3">
-            <p className="flex items-center gap-2 text-sm font-bold text-amber-950"><AlertTriangle size={16} aria-hidden="true" /> Résultat à réconcilier</p>
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 flex items-center gap-2 text-sm font-bold text-amber-950"><AlertTriangle size={16} aria-hidden="true" /> Résultat à réconcilier</p>
             <p className="text-xs text-amber-950">{phase.note}</p>
             <p className="text-xs">Aucune deuxième confirmation automatique n’est possible.</p>
           </div>
         )}
         {phase?.kind === 'finished' && (
-          <div role="status" className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <div role="status" tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
             <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
             <span>Action exécutée et vérifiée · RDV #{phase.outcome.appointment_id} · {phase.outcome.status}</span>
           </div>
         )}
         {phase?.kind === 'blocked' && (
-          <p className="rounded-xl border border-slate-300 bg-slate-50 p-3 text-xs font-semibold">
+          <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-xl border border-slate-300 bg-slate-50 p-3 text-xs font-semibold">
             Action non exécutable · état : {phase.status}
           </p>
         )}

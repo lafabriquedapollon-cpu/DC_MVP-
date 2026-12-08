@@ -1,0 +1,87 @@
+name: CB03 distinct preparation slot race
+on:
+  push:
+    branches: [review/cb03-convergence-02-20261208]
+    paths:
+      - 'lab/cb03_distinct_slot_race.py'
+      - '.github/workflows/cb03-distinct-slot-race.yml'
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher, postgresql]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check exact base and syntax
+        run: |
+          git merge-base --is-ancestor "c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d" HEAD
+          test "$(git diff --name-only c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d HEAD | sort | tr '\n' ' ')" = ".github/workflows/cb03-distinct-slot-race.yml lab/cb03_distinct_slot_race.py "
+          python -m py_compile lab/cb03_distinct_slot_race.py
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Dedicated disposable DB and concurrent HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb03-race.XXXXXXXX")
+          ns="cb03-race-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb03_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb03_race_lab
+            export DATABASE_URL="postgresql://cb03_lab:$PGPASSWORD@127.0.0.1:5432/cb03_race_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m lab.cb03_distinct_slot_race
+          LAB
+          cp "$lab/report.json" "$RUNNER_TEMP/cb03-race-report.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb03-distinct-slot-race-${{ matrix.db }}
+          path: ${{ runner.temp }}/cb03-race-report.json
+          if-no-files-found: error

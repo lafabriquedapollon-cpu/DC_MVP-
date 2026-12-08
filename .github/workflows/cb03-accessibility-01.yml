@@ -1,0 +1,85 @@
+name: CB03 isolated native zoom and keyboard qualification
+on:
+  push:
+    branches: [review/cb03-accessibility-01-20261208]
+    paths: ['frontend/cb03-g3-visual-lab.html', 'frontend/scripts/cb03-accessibility-01.mjs', '.github/workflows/cb03-accessibility-01.yml']
+permissions:
+  contents: read
+jobs:
+  keyboard-native-zoom:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source and pinned browser tooling
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
+          git merge-base --is-ancestor bee7e6e03796d9d1d30edab7f7f8b32a333d1d4a HEAD
+          if ($LASTEXITCODE) { throw 'Wrong base' }
+          $expected = @('.github/workflows/cb03-accessibility-01.yml','frontend/cb03-g3-visual-lab.html','frontend/scripts/cb03-accessibility-01.mjs','frontend/src/components/CrownBot/CrownBotGuidedActionsG3.tsx')
+          $actual = @(git diff --name-only bee7e6e03796d9d1d30edab7f7f8b32a333d1d4a HEAD)
+          if (Compare-Object $expected $actual) { throw 'Unexpected delta' }
+          Write-Host "CB03_A11Y_HEAD=$env:GITHUB_SHA"
+          Push-Location frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          node --check scripts/cb03-accessibility-01.mjs
+          if ($LASTEXITCODE) { throw 'Syntax check failed' }
+          Pop-Location
+          $tools = Join-Path $env:RUNNER_TEMP 'cb03-browser-tools'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE) { throw 'Browser tooling failed' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'cb03-browsers'
+          node "$tools/node_modules/playwright-core/cli.js" install chromium
+          if ($LASTEXITCODE) { throw 'Chromium download failed' }
+          "DC_BROWSER_TOOLS=$tools" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
+      - name: Native Chrome zoom and keyboard, synthetic responses only
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "cb03-a11y-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path $root) { throw 'Expected fresh directory' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:DC_LAB_ROOT=$root
+          $env:DC_EVIDENCE=Join-Path $env:RUNNER_TEMP 'cb03-a11y-evidence'
+          New-Item -ItemType Directory -Path $env:DC_EVIDENCE | Out-Null
+          "DC_LAB_ROOT=$root" >> $env:GITHUB_ENV
+          $env:VITE_CB03_G3_VISUAL_LAB='true'
+          $env:VITE_CB03_G4_NATIVE_A11Y_LAB='true'
+          $env:VITE_CROWN_BOT_CB03_G3_ENABLED='true'
+          $env:VITE_CROWN_BOT_CB03_CHAT_ENABLED='false'
+          $env:VITE_API_URL='http://127.0.0.1:5173'
+          $env:VITE_ENABLE_HTTPS='false'
+          $vite=$null
+          try {
+            $vite=Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -PassThru -WindowStyle Hidden
+            node frontend/scripts/cb03-accessibility-01.mjs
+            if ($LASTEXITCODE) { throw 'Native qualification failed' }
+            git diff --exit-code HEAD
+            if ($LASTEXITCODE) { throw 'Checkout changed' }
+          } finally {
+            if ($vite -and -not $vite.HasExited) { Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb03-accessibility-01-synthetic
+          path: ${{ runner.temp }}/cb03-a11y-evidence/
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Cleanup isolated LAB
+        if: always()
+        run: |
+          if ($env:DC_LAB_ROOT -and (Test-Path $env:DC_LAB_ROOT)) {
+            $expected=Join-Path $env:RUNNER_TEMP "cb03-a11y-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            if ($env:DC_LAB_ROOT -ne $expected) { throw 'Unexpected cleanup target' }
+            Remove-Item -LiteralPath $expected -Recurse -Force
+          }
