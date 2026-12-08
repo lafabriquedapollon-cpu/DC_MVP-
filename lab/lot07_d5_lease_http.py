@@ -239,7 +239,7 @@ def run_lease_tests(base,h,hdr,t,raw,raw2,ft,fraw,lt,p,cid,p2,cid2,
                   post("consume",k,headers=hh).status_code==401)
         check("CLINICAL_DIGEST_UNCHANGED",clinical_digest()==original_digest)
         check("PROCESS_UID_NONROOT",os.geteuid()!=0)
-        assert len(results)==16
+        assert len(results)==17
     finally:
         book.invalidate()
         for q in peers:stop(q)
