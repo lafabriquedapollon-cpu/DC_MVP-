@@ -4,10 +4,11 @@ Existing product capture unchanged; private synthetic staging only.
 import io,json,os,re,shutil,subprocess,sys,tempfile
 from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
 from lab.lot05_r22_iam import guard,network_guard,sha
 from lab.lot05_r29_convergence import seed_extra,native_hold
-MARKS=("REGISTER","MIXED","SOURCE_PLAN","LEGACY_DEFAULT_REFUSED","MISSING_SOURCE",
-       "EXTERNAL_ROOT_REFUSED","SOURCE_STAGE","CHANGED_SOURCE_REFUSED","CROSS_TENANT_REFUSED",
+MARKS=("REGISTER","MIXED","CONTEXT_TYPES","SOURCE_PLAN","LEGACY_DEFAULT_REFUSED","MISSING_SOURCE",
+       "EXTERNAL_ROOT_REFUSED","SOURCE_STAGE","CHANGED_SOURCE_REFUSED","CROSS_TENANT_REFUSED","CONTEXT_ABSENT_REFUSED","CONTEXT_CROSS_TENANT_REFUSED",
        "ENTRY","READBACK","LEGACY_PRODUCT_PATH","CORRUPT_RESTORED_REFUSED","HOLD","SOURCE_UNCHANGED","NO_NETWORK")
 def need(ok,label):
     if not ok:
@@ -81,11 +82,38 @@ def worker():
         offline._sidecars(source)
     write("UPDATE actes SET attachments=? WHERE id=901",(json.dumps([url]),))
     write("UPDATE actes SET attachments=? WHERE id=902",(json.dumps([storage.PREFIX+n1,storage.PREFIX+n2]),))
+    # Add three historical context witnesses, one per resource kind, under
+    # distinct already-used synthetic pairing rows. Never create live rights.
+    with closing(pair._open_db(source,key)) as c:
+        c.execute("PRAGMA foreign_keys=ON")
+        resources={}
+        for kind,table in (("panoramic","panoramic_analyses"),("document","document_archives"),("appointment","appointments")):
+            rid,=c.execute("SELECT id FROM "+table+" WHERE patient_id=?",(a["patient"],)).fetchone()
+            resources[kind]=rid
+        original_pair,=c.execute("SELECT pairing_id FROM mobile_bridge_contexts WHERE employer_id=?",(a["tenant"],)).fetchone()
+        for i,(kind,rid) in enumerate(resources.items(),930):
+            c.execute("""INSERT INTO zka_pairing_tokens
+                (id,token,employer_id,user_id,public_id,master_key,role,expires_at,used_at,created_at)
+                SELECT ?,?,employer_id,user_id,?,master_key,role,expires_at,created_at,created_at
+                FROM zka_pairing_tokens WHERE id=?""",(i,str(uuid4()),uuid4().hex[:16],original_pair))
+            need(c.execute("""INSERT INTO mobile_bridge_contexts
+                (id,context_key,pairing_id,employer_id,target_user_id,device_id,resource_type,resource_id,created_at)
+                SELECT ?,?,?,employer_id,target_user_id,device_id,?,?,created_at
+                FROM mobile_bridge_contexts WHERE employer_id=? AND resource_type='patient'""",
+                (i,str(uuid4()),i,kind,rid,a["tenant"])).rowcount==1,"CONTEXT_INSERT")
+        c.commit()
+    offline._sidecars(source)
     os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1",DC_R30B_DOCUMENT_CONTEXT_LAB="1")
     schema,rows=offline.inventory(source,key,check_scope=False)
     populated={n for n,v in rows.items() if v}
     need(len(rows)==130 and len(populated)==51,"MIXED")
     mark("MIXED")
+    with closing(offline._conn(source,key)) as c:
+        from lab.lot05_r30_reference_contract import document_context
+        need(document_context(c)["d.context_resources"]==5,"CONTEXT_COUNT")
+        actual=dict(c.execute("SELECT resource_type,resource_id FROM mobile_bridge_contexts WHERE employer_id=?",(a["tenant"],)))
+        need(actual=={"patient":a["patient"],**resources},"CONTEXT_EXACT")
+    mark("CONTEXT_TYPES")
     with closing(offline._conn(source,key)) as c:
         bindings={n:v for n,v in plan(c).items() if not storage.CANON.fullmatch(n)}
         cabinet,=c.execute("SELECT id FROM cabinet_configs").fetchone()
@@ -113,7 +141,7 @@ def worker():
     mark("SOURCE_STAGE")
     os.environ["DC_R30FINAL_LEGACY_LAB"]="1"
     refs,files=references(source,media,key)
-    need(refs["bc.legacy_attachments"]==2 and refs["bc.canonical_attachments"]==1 and
+    need(refs["d.context_resources"]==5 and refs["bc.legacy_attachments"]==2 and refs["bc.canonical_attachments"]==1 and
          all(files[n]==v for n,v in originals.items()),"SOURCE_REFS")
     changed=oldroot/"actes"/n1
     changed.write_bytes(pdf+b"x")
@@ -131,8 +159,25 @@ def worker():
             refused(lambda:references(source,media,key),"A3_LEGACY_PRACTITIONER_TENANT")
         finally:
             shutil.copyfile(saved,source)
+        need(sha(source)==original,"SOURCE_RESET_DB")
+        mark("CROSS_TENANT_REFUSED")
+        for i in (930,931,932):
+            try:
+                write("UPDATE mobile_bridge_contexts SET resource_id=? WHERE id=?",(999999999,i))
+                refused(lambda:references(source,media,key),"A3_RESOURCE_MISSING")
+            finally:
+                shutil.copyfile(saved,source)
+        mark("CONTEXT_ABSENT_REFUSED")
+        for kind,rid in resources.items():
+            try:
+                write("UPDATE mobile_bridge_contexts SET resource_type=?,resource_id=? WHERE employer_id=?",
+                      (kind,rid,b["tenant"]))
+                refused(lambda:references(source,media,key),
+                        "R30_CONTEXT_APPOINTMENT_TENANT" if kind=="appointment" else "A3_PATIENT_TENANT")
+            finally:
+                shutil.copyfile(saved,source)
+        mark("CONTEXT_CROSS_TENANT_REFUSED")
     need(sha(source)==original,"SOURCE_RESET_DB")
-    mark("CROSS_TENANT_REFUSED")
     entry._guard()
     result=BackupService.backup_active_database()
     blockers=sorted(populated-offline.REVIEWED)
