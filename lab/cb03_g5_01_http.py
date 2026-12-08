@@ -88,6 +88,8 @@ uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[1]),lifespan="off",
 @contextmanager
 def server():
     service=RestartableServer()
+    # Close the bootstrap/seed pool before opening the separate API process.
+    engine.dispose()
     service.start()
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{service.port}",trust_env=False,timeout=30) as client:
@@ -154,8 +156,26 @@ def connect(client,label):
         need(enroll.status_code==200 and bool(client.cookies.get("dc_workstation")),"ENROLL_"+label)
     else:
         need(enroll.status_code==403 and not client.cookies.get("dc_workstation"),"ENROLL_OWNER_ONLY_"+label)
+@contextmanager
+def oracle_session():
+    # Independent observer must not reuse a pre-fork/pre-write SQLCipher
+    # connection across transactions in a different process. Never retry a
+    # failing assertion or mutate product DB settings to obtain a green result.
+    if kind=="sqlcipher":
+        engine.dispose()
+    try:
+        with database.SessionLocal() as db:
+            if kind=="sqlcipher":
+                conn=db.connection()
+                dbfile=next(row[2] for row in conn.exec_driver_sql("PRAGMA database_list") if row[1]=="main")
+                assert Path(dbfile).resolve()==root/"race.db","Oracle target mismatch"
+            yield db
+    finally:
+        if kind=="sqlcipher":
+            engine.dispose()
+
 def counts():
-    with database.SessionLocal() as db:
+    with oracle_session() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
 def browser_fue(primary, day, owner_client, competitor, service):
@@ -277,7 +297,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_be_visible()
                         expect(confirm).to_be_disabled()
                         need(data["status"]=="prepared" and data["executable"] is False and counts()==(before[0],before[1]+1,before[2]),"BROWSER_NO_WRITE_BEFORE_CONSENT_"+name)
-                        with database.SessionLocal() as db:
+                        with oracle_session() as db:
                             action=db.get(models.BotPendingAction,action_id)
                             need(action.status=="prepared" and action.user_id==actor_id and action.employer_id==owner_id,"BROWSER_SCOPED_PREPARATION_"+name)
                             if mode=="status":
@@ -298,7 +318,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         expect(confirm).to_have_count(0)
                         after=counts()
                         need(after==(before[0]+(mode=="appointment"),before[1]+1,before[2]+1),"BROWSER_ATOMIC_COUNTS_"+name)
-                        with database.SessionLocal() as db:
+                        with oracle_session() as db:
                             action=db.get(models.BotPendingAction,action_id)
                             row=db.get(models.Appointment,appt)
                             audit=db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=action_id,user_id=actor_id,employer_id=owner_id).count()
@@ -351,7 +371,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             need(competitor.get("/api/bot/guided/actions/"+life_id).status_code==404,"LIFE_OTHER_ACTOR_GET_DENIED_"+life)
                             need(competitor.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==404,"LIFE_OTHER_ACTOR_CONFIRM_DENIED_"+life)
                             need(owner_client.post("/api/bot/execute",json={"pending_action_id":life_id}).status_code==409,"LIFE_LEGACY_EXECUTE_DENIED_"+life)
-                            with database.SessionLocal() as db:
+                            with oracle_session() as db:
                                 action=db.get(models.BotPendingAction,life_id)
                                 need(action.status=="prepared" and action.expires_at>datetime.utcnow(),"LIFE_REAL_TTL_"+life)
                                 action.expires_at=datetime.utcnow()-timedelta(seconds=1)
@@ -379,7 +399,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_be_visible()
                             expect(confirm).to_be_disabled()
                             need(counts()==(before[0],before[1]+1,before[2]),"NEG_NO_WRITE_BEFORE_CONSENT_"+name)
-                            with database.SessionLocal() as db:
+                            with oracle_session() as db:
                                 action=db.get(models.BotPendingAction,aid)
                                 need(action.status=="prepared" and action.user_id==actor_id and action.employer_id==owner_id,"NEG_SCOPED_PREPARATION_"+name)
                             shot(name+"-prepared")
@@ -413,7 +433,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(draft).to_be_disabled()
                             need(success_text.count()==prior_success,"NEG_NO_OPTIMISTIC_SUCCESS_"+name)
                             need(counts()==expected_counts,"NEG_ATOMIC_COUNTS_"+name)
-                            with database.SessionLocal() as db:
+                            with oracle_session() as db:
                                 action=db.get(models.BotPendingAction,aid)
                                 audits=db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=aid,user_id=actor_id,employer_id=owner_id).count()
                                 if scenario=="lost_ack":
@@ -445,7 +465,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                                 service.start()
                                 need(service.process.pid!=old_pid,"OUTAGE_NEW_API_PROCESS")
                                 engine.dispose()
-                                with database.SessionLocal() as db:
+                                with oracle_session() as db:
                                     action=db.get(models.BotPendingAction,aid)
                                     row=db.get(models.Appointment,receipt["appointment_id"])
                                     need(action.status=="executed" and action.params_json["_cb03_receipt"]==receipt and row.employer_id==owner_id and db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=aid).count()==1,"OUTAGE_RESTART_DURABLE")
@@ -508,7 +528,14 @@ try:
             need(r.status_code==200,"SECRETARY_EXPLICIT_PRACTITIONER")
             j=r.json();a=j["preparation_id"]
             need(j["status"]=="prepared" and j["executable"] is False and j["summary"]["praticien_id"]==owner_id and j["summary"]["resource_id"] is None,"SERVER_SUMMARY")
-            need(counts()==(before[0],before[1]+1,before[2]),"NO_CLINICAL_WRITE_PREPARE")
+            observed=counts()
+            expected=(before[0],before[1]+1,before[2])
+            report["firstPrepareOracle"]={"before":before,"expected":expected,"observed":observed}
+            print("G501_FIRST_PREPARE_COUNTS",kind,before,expected,observed,flush=True)
+            need(observed==expected,"NO_CLINICAL_WRITE_PREPARE")
+            with oracle_session() as db:
+                row=db.get(models.BotPendingAction,a)
+                need(row is not None and row.status=="prepared" and row.user_id==secretary_id and row.employer_id==owner_id and "_cb03_receipt" not in row.params_json,"FIRST_PREPARE_INDEPENDENT_ROW")
             r=clients["foreign"].post("/api/bot/guided/confirm",json={"preparation_id":a,"confirm":True})
             need(r.status_code==404,"CROSS_TENANT_CONFIRM_DENIED")
             r=sec.post("/api/bot/guided/confirm",json={"preparation_id":a,"confirm":True})
@@ -526,7 +553,7 @@ try:
             need(r.status_code==200 and r.json()["result"]["status"]=="EN_SALLE_ATTENTE","SECRETARY_STATUS_CONFIRM")
             r=sec.get("/api/bot/guided/actions/"+a)
             need(r.status_code==200 and r.json()["result"]["status"]=="EN_SALLE_ATTENTE","STATUS_RECEIPT")
-            with database.SessionLocal() as db:
+            with oracle_session() as db:
                 row=db.get(models.Appointment,appt)
                 need(row.status==models.AppointmentStatus.EN_SALLE_ATTENTE and row.clinical_revision>j["summary"]["expected_revision"],"STATUS_PERSISTED_REVISION")
             need(counts()==(after[0],after[1]+1,after[2]+1),"STATUS_ONE_AUDIT_NO_NEW_RDV")
@@ -548,7 +575,7 @@ try:
             win=owner.post("/api/bot/guided/confirm",json={"preparation_id":one["preparation_id"],"confirm":True})
             need(win.status_code==200 and win.json()["result"]["status"]=="EN_SALLE_ATTENTE","LIFE_STALE_WINNER")
             need(sec.post("/api/bot/guided/confirm",json={"preparation_id":two["preparation_id"],"confirm":True}).status_code==409,"LIFE_STALE_LOSER_409")
-            with database.SessionLocal() as db:
+            with oracle_session() as db:
                 row=db.get(models.Appointment,stale_appt)
                 loser=db.get(models.BotPendingAction,two["preparation_id"])
                 need(row.status.name=="EN_SALLE_ATTENTE" and row.clinical_revision>one["summary"]["expected_revision"] and loser.status=="prepared" and "_cb03_receipt" not in loser.params_json,"LIFE_STALE_ROLLBACK")
