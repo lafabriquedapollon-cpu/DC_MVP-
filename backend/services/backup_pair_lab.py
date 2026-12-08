@@ -145,9 +145,28 @@ def _recover_media(source: Path, scratch: Path, expected: dict) -> Path:
             raise ValueError("PAIR_MEDIA_MEMBERS")
         for info in infos:
             target = output / info.filename
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(info) as src, target.open("xb") as dst:
-                shutil.copyfileobj(src, dst, length=1024**2)
+            if os.name == "nt":
+                # The attested scratch root inherits the existing single-SID ACL.
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, target.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024**2)
+            else:
+                # Never inherit a permissive umask or archive mode bits.
+                # mkdir(parents=True, mode=0700) does NOT apply mode to
+                # intermediate directories, so create each component explicitly.
+                directory = output
+                for component in target.relative_to(output).parts[:-1]:
+                    directory = directory / component
+                    directory.mkdir(mode=0o700, exist_ok=True)
+                    mode = directory.lstat().st_mode
+                    if not stat.S_ISDIR(mode) or stat.S_IMODE(mode) != 0o700:
+                        raise ValueError("PAIR_MEDIA_PRIVATE_DIR")
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                             getattr(os, "O_NOFOLLOW", 0), 0o600)
+                with os.fdopen(fd, "wb") as dst, z.open(info) as src:
+                    if stat.S_IMODE(os.fstat(dst.fileno()).st_mode) != 0o600:
+                        raise ValueError("PAIR_MEDIA_PRIVATE_FILE")
+                    shutil.copyfileobj(src, dst, length=1024**2)
     if _inventory(output) != expected:
         raise ValueError("PAIR_MEDIA_CONTENT")
     return output
