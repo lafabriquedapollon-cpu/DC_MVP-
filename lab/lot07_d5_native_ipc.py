@@ -1,0 +1,224 @@
+"""ALT02 isolated process transport LAB. Never accepts clinical content.
+Only inherited standard pipes; no listener, DB, credential, or product integration."""
+import hashlib
+import json
+import os
+import queue
+import secrets
+import sys
+import threading
+import time
+from lot07_d5_native_target import Rect, Monitor, WindowState, Observation, TargetGate, NativeWindows
+
+MAX = 16384
+LEASE = 2.0
+CONTEXT = hashlib.sha256(b"ALT02 synthetic context only").hexdigest()
+MARKER = "SYNTHETIC LAB — NO PATIENT DATA"
+
+def unique(pairs):
+    result = {}
+    for k, v in pairs:
+        if k in result:
+            raise ValueError("DUPLICATE_KEY")
+        result[k] = v
+    return result
+
+def decode(line):
+    if not line:
+        raise EOFError("EOF")
+    if len(line) > MAX or not line.endswith(b"\n"):
+        raise ValueError("FRAME_SIZE_OR_TRUNCATED")
+    def bad_constant(_):
+        raise ValueError("INVALID_CONSTANT")
+    value = json.loads(line.decode("ascii"), object_pairs_hook=unique,
+                       parse_constant=bad_constant)
+    if type(value) is not dict:
+        raise ValueError("FRAME_TYPE")
+    return value
+
+def send(stream, value):
+    wire = json.dumps(value, ensure_ascii=True, allow_nan=False,
+                      separators=(",", ":")).encode("ascii") + b"\n"
+    if len(wire) > MAX:
+        raise ValueError("FRAME_SIZE")
+    stream.write(wire)
+    stream.flush()
+
+class Inbox:
+    def __init__(self, stream):
+        self.q = queue.Queue(maxsize=8)
+        self.failed = threading.Event()
+        def read():
+            try:
+                while True:
+                    line = stream.readline(MAX+1)
+                    try:
+                        self.q.put_nowait(line)
+                    except queue.Full:
+                        self.failed.set()
+                        return
+                    if not line or len(line)>MAX or not line.endswith(b"\n"):
+                        return
+            except Exception:
+                self.failed.set()
+        threading.Thread(target=read, daemon=True).start()
+
+    def get(self, timeout):
+        if self.failed.is_set():
+            raise ValueError("INBOX_FAILED")
+        line = self.q.get(timeout=timeout)
+        if self.failed.is_set():
+            raise ValueError("INBOX_FAILED")
+        return decode(line)
+
+def valid_frame(value, nonce, seq):
+    if (set(value) != {"v","nonce","seq","context","op"} or
+            type(value["v"]) is not int or value["v"] != 1 or
+            type(value["seq"]) is not int or value["seq"] != seq or
+            type(value["nonce"]) is not str or value["nonce"] != nonce or
+            value["context"] != CONTEXT or
+            value["op"] not in ("arm","ping","revoke","loss","stall")):
+        raise ValueError("FRAME_CONTRACT")
+    return value["op"]
+
+class Surface:
+    """Real hidden native windows; dual display observations are LAB fixtures only."""
+    def __init__(self, mode):
+        self.mode = mode
+        self.n = NativeWindows()
+        self.cleared = False
+        self.staged = False
+        self.loss = False
+        try:
+            a = self.n.monitors()[0].work
+            if a.right-a.left < 200 or a.bottom-a.top < 200:
+                raise RuntimeError("WORK_AREA")
+            self.parent = self.n.create_hidden(Rect(a.left+10,a.top+10,a.left+100,a.top+100))
+            self.child = self.n.create_hidden(Rect(a.left+110,a.top+10,a.left+190,a.top+100))
+            self.real = self.n.observe(self.parent,self.child)
+            if self.real.practitioner.monitor != self.real.recipient.monitor:
+                raise RuntimeError("LAB_SAME_SCREEN_EXPECTED")
+        except Exception:
+            self.n.destroy_all()
+            raise
+
+    def observe(self):
+        current = self.n.observe(self.parent,self.child)
+        if current != self.real:
+            raise RuntimeError("REAL_NATIVE_CHANGE")
+        if self.mode == "native":
+            return current
+        # Explicitly artificial topology, bound to actual own-process HWNDs.
+        # No native dual-screen PASS can be inferred from these coordinates.
+        a = Monitor(1,Rect(0,0,1000,800),Rect(0,0,1000,760))
+        b = Monitor(2,Rect(-1200,0,0,900),Rect(-1200,0,0,860))
+        p = WindowState(self.parent,self.n.pid,1,Rect(10,10,800,700),96)
+        c = WindowState(self.child,self.n.pid,2,Rect(-1100,20,-100,700),
+                        96 if self.loss else 144)
+        return Observation((a,b),p,c)
+
+    def stage(self, marker):
+        self.n.stage_hidden_marker(self.child,marker)
+        self.staged = True
+
+    def clear(self):
+        if self.mode == "clearfail":
+            raise RuntimeError("INJECTED_CLEAR_FAILURE")
+        self.n.clear(self.child)
+        self.cleared = True
+
+    def destroy(self):
+        self.n.destroy_all()
+
+def child(mode):
+    if sys.platform != "win32":
+        raise RuntimeError("WINDOWS_ONLY")
+    surface = Surface(mode)
+    nonce = secrets.token_hex(32)
+    out = sys.stdout.buffer
+    inbox = Inbox(sys.stdin.buffer)
+    gate = TargetGate(os.getpid(),surface.parent,surface.child,
+                      surface.clear,surface.stage)
+    reason = "ERROR"
+    cleanup = False
+    failure = False
+    try:
+        send(out,{"event":"hello","pid":os.getpid(),"nonce":nonce,"mode":mode})
+        start = time.monotonic()
+        seq = 1
+        armed = False
+        while True:
+            # Poll the actual own-window state plus fixture topology every 25ms.
+            # This is not a visible UI message loop or a physical display test.
+            if armed and not gate.verify(surface.observe(),authority=True):
+                reason = "TARGET_OR_LEASE_LOST"
+                break
+            if not armed and time.monotonic()-start >= LEASE:
+                reason = "ARM_TIMEOUT"
+                break
+            try:
+                frame = inbox.get(.025)
+            except queue.Empty:
+                continue
+            except EOFError:
+                reason = "EOF"
+                break
+            except Exception:
+                reason = "INVALID_FRAME"
+                break
+            try:
+                op = valid_frame(frame,nonce,seq)
+            except Exception:
+                reason = "INVALID_FRAME"
+                break
+            seq += 1
+            if not armed:
+                if op != "arm":
+                    reason = "INVALID_STATE"
+                    break
+                if not gate.begin(surface.observe(),explicit=True,authority=True,ttl=LEASE):
+                    reason = "TARGET_DENIED"
+                    break
+                if not gate.publish(surface.observe,authority=True):
+                    reason = "PUBLISH_DENIED"
+                    break
+                armed = True
+                send(out,{"event":"armed","seq":seq-1})
+            elif op == "ping":
+                # Acknowledgement never extends the fixed local lease.
+                send(out,{"event":"ack","seq":seq-1})
+            elif op == "revoke":
+                reason = "REVOKED"
+                break
+            elif op == "loss":
+                surface.loss = True
+            elif op == "stall" and mode == "stall":
+                # Deliberate LAB fault, hidden window only. Parent must kill.
+                time.sleep(30)
+            else:
+                reason = "INVALID_STATE"
+                break
+    except Exception:
+        failure = True
+        reason = "SUPERVISOR_ERROR"
+    finally:
+        try:
+            gate.close()
+        except Exception:
+            failure = True
+            reason = "CLEAR_ERROR"
+        try:
+            surface.destroy()
+            cleanup = True
+        except Exception:
+            failure = True
+            reason = "DESTROY_ERROR"
+        send(out,{"event":"terminal","reason":reason,"staged":surface.staged,
+                  "cleared":surface.cleared,"cleanup":cleanup,"failure":failure})
+    return 1 if failure else 0
+
+if __name__ == "__main__":
+    if len(sys.argv)!=3 or sys.argv[1]!="--child" or sys.argv[2] not in (
+            "fixture","native","stall","clearfail"):
+        raise SystemExit("LAB_ONLY")
+    raise SystemExit(child(sys.argv[2]))
