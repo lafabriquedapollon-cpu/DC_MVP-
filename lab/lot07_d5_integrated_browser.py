@@ -34,8 +34,8 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         if not child.is_closed():child.wait_for_event("close",timeout=18000)
         return child.is_closed()
     def no_reopen(ctx,page):
-        # Longer than the existing heartbeat period; no unsolicited new popup.
-        page.wait_for_timeout(1000)
+        # Observe a full authorization poll interval; no unsolicited new popup.
+        page.wait_for_timeout(10000)
         return len(ctx.pages)==1
     blocked=[];errors=[]
     try:
@@ -124,4 +124,4 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         report["externalRequests"]=len(blocked);report["pageErrorCount"]=len(errors)
         (out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(f"D5_INTEGRATED_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
-    assert len(report["checks"])==17 and all(report["checks"].values())
+    assert len(report["checks"])==18 and all(report["checks"].values())
