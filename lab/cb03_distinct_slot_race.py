@@ -9,7 +9,8 @@ BASE="c5d8ecfa2be37b0753d0b894640d69af9c6a5c0d"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
-assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()==BASE
+assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_distinct_slot_race.py",".github/workflows/cb03-distinct-slot-race.yml"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -33,7 +34,33 @@ from backend.models_document_provenance_p3 import install_document_provenance_p3
 from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD,assert_database_at_current_head
 from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
 from backend.core.postgresql_alembic_baseline import bootstrap_empty_postgresql_to_head
-from backend.scripts.ci_v15_lot04_j4_http import server
+# Reuse only the public loopback transport helper, not unrelated LOT04 fixtures.
+from contextlib import contextmanager
+import time
+import uvicorn
+@contextmanager
+def server():
+    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1",0))
+    sock.listen(128)
+    port=sock.getsockname()[1]
+    instance=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,lifespan="off",
+                    access_log=False,log_level="warning",proxy_headers=False))
+    worker=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},daemon=True)
+    worker.start()
+    try:
+        deadline=time.monotonic()+20
+        while not instance.started and worker.is_alive() and time.monotonic()<deadline:
+            time.sleep(.05)
+        assert instance.started and worker.is_alive(),"HTTP start failed"
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}",trust_env=False,timeout=30) as client:
+            yield client
+    finally:
+        instance.should_exit=True
+        worker.join(20)
+        sock.close()
+        assert not worker.is_alive(),"HTTP shutdown failed"
+
 engine=database.engine
 assert engine.dialect.name==("postgresql" if kind=="postgresql" else "sqlite")
 install_document_provenance_p3()
