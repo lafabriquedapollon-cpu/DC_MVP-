@@ -3,7 +3,7 @@ The independent local anchor binds evidence, never grants startup authority.
 Simultaneous rollback of both stores is outside its guarantee.
 """
 import os,re,shutil,sqlite3,subprocess,sys,tempfile
-from contextlib import closing
+from contextlib import closing,ExitStack
 from datetime import datetime
 from pathlib import Path
 from lab.lot05_r22_iam import guard,network_guard,sha,mkdir,uid,seed
@@ -58,6 +58,14 @@ def bound_evidence(path,identity,target):
         return False
 
 def marks(group):
+    if group=="trust":
+        base=marks("global")
+        a=base.index("ANCHOR_PENDING")+1
+        b=base.index("ANCHOR_SEALED")+1
+        return (base[:a]+("TPM_BASELINE","TPM_PENDING","TPM_PENDING_REPLAY_DENIED")
+                +base[a:b]+("TPM_SEALED","TPM_LOCAL_TRIPLE_REPLAY_DENIED","TPM_SAME_GENERATION_TAMPER_DENIED",
+                           "TPM_RESTART","TPM_NV_WRITE_DENIED","TPM_NV_DELETE_DENIED",
+                           "TPM_INTERCOMMIT_DENIED","TPM_UNAVAILABLE_DENIED")+base[b:])
     if group=="global":
         from lab.lot05_r24_global import STAGES
         checks=tuple(g.upper()+"_"+label for g in ("mobile","station","remote","pocket")
@@ -123,6 +131,9 @@ def run_child(mode,tenant,group):
     need(p.returncode==(74 if mode=="after" else 73),"CHILD_EXIT")
 
 def worker(group):
+    trust=group=="trust"
+    if trust:
+        group="global"
     from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
     from backend.core.key_material import sqlcipher_passphrase
     from backend.core.runtime_supervisor import RuntimeSupervisor
@@ -146,7 +157,7 @@ def worker(group):
     media=root/"rehearsal-media"
     lease=RuntimeSupervisor(8765,runtime_dir=root/"runtime").try_acquire_instance()
     need(lease is not None,"LEASE")
-    with lease:
+    with lease,ExitStack() as stack:
         need(set(FAMILIES["D"])=={t for g in GROUPS.values() for t in g} and len(FAMILIES["D"])==23,"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as db:
@@ -213,6 +224,10 @@ def worker(group):
         anchor_create(anchor,installation)
         need(not bound_evidence(anchor,installation,target),"PENDING")
         mark("ANCHOR_PENDING")
+        if trust:
+            from lab.lot05_r24_trust import Trust
+            trust_lab=Trust(base,installation,old,target,anchor)
+            stack.callback(trust_lab.close)
         boundaries=("mobile","station","pocket","remote") if group=="global" else ("before",)
         for boundary in boundaries:
             run_child(boundary,a["tenant"],group)
@@ -308,6 +323,8 @@ def worker(group):
         anchor_seal(anchor,installation,target)
         need(bound_evidence(anchor,installation,target),"SEALED")
         mark("ANCHOR_SEALED")
+        if trust:
+            trust_lab.after_commit()
         need(not bound_evidence(anchor,installation,old),"OLD_DB")
         mark("OLD_DB_DENIED")
         need(not bound_evidence(base/"missing.sqlite",installation,target),"MISSING")
@@ -330,7 +347,7 @@ def worker(group):
             assert_private_tree(root)
         need(not attempts,"NETWORK")
         mark("NO_NETWORK")
-    print("R24_"+group.upper()+"_COMPLETE_KEEP_HOLD",flush=True)
+    print("R24_"+("TRUST" if trust else group.upper())+"_COMPLETE_KEEP_HOLD",flush=True)
 
 def launch(group):
     from lab.lot05_j44full_windows_envelope import environment
@@ -368,7 +385,7 @@ def launch(group):
 
 if __name__=="__main__":
     try:
-        groups=("pocket","mobile","station","remote","global")
+        groups=("pocket","mobile","station","remote","global","trust")
         if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in groups:
             worker(sys.argv[2])
         elif len(sys.argv)==5 and sys.argv[1]=="mutate" and sys.argv[4] in groups:
