@@ -198,6 +198,21 @@ def counts():
     with oracle_session() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
+def document_oracle():
+    # Count and hash complete rows, not just document counts; never export row
+    # contents. All tables belong to the already-attested synthetic lab DB.
+    with oracle_session() as db:
+        connection=db.connection()
+        names=sa.inspect(connection).get_table_names()
+        selected=[n for n in names if any(k in n.lower() for k in ("document","prescription","devis","quote","invoice","payment","honorair","accounting","patient","appointment","bot_pending","bot_session","audit_log"))]
+        assert "bot_pending_actions" in selected and any("document" in n for n in selected)
+        metadata=sa.MetaData()
+        out={}
+        for name in sorted(selected):
+            table=sa.Table(name,metadata,autoload_with=connection)
+            rows=sorted(json.dumps(dict(row._mapping),sort_keys=True,default=str,ensure_ascii=False) for row in connection.execute(sa.select(table)))
+            out[name]=(len(rows),hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest())
+        return out
 def browser_fue(primary, day, owner_client, competitor, service):
     """Actual G5 component -> FastAPI -> independent DB reads; no clinical API stubs."""
     from playwright.sync_api import sync_playwright, expect
@@ -301,6 +316,28 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         file=label+".png"
                         page.screenshot(path=str(evidence/file))
                         report["browser"]["screenshots"].append({"file":file,"sha256":hashlib.sha256((evidence/file).read_bytes()).hexdigest()})
+                    # The existing G5 pilot explicitly does NOT open documents.
+                    # This is a fail-closed regression, not proof of delivery.
+                    for doc in ("devis","ordonnance"):
+                        initial=document_oracle()
+                        calls.clear()
+                        attempts=[]
+                        def capture_write(req):
+                            u=urlsplit(req.url)
+                            if f"{u.scheme}://{u.netloc}"==base and req.method not in ("GET","HEAD","OPTIONS"):
+                                attempts.append((req.method,u.path))
+                        page.on("request",capture_write)
+                        refusal=panel.get_by_text("Crown Bot : Pour un RDV : « Prépare un RDV demain 10h pour Mme Benali contrôle ». Pour un statut : « Statut RDV 32 en fauteuil ». Je ne peux pas exécuter d’autres demandes dans ce pilote sécurisé.",exact=True)
+                        previous=refusal.count()
+                        draft.fill(f"Ouvrir un {doc} pour Mme Benali" if doc=="devis" else "Ouvrir une ordonnance pour Mme Benali")
+                        submit.click()
+                        expect(refusal).to_have_count(previous+1)
+                        expect(confirm).to_have_count(0)
+                        expect(page.locator("[data-cb03-g501-workspace]")).to_be_visible()
+                        need(not attempts and not calls and document_oracle()==initial,"DOC_CURRENT_G5_REFUSAL_"+role+"_"+doc)
+                        page.remove_listener("request",capture_write)
+                        shot("doc-current-refusal-"+role+"-"+doc)
+                    report["browser"]["documentOpening"]="UNIMPLEMENTED_G5_FAIL_CLOSED_ONLY"
                     appt=None
                     for mode in ("appointment","status"):
                         name=role+"_"+mode
@@ -537,6 +574,24 @@ try:
             day=(datetime.now(ZoneInfo(settings.CROWN_BOT_CABINET_TIMEZONE))+timedelta(days=22)).date()
             while day.weekday()!=0:day+=timedelta(days=1)
             def payload(date):return {"utterance":f"Prépare un RDV le {date.isoformat()} à 10h pour Mme Benali contrôle","duration_minutes":30}
+            # Qualify the existing deterministic /devis preview independently.
+            # Never invoke the legacy prescription suggestion or execute route.
+            doc_before=document_oracle()
+            owner=clients["owner"]
+            preview="/api/bot/workflows/preview"
+            request={"messages":["/devis","Mme Benali","couronne","CONFIRMER"]}
+            pending=owner.post(preview,json={"messages":request["messages"][:-1]})
+            need(pending.status_code==200 and pending.json()["status"]=="confirmation_required" and pending.json()["proposal"] is None,"DOC_PREVIEW_NO_PROPOSAL_WITHOUT_CONFIRM")
+            proposed=owner.post(preview,json=request)
+            need(proposed.status_code==200,"DOC_PREVIEW_REAL_HTTP")
+            data=proposed.json()
+            need(data["status"]=="proposal_only" and data["proposal"]["type"]=="OPEN_DEVIS_EDITOR" and "preparation_id" not in data and "pending_action_id" not in data and "redirect_url" not in data and "redirect_url" not in data["proposal"],"DOC_PREVIEW_NONEXECUTABLE_ONLY")
+            for actor in ("secretary","denied"):
+                need(clients[actor].post(preview,json=request).status_code==403,"DOC_PREVIEW_PERMISSION_DENIED_"+actor)
+            need(clients["foreign"].post(preview,json=request).status_code==404,"DOC_PREVIEW_FOREIGN_PATIENT_DENIED")
+            need(owner.post(preview,json={"messages":["/ordonnance","Mme Benali"]}).status_code==422,"DOC_PRESCRIPTION_PREVIEW_UNSUPPORTED")
+            need(document_oracle()==doc_before,"DOC_PREVIEW_NO_DB_MUTATION")
+            report["documentAudit"]={"devisPreview":"NONEXECUTABLE_ONLY","ordonnancePreview":"UNSUPPORTED","g5Opening":"NOT_IMPLEMENTED","businessTablesObserved":len(doc_before),"verdict":"FUNCTIONAL_GAP_NOT_CLOSED"}
             sec=clients["secretary"]; before=counts()
             r=sec.post("/api/bot/guided/prepare-appointment",json=payload(day))
             need(r.status_code==422 and counts()==before,"SECRETARY_NO_PRACTITIONER_FAIL_CLOSED")
