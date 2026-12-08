@@ -125,22 +125,29 @@ with tempfile.TemporaryDirectory(prefix="lot07-parity-",dir=runner) as tmp:
             self.browser(req,data)
             folder=Path(tempfile.mkdtemp(dir=root,prefix="pdf-"))
             for renderer in ("weasyprint","reportlab"):
-                pdf=render_lab_pdf(data,folder,renderer)
-                with pymupdf.open(pdf) as doc:
-                    self.assertGreater(len(doc),0)
-                    text=" ".join(" ".join(page.get_text().split()) for page in doc)
-                    self.assertIn("LAB NON CLINIQUE",text);self.assertIn("INCOMPLETE",text)
-                    self.assertIn(method,text);self.assertNotIn("987654321",text)
-                    # Extract real visible PDF text by row bounding box, not embedded metadata.
-                    for row in data["rows"]:
-                        matches=[]
-                        for page in doc:
-                            for rect in page.search_for(row["display"]):
-                                band=pymupdf.Rect(0,rect.y0-5,page.rect.width,rect.y1+5)
-                                line=page.get_textbox(band)
-                                if row["label"] in line:matches.append(line)
-                        self.assertEqual(len(matches),1,(renderer,row,matches,text))
-                        self.assertIn("V2",matches[0]);self.assertIn("LAB NON CLINIQUE",matches[0])
+                with self.subTest(renderer=renderer):
+                    pdf=render_lab_pdf(data,folder,renderer)
+                    with pymupdf.open(pdf) as doc:
+                        self.assertGreater(len(doc),0)
+                        text=" ".join(" ".join(page.get_text().split()) for page in doc)
+                        self.assertIn("LAB NON CLINIQUE",text)
+                        # The actual HTML template localizes the state; ReportLab prints the enum.
+                        self.assertIn("DOCUMENT CLINIQUE INCOMPLET" if renderer=="weasyprint" else "État documentaire : INCOMPLETE",text)
+                        self.assertIn("CLINICAL_AUTHORITY_FALSE",text)
+                        self.assertIn(f"ÉTUDE CÉPHALO ID : {sid} | RÉVISION : {req['revision']}",text.upper())
+                        self.assertIn("LAB NON CLINIQUE | "+method+" | "+(plane or "NONE"),text)
+                        self.assertNotIn("987654321",text)
+                        # Extract real visible PDF text by row bounding box, not embedded metadata.
+                        for row in data["rows"]:
+                            matches=[]
+                            for page in doc:
+                                for rect in page.search_for(row["display"]):
+                                    band=pymupdf.Rect(0,rect.y0-5,page.rect.width,rect.y1+5)
+                                    line=page.get_textbox(band)
+                                    if row["label"] in line:matches.append(line)
+                            self.assertEqual(len(matches),1,(renderer,row,matches,text))
+                            self.assertIn(row["label"]+" V2"," ".join(matches[0].split()))
+                            self.assertIn("LAB NON CLINIQUE"," ".join(matches[0].split()))
             with Session(engine) as db:
                 self.assertEqual(db.get(models.CephaloAnalysis,sid).angles_data[KEY],entry)
         def test_steiner_full(self):self.positive("STEINER",None,{"ANB":2,"SNA":82,"SNB":80})
