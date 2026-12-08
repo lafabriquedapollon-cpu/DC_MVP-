@@ -71,4 +71,55 @@ def references(db,media,key):
                 raise ValueError("R30_ATTACHMENT_AUTH") from None
             need(name.endswith("."+suffix),"ATTACHMENT_FORMAT")
         counts["bc.canonical_attachments"]=len(attachments)
+        if os.environ.get("DC_R30B_DOCUMENT_CONTEXT_LAB")=="1":
+            counts.update(document_context(c))
     return counts,files
+
+def document_context(c):
+    """R30-B: narrow local-document shape and historical context resource links.
+    No access-time, expiry, identity activation, or renderer authorization claims.
+    """
+    from lab.lot05_j44full_admission import strict_json
+    from lab.lot05_j44a3_r71_documents import plain,design,template
+    from backend import schemas
+    from backend.seed_templates import get_classic_design
+    import json
+    expected=schemas.DesignConfig.model_validate(get_classic_design()).model_dump(mode="json")
+    users={row[0] for row in c.execute("SELECT id FROM users")}
+    totals={"b.templates":0,"b.document_json":0,"d.context_resources":0}
+    for owner,system,html,raw in c.execute("SELECT user_id,is_system,body_html,design_config FROM document_templates"):
+        need(system in (0,1),"TEMPLATE_SYSTEM")
+        template(owner,bool(system),users)
+        plain(html)
+        obj=strict_json(raw)
+        design(obj)
+        # Only the already qualified pinned classic design; arbitrary CSS/font
+        # and external resource-bearing templates are not admitted by this LAB.
+        need(json.dumps(obj,sort_keys=True)==json.dumps(expected,sort_keys=True),"TEMPLATE_DESIGN_UNQUALIFIED")
+        totals["b.templates"]+=1
+    for pid,aid,raw in c.execute("SELECT patient_id,analysis_id,clinical_data FROM document_archives"):
+        if raw is None:
+            continue
+        obj=strict_json(raw)
+        need(type(obj) is dict and set(obj)=={"cephalo_analysis_id"}
+             and type(obj["cephalo_analysis_id"]) is int and obj["cephalo_analysis_id"]>0
+             and obj["cephalo_analysis_id"]==aid,"DOCUMENT_JSON_UNQUALIFIED")
+        same_patient(c,"cephalo_analyses",aid,pid)
+        totals["b.document_json"]+=1
+    for tenant,kind,rid in c.execute("SELECT employer_id,resource_type,resource_id FROM mobile_bridge_contexts"):
+        need(type(rid) is int and rid>0,"CONTEXT_RESOURCE_ID")
+        if kind=="patient":
+            patient(c,rid,tenant)
+        elif kind in ("panoramic","document"):
+            table={"panoramic":"panoramic_analyses","document":"document_archives"}[kind]
+            pid,=one(c,"SELECT patient_id FROM "+offline._id(table)+" WHERE id=?",(rid,),"RESOURCE_MISSING")
+            patient(c,pid,tenant)
+        elif kind=="appointment":
+            pid,owner=one(c,"SELECT patient_id,employer_id FROM appointments WHERE id=?",(rid,),"RESOURCE_MISSING")
+            need(owner==tenant,"CONTEXT_APPOINTMENT_TENANT")
+            if pid is not None:
+                patient(c,pid,tenant)
+        else:
+            raise ValueError("R30_CONTEXT_RESOURCE_KIND")
+        totals["d.context_resources"]+=1
+    return totals
