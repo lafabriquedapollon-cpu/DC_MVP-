@@ -61,10 +61,13 @@ def _capture():
         _need(extended,"R30B_CONTEXT")
     if extended:
         _need(preserve and root.name.startswith(("dc-j41-r22-r28-r30-","dc-j41-win-r22-r28-r30-")),"R30_CONTEXT")
+    convergence=os.environ.get("DC_R30C_RECOVERY_LAB")=="1"
     envelope=os.environ.get("DC_R29_ENVELOPE_LAB")=="1"
+    if convergence:
+        _need(extended and documents and envelope and root.name.startswith(("dc-j41-r22-r28-r30-c-","dc-j41-win-r22-r28-r30-c-")),"R30C_CONTEXT")
     if envelope:
         # R29 is a strictly narrower opt-in inside R28's isolated CI root.
-        _need(preserve and root.name.startswith(("dc-j41-r22-r28-r29-","dc-j41-win-r22-r28-r29-")),"R29_CONTEXT")
+        _need(preserve and (convergence or root.name.startswith(("dc-j41-r22-r28-r29-","dc-j41-win-r22-r28-r29-"))),"R29_CONTEXT")
         from backend.services import backup_recovery_lab as recovery
         transfer=recovery._transfer(Path(os.environ["DC_R29_TRANSFER"]))
         code=recovery._hex(os.environ["DC_R29_RECOVERY_CODE"],"R29_CODE")
