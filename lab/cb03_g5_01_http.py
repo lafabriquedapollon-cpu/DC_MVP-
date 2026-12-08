@@ -782,7 +782,6 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         doc_summary.get_by_role("checkbox").check()
                         doc_summary.get_by_role("button",name="Confirmer et ouvrir le brouillon").click()
                         # Pump Playwright events with a bounded wait, not a retry.
-                        import time
                         deadline=time.monotonic()+20
                         while not held and time.monotonic()<deadline:
                             page.wait_for_timeout(50)
