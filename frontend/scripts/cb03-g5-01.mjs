@@ -109,6 +109,17 @@ try {
     return r.fulfill({status:503,json:{detail:'isolated browser lab: unrelated request blocked'}});
   });
   const active=l=>l.evaluate(e=>document.activeElement===e);
+  // Check real geometry and hit-testing without moving/scrolling the focused control.
+  const focusVisible=()=>page.evaluate(()=>{
+    const el=document.activeElement;
+    const panel=el?.closest('[aria-label="Conversation Crown Bot — actions guidées CB-03"]');
+    if(!el||!panel)return false;
+    const r=el.getBoundingClientRect(),p=panel.getBoundingClientRect();
+    const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+    return r.width>0&&r.height>0&&r.left>=Math.max(0,p.left)-1&&r.right<=Math.min(innerWidth,p.right)+1
+      &&r.top>=Math.max(0,p.top)-1&&r.bottom<=Math.min(innerHeight,p.bottom)+1
+      &&!!hit&&(hit===el||el.contains(hit));
+  });
   async function reach(l){await l.waitFor({state:'visible',timeout:12000});for(let i=0;i<120;i++){if(await active(l))return;await page.keyboard.press('Tab');}throw Error('Keyboard target unreachable');}
   async function press(l,key='Enter'){await reach(l);await page.keyboard.press(key);}
   const chat=page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'});
@@ -148,22 +159,29 @@ try {
           await prepared.waitFor({timeout:12000});await sleep(250);
           entry.focus.prepared=await focus();
           check('prepared_focus_in_chat',entry.focus.prepared.target==='result'&&entry.focus.prepared.text.includes('Préparation vérifiée'));
+          check('prepared_visible_unobscured',await focusVisible());
           check('consent_required',await confirm.isDisabled()&&calls.length===1);
+          check('launcher_not_overlapping',await page.getByRole('button',{name:'Fermer CrownBot',exact:true}).count()===0);
           if(role==='secretary'&&mode==='appointment')check('secretary_can_select_and_prepare',calls[0]?.body?.praticien_id===9);
           if(mode==='appointment')check('resource_explicit',await chat.getByText('Ressource :',{exact:true}).count()===1&&await chat.getByText('Non attribuée',{exact:true}).count()===1);
           await nativeShot(name+'-prepared',factor);
-          await reach(ack);await page.keyboard.press('Space');assert(await ack.isChecked());
+          await reach(ack);check('consent_visible_unobscured',await focusVisible());await nativeShot(name+'-consent',factor);
+          await page.keyboard.press('Space');assert(await ack.isChecked());
           await page.keyboard.press('Tab');check('tab_to_confirm',await active(confirm));
+          check('confirm_visible_unobscured',await focusVisible());await nativeShot(name+'-confirm',factor);
           await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
           await press(confirm);
           await reconcile.waitFor();await sleep(300);
           entry.focus.confirmed=await focus();
           check('outcome_focus_in_chat',entry.focus.confirmed.target===(scenario==='success'?'result':'error'));
+          check('outcome_visible_unobscured',await focusVisible());await nativeShot(name+'-outcome',factor);
           check('confirm_removed',await confirm.count()===0);
           if(scenario!=='success')check('no_optimistic_success',await chat.getByText(/Action exécutée et vérifiée · RDV/).count()===0);
-          await press(reconcile);await sleep(350);
+          await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());await nativeShot(name+'-verify',factor);
+          await page.keyboard.press('Enter');await sleep(350);
           entry.focus.reconciled=await focus();
           check('reconciliation_focus_in_chat',entry.focus.reconciled.target==='result');
+          check('reconciled_visible_unobscured',await focusVisible());
           check('one_confirm_one_get',calls.length===3&&calls[1]?.method==='POST'&&calls[2]?.method==='GET');
           check('no_retry',await confirm.count()===0);
           const dim=await measure();entry.dimensions=dim;

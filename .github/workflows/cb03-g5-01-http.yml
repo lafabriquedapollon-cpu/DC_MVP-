@@ -26,7 +26,7 @@ jobs:
       - name: Check exact base and syntax
         run: |
           git merge-base --is-ancestor "7fabccad0eb5c75313664a1b912374055e66a833" HEAD
-          test "$(git diff --name-only 7fabccad0eb5c75313664a1b912374055e66a833 HEAD | wc -l)" -eq 8
+          test "$(git diff --name-only 7fabccad0eb5c75313664a1b912374055e66a833 HEAD | wc -l)" -eq 9
           python -m py_compile lab/cb03_g5_01_http.py
       - name: Native dependencies
         run: |

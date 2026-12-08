@@ -10,7 +10,7 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]

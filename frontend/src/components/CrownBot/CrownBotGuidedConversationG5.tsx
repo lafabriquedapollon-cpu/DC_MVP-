@@ -348,8 +348,8 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
 
   return (
     <section ref={panel} aria-label="Conversation Crown Bot — actions guidées CB-03"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-50 text-slate-900">
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3" role="log"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-slate-50 text-slate-900">
+      <div className="flex-auto shrink-0 p-3 space-y-3" role="log"
         aria-label="Échanges Crown Bot sécurisés" aria-live="polite" aria-relevant="additions">
         {turns.map(turn => (
           <div key={turn.id} className={turn.author === 'user' ? 'flex justify-end' : 'flex justify-start'}>
@@ -438,7 +438,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         {busy && <p role="status" className="text-xs text-slate-600">Vérification en cours…</p>}
         <div ref={bottom}/>
       </div>
-      <div className="shrink-0 border-t border-slate-200 bg-white p-3">
+      <div className="mt-auto shrink-0 border-t border-slate-200 bg-white p-3">
         <div className="flex gap-2 overflow-x-auto pb-2">
           <button type="button" disabled={composerDisabled}
             onClick={()=>setDraft('Prépare un RDV ')}
