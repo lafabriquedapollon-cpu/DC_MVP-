@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -42,6 +43,57 @@ try {
   const measure=()=>page.evaluate(()=>({width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth}));
   const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||'',target:document.activeElement?.getAttribute('data-cb03-focus')||''}));
   const shot=async name=>{const file=name+'.png',target=path.join(evidence,file);await page.screenshot({path:target,fullPage:true,scale:'device'});report.screenshots.push({file,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});};
+  const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
+  const nativeShot=async(name,expectedZoom,control)=>{
+    assert.equal(await zoom(null),expectedZoom);
+    if(control)await control.scrollIntoViewIfNeeded();
+    await page.bringToFront();
+    await sleep(350);
+    const filename=name+'.png';
+    const target=path.join(evidence,filename);
+    const out=ps("$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Windows.Forms; Add-Type -TypeDefinition @'\n"+
+      "using System; using System.Runtime.InteropServices; using System.Text;\n"+
+      "public static class CB03Capture {\n"+
+      "[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }\n"+
+      "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();\n"+
+      "[DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h,out RECT r);\n"+
+      "[DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);\n"+
+      "[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n);\n"+
+      "[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();\n"+
+      "}\n'@\n"+
+      "[CB03Capture]::SetProcessDPIAware() | Out-Null; "+
+      "$h=[CB03Capture]::GetForegroundWindow(); $title=New-Object System.Text.StringBuilder 512; [CB03Capture]::GetWindowText($h,$title,512)|Out-Null; "+
+      "[uint32]$procId=0; [CB03Capture]::GetWindowThreadProcessId($h,[ref]$procId)|Out-Null; $p=Get-Process -Id $procId; "+
+      "if($p.ProcessName -ne 'chrome' -or -not $title.ToString().Contains('CB03 Windows LAB')){throw 'Foreground is not the synthetic Chrome LAB'}; "+
+      "$r=New-Object CB03Capture+RECT; if(-not [CB03Capture]::GetWindowRect($h,[ref]$r)){throw 'No window rect'}; "+
+      "$w=$r.Right-$r.Left; $ht=$r.Bottom-$r.Top; $bounds=[System.Drawing.Rectangle]::new($r.Left,$r.Top,$w,$ht); "+
+      "$screen=[System.Windows.Forms.Screen]::FromHandle($h).Bounds; $visible=[System.Drawing.Rectangle]::Intersect($bounds,$screen); "+
+      "if($w -lt 400 -or $ht -lt 300 -or $w -gt 4000 -or $ht -gt 4000 -or $visible.Width -lt ($w-16) -or $visible.Height -lt ($ht-16)){throw ('Window not sufficiently visible: window='+$w+'x'+$ht+' visible='+$visible.Width+'x'+$visible.Height+' monitor='+$screen.Width+'x'+$screen.Height)}; "+
+      "$bmp=New-Object System.Drawing.Bitmap($visible.Width,$visible.Height); $g=[System.Drawing.Graphics]::FromImage($bmp); "+
+      "try { $g.CopyFromScreen($visible.Location,[System.Drawing.Point]::Empty,$visible.Size); $bmp.Save('"+target.replaceAll("'","''")+"',[System.Drawing.Imaging.ImageFormat]::Png) } finally { $g.Dispose(); $bmp.Dispose() }; "+
+      "@{width=$visible.Width;height=$visible.Height;process='chrome';method='GDI.CopyFromScreen foreground window';titleVerified=$true}|ConvertTo-Json -Compress");
+    const meta=JSON.parse(out.trim());
+    assert.equal(meta.titleVerified,true);
+    assert.equal(await zoom(null),expectedZoom);
+    report.screenshots.push({file:filename,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex'),native:true,zoom:expectedZoom,...meta});
+  };
+
+  const visibleFocused=async()=>page.evaluate(()=>{
+    const el=document.activeElement;
+    if(!el||el===document.body||el===document.documentElement)return {visible:false,outline:false};
+    const r=el.getBoundingClientRect(), css=getComputedStyle(el);
+    return {visible:r.width>0&&r.height>0&&r.left>=0&&r.right<=document.documentElement.clientWidth+1&&r.top>=0&&r.bottom<=innerHeight+1,
+      outline:css.outlineStyle!=='none'&&parseFloat(css.outlineWidth)>=2};
+  });
+  const verifyNativeFocus=async(name,factor,check)=>{
+    if(factor!==2)return;
+    const current=page.locator(':focus');
+    assert.equal(await current.count(),1);
+    const visibility=await visibleFocused();
+    check(name+'_visible_native_viewport',visibility.visible);
+    check(name+'_visible_outline',visibility.outline);
+    await nativeShot('window-200-'+name,2);
+  };
   const active=locator=>locator.evaluate(e=>document.activeElement===e);
   async function reach(locator){await locator.waitFor({state:'visible'});for(let i=0;i<20;i++){if(await active(locator))return;await page.keyboard.press('Tab');}throw Error('Keyboard target unreachable');}
   async function press(locator,key='Enter'){await reach(locator);await page.keyboard.press(key);}
@@ -102,6 +154,7 @@ try {
         check('prepared_focus_preserved_or_transferred',entry.focus.prepared.target==='result'&&entry.focus.prepared.text.includes('Préparation prête'));
         check('no_confirm_before_consent',await confirm.isDisabled()&&requests.length===1);
         await shot(factor+'-'+name+'-prepared');
+        await verifyNativeFocus(name+'-prepared',factor,check);
         await reach(ack);await page.keyboard.press('Space');assert(await ack.isChecked());
         await page.keyboard.press('Tab');check('tab_to_confirm',await active(confirm));
         await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
@@ -111,6 +164,7 @@ try {
         await reconcile.waitFor();await sleep(250);
         entry.focus.confirmed=await focus();
         check('outcome_focus_preserved_or_transferred',name==='success'?entry.focus.confirmed.target==='result'&&entry.focus.confirmed.text.includes('Action exécutée et vérifiée'):entry.focus.confirmed.target==='error');
+        await verifyNativeFocus(name+'-confirmed',factor,check);
         check('confirm_removed',await confirm.count()===0);
         if(name!=='success')check('no_optimistic_success',await page.getByText(/Action exécutée et vérifiée/).count()===0);
         if(name==='conflict')check('409_message_visible',await page.getByRole('alert').innerText()==='Proposition obsolète ou déjà traitée. Vérifiez son état.');
@@ -123,9 +177,11 @@ try {
         check('no_retry_button',await confirm.count()===0);
         const final=await measure();check('outcome_reflow',final.scrollWidth<=final.clientWidth+1);
         await shot(factor+'-'+name+'-reconciled');
+        await verifyNativeFocus(name+'-reconciled',factor,check);
         await press(reset);await input.waitFor();
         await sleep(250);entry.focus.reset=await focus();
         check('reset_focus_preserved_or_transferred',entry.focus.reset.target==='draft'&&entry.focus.reset.id==='cb03-utterance');
+        await verifyNativeFocus(name+'-reset',factor,check);
         check('reset_no_mutation',requests.length===3);
         check('no_unexpected_api_or_page_errors',unexpected.length===0&&errors.length===0);
         const sw=await page.evaluate(async()=>({controlled:!!navigator.serviceWorker.controller,registrations:(await navigator.serviceWorker.getRegistrations()).length}));
@@ -138,4 +194,4 @@ try {
     }
   }
 }catch(e){report.failures.push({stage:'setup',type:e.name,message:String(e.message).slice(0,220)});}
-finally{await ctx?.close();report.status=report.cases.length===6&&report.cases.every(c=>c.status==='PASS')?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_A11Y_RESULT '+report.status+' '+report.cases.length+'/6');if(report.status!=='PASS')process.exitCode=1;}
+finally{await ctx?.close();report.status=report.cases.length===6&&report.cases.every(c=>c.status==='PASS')&&report.screenshots.filter(s=>s.native).length===12?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_A11Y_RESULT '+report.status+' '+report.cases.length+'/6');if(report.status!=='PASS')process.exitCode=1;}
