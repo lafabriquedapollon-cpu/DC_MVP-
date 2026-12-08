@@ -40,7 +40,7 @@ try {
     return chrome.tabs.getZoom(tab.id);
   },{url,factor});
   const measure=()=>page.evaluate(()=>({width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth}));
-  const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||''}));
+  const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||'',target:document.activeElement?.getAttribute('data-cb03-focus')||''}));
   const shot=async name=>{const file=name+'.png',target=path.join(evidence,file);await page.screenshot({path:target,fullPage:true,scale:'device'});report.screenshots.push({file,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});};
   const active=locator=>locator.evaluate(e=>document.activeElement===e);
   async function reach(locator){await locator.waitFor({state:'visible'});for(let i=0;i<20;i++){if(await active(locator))return;await page.keyboard.press('Tab');}throw Error('Keyboard target unreachable');}
@@ -99,7 +99,7 @@ try {
         await press(prepButton);
         await page.getByText('Préparation prête · non exécutée',{exact:true}).waitFor();
         await sleep(250);entry.focus.prepared=await focus();
-        check('prepared_focus_preserved_or_transferred',!['BODY','HTML'].includes(entry.focus.prepared.tag));
+        check('prepared_focus_preserved_or_transferred',entry.focus.prepared.target==='result'&&entry.focus.prepared.text.includes('Préparation prête'));
         check('no_confirm_before_consent',await confirm.isDisabled()&&requests.length===1);
         await shot(factor+'-'+name+'-prepared');
         await reach(ack);await page.keyboard.press('Space');assert(await ack.isChecked());
@@ -110,7 +110,7 @@ try {
         else {await page.getByText('Résultat à réconcilier',{exact:true}).waitFor();await page.getByRole('alert').waitFor();}
         await reconcile.waitFor();await sleep(250);
         entry.focus.confirmed=await focus();
-        check('outcome_focus_preserved_or_transferred',!['BODY','HTML'].includes(entry.focus.confirmed.tag));
+        check('outcome_focus_preserved_or_transferred',name==='success'?entry.focus.confirmed.target==='result'&&entry.focus.confirmed.text.includes('Action exécutée et vérifiée'):entry.focus.confirmed.target==='error');
         check('confirm_removed',await confirm.count()===0);
         if(name!=='success')check('no_optimistic_success',await page.getByText(/Action exécutée et vérifiée/).count()===0);
         if(name==='conflict')check('409_message_visible',await page.getByRole('alert').innerText()==='Proposition obsolète ou déjà traitée. Vérifiez son état.');
@@ -118,14 +118,14 @@ try {
         if(name==='conflict')await page.getByText('État serveur : prepared.',{exact:true}).waitFor();
         else await page.getByText('Exécution vérifiée dans le journal serveur.',{exact:true}).waitFor();
         await sleep(250);entry.focus.reconciled=await focus();
-        check('reconciliation_focus_preserved_or_transferred',!['BODY','HTML'].includes(entry.focus.reconciled.tag));
+        check('reconciliation_focus_preserved_or_transferred',entry.focus.reconciled.target==='result'&&entry.focus.reconciled.text.includes(name==='conflict'?'Résultat à réconcilier':'Action exécutée et vérifiée'));
         check('one_confirm_one_read',requests.length===3&&requests[1]?.method==='POST'&&requests[2]?.method==='GET');
         check('no_retry_button',await confirm.count()===0);
         const final=await measure();check('outcome_reflow',final.scrollWidth<=final.clientWidth+1);
         await shot(factor+'-'+name+'-reconciled');
         await press(reset);await input.waitFor();
         await sleep(250);entry.focus.reset=await focus();
-        check('reset_focus_preserved_or_transferred',!['BODY','HTML'].includes(entry.focus.reset.tag));
+        check('reset_focus_preserved_or_transferred',entry.focus.reset.target==='draft'&&entry.focus.reset.id==='cb03-utterance');
         check('reset_no_mutation',requests.length===3);
         check('no_unexpected_api_or_page_errors',unexpected.length===0&&errors.length===0);
         const sw=await page.evaluate(async()=>({controlled:!!navigator.serviceWorker.controller,registrations:(await navigator.serviceWorker.getRegistrations()).length}));
