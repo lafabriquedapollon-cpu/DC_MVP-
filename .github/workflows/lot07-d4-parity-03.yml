@@ -1,0 +1,68 @@
+name: LOT07 D4 full visible PDF provenance
+on:
+  push:
+    branches: [review/lot07-d4-steiner-20261207]
+    paths: ['.github/workflows/lot07-d4-parity-03.yml','lab/cephalo_parity_provenance_pdf_lab.py','lab/lot07_d4_parity_provenance_test.py']
+permissions:
+  contents: read
+jobs:
+  write:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ENVIRONMENT: lot07_write_rehearsal
+      DIGITALCROWN_ISOLATED_RUNTIME: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          python - <<'PY'
+          import subprocess
+          expected=["lab/cephalo_parity_provenance_pdf_lab.py","lab/lot07_d4_parity_provenance_test.py","docs/lot07/LOT07-D4-PARITY-03.md",".github/workflows/lot07-d4-parity-03.yml"]
+          actual=subprocess.check_output(['git','diff','--name-status','ead209d778e6831275dbb6e6f59219e2d9c9291e','HEAD'],text=True).splitlines()
+          assert sorted(actual)==sorted('A\t'+p for p in expected),actual
+          print('PARITY03_SCOPE_PASS',len(expected))
+          PY
+      - name: Install pinned subset
+        run: python -m pip install 'SQLAlchemy==2.0.28' 'sqlcipher3==0.6.2' 'cryptography==49.0.0' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'pydantic==2.6.3' 'email-validator==2.3.0' 'python-dotenv==1.2.1' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1' 'playwright==1.52.0' 'reportlab==4.4.10' 'weasyprint==68.1' 'Jinja2==3.1.6' 'arabic-reshaper==3.0.0' 'python-bidi==0.6.7' 'qrcode==8.2' 'pydantic-settings==2.2.1'
+      - name: Browser installation
+        run: python -m playwright install --with-deps chromium
+      - name: Integrated parity lab
+        env:
+          ENVIRONMENT: lot07_parity_rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Existing LOT04 provisioner reads only wheel metadata and assets.
+          python -m pip install --no-deps --only-binary=:all: 'matplotlib==3.10.8'
+          test ! -e backend/static/assets/fonts/dc-latin-v1
+          test ! -L backend/static/assets/fonts/dc-latin-v1
+          test -z "$(git ls-files -- backend/static/assets/fonts/dc-latin-v1)"
+          trap 'rm -rf -- backend/static/assets/fonts/dc-latin-v1' EXIT
+          python -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
+          python lab/lot07_d4_parity_provenance_test.py
+          python lab/lot07_d4_parity_test.py
+          git diff --exit-code
+      - name: Real interprocess write lab
+        run: python lab/lot07_d4_write_process_test.py
+      - name: Previous write lab
+        run: python lab/lot07_d4_write_test.py
+      - name: Python previous contracts and source
+        env:
+          ENVIRONMENT: lot07_source_rehearsal
+        run: |
+          python lab/lot07_d4_source_test.py
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+          python lab/lot07_d4_provenance_test.py
