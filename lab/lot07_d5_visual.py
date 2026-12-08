@@ -97,6 +97,44 @@ def capture(c,name,m):
     # Verify entire document aspect ratio and CSS extent, regardless of raster scale.
     assert pw>=m["clientWidth"]-2 and ph>=m["scrollHeight"]-2 and abs((pw/ph)/(m["clientWidth"]/m["scrollHeight"])-1)<.06, (name,pw,ph,m["clientWidth"],m["scrollHeight"])
     report["captures"].append({"file":name+".png","sha256":hashlib.sha256(data).hexdigest(),"metrics":m,"raster":[pw,ph]})
+def capture_native(c,name,m):
+    # Capture the physical viewport surface, never a CSS-coordinate clip.
+    # At native 200%, a clip in CSS units silently crops half the raster.
+    # Retain overlapping scroll tiles and prove coverage of every text block.
+    c.bring_to_front()
+    session=c.context.new_cdp_session(c)
+    tiles=[];covered=set()
+    try:
+        top=0
+        for i in range(12):
+            c.evaluate("y=>scrollTo(0,y)",top)
+            c.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+            pos=c.evaluate("""()=>{
+                const els=[...document.querySelectorAll('small,h1,h2,p,li,footer')];
+                return {x:scrollX,y:scrollY,w:innerWidth,h:innerHeight,dpr:devicePixelRatio,
+                    content:document.documentElement.scrollHeight,
+                    visible:els.map((e,i)=>({i,r:e.getBoundingClientRect().toJSON()})).filter(({r})=>r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=document.documentElement.clientWidth+1).map(x=>x.i),
+                    total:els.length};
+            }""")
+            data=base64.b64decode(session.send("Page.captureScreenshot",{"format":"png","fromSurface":True,"captureBeyondViewport":False})["data"])
+            assert data[:8]==b"\x89PNG\r\n\x1a\n"
+            pw,ph=struct.unpack(">II",data[16:24])
+            # A real viewport screenshot must contain the complete physical
+            # surface, not merely the CSS pixel width/height at zoom 200%.
+            assert abs(pw-pos["w"]*pos["dpr"])<=4 and abs(ph-pos["h"]*pos["dpr"])<=4,(name,pw,ph,pos)
+            assert pos["x"]==0 and (not tiles or pos["y"]>tiles[-1]["scrollY"])
+            f=f"{name}-tile-{i+1}.png";(out/f).write_bytes(data)
+            covered.update(pos["visible"])
+            tiles.append({"file":f,"sha256":hashlib.sha256(data).hexdigest(),"raster":[pw,ph],"scrollY":pos["y"],"viewport":pos})
+            if pos["y"]+pos["h"]>=pos["content"]-1:break
+            top=min(pos["y"]+int(pos["h"]*.65),pos["content"]-pos["h"])
+        assert tiles and tiles[0]["scrollY"]==0 and pos["y"]+pos["h"]>=pos["content"]-1
+        assert covered==set(range(pos["total"])),("uncovered text blocks",sorted(set(range(pos["total"]))-covered))
+        assert all(b["scrollY"]<=a["scrollY"]+a["viewport"]["h"] for a,b in zip(tiles,tiles[1:]))
+        report.setdefault("nativeTiles",[]).append({"name":name,"metrics":m,"tiles":tiles,"coveredTextBlocks":len(covered)})
+    finally:
+        session.detach()
+        c.evaluate("scrollTo(0,0)")
 def close(p,c):
     if not c.is_closed():c.close()
     p.close()
@@ -151,20 +189,21 @@ try:
                       return chrome.tabs.getZoom(tab.id);
                     }""",{"url":c.url,"factor":factor})
                 assert zoom(1)==1
-                c.bring_to_front();before=measure(c);capture(c,"after-native-100",before)
+                c.bring_to_front();before=measure(c);capture_native(c,"after-native-100",before)
                 check("NATIVE_ZOOM_100",good(before) and zoom(None)==1)
                 assert zoom(2)==2
                 c.wait_for_function("w=>innerWidth/w>=.47&&innerWidth/w<=.53",arg=before["width"],timeout=5000)
-                after=measure(c);capture(c,"after-native-200",after)
+                after=measure(c);capture_native(c,"after-native-200",after)
                 check("NATIVE_ZOOM_200",good(after) and 1.95<=after["dpr"]/before["dpr"]<=2.05 and after["text"]==before["text"] and zoom(None)==2)
                 assert zoom(1)==1
                 c.wait_for_function("w=>Math.abs(innerWidth-w)<=2",arg=before["width"],timeout=5000)
                 restored=measure(c)
                 check("NATIVE_ZOOM_RESTORED",good(restored) and restored["text"]==before["text"] and zoom(None)==1)
+                check("NATIVE_RASTER_FULL_COVERAGE",len(report["nativeTiles"])==2 and all(x["coveredTextBlocks"]==x["tiles"][0]["viewport"]["total"] for x in report["nativeTiles"]))
                 close(p,c)
             finally:ctx.close()
 finally:
     server.should_exit=True;thread.join(timeout=5)
     (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
 print(f"D5_VISUAL_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
-assert len(report["checks"])==15 and all(report["checks"].values())
+assert len(report["checks"])==16 and all(report["checks"].values())
