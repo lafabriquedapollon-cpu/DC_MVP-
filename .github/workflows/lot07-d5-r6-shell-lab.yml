@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py', 'lab/lot07_d5_visual.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -338,3 +338,33 @@ jobs:
           "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$DC_PYTHON" -B lab/lot07_d5_authority_browser.py
           LAB
+
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact baseline and provision native browser
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 0d5fa607944e192a5179bf3e13b9c1d13c63f03c
+          git hash-object backend/routers/ortho_presenter_sandbox.py
+          python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y xvfb xauth
+      - name: R9 synthetic opaque shell visual and native zoom baseline
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python lab/lot07_d5_visual.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d5-r9-visual-evidence
+          path: ${{ runner.temp }}/d5-visual-evidence/
+          if-no-files-found: error
+          retention-days: 7

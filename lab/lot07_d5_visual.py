@@ -1,0 +1,153 @@
+"""R9 baseline: actual opaque shell, synthetic data, real Chromium tab zoom.
+No product CSS changes, no physical display or visual score claimed."""
+import hashlib, importlib.util, json, os, socket, tempfile, threading, time, uuid
+from pathlib import Path
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from playwright.sync_api import sync_playwright
+import uvicorn
+
+assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("DISPLAY")
+out=Path(os.environ["RUNNER_TEMP"])/"d5-visual-evidence"
+out.mkdir(exist_ok=False)
+spec=importlib.util.spec_from_file_location("r6_shell","backend/routers/ortho_presenter_sandbox.py")
+shell=importlib.util.module_from_spec(spec);spec.loader.exec_module(shell)
+app=FastAPI()
+app.include_router(shell.router,prefix="/api/ortho")
+@app.get("/")
+def parent():return HTMLResponse("<!doctype html><html lang='fr'><body>Synthetic parent only</body></html>")
+sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
+base=f"http://127.0.0.1:{sock.getsockname()[1]}"
+server=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,lifespan="off"))
+thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
+for _ in range(100):
+    if server.started:break
+    time.sleep(.05)
+assert server.started
+report={"head":os.environ["GITHUB_SHA"],"scope":"R9 visual baseline opaque shell only","checks":{},"captures":[]}
+def check(name,ok):
+    assert name not in report["checks"]
+    report["checks"][name]=bool(ok)
+    print("D5_VISUAL_"+name+"="+("PASS" if ok else "FAIL"),flush=True)
+def snapshot(count=3):
+    return {"pair":[0,2],"points":[{"ordinal":i,"occurred_at":f"2025-09-0{i+1}T12:00:00Z","sources":[{"kind":["CEPHALO","PANORAMIC","CLINICAL_ASSET"][j%3]} for j in range(count)]} for i in range(3)]}
+def opened(ctx,count=3):
+    p=ctx.new_page();p.goto(base)
+    ch=str(uuid.uuid4())
+    p.evaluate("""channel=>{
+      window.ready=false;window.channel=channel;
+      window.addEventListener('message',e=>{
+        if(e.source!==window.child || e.origin!=='null' || e.data?.type!=='DC_PRESENTER_HELLO' || e.data.channel!==channel)return;
+        const mc=new MessageChannel();window.port=mc.port1;
+        window.port.onmessage=m=>{if(m.data?.type==='DC_PRESENTER_READY')window.ready=true};
+        window.port.start();
+        e.source.postMessage({type:'DC_PRESENTER_INIT',channel},'*',[mc.port2]);
+      });
+    }""",ch)
+    with p.expect_popup() as info:
+        p.evaluate("""({base,channel})=>{
+          const u=new URL(base+'/api/ortho/presenter-window');u.searchParams.set('origin',location.origin);u.searchParams.set('channel',channel);
+          window.child=window.open(u.href,'_blank','popup,width=1120,height=720');
+        }""",{"base":base,"channel":ch})
+    c=info.value
+    p.wait_for_function("window.ready===true",timeout=5000)
+    p.evaluate("""data=>{
+      window.seq=0;
+      const send=()=>window.port.postMessage({type:'DC_PRESENTER_UPDATE',channel:window.channel,seq:++window.seq,snapshot:data});
+      send();window.interval=setInterval(()=>window.port.postMessage({type:'DC_PRESENTER_HEARTBEAT',channel:window.channel}),1000);
+      window.refresh=setInterval(send,10000);
+    }""",snapshot(count))
+    c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+    return p,c
+def measure(c):
+    return c.evaluate("""()=>{
+      const root=document.documentElement;
+      const rgb=s=>{const m=s.match(/[\\d.]+/g);return m?.slice(0,3).map(Number)};
+      const lum=s=>rgb(s).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
+      const nodes=[...document.querySelectorAll('small,h1,h2,p,li,footer')];
+      const contrast=nodes.map(el=>{
+        let bg=el;
+        while(bg && (getComputedStyle(bg).backgroundColor==='rgba(0, 0, 0, 0)' || getComputedStyle(bg).backgroundColor==='transparent'))bg=bg.parentElement;
+        const a=lum(getComputedStyle(el).color),b=lum(getComputedStyle(bg||root).backgroundColor);
+        return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+      });
+      return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollWidth:root.scrollWidth,clientWidth:root.clientWidth,
+        articles:document.querySelectorAll('article').length,items:document.querySelectorAll('li').length,
+        headings:[...document.querySelectorAll('h1,h2')].map(e=>e.textContent),
+        minContrast:Math.min(...contrast),
+        clipped:nodes.some(e=>{const r=e.getBoundingClientRect();return r.width<=0||r.height<=0||r.left<-.5||r.right>innerWidth+.5||e.scrollWidth>e.clientWidth+1&&getComputedStyle(e).display!=='inline'}),
+        footerBottom:document.querySelector('footer').getBoundingClientRect().bottom+scrollY,scrollHeight:root.scrollHeight,
+        text:document.body.innerText};
+    }""")
+def good(m,items=9):
+    return m["articles"]==3 and m["items"]==items and m["headings"]==["Suivi orthodontique · T0 → T1 → T2","T0","T1","T2"] and m["scrollWidth"]<=m["clientWidth"]+1 and not m["clipped"] and m["minContrast"]>=4.5 and m["footerBottom"]<=m["scrollHeight"]+1
+def capture(c,name,m):
+    c.bring_to_front()
+    c.evaluate("document.fonts.ready.then(()=>undefined)")
+    c.screenshot(path=out/(name+".png"),full_page=True,animations="disabled")
+    data=(out/(name+".png")).read_bytes()
+    assert len(data)>1000 and data[:8]==b"\x89PNG\r\n\x1a\n"
+    report["captures"].append({"file":name+".png","sha256":hashlib.sha256(data).hexdigest(),"metrics":m})
+def close(p,c):
+    if not c.is_closed():c.close()
+    p.close()
+try:
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        for w,h in [(390,844),(430,932),(768,1024),(1280,720),(1366,700),(1440,900)]:
+            ctx=browser.new_context(viewport={"width":w,"height":h})
+            p,c=opened(ctx);c.set_viewport_size({"width":w,"height":h})
+            m=measure(c);capture(c,f"baseline-{w}x{h}",m)
+            check(f"VIEWPORT_{w}",good(m) and m["width"]==w)
+            if w==390:
+                aria=c.locator("body").aria_snapshot()
+                (out/"baseline-aria.txt").write_text(aria,encoding="utf-8")
+                check("SEMANTIC_TREE",all(x in aria for x in ["heading","main","article","list","Céphalo","Panoramique","Média"]) and c.locator("html").get_attribute("lang")=="fr")
+                c.locator("footer").scroll_into_view_if_needed()
+                check("FOOTER_REACHABLE",c.locator("footer").evaluate("e=>{const r=e.getBoundingClientRect();return r.bottom<=innerHeight+1 && r.top>=-1}"))
+            close(p,c);ctx.close()
+        ctx=browser.new_context(viewport={"width":390,"height":844},forced_colors="active",reduced_motion="reduce")
+        p,c=opened(ctx);c.set_viewport_size({"width":390,"height":844})
+        m=measure(c);capture(c,"baseline-forced-colors",m)
+        check("FORCED_COLORS_REDUCED_MOTION",good(m) and c.evaluate("matchMedia('(forced-colors: active)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches"))
+        close(p,c);ctx.close()
+        ctx=browser.new_context(viewport={"width":390,"height":844})
+        p,c=opened(ctx,32);c.set_viewport_size({"width":390,"height":844})
+        m=measure(c);capture(c,"baseline-max-sources",m)
+        check("MAX_SOURCES_REFLOW",good(m,96))
+        c.locator("footer").scroll_into_view_if_needed()
+        check("MAX_SOURCES_FOOTER_REACHABLE",c.locator("footer").evaluate("e=>e.getBoundingClientRect().bottom<=innerHeight+1"))
+        close(p,c);ctx.close();browser.close()
+        with tempfile.TemporaryDirectory(prefix="d5-native-") as lab:
+            lab=Path(lab);ext=lab/"extension";ext.mkdir()
+            (ext/"manifest.json").write_text(json.dumps({"manifest_version":3,"name":"D5 synthetic zoom","version":"1.0","permissions":["tabs"],"host_permissions":["http://127.0.0.1/*"],"background":{"service_worker":"worker.js"}}))
+            (ext/"worker.js").write_text("chrome.runtime.onInstalled.addListener(()=>{});")
+            ctx=pw.chromium.launch_persistent_context(lab/"profile",headless=False,no_viewport=True,args=["--disable-extensions-except="+str(ext),"--load-extension="+str(ext),"--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--window-size=1440,900"])
+            try:
+                worker=ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker",timeout=20000)
+                p,c=opened(ctx)
+                def zoom(factor):
+                    return worker.evaluate("""async({url,factor})=>{
+                      const tab=(await chrome.tabs.query({})).find(t=>t.url===url);
+                      if(!tab||tab.id===undefined)throw Error('popup tab not found');
+                      if(factor!==null)await chrome.tabs.setZoom(tab.id,factor);
+                      return chrome.tabs.getZoom(tab.id);
+                    }""",{"url":c.url,"factor":factor})
+                assert zoom(1)==1
+                c.bring_to_front();before=measure(c);capture(c,"baseline-native-100",before)
+                check("NATIVE_ZOOM_100",good(before) and zoom(None)==1)
+                assert zoom(2)==2
+                c.wait_for_function("w=>innerWidth/w>=.47&&innerWidth/w<=.53",arg=before["width"],timeout=5000)
+                after=measure(c);capture(c,"baseline-native-200",after)
+                check("NATIVE_ZOOM_200",good(after) and 1.95<=after["dpr"]/before["dpr"]<=2.05 and after["text"]==before["text"] and zoom(None)==2)
+                assert zoom(1)==1
+                c.wait_for_function("w=>Math.abs(innerWidth-w)<=2",arg=before["width"],timeout=5000)
+                restored=measure(c)
+                check("NATIVE_ZOOM_RESTORED",good(restored) and restored["text"]==before["text"] and zoom(None)==1)
+                close(p,c)
+            finally:ctx.close()
+finally:
+    server.should_exit=True;thread.join(timeout=5)
+    (out/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+print(f"D5_VISUAL_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
+assert len(report["checks"])==14 and all(report["checks"].values())
