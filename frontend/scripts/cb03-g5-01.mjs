@@ -45,7 +45,7 @@ try {
   const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
   let stage='setup';
   const send=keys=>{
-  assert(['{TAB}','+{TAB}','{ENTER}'].includes(keys));
+  assert(['{TAB}','+{TAB}','{ENTER}',' '].includes(keys));
   const activated=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+
     "using System; using System.Runtime.InteropServices; using System.Text;\n"+
     "public static class CB03FocusProbe { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n); }\n'@\n"+
@@ -152,6 +152,16 @@ try {
   });
   async function reach(l){await l.waitFor({state:'visible',timeout:12000});for(let i=0;i<120;i++){if(await active(l))return;await page.keyboard.press('Tab');}throw Error('Keyboard target unreachable');}
   async function press(l,key='Enter'){await reach(l);await page.keyboard.press(key);}
+  async function waitActive(l){for(let i=0;i<20;i++){if(await active(l))return true;await sleep(100);}return false;}
+  async function nativeReach(l,label){
+    await l.waitFor({state:'visible',timeout:12000});
+    for(let i=0;i<16;i++){
+      if(await active(l))return;
+      send('{TAB}');await sleep(350);
+      report.diagnostics.push({stage,label,step:i+1,focus:await focus()});
+    }
+    throw Error('Native keyboard target unreachable: '+label);
+  }
   const chat=page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'});
   const input=chat.getByRole('textbox',{name:'Votre message à Crown Bot'});
   const ack=chat.getByRole('checkbox',{name:/J’ai vérifié le patient/});
@@ -208,16 +218,28 @@ try {
           if(role==='secretary'&&mode==='appointment')check('secretary_can_select_and_prepare',calls[0]?.body?.praticien_id===9);
           if(mode==='appointment')check('resource_explicit',await chat.getByText('Ressource :',{exact:true}).count()===1&&await chat.getByText('Non attribuée',{exact:true}).count()===1);
           await nativeShot(name+'-prepared',factor);
-          await reach(ack);check('consent_visible_unobscured',await focusVisible());await nativeShot(name+'-consent',factor);
-          await page.keyboard.press('Space');assert(await ack.isChecked());
+          if(nvdaCase)await nativeReach(ack,'consent');else await reach(ack);
+          check('consent_visible_unobscured',await focusVisible());await nativeShot(name+'-consent',factor);
+          if(nvdaCase){
+            // Do not mix CDP Space with OS Tab while NVDA owns the keyboard.
+            // Observe native focus, native checkbox activation and React state before moving.
+            assert(await active(ack),'Native consent focus lost before Space');
+            send(' ');await sleep(500);
+            assert(await ack.isChecked(),'Native consent not checked');
+            assert(await active(ack),'Native consent focus lost after Space');
+            assert(await confirm.isEnabled(),'Confirmation not enabled after native consent');
+            report.diagnostics.push({stage,label:'native_consent_before_tab',focus:await focus(),checked:true,confirmEnabled:true});
+          }else{await page.keyboard.press('Space');assert(await ack.isChecked());}
           const confirmCheckpoint=readLog().length;
-          if(nvdaCase){send('{TAB}');await sleep(300);}else await page.keyboard.press('Tab');
+          if(nvdaCase){send('{TAB}');await waitActive(confirm);report.diagnostics.push({stage,label:'native_after_tab',focus:await focus()});}else await page.keyboard.press('Tab');
           check('tab_to_confirm',await active(confirm));
+          assert(await active(confirm),'Tab did not reach confirmation: '+JSON.stringify(await focus()));
           if(nvdaCase)await announced(confirmCheckpoint,'Confirmer explicitement cette action',name+'-confirm');
           check('confirm_visible_unobscured',await focusVisible());await nativeShot(name+'-confirm',factor);
-          if(nvdaCase){send('+{TAB}');await sleep(300);}else await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
+          if(nvdaCase){send('+{TAB}');await waitActive(ack);}else await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
+          assert(await active(ack),'Shift+Tab did not return to consent');
           const outcomeCheckpoint=readLog().length;
-          if(nvdaCase){await reach(confirm);send('{ENTER}');}else await press(confirm);
+          if(nvdaCase){send('{TAB}');assert(await waitActive(confirm),'Native confirmation focus absent');send('{ENTER}');}else await press(confirm);
           await reconcile.waitFor();await sleep(300);
           entry.focus.confirmed=await focus();
           if(nvdaCase)await announced(outcomeCheckpoint,scenario==='conflict'?'Résultat incertain':'Exécution déjà vérifiée',name+'-outcome');
@@ -226,7 +248,7 @@ try {
           check('confirm_removed',await confirm.count()===0);
           if(scenario!=='success')check('no_optimistic_success',await chat.getByText(/Action exécutée et vérifiée · RDV/).count()===0);
           const verifyCheckpoint=readLog().length;
-          await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());
+          if(nvdaCase)await nativeReach(reconcile,'reconcile');else await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());
           if(nvdaCase)await announced(verifyCheckpoint,'Vérifier l’état',name+'-verify');await nativeShot(name+'-verify',factor);
           const getCheckpoint=readLog().length;
           if(nvdaCase)send('{ENTER}');else await page.keyboard.press('Enter');await sleep(350);
