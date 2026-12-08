@@ -55,6 +55,14 @@ def _need(ok,reason):
 def _capture():
     root,source,media,data,runtime=_guard()
     preserve=_preservation()
+    envelope=os.environ.get("DC_R29_ENVELOPE_LAB")=="1"
+    if envelope:
+        # R29 is a strictly narrower opt-in inside R28's isolated CI root.
+        _need(preserve and root.name.startswith(("dc-j41-r22-r28-r29-","dc-j41-win-r22-r28-r29-")),"R29_CONTEXT")
+        from backend.services import backup_recovery_lab as recovery
+        transfer=recovery._transfer(Path(os.environ["DC_R29_TRANSFER"]))
+        code=recovery._hex(os.environ["DC_R29_RECOVERY_CODE"],"R29_CODE")
+        _need(transfer!=root and not any(transfer.iterdir()),"R29_TRANSFER_NOT_EMPTY")
     from backend.core.key_material import sqlcipher_passphrase
     from backend.core.runtime_supervisor import RuntimeSupervisor
     from backend.core.media_paths import get_media_root
@@ -146,6 +154,19 @@ def _capture():
                 _need(pair.archive._sha256(source)==original and pair._inventory(media)==files
                       and evidence_inventory(source)==(schema,rows),"R27_SOURCE_CHANGED")
                 offline._sidecars(source)
+                if envelope:
+                    # Existing recovery engine still sees the attested staging
+                    # tree. The transfer is independent, private and empty.
+                    copied=transfer/target.name
+                    with copied.open("xb") as out,target.open("rb") as src:
+                        shutil.copyfileobj(src,out)
+                    if os.name!="nt":
+                        copied.chmod(0o600)
+                    args={"cabinet_id":cabinet,"pair_id":point,"pair_sha256":result["sha256"]}
+                    receipt=recovery.create_envelope(root,transfer,**args,passphrase=key,recovery_code=code)
+                    _need(receipt["status"]==("LAB_RECOVERY_WINDOWS_READBACK_VERIFIED" if os.name=="nt" else "LAB_RECOVERY_ENVELOPE_VERIFIED")
+                          and receipt["pair_sha256"]==result["sha256"]
+                          and receipt["cabinet_recovery_verified"] is False,"R29_ENVELOPE")
                 if preserve:
                     # Derived report bound to verified archive hash, not a receipt.
                     return {"status":"LAB_PRESERVATION_VERIFIED","backup_scope":"LAB_EVIDENCE_ONLY",
@@ -154,6 +175,7 @@ def _capture():
                             "blockers":[n for n,v in sorted(rows.items()) if v and n not in offline.REVIEWED],
                             "database_verified":True,"media_pair_verified":True,
                             "references_scope":"A_ONLY","cabinet_backup_verified":False,
+                            "lab_envelope_verified":envelope,
                             "apply_permitted":False,"boot_permitted":False,"identity_activation":False}
                 return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
                         "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
@@ -182,7 +204,7 @@ def capture():
             import re, traceback
             for frame in traceback.extract_tb(exc.__traceback__):
                 name=Path(frame.filename).name
-                if name in {"backup_entry_pair_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py","backup_service.py","windows_pair_acl_lab.py"}:
+                if name in {"backup_entry_pair_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py","backup_service.py","windows_pair_acl_lab.py","backup_recovery_lab.py"}:
                     print("R27_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
             if type(exc) in (ValueError,RuntimeError,FileExistsError,FileNotFoundError,PermissionError,AssertionError):
                 print("R27_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
