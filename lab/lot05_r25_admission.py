@@ -158,8 +158,18 @@ def worker():
             target=q/"restored.db"
             target.write_bytes(pair.BackupService._load_existing_key().decrypt((scratch/"database.enc").read_bytes()))
             recovered=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
-            need(offline.inventory(target,key,check_scope=False)==initial
-                 and report(target,recovered,key,baseline)==before,"RESTORED")
+            # SQLCipher export creates a fresh encrypted snapshot, not a
+            # byte-for-byte copy of the source. Bind its physical identity
+            # to the authenticated pair manifest and compare logical state
+            # against the original independently.
+            need(sha(target)==manifest["snapshot_sha256"],"RESTORED_SNAPSHOT_HASH")
+            need(offline.inventory(target,key,check_scope=False)==initial,"RESTORED_INVENTORY")
+            need(pair._inventory(recovered)==source_media,"RESTORED_MEDIA")
+            restored=report(target,recovered,key,baseline)
+            need(before["db_sha256"]==source_hash and sha(source)==source_hash,"RESTORED_SOURCE_HASH")
+            need(restored["db_sha256"]==manifest["snapshot_sha256"],"RESTORED_REPORT_HASH")
+            need(restored=={**before,"db_sha256":manifest["snapshot_sha256"]},"RESTORED_REPORT")
+            no_authority(restored)
             native_refused(target,key,expected)
             mark("RESTORED_REPORT_EXACT")
             probe(target)
