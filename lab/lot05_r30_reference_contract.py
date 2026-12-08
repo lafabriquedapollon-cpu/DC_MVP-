@@ -47,8 +47,22 @@ def references(db,media,key):
             share_count+=1
         counts["bc.shares"]=share_count
         attachments=plan(c)
+        legacy={n:b for n,b in attachments.items() if storage.CANON.fullmatch(n) is None}
+        final=os.environ.get("DC_R30FINAL_LEGACY_LAB")=="1"
+        if final:
+            from lab.lot05_r30final_legacy import inventory,guard,PREFIX
+            guard(root)
+            captured={k:v for k,v in files.items() if k.startswith(PREFIX)}
+            if legacy:
+                need(inventory(root,media,media/"legacy-actes-v1",legacy)==captured,"LEGACY_CAPTURE")
+            else:
+                need(not captured,"LEGACY_UNREFERENCED")
+            counts["bc.legacy_attachments"]=len(legacy)
+        else:
+            need(not legacy,"LEGACY_UNCAPTURED")
         for name,binding in attachments.items():
-            need(storage.CANON.fullmatch(name) is not None,"LEGACY_UNCAPTURED")
+            if name in legacy:
+                continue
             # Reuse exact product AAD, derived key, locator and image parser.
             # Explicit archived root avoids fallback to the source MEDIA_ROOT.
             aad=storage._aad(binding,name)
@@ -70,7 +84,7 @@ def references(db,media,key):
             except (InvalidTag,HTTPException):
                 raise ValueError("R30_ATTACHMENT_AUTH") from None
             need(name.endswith("."+suffix),"ATTACHMENT_FORMAT")
-        counts["bc.canonical_attachments"]=len(attachments)
+        counts["bc.canonical_attachments"]=len(attachments)-len(legacy)
         if os.environ.get("DC_R30B_DOCUMENT_CONTEXT_LAB")=="1":
             counts.update(document_context(c))
     return counts,files
