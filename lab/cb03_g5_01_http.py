@@ -123,7 +123,7 @@ def counts():
     with database.SessionLocal() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
-def browser_fue(primary, day, owner_client):
+def browser_fue(primary, day, owner_client, competitor):
     """Actual G5 component -> FastAPI -> independent DB reads; no clinical API stubs."""
     from playwright.sync_api import sync_playwright, expect
     base=str(primary.base_url).rstrip("/")
@@ -178,6 +178,7 @@ def browser_fue(primary, day, owner_client):
                     page=ctx.new_page()
                     calls=[]
                     page_errors=[]
+                    fault={"id":None,"receipt":None,"attempts":0}
                     page.on("pageerror",lambda e:page_errors.append(type(e).__name__))
                     def guard(route):
                         u=urlsplit(route.request.url)
@@ -185,6 +186,19 @@ def browser_fue(primary, day, owner_client):
                         if origin not in (base,front):return route.abort()
                         if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm"):
                             return route.abort()
+                        if origin==base and route.request.method=="POST" and u.path=="/api/bot/guided/confirm" and fault["id"] is not None:
+                            # Forward exactly once to the REAL backend. Drop only the
+                            # response after the server returned its committed receipt.
+                            assert route.request.post_data_json=={"preparation_id":fault["id"],"confirm":True}
+                            assert fault["attempts"]==0
+                            fault["attempts"]+=1
+                            upstream=route.fetch(max_retries=0,max_redirects=0,timeout=30000)
+                            assert upstream.status==200
+                            body=upstream.json()
+                            assert body["preparation_id"]==fault["id"] and body["status"]=="executed"
+                            fault["receipt"]=body["result"]
+                            upstream.dispose()
+                            return route.abort("failed")
                         return route.continue_()
                     ctx.route("**/*",guard)
                     def observe(req):
@@ -265,6 +279,90 @@ def browser_fue(primary, day, owner_client):
                         need(counts()==after and calls==[("POST","/api/bot/guided/prepare-"+mode),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+action_id)],"BROWSER_EXACT_HTTP_NO_RETRY_"+name)
                         shot(name+"-reconciled")
                         report["browser"]["scenarios"].append(name)
+                    # Real conflict and post-commit response loss; keep all nominal
+                    # assertions and reuse the existing authenticated isolated browser.
+                    if role=="dentist":
+                        for scenario,offset_negative in (("lost_ack",21),("conflict",28)):
+                            name="dentist_"+scenario
+                            before=counts()
+                            calls.clear()
+                            utterance=f"Prépare un RDV le {(day+timedelta(days=offset_negative)).isoformat()} à 10h pour Mme Benali contrôle"
+                            draft.fill(utterance)
+                            with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/prepare-appointment" and r.request.method=="POST") as pending:
+                                submit.click()
+                            res=pending.value
+                            need(res.status==200 and res.json()["status"]=="prepared","NEG_PREPARE_"+name)
+                            prepared_data=res.json()
+                            aid=prepared_data["preparation_id"]
+                            expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_be_visible()
+                            expect(confirm).to_be_disabled()
+                            need(counts()==(before[0],before[1]+1,before[2]),"NEG_NO_WRITE_BEFORE_CONSENT_"+name)
+                            with database.SessionLocal() as db:
+                                action=db.get(models.BotPendingAction,aid)
+                                need(action.status=="prepared" and action.user_id==actor_id and action.employer_id==owner_id,"NEG_SCOPED_PREPARATION_"+name)
+                            shot(name+"-prepared")
+                            if scenario=="conflict":
+                                # Second real actor wins the same slot after browser preparation.
+                                # No direct DB mutation and no artificial HTTP 409.
+                                comp=competitor.post("/api/bot/guided/prepare-appointment",json={"utterance":utterance,"duration_minutes":prepared_data["summary"]["duration_minutes"],"praticien_id":owner_id})
+                                need(comp.status_code==200 and comp.json()["status"]=="prepared","NEG_COMPETITOR_PREPARED")
+                                cid=comp.json()["preparation_id"]
+                                need(cid!=aid and comp.json()["summary"]["datetime_start"]==prepared_data["summary"]["datetime_start"] and counts()==(before[0],before[1]+2,before[2]),"NEG_SAME_SLOT_NO_RESERVATION")
+                                won=competitor.post("/api/bot/guided/confirm",json={"preparation_id":cid,"confirm":True})
+                                need(won.status_code==200 and won.json()["result"]["status"]=="CREATED","NEG_COMPETITOR_COMMITTED")
+                                winner=won.json()["result"]["appointment_id"]
+                                expected_counts=(before[0]+1,before[1]+2,before[2]+1)
+                                need(counts()==expected_counts,"NEG_WINNER_ATOMIC_COUNTS")
+                            else:
+                                fault.update(id=aid,receipt=None,attempts=0)
+                                expected_counts=(before[0]+1,before[1]+1,before[2]+1)
+                            success_text=panel.get_by_text("Crown Bot : Action exécutée et vérifiée",exact=False)
+                            prior_success=success_text.count()
+                            ack.check()
+                            if scenario=="conflict":
+                                with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/confirm" and r.request.method=="POST") as pending:
+                                    confirm.click()
+                                need(pending.value.status==409,"NEG_REAL_HTTP_409")
+                            else:
+                                confirm.click()
+                            expect(panel.get_by_role("alert")).to_have_text("Résultat incertain. Utilisez uniquement « Vérifier l’état » (GET). Ne confirmez pas deux fois.",timeout=30000)
+                            expect(panel.get_by_text("Résultat à réconcilier · ne pas confirmer une deuxième fois",exact=True)).to_be_visible()
+                            expect(confirm).to_have_count(0)
+                            expect(draft).to_be_disabled()
+                            need(success_text.count()==prior_success,"NEG_NO_OPTIMISTIC_SUCCESS_"+name)
+                            need(counts()==expected_counts,"NEG_ATOMIC_COUNTS_"+name)
+                            with database.SessionLocal() as db:
+                                action=db.get(models.BotPendingAction,aid)
+                                audits=db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=aid,user_id=actor_id,employer_id=owner_id).count()
+                                if scenario=="lost_ack":
+                                    receipt=fault["receipt"]
+                                    need(fault["attempts"]==1 and receipt is not None and receipt["status"]=="CREATED","NEG_REAL_COMMIT_RESPONSE_DROPPED")
+                                    row=db.get(models.Appointment,receipt["appointment_id"])
+                                    need(action.status=="executed" and action.params_json["_cb03_receipt"]==receipt and audits==1 and row.employer_id==owner_id,"NEG_LOST_ACK_DURABLE_RECEIPT_AUDIT")
+                                else:
+                                    row=db.get(models.Appointment,winner)
+                                    winning_action=db.get(models.BotPendingAction,cid)
+                                    need(action.status=="prepared" and "_cb03_receipt" not in action.params_json and audits==0 and winning_action.status=="executed" and row.employer_id==owner_id,"NEG_CONFLICT_ROLLBACK")
+                                    need(db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=cid,user_id=secretary_id,employer_id=owner_id).count()==1,"NEG_WINNER_SINGLE_AUDIT")
+                            shot(name+"-uncertain")
+                            with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/actions/"+aid and r.request.method=="GET") as pending:
+                                verify.click()
+                            res=pending.value
+                            result=res.json()
+                            need(res.status==200 and result["preparation_id"]==aid and result["safe_to_retry_automatically"] is False,"NEG_READ_ONLY_GET_"+name)
+                            if scenario=="lost_ack":
+                                need(result["status"]=="executed" and result["result"]==receipt and result["manual_reconciliation_required"] is False,"NEG_LOST_ACK_RECONCILED")
+                                expect(panel.get_by_text(f"Crown Bot : Reçu retrouvé en lecture seule : action exécutée et vérifiée · RDV #{receipt['appointment_id']} · CREATED.",exact=True)).to_be_visible()
+                                expect(panel.get_by_text("Exécution déjà vérifiée · aucune répétition",exact=True)).to_be_visible()
+                                fault["id"]=None
+                            else:
+                                need(result["status"]=="prepared" and result["result"] is None,"NEG_CONFLICT_NO_RECEIPT")
+                                expect(panel.get_by_text("Crown Bot : État serveur : prepared. Aucune nouvelle confirmation automatique ; vérification manuelle si nécessaire.",exact=True)).to_be_visible()
+                                expect(draft).to_be_disabled()
+                            expect(confirm).to_have_count(0)
+                            need(counts()==expected_counts and calls==[("POST","/api/bot/guided/prepare-appointment"),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+aid)],"NEG_EXACT_HTTP_NO_RETRY_"+name)
+                            shot(name+"-reconciled")
+                            report["browser"]["scenarios"].append(name)
                     need(not page_errors,"BROWSER_NO_PAGE_ERRORS_"+role)
                     ctx.close()
             finally:browser.close()
@@ -327,7 +425,7 @@ try:
                 row=db.get(models.Appointment,appt)
                 need(row.status==models.AppointmentStatus.EN_SALLE_ATTENTE and row.clinical_revision>j["summary"]["expected_revision"],"STATUS_PERSISTED_REVISION")
             need(counts()==(after[0],after[1]+1,after[2]+1),"STATUS_ONE_AUDIT_NO_NEW_RDV")
-            browser_fue(primary,day,clients["owner"])
+            browser_fue(primary,day,clients["owner"],clients["secretary"])
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)
