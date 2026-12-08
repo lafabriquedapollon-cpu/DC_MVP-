@@ -57,6 +57,20 @@ from backend.models_document_provenance_p3 import install_document_provenance_p3
 install_document_provenance_p3()
 register_operator_baseline_metadata(models.Base.metadata)
 assert os.environ["DIGITALCROWN_ISOLATED_RUNTIME"]=="1"
+# Lab-only SQL observer: no exception, SQL or response injection.
+from pathlib import Path
+from sqlalchemy import event
+from backend.database import engine
+lab=Path(os.environ["DC_LAB_ROOT"])
+@event.listens_for(engine,"after_cursor_execute")
+def observe_claim(conn,cursor,statement,parameters,context,executemany):
+    if not (lab/"audit-claim-arm").exists():
+        return
+    sql=" ".join(statement.lower().split())
+    if sql.startswith("update bot_pending_actions set status") and cursor.rowcount==1:
+        # The stale revision path cannot reach the terminal UPDATE.
+        # Record exactly the successful CAS, never query values.
+        (lab/"audit-claim-seen").write_text("1")
 uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[1]),lifespan="off",
             access_log=False,log_level="warning",proxy_headers=False,workers=1)
 """
@@ -315,6 +329,60 @@ try:
                 need(row.status==("executed" if winner==0 else "cancelled") and ("_cb03_receipt" in row.params_json)==(winner==0),"RACE_TERMINAL")
                 need(db.query(models.AuditLog).filter(models.AuditLog.resource_id==race,models.AuditLog.action.in_(["CB03_ACTION_CONFIRMED","CB03_ACTION_CANCELLED"])).count()==1,"RACE_ONE_TERMINAL_AUDIT")
             need(counts()==(pre[0]+int(winner==0),pre[1],pre[2]+int(winner==0)),"RACE_ATOMIC")
+            # Real stale revision: the G2 claim is acquired BEFORE the live
+            # status/revision check. No route monkeypatch, no fake HTTP error.
+            # R1 already covers the pre-claim refusal and ordinary audit fault.
+            stale_source=prepare(owner,28)
+            created=confirm(owner,stale_source)
+            need(created.status_code==200,"POSTCLAIM_FIXTURE_CREATED")
+            appt=created.json()["result"]["appointment_id"]
+            payload={"selected_appointment_id":appt,"utterance":"Prépare le statut du RDV en salle d'attente"}
+            candidates=[]
+            for label,client in (("winner",owner),("loser",sec)):
+                r=client.post("/api/bot/guided/prepare-status",json=payload)
+                need(r.status_code==200 and r.json()["status"]=="prepared","POSTCLAIM_STATUS_PREPARE_"+label)
+                candidates.append(r.json())
+            first,second=candidates
+            stale=second["preparation_id"]
+            need(first["preparation_id"]!=stale and first["summary"]["expected_revision"]==second["summary"]["expected_revision"],"POSTCLAIM_SHARED_REVISION")
+            win=confirm(owner,first["preparation_id"])
+            need(win.status_code==200 and win.json()["result"]["status"]=="EN_SALLE_ATTENTE","POSTCLAIM_WINNER")
+            # SQLAlchemy after_cursor_execute in the actual API process records
+            # a successful UPDATE prepared -> executing and no row contents.
+            # Arm only for this specific synthetic request; observe without
+            # changing DB SQL or behavior.
+            claim_arm=root/"audit-claim-arm"
+            claim_seen=root/"audit-claim-seen"
+            def stale_attempt(fault,label):
+                prev=audits(); state=business(); pre=counts()
+                claim_seen.unlink(missing_ok=True)
+                claim_arm.touch(exist_ok=False)
+                try:
+                    if fault:audit_fault(True)
+                    result=confirm(sec,stale)
+                    need(result.status_code==(503 if fault else 409),label+"_HTTP")
+                    need(claim_seen.exists() and claim_seen.read_text()=="1",label+"_CLAIM_ACQUIRED")
+                    if fault:
+                        need(audits()==prev,label+"_NO_FAKE_AUDIT")
+                    else:
+                        need(result.json().get("detail")=="Rendez-vous modifié : nouvelle préparation requise.",label+"_LIVE_REVISION_REFUSAL")
+                        assert_audit(prev,secretary_id,owner_id,"CB03_ACTION_REFUSED",stale,"CONFIRM_HTTP_409",label)
+                    need(business()==state and counts()==pre,label+"_ROLLBACK_ALL")
+                    with oracle_session() as db:
+                        row=db.get(models.BotPendingAction,stale)
+                        need(row.status=="prepared" and "_cb03_receipt" not in row.params_json,label+"_PREPARED_NO_RECEIPT")
+                        need(db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=stale).count()==0,label+"_NO_SUCCESS_AUDIT")
+                    before_get=audits()
+                    read=sec.get("/api/bot/guided/actions/"+stale)
+                    need(read.status_code==200 and read.json()["status"]=="prepared" and read.json()["safe_to_retry_automatically"] is False,label+"_GET_NO_REPLAY")
+                    need(audits()==before_get and business()==state,label+"_GET_READ_ONLY")
+                finally:
+                    if fault:audit_fault(False)
+                    claim_arm.unlink(missing_ok=True)
+                    claim_seen.unlink(missing_ok=True)
+            stale_attempt(False,"POSTCLAIM_REFUSAL")
+            stale_attempt(True,"POSTCLAIM_AUDIT_FAULT")
+            stale_attempt(False,"POSTCLAIM_AUDIT_RECOVERY")
             # Restart process, verify durable rows from an independent DB session.
             prev=audits(); state=business()
             pid=service.process.pid
