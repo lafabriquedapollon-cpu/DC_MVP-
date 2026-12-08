@@ -1,6 +1,6 @@
-"""D5 R5: real routes, real JWT validation, fresh SQLCipher, real React/Chromium.
-No product middleware/lifespan, full auth store or physical workstation certification.
-Synthetic cookies injected by harness; no login or external service."""
+"""D5 R8: real application middleware/routes, JWT login/logout, fresh SQLCipher.
+R6 route and harness assets mounted only in this isolated process. No lifespan,
+full frontend/auth store, production activation or physical device qualification."""
 import os, secrets, sqlite3, socket, threading, time, hashlib
 from pathlib import Path
 from datetime import datetime, timezone
@@ -25,24 +25,26 @@ from backend import models, database
 from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
 from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
 from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
-from backend.security import create_access_token
+from backend.security import create_access_token, get_password_hash
 from backend.services.signup_email_otp_rehearsal import desktop_claims
 from backend.routers import auth, patients, workstation_mode, ortho_presenter_sandbox, ortho_presenter_authority
 from backend.routers.workstation_mode import WORKSTATION_COOKIE,_token_hash
 
-app=FastAPI()
-app.include_router(auth.router,prefix="/api/auth")
-app.include_router(workstation_mode.router,prefix="/api/workstation")
-app.include_router(patients.router,prefix="/api/patients")
-app.include_router(ortho_presenter_sandbox.router,prefix="/api/ortho")
+app=registry_app
+unmounted=not any("/presenter-authority/" in getattr(r,"path","") for r in app.routes)
+assert unmounted
+original_route_count=len(app.routes)
 app.include_router(ortho_presenter_authority.router,prefix="/api/ortho")
-@app.get("/")
+@app.get("/d5-lab")
 def index():
-    return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/controller.js'></script></body></html>")
-@app.get("/controller.js")
+    return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/d5-lab-controller.js'></script></body></html>")
+@app.get("/d5-lab-controller.js")
 def js():
     return Response(Path(os.environ["RUNNER_TEMP"],"r6-controller.js").read_text(),media_type="text/javascript")
+# Explicit lab endpoints precede any SPA catch-all; existing routes/middleware unchanged.
+app.router.routes[:]=app.router.routes[original_route_count:]+app.router.routes[:original_route_count]
 results={}
+login_password=secrets.token_urlsafe(24)
 def check(name,condition):
     assert name not in results
     results[name]=bool(condition)
@@ -89,7 +91,7 @@ def clinical_digest():
 def browser_context(browser,t,raw,pid):
     ctx=browser.new_context()
     ctx.add_cookies([{"name":"access_token","value":t,"url":base,"httpOnly":True},{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
-    page=ctx.new_page();page.goto(base+"/?patient="+str(pid))
+    page=ctx.new_page();page.goto(base+"/d5-lab?patient="+str(pid))
     page.get_by_role("button",name="Ouvrir sur un autre écran").wait_for(timeout=12000)
     return ctx,page
 def open_child(page):
@@ -122,6 +124,7 @@ try:
         limited=account(db,"limited",a.id,{"patients":True,"clinical":False})
         denied=account(db,"denied",a.id,{"patients":False,"clinical":False})
         clinical_only=account(db,"clinical-only",a.id,{"patients":False,"clinical":True})
+        actor.hashed_password=get_password_hash(login_password)
         aid=actor.id;tenant_id=a.id
         p,cid=patient_case(db,a,"A")
         fp,fc=patient_case(db,b,"B")
@@ -132,7 +135,7 @@ try:
         db.add(alien_source);db.flush();alien_id=alien_source.id
         db.commit()
     before=clinical_digest()
-    check("SERVER_CANDIDATE_NOT_MOUNTED_IN_PRODUCT", not any("/presenter-authority/" in getattr(r,"path","") for r in registry_app.routes))
+    check("SERVER_CANDIDATE_NOT_MOUNTED_IN_PRODUCT",unmounted)
     sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
     base="http://127.0.0.1:"+str(sock.getsockname()[1])
     server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,lifespan="off"))
@@ -165,6 +168,13 @@ try:
     body=ar.json()
     expected_projection={"pair":[0,1],"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00","sources":[{"kind":"CEPHALO"}]} for i in range(3)]}
     check("SERVER_AUTHORITY_MINIMAL",ar.status_code==200 and body=={"scope":{"actorId":str(aid),"tenantId":str(tenant_id),"workstationId":sid},"projection":expected_projection} and "no-store" in ar.headers.get("cache-control",""))
+    check("REAL_MAIN_SECURITY_HEADERS",ar.headers.get("x-content-type-options")=="nosniff" and ar.headers.get("x-frame-options")=="DENY" and ar.headers.get("referrer-policy")=="no-referrer")
+    with httpx.Client(base_url=base,timeout=15,trust_env=False) as client:
+        allowed=client.options("/api"+authority_route,headers={"Origin":"http://127.0.0.1:5173","Access-Control-Request-Method":"GET"})
+        refused=client.options("/api"+authority_route,headers={"Origin":"https://untrusted.example.com","Access-Control-Request-Method":"GET"})
+        check("REAL_MAIN_CORS",allowed.status_code==200 and allowed.headers.get("access-control-allow-origin")=="http://127.0.0.1:5173" and refused.status_code==400 and "access-control-allow-origin" not in refused.headers)
+        bad=client.post("/api/auth/login",data={"username":"d5-actor@example.com","password":"SYNTHETIC-WRONG-PASSWORD"})
+        check("REAL_LOGIN_WRONG_PASSWORD_DENIED",bad.status_code==401 and "access_token" not in client.cookies)
     check("SERVER_CLINICAL_DENIED",code(authority_route,hdr(lt,raw),403))
     check("SERVER_PATIENTS_DENIED",code(authority_route,hdr(ct,raw),403))
     check("SERVER_NO_JWT",code(authority_route,None,401))
@@ -217,6 +227,24 @@ try:
             db.get(models.WorkstationMode,sid2).revoked_at=datetime.now(timezone.utc).replace(tzinfo=None);db.commit()
         check("SERVER_POSTE_REVOKED_RUNTIME",code(authority_route,hdr(t,raw2),423))
         check("DB_POSTE_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1 and code(comp,hdr(t,raw2),423))
+        ctx.close()
+        # Real login through application middleware; only enrolled synthetic
+        # workstation cookie is supplied by the harness, not access/refresh.
+        ctx=browser.new_context()
+        ctx.add_cookies([{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
+        login=ctx.request.post(base+"/api/auth/login",form={"username":"d5-actor@example.com","password":login_password})
+        cookies={c["name"]:c for c in ctx.cookies()}
+        check("REAL_LOGIN_HTTPONLY_COOKIES",login.status==200 and all(cookies.get(k,{}).get("httpOnly") is True for k in ("access_token","refresh_token")))
+        tokens=login.json()
+        check("REAL_LOGIN_COOKIE_PROFILE",ctx.request.get(base+"/api/auth/me").json()["id"]==aid)
+        page=ctx.new_page();page.goto(base+"/d5-lab?patient="+str(p))
+        page.get_by_role("button",name="Ouvrir sur un autre écran").wait_for(timeout=12000)
+        child=open_child(page)
+        check("REAL_LOGIN_TO_PRESENTATION",page.evaluate("window.labWire[0].snapshot")==expected_projection and child.locator("article").count()==3)
+        logged_out=ctx.request.post(base+"/api/auth/logout",data={"refresh_token":tokens["refresh_token"]})
+        check("REAL_LOGOUT_CLEARS_COOKIES",logged_out.status==204 and not ({"access_token","refresh_token"} & {c["name"] for c in ctx.cookies()}))
+        check("REAL_LOGOUT_REPLAY_DENIED",code(authority_route,hdr(tokens["access_token"],raw),401))
+        check("REAL_LOGOUT_CLOSES_PRESENTATION",wait_close(child) and page.evaluate("window.labWire.length")==1)
         ctx.close();browser.close()
     engine.dispose()
     check("NO_CLINICAL_MUTATION",clinical_digest()==before)
@@ -227,4 +255,4 @@ finally:
     if worker:worker.join(timeout=10)
     database.engine.dispose()
 print(f"D5_AUTH_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-assert len(results)==39 and all(results.values())
+assert len(results)==48 and all(results.values())
