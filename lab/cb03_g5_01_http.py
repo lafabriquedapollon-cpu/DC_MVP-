@@ -38,28 +38,63 @@ from backend.core.postgresql_alembic_baseline import bootstrap_empty_postgresql_
 from contextlib import contextmanager
 import time
 import uvicorn
+class RestartableServer:
+    """One dedicated API process, same loopback endpoint and disposable DB."""
+    def __init__(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            self.port=sock.getsockname()[1]
+        self.process=None
+    def start(self):
+        assert self.process is None
+        child="""
+import os, sys, uvicorn
+from backend import models
+from backend.config import settings
+from backend.main import app
+from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+from backend.models_document_provenance_p3 import install_document_provenance_p3
+install_document_provenance_p3()
+register_operator_baseline_metadata(models.Base.metadata)
+assert os.environ["DIGITALCROWN_ISOLATED_RUNTIME"]=="1"
+uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[1]),lifespan="off",
+            access_log=False,log_level="warning",proxy_headers=False,workers=1)
+"""
+        env=os.environ.copy()
+        env.update({n:"true" for n in flags})
+        self.process=subprocess.Popen([os.environ["DC_PYTHON"],"-B","-c",child,str(self.port)],env=env)
+        try:
+            deadline=time.monotonic()+90
+            while time.monotonic()<deadline:
+                assert self.process.poll() is None,"API process exited"
+                try:
+                    with socket.create_connection(("127.0.0.1",self.port),timeout=.5):
+                        return
+                except OSError:time.sleep(.2)
+            raise AssertionError("API start timeout")
+        except BaseException:
+            self.stop()
+            raise
+    def stop(self):
+        if self.process is None:return
+        proc=self.process
+        if proc.poll() is None:proc.kill()
+        proc.wait(timeout=15)
+        self.process=None
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            assert probe.connect_ex(("127.0.0.1",self.port))!=0,"API listener survived stop"
+        return proc.pid,proc.returncode
 @contextmanager
 def server():
-    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1",0))
-    sock.listen(128)
-    port=sock.getsockname()[1]
-    instance=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,lifespan="off",
-                    access_log=False,log_level="warning",proxy_headers=False))
-    worker=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},daemon=True)
-    worker.start()
+    service=RestartableServer()
+    service.start()
     try:
-        deadline=time.monotonic()+20
-        while not instance.started and worker.is_alive() and time.monotonic()<deadline:
-            time.sleep(.05)
-        assert instance.started and worker.is_alive(),"HTTP start failed"
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}",trust_env=False,timeout=30) as client:
-            yield client
+        with httpx.Client(base_url=f"http://127.0.0.1:{service.port}",trust_env=False,timeout=30) as client:
+            yield client,service
     finally:
-        instance.should_exit=True
-        worker.join(20)
-        sock.close()
-        assert not worker.is_alive(),"HTTP shutdown failed"
+        service.stop()
+        report["apiStopped"]=service.process is None
 
 engine=database.engine
 assert engine.dialect.name==("postgresql" if kind=="postgresql" else "sqlite")
@@ -123,7 +158,7 @@ def counts():
     with database.SessionLocal() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
-def browser_fue(primary, day, owner_client, competitor):
+def browser_fue(primary, day, owner_client, competitor, service):
     """Actual G5 component -> FastAPI -> independent DB reads; no clinical API stubs."""
     from playwright.sync_api import sync_playwright, expect
     base=str(primary.base_url).rstrip("/")
@@ -279,6 +314,53 @@ def browser_fue(primary, day, owner_client, competitor):
                         need(counts()==after and calls==[("POST","/api/bot/guided/prepare-"+mode),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+action_id)],"BROWSER_EXACT_HTTP_NO_RETRY_"+name)
                         shot(name+"-reconciled")
                         report["browser"]["scenarios"].append(name)
+                    if role=="dentist":
+                        # Lifecycle: local abandon and remount, then server TTL/RBAC.
+                        # Only expiry timestamp is aged in the disposable fixture;
+                        # no clinical row, status, receipt or audit is fabricated.
+                        for life,delta in (("abandon",1),("remount",2)):
+                            life_before=counts()
+                            calls.clear()
+                            draft.fill(f"Prépare un RDV le {(day+timedelta(days=delta)).isoformat()} à 10h pour Mme Benali contrôle")
+                            with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/prepare-appointment" and r.request.method=="POST") as pending:
+                                submit.click()
+                            res=pending.value
+                            need(res.status==200 and res.json()["status"]=="prepared","LIFE_PREPARE_"+life)
+                            life_id=res.json()["preparation_id"]
+                            expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_be_visible()
+                            ack.check()
+                            expect(confirm).to_be_enabled()
+                            shot("life-"+life+"-prepared")
+                            if life=="abandon":
+                                panel.get_by_role("button",name="Abandonner sans exécuter").click()
+                                expect(panel.get_by_text("Crown Bot : Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.",exact=True)).to_be_visible()
+                            else:
+                                page.get_by_role("button",name="Fermer Crown Bot",exact=True).click()
+                                expect(panel).to_have_count(0)
+                                page.get_by_role("button",name="Ouvrir CrownBot",exact=True).click()
+                                expect(panel).to_be_visible()
+                            expect(confirm).to_have_count(0)
+                            expect(ack).to_have_count(0)
+                            expect(draft).to_be_enabled()
+                            expect(draft).to_have_value("")
+                            expect(panel.get_by_text("Préparation vérifiée · non exécutée",exact=True)).to_have_count(0)
+                            need(counts()==(life_before[0],life_before[1]+1,life_before[2]) and calls==[("POST","/api/bot/guided/prepare-appointment")],"LIFE_NO_CONFIRM_"+life)
+                            shot("life-"+life+"-cleared")
+                            read=owner_client.get("/api/bot/guided/actions/"+life_id)
+                            need(read.status_code==200 and read.json()["status"]=="prepared" and read.json()["safe_to_retry_automatically"] is False,"LIFE_LOCAL_ONLY_"+life)
+                            need(competitor.get("/api/bot/guided/actions/"+life_id).status_code==404,"LIFE_OTHER_ACTOR_GET_DENIED_"+life)
+                            need(competitor.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==404,"LIFE_OTHER_ACTOR_CONFIRM_DENIED_"+life)
+                            need(owner_client.post("/api/bot/execute",json={"pending_action_id":life_id}).status_code==409,"LIFE_LEGACY_EXECUTE_DENIED_"+life)
+                            with database.SessionLocal() as db:
+                                action=db.get(models.BotPendingAction,life_id)
+                                need(action.status=="prepared" and action.expires_at>datetime.utcnow(),"LIFE_REAL_TTL_"+life)
+                                action.expires_at=datetime.utcnow()-timedelta(seconds=1)
+                                db.commit()
+                            read=owner_client.get("/api/bot/guided/actions/"+life_id)
+                            need(read.status_code==200 and read.json()["status"]=="expired" and read.json()["result"] is None and read.json()["safe_to_retry_automatically"] is False,"LIFE_EXPIRED_GET_"+life)
+                            need(owner_client.post("/api/bot/guided/confirm",json={"preparation_id":life_id,"confirm":True}).status_code==410,"LIFE_EXPIRED_CONFIRM_DENIED_"+life)
+                            need(counts()==(life_before[0],life_before[1]+1,life_before[2]),"LIFE_NO_CLINICAL_WRITE_"+life)
+                            report["browser"]["scenarios"].append("life_"+life)
                     # Real conflict and post-commit response loss; keep all nominal
                     # assertions and reuse the existing authenticated isolated browser.
                     if role=="dentist":
@@ -345,6 +427,28 @@ def browser_fue(primary, day, owner_client, competitor):
                                     need(action.status=="prepared" and "_cb03_receipt" not in action.params_json and audits==0 and winning_action.status=="executed" and row.employer_id==owner_id,"NEG_CONFLICT_ROLLBACK")
                                     need(db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=cid,user_id=secretary_id,employer_id=owner_id).count()==1,"NEG_WINNER_SINGLE_AUDIT")
                             shot(name+"-uncertain")
+                            if scenario=="lost_ack":
+                                old_pid,exit_code=service.stop()
+                                need(exit_code==-9,"OUTAGE_API_PROCESS_KILLED")
+                                try:
+                                    with httpx.Client(trust_env=False,timeout=2) as probe:
+                                        probe.get(base+"/api/auth/me")
+                                except httpx.ConnectError:
+                                    need(True,"OUTAGE_NO_HTTP_LISTENER")
+                                else:need(False,"OUTAGE_NO_HTTP_LISTENER")
+                                verify.click()
+                                expect(panel.get_by_role("alert")).to_have_text("Lecture de suivi indisponible. Ne répétez pas la confirmation.",timeout=30000)
+                                expect(verify).to_be_enabled()
+                                expect(confirm).to_have_count(0)
+                                need(counts()==expected_counts and calls==[("POST","/api/bot/guided/prepare-appointment"),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+aid)],"OUTAGE_FAILED_GET_NO_RETRY")
+                                shot(name+"-api-down")
+                                service.start()
+                                need(service.process.pid!=old_pid,"OUTAGE_NEW_API_PROCESS")
+                                engine.dispose()
+                                with database.SessionLocal() as db:
+                                    action=db.get(models.BotPendingAction,aid)
+                                    row=db.get(models.Appointment,receipt["appointment_id"])
+                                    need(action.status=="executed" and action.params_json["_cb03_receipt"]==receipt and row.employer_id==owner_id and db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=aid).count()==1,"OUTAGE_RESTART_DURABLE")
                             with page.expect_response(lambda r:urlsplit(r.url).path=="/api/bot/guided/actions/"+aid and r.request.method=="GET") as pending:
                                 verify.click()
                             res=pending.value
@@ -360,7 +464,8 @@ def browser_fue(primary, day, owner_client, competitor):
                                 expect(panel.get_by_text("Crown Bot : État serveur : prepared. Aucune nouvelle confirmation automatique ; vérification manuelle si nécessaire.",exact=True)).to_be_visible()
                                 expect(draft).to_be_disabled()
                             expect(confirm).to_have_count(0)
-                            need(counts()==expected_counts and calls==[("POST","/api/bot/guided/prepare-appointment"),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+aid)],"NEG_EXACT_HTTP_NO_RETRY_"+name)
+                            expected_calls=[("POST","/api/bot/guided/prepare-appointment"),("POST","/api/bot/guided/confirm")]+[("GET","/api/bot/guided/actions/"+aid)]*(2 if scenario=="lost_ack" else 1)
+                            need(counts()==expected_counts and calls==expected_calls,"NEG_EXACT_HTTP_NO_RETRY_"+name)
                             shot(name+"-reconciled")
                             report["browser"]["scenarios"].append(name)
                     need(not page_errors,"BROWSER_NO_PAGE_ERRORS_"+role)
@@ -373,7 +478,7 @@ def browser_fue(primary, day, owner_client, competitor):
 
 try:
     for n in flags:setattr(settings,n,True)
-    with server() as primary:
+    with server() as (primary,service):
         from contextlib import ExitStack
         with ExitStack() as stack:
             clients={label:stack.enter_context(httpx.Client(base_url=primary.base_url,trust_env=False,timeout=45)) for label in ("owner","secretary","denied","foreign")}
@@ -425,7 +530,31 @@ try:
                 row=db.get(models.Appointment,appt)
                 need(row.status==models.AppointmentStatus.EN_SALLE_ATTENTE and row.clinical_revision>j["summary"]["expected_revision"],"STATUS_PERSISTED_REVISION")
             need(counts()==(after[0],after[1]+1,after[2]+1),"STATUS_ONE_AUDIT_NO_NEW_RDV")
-            browser_fue(primary,day,clients["owner"],clients["secretary"])
+            # Two real preparations for the same current status/revision;
+            # winner changes it, loser must not overwrite even with fresh consent.
+            owner=clients["owner"]
+            stale_before=counts()
+            prepared=owner.post("/api/bot/guided/prepare-appointment",json=payload(day+timedelta(days=3)))
+            need(prepared.status_code==200 and prepared.json()["status"]=="prepared","LIFE_STALE_FIXTURE_PREPARE")
+            created=owner.post("/api/bot/guided/confirm",json={"preparation_id":prepared.json()["preparation_id"],"confirm":True})
+            need(created.status_code==200 and created.json()["result"]["status"]=="CREATED","LIFE_STALE_FIXTURE_CREATE")
+            stale_appt=created.json()["result"]["appointment_id"]
+            status_payload={"selected_appointment_id":stale_appt,"utterance":"Prépare le statut du RDV en salle d'attente"}
+            first=owner.post("/api/bot/guided/prepare-status",json=status_payload)
+            second=sec.post("/api/bot/guided/prepare-status",json=status_payload)
+            need(first.status_code==second.status_code==200 and first.json()["status"]==second.json()["status"]=="prepared","LIFE_STALE_TWO_PREPARATIONS")
+            one,two=first.json(),second.json()
+            need(one["preparation_id"]!=two["preparation_id"] and one["summary"]["expected_revision"]==two["summary"]["expected_revision"],"LIFE_STALE_SAME_REVISION")
+            win=owner.post("/api/bot/guided/confirm",json={"preparation_id":one["preparation_id"],"confirm":True})
+            need(win.status_code==200 and win.json()["result"]["status"]=="EN_SALLE_ATTENTE","LIFE_STALE_WINNER")
+            need(sec.post("/api/bot/guided/confirm",json={"preparation_id":two["preparation_id"],"confirm":True}).status_code==409,"LIFE_STALE_LOSER_409")
+            with database.SessionLocal() as db:
+                row=db.get(models.Appointment,stale_appt)
+                loser=db.get(models.BotPendingAction,two["preparation_id"])
+                need(row.status.name=="EN_SALLE_ATTENTE" and row.clinical_revision>one["summary"]["expected_revision"] and loser.status=="prepared" and "_cb03_receipt" not in loser.params_json,"LIFE_STALE_ROLLBACK")
+            need(counts()==(stale_before[0]+1,stale_before[1]+3,stale_before[2]+2),"LIFE_STALE_ATOMIC_COUNTS")
+            report["lifecycle"]={"staleRevision":"PASS","expiryFixture":"only expires_at aged; real server clock","abandonContract":"local only; no server revocation before TTL"}
+            browser_fue(primary,day,clients["owner"],clients["secretary"],service)
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)
