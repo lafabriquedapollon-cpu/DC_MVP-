@@ -38,7 +38,13 @@ unmounted=not any("/presenter-authority/" in getattr(r,"path","") for r in app.r
 assert unmounted
 original_route_count=len(app.routes)
 app.include_router(ortho_presenter_authority.router,prefix="/api/ortho")
-app.mount("/d5-integrated",StaticFiles(directory=Path(os.environ["RUNNER_TEMP"],"d5-integrated-dist"),html=True),name="d5-integrated-lab")
+ALT03 = os.environ.get("DC_D5_ALT03") == "1"
+if ALT03:
+    from lab.lot07_d5_lease_http import router as lease_router, run_lease_tests
+    assert not any("/presenter-lease/" in getattr(r,"path","") for r in app.routes)
+    app.include_router(lease_router,prefix="/api/ortho")
+else:
+    app.mount("/d5-integrated",StaticFiles(directory=Path(os.environ["RUNNER_TEMP"],"d5-integrated-dist"),html=True),name="d5-integrated-lab")
 @app.get("/d5-lab")
 def index():
     return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/d5-lab-controller.js'></script></body></html>")
@@ -207,6 +213,13 @@ try:
     # Patient/clinical rows were temporarily mutated only in these synthetic
     # negative fixtures. The original snapshot is restored before browser tests.
     check("SERVER_FIXTURE_RESTORED",clinical_digest()==before)
+    if ALT03:
+        run_lease_tests(base,h,hdr,t,raw,raw2,ft,fraw,lt,p,cid,p2,cid2,
+                        aid,sid,login_password,token,clinical_digest,before)
+        with engine.connect() as conn:
+            assert conn.execute(sa.text("PRAGMA integrity_check")).scalar()=="ok"
+            assert not conn.execute(sa.text("PRAGMA foreign_key_check")).fetchall()
+        raise SystemExit(0)
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         ctx,page=browser_context(browser,lt,raw,p)
