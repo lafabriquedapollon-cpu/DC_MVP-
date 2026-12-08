@@ -10,7 +10,7 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -109,7 +109,10 @@ def connect(client,label):
     need(login.status_code==200,"LOGIN_"+label)
     client.headers["Authorization"]="Bearer "+login.json()["access_token"]
     enroll=client.post("/api/workstation/enroll",json={"accountPassword":password})
-    need(enroll.status_code==200 and bool(client.cookies.get("dc_workstation")),"ENROLL_"+label)
+    if label in ("owner","foreign"):
+        need(enroll.status_code==200 and bool(client.cookies.get("dc_workstation")),"ENROLL_"+label)
+    else:
+        need(enroll.status_code==403 and not client.cookies.get("dc_workstation"),"ENROLL_OWNER_ONLY_"+label)
 def counts():
     with database.SessionLocal() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
@@ -121,6 +124,14 @@ try:
         with ExitStack() as stack:
             clients={label:stack.enter_context(httpx.Client(base_url=primary.base_url,trust_env=False,timeout=45)) for label in ("owner","secretary","denied","foreign")}
             for label,client in clients.items():connect(client,label)
+            for label in ("secretary","denied"):
+                clients[label].cookies.set("dc_workstation",clients["owner"].cookies.get("dc_workstation"))
+            for label in ("owner","secretary","denied","foreign"):
+                r=clients[label].get("/api/bot/guided/practitioners")
+                if label=="denied":need(r.status_code==403,"DIRECTORY_DENIED")
+                else:
+                    expected=foreign_id if label=="foreign" else owner_id
+                    need(r.status_code==200 and [x["id"] for x in r.json()]==[expected],"DIRECTORY_TENANT_"+label)
             day=(datetime.now(ZoneInfo(settings.CROWN_BOT_CABINET_TIMEZONE))+timedelta(days=22)).date()
             while day.weekday()!=0:day+=timedelta(days=1)
             def payload(date):return {"utterance":f"Prépare un RDV le {date.isoformat()} à 10h pour Mme Benali contrôle","duration_minutes":30}

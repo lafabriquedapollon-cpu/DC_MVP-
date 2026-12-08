@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 from backend import models
 from backend.config import settings
 from backend.database import get_db
-from backend.routers.auth import get_current_user
+from backend.routers.auth import get_current_user, has_permission
+from backend.routers.patient_practitioner_p2 import list_patient_practitioners
 from backend.routers.bot_guided_nlu_cb02 import CB02GuidedRequest, guided_nlu_preview
 from backend.routers.bot_workflows import cabinet_day_context
 from backend.routers.appointments import _find_conflicts, _resolve_practitioner_id
@@ -38,6 +39,24 @@ class CB03PrepareAppointmentRequest(BaseModel):
     praticien_id: Optional[int] = Field(default=None, gt=0, strict=True)
     resource_id: Optional[int] = Field(default=None, gt=0, strict=True)
     duration_minutes: int = Field(..., ge=5, le=480, strict=True)
+
+
+@router.get("/guided/practitioners")
+def guided_practitioners(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """Read-only directory, same tenant and explicit agenda + patients rights."""
+    if not (
+        settings.CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED
+        and settings.CROWN_BOT_GUIDED_NLU_ENABLED
+        and settings.CROWN_BOT_CB03_PREPARATION_ENABLED
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not all(has_permission(user, p) for p in ("agenda", "patients")):
+        raise HTTPException(status_code=403, detail="Acces refuse.")
+    # Reuse the existing plan-independent directory; do not mount unrelated routes.
+    return list_patient_practitioners(db=db, current_user=user)
 
 
 @router.post("/guided/prepare-appointment")

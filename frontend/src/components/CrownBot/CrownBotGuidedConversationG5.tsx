@@ -53,7 +53,7 @@ const validSummary = (value: unknown, mode: Mode): boolean => {
   if (!validPatient(a.patient) || typeof a.datetime_start !== 'string'
       || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(a.datetime_start)) return false;
   if (mode === 'appointment') {
-    return POSITIVE(a.praticien_id) && (a.resource_id == null || POSITIVE(a.resource_id))
+    return POSITIVE(a.praticien_id) && (a.resource_id === null || POSITIVE(a.resource_id))
       && POSITIVE(a.duration_minutes) && typeof a.motif === 'string' && !!a.motif;
   }
   return POSITIVE(a.appointment_id) && typeof a.expected_status === 'string'
@@ -120,6 +120,23 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [practitioners, setPractitioners] = useState<{id:number;name:string}[]>([]);
+  const [selectedPractitioner, setSelectedPractitioner] = useState('');
+  const [directoryError, setDirectoryError] = useState('');
+  const [directoryLoading, setDirectoryLoading] = useState(!POSITIVE(practitionerId));
+  const panel = useRef<HTMLElement>(null);
+  const pendingFocus = useRef(false);
+  useEffect(() => {
+    if (POSITIVE(practitionerId)) return;
+    let live = true;
+    api.get('/bot/guided/practitioners').then(({data}) => {
+      if (!live) return;
+      if (!Array.isArray(data) || !data.every(p => p && POSITIVE(p.id) && typeof p.name === 'string')) throw Error('Invalid directory');
+      setPractitioners(data.map(p => ({id:p.id,name:p.name})));
+    }).catch(() => { if (live) setDirectoryError('Liste des praticiens indisponible. Aucun RDV ne sera préparé sans choix valide.'); })
+      .finally(() => { if (live) setDirectoryLoading(false); });
+    return () => { live = false; };
+  }, [practitionerId]);
   const locked = useRef(false);
   const sequence = useRef(0);
   const epoch = useRef(0);
@@ -128,6 +145,17 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     setTurns(previous => [...previous, { id: ++sequence.current, author, text }]);
   useEffect(() => () => { epoch.current++; }, []);
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }); }, [turns, phase, error]);
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    pendingFocus.current = false;
+    const root = panel.current;
+    const active = document.activeElement;
+    if (!root || (active && active !== document.body && active !== document.documentElement && !root.contains(active))) return;
+    const target = root.querySelector<HTMLElement>('[data-cb03-focus="error"]')
+      ?? root.querySelector<HTMLElement>('[data-cb03-focus="result"]')
+      ?? root.querySelector<HTMLElement>('[data-cb03-focus="draft"]');
+    target?.focus();
+  }, [busy, phase, error, turns]);
 
   function scrub(): void {
     epoch.current++;
@@ -147,6 +175,13 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
       add('bot', 'Pour un RDV : « Prépare un RDV demain 10h pour Mme Benali contrôle ». Pour un statut : « Statut RDV 32 en fauteuil ». Je ne peux pas exécuter d’autres demandes dans ce pilote sécurisé.');
       return;
     }
+    const selectedId = POSITIVE(practitionerId) ? practitionerId : practitioners.find(p=>String(p.id)===selectedPractitioner)?.id;
+    if (command.type === 'appointment' && !POSITIVE(selectedId)) {
+      pendingFocus.current = true;
+      setError('Choisissez explicitement un praticien avant de préparer le RDV.');
+      return;
+    }
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);
@@ -160,7 +195,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
       const payload = command.type === 'appointment'
         ? {
           utterance: command.phrase, duration_minutes: 30,
-          ...(practitionerId && POSITIVE(practitionerId) ? { praticien_id: practitionerId } : {}),
+          ...(POSITIVE(selectedId) ? { praticien_id: selectedId } : {}),
           ...(choiceId && POSITIVE(choiceId) ? { chosen_patient_id: choiceId } : {}),
         }
         : {
@@ -222,6 +257,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
 
   function discard() {
     if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose')) return;
+    pendingFocus.current = true;
     setPhase(null);setChecked(false);setError('');
     add('bot', 'Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.');
   }
@@ -229,6 +265,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   async function confirm() {
     if (locked.current || !checked || phase?.kind !== 'prepared') return;
     const { receipt, mode } = phase;
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);setChecked(false);setError('');
@@ -260,6 +297,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   async function reconcile() {
     if (locked.current || !phase || !['uncertain', 'finished'].includes(phase.kind)) return;
     const known = phase as Extract<Phase, { kind: 'uncertain' | 'finished' }>;
+    pendingFocus.current = true;
     locked.current = true;
     const op = ++epoch.current;
     setBusy(true);setError('');
@@ -309,7 +347,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     || phase?.kind === 'uncertain';
 
   return (
-    <section aria-label="Conversation Crown Bot — actions guidées CB-03"
+    <section ref={panel} aria-label="Conversation Crown Bot — actions guidées CB-03"
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-50 text-slate-900">
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3" role="log"
         aria-label="Échanges Crown Bot sécurisés" aria-live="polite" aria-relevant="additions">
@@ -324,7 +362,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         ))}
         {phase?.kind === 'choose' && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
-            <p className="text-xs font-bold">Quel dossier souhaitez-vous utiliser ?</p>
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-xs font-bold">Quel dossier souhaitez-vous utiliser ?</p>
             {phase.candidates.map(p => (
               <button type="button" key={p.id} disabled={busy}
                 onClick={() => { void select(p); }}
@@ -339,7 +377,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         {prepared && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"
             aria-label="Récapitulatif vérifié par le serveur">
-            <p className="text-sm font-bold">Préparation vérifiée · non exécutée</p>
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-sm font-bold">Préparation vérifiée · non exécutée</p>
             <dl className="space-y-1 text-xs">
               <div><dt className="inline font-semibold">Patient : </dt>
                 <dd className="inline">{person(prepared.summary.patient)}</dd></div>
@@ -352,6 +390,8 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
                   <dd className="inline">{appointment.duration_minutes} min</dd></div>
                 <div><dt className="inline font-semibold">Praticien : </dt>
                   <dd className="inline">#{appointment.praticien_id}</dd></div>
+                <div><dt className="inline font-semibold">Ressource : </dt>
+                  <dd className="inline">{appointment.resource_id === null ? "Non attribuée" : "#" + appointment.resource_id}</dd></div>
               </>}
               {status && <>
                 <div><dt className="inline font-semibold">RDV : </dt>
@@ -379,7 +419,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
         )}
         {(phase?.kind === 'uncertain' || phase?.kind === 'finished') && (
           <div className="rounded-xl border border-slate-300 bg-white p-3 space-y-2">
-            <p className="text-xs font-semibold">
+            <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-xs font-semibold">
               {phase.kind === 'uncertain' ? 'Résultat à réconcilier · ne pas confirmer une deuxième fois'
                 : 'Exécution déjà vérifiée · aucune répétition'}
             </p>
@@ -390,11 +430,11 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
             </button>
           </div>
         )}
-        {phase?.kind === 'blocked' && <p role="status"
-          className="rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
+        {phase?.kind === 'blocked' && <p role="status" tabIndex={-1} data-cb03-focus="result"
+          className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
           Action terminée sans exécution : {phase.status}
         </p>}
-        {!!error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
+        {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
         {busy && <p role="status" className="text-xs text-slate-600">Vérification en cours…</p>}
         <div ref={bottom}/>
       </div>
@@ -411,12 +451,23 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
             Changer un statut
           </button>
         </div>
+        {!POSITIVE(practitionerId) && <div className="mb-2 min-w-0">
+          <label htmlFor="cb03-g5-practitioner" className="block text-xs font-semibold">Praticien pour le RDV</label>
+          <select id="cb03-g5-practitioner" value={selectedPractitioner}
+            disabled={composerDisabled || directoryLoading || !!directoryError}
+            onChange={e=>setSelectedPractitioner(e.target.value)}
+            className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700">
+            <option value="">{directoryLoading ? 'Chargement…' : 'Choisir un praticien'}</option>
+            {practitioners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          {directoryError && <p className="text-xs text-rose-800">{directoryError}</p>}
+        </div>}
         <form onSubmit={e=>{e.preventDefault();send();}} className="flex items-end gap-2">
           <label htmlFor="cb03-g5-input" className="sr-only">Votre message à Crown Bot</label>
-          <textarea id="cb03-g5-input" rows={2} maxLength={160} disabled={composerDisabled}
+          <textarea data-cb03-focus="draft" id="cb03-g5-input" rows={2} maxLength={160} disabled={composerDisabled}
             value={draft} onChange={e=>setDraft(e.target.value)}
             placeholder="Décrivez votre demande…"
-            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-700"
             onKeyDown={e=>{
               if(e.key==='Enter'&&!e.shiftKey){
                 e.preventDefault();send();

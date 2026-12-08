@@ -90,6 +90,7 @@ try {
     if(u.origin!==origin)return r.abort();
     if(!u.pathname.startsWith('/api/'))return ['GET','HEAD'].includes(method)?r.continue():r.abort();
     if(u.pathname==='/api/bot/sessions'&&method==='GET')return r.fulfill({json:[]});
+    if(u.pathname==='/api/bot/guided/practitioners'&&method==='GET')return r.fulfill({json:[{id:9,name:'Praticien synthétique',role:'DENTISTE'}]});
     if(u.pathname.startsWith('/api/bot/guided/')){
       calls.push({method,path:u.pathname,body:method==='POST'?req.postDataJSON():null});
       if(method==='POST'&&u.pathname==='/api/bot/guided/prepare-'+(mode==='appointment'?'appointment':'status')){
@@ -134,20 +135,22 @@ try {
         await launcher.waitFor();assert.equal(await zoom(factor),factor);await sleep(400);
         await press(launcher);await input.waitFor();
         check('real_mainlayout_and_g5',await page.locator('[data-cb03-g8-workspace], [data-cb03-g501-workspace]').count()===1&&await chat.count()===1);
+        if(role==='secretary'&&mode==='appointment'){
+          const choice=chat.getByLabel('Praticien pour le RDV');
+          await choice.locator('option[value="9"]').waitFor({state:'attached'});
+          check('explicit_no_default',await choice.inputValue()==='');
+          await reach(choice);await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+          check('explicit_practitioner_selected',await choice.inputValue()==='9');
+        }
         await reach(input);
         await page.keyboard.insertText(mode==='appointment'?'Prépare un RDV demain 10h pour Mme Benali contrôle':"Statut RDV 501 en salle d'attente");
         await page.keyboard.press('Enter');
-        if(role==='secretary'&&mode==='appointment'){
-          await Promise.race([prepared.waitFor({timeout:10000}),chat.getByRole('alert').waitFor({timeout:10000})]);
-          check('secretary_can_select_and_prepare',await prepared.isVisible());
-          check('no_confirmation_on_rejection',await confirm.count()===0);
-          entry.calls=calls;await nativeShot(name+'-secretary',factor);
-        }else{
           await prepared.waitFor({timeout:12000});await sleep(250);
           entry.focus.prepared=await focus();
-          check('prepared_focus_in_chat',await chat.evaluate(e=>e.contains(document.activeElement)));
+          check('prepared_focus_in_chat',entry.focus.prepared.target==='result'&&entry.focus.prepared.text.includes('Préparation vérifiée'));
           check('consent_required',await confirm.isDisabled()&&calls.length===1);
-          if(mode==='appointment')check('resource_explicit',await chat.getByText(/Ressource\s*:/i).count()>0);
+          if(role==='secretary'&&mode==='appointment')check('secretary_can_select_and_prepare',calls[0]?.body?.praticien_id===9);
+          if(mode==='appointment')check('resource_explicit',await chat.getByText('Ressource :',{exact:true}).count()===1&&await chat.getByText('Non attribuée',{exact:true}).count()===1);
           await nativeShot(name+'-prepared',factor);
           await reach(ack);await page.keyboard.press('Space');assert(await ack.isChecked());
           await page.keyboard.press('Tab');check('tab_to_confirm',await active(confirm));
@@ -155,19 +158,18 @@ try {
           await press(confirm);
           await reconcile.waitFor();await sleep(300);
           entry.focus.confirmed=await focus();
-          check('outcome_focus_in_chat',await chat.evaluate(e=>e.contains(document.activeElement)));
+          check('outcome_focus_in_chat',entry.focus.confirmed.target===(scenario==='success'?'result':'error'));
           check('confirm_removed',await confirm.count()===0);
           if(scenario!=='success')check('no_optimistic_success',await chat.getByText(/Action exécutée et vérifiée · RDV/).count()===0);
           await press(reconcile);await sleep(350);
           entry.focus.reconciled=await focus();
-          check('reconciliation_focus_in_chat',await chat.evaluate(e=>e.contains(document.activeElement)));
+          check('reconciliation_focus_in_chat',entry.focus.reconciled.target==='result');
           check('one_confirm_one_get',calls.length===3&&calls[1]?.method==='POST'&&calls[2]?.method==='GET');
           check('no_retry',await confirm.count()===0);
           const dim=await measure();entry.dimensions=dim;
           check('no_horizontal_overflow',dim.scrollWidth<=dim.clientWidth+1);
           check('native_zoom_readback',await zoom(null)===factor);
           await nativeShot(name+'-reconciled',factor);
-        }
         entry.status=entry.checks.every(c=>c.pass)?'PASS':'FAIL';
       }catch(e){entry.error={type:e.name,message:String(e.message).slice(0,200)};report.failures.push({role,mode,scenario,zoom:factor,check:'journey',error:entry.error});}
       entry.calls=calls.map(c=>({method:c.method,path:c.path,practitioner:c.body?.praticien_id??null}));

@@ -27,7 +27,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Wrong base' }
           $expected = @('.github/workflows/cb03-g5-01.yml','frontend/cb03-g5-01-mainlayout-lab.html','frontend/scripts/cb03-g5-01.mjs','frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx')
           $actual = @(git diff --name-only 7fabccad0eb5c75313664a1b912374055e66a833 HEAD)
-          $expected += @('lab/cb03_g5_01_http.py','.github/workflows/cb03-g5-01-http.yml')
+          $expected += @('lab/cb03_g5_01_http.py','.github/workflows/cb03-g5-01-http.yml','frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx','backend/routers/bot_cb03_safe_actions.py')
           if (Compare-Object $expected $actual) { throw 'Unexpected delta' }
           Write-Host "CB03_A11Y_HEAD=$env:GITHUB_SHA"
           Push-Location frontend
