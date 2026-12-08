@@ -244,24 +244,21 @@ def browser_fue(primary, day, owner_client, competitor, service):
             try:
                 for role,actor,actor_id,offset in (("dentist","owner",owner_id,7),("secretary","secretary",secretary_id,14)):
                     ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block")
-                    # The four real API logins already consumed four slots of the
-                    # five-attempt IP budget. Reuse the genuine owner session rather
-                    # than log the same actor in twice; keep a fresh secretary login.
-                    # No limiter reset, alternate IP, mock, or product change.
+                    # Four API logins + ONE actual LoginPage submission later.
+                    # Reuse genuine credentials for both LAB browser roles.
+                    # Never reset the persisted 5-attempt/600s login protection.
+                    actor_client=owner_client if actor=="owner" else competitor
+                    auth=actor_client.headers["Authorization"]
+                    assert auth.startswith("Bearer ")
+                    token=auth.removeprefix("Bearer ")
                     if actor=="owner":
-                        auth=owner_client.headers["Authorization"]
-                        assert auth.startswith("Bearer ")
-                        token=auth.removeprefix("Bearer ")
                         owner_cookie=next(c for c in owner_client.cookies.jar if c.name=="dc_workstation")
                         need(bool(token) and bool(owner_cookie.value) and owner_cookie.has_nonstandard_attr("HttpOnly"),"BROWSER_OWNER_SESSION_FROM_REAL_HTTP")
                         ctx.add_cookies([{"name":"dc_workstation","value":owner_cookie.value,"url":base,"httpOnly":True,"secure":owner_cookie.secure}])
                         workstation=[c for c in ctx.cookies(base) if c["name"]=="dc_workstation"]
                         need(len(workstation)==1 and workstation[0]["httpOnly"],"BROWSER_OWNER_WORKSTATION")
                     else:
-                        login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.com","password":password})
-                        need(login.status==200,"BROWSER_LOGIN_"+role)
-                        token=login.json()["access_token"]
-                        assert workstation is not None
+                        need(bool(token) and workstation is not None,"BROWSER_SECRETARY_SESSION_FROM_REAL_HTTP")
                         ctx.add_cookies(workstation)
                     profile=ctx.request.get(base+"/api/auth/me",headers={"Authorization":"Bearer "+token})
                     need(profile.status==200 and profile.json()["id"]==actor_id and profile.json()["email"]==f"cb03-{actor}@example.com","BROWSER_REAL_PROFILE_"+role)
@@ -619,6 +616,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                 with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/login" and r.request.method=="POST") as login:
                     page.get_by_role("button",name="Se connecter",exact=True).click()
                 need(login.value.status==200,"FINAL_APP_REAL_LOGIN")
+                need(sum(path=="/api/auth/login" for _,path in full_writes)==1,"FINAL_APP_ONE_UI_LOGIN_BUDGET")
                 expect(page).to_have_url(front+"/dashboard",timeout=60000)
                 launch=page.get_by_role("button",name="Ouvrir CrownBot",exact=True)
                 expect(launch).to_be_visible(timeout=60000)
@@ -638,15 +636,19 @@ def browser_fue(primary, day, owner_client, competitor, service):
                 expect(ack).to_be_checked()
                 expect(button).to_be_enabled()
                 full_shot("final-app-owner-consent")
-                # Same SPA: call the genuine auth service and profile refresh,
-                # not setState or token injection. A different principal must
-                # remove the old patient's proposal and explicit consent.
-                page.evaluate("""async (password) => {
-                    const {authService}=await import('/src/services/auth.ts');
+                # Switch to the pre-existing, genuinely authenticated secretary
+                # bearer in the SAME SPA; resolve the profile through real
+                # checkAuth / auth/me. No fabricated user/store state or extra
+                # login. This is a fixture credential transition, not a second
+                # LoginPage submission or a product account-switch feature.
+                secretary_token=competitor.headers["Authorization"].removeprefix("Bearer ")
+                need(bool(secretary_token) and secretary_token!=owner_client.headers["Authorization"].removeprefix("Bearer "),"FINAL_APP_DISTINCT_REAL_CREDENTIAL")
+                page.evaluate("""async (token) => {
                     const {useAuthStore}=await import('/src/stores/useAuthStore.ts');
-                    await authService.login('cb03-secretary@example.com',password);
+                    localStorage.setItem('token',token);
+                    localStorage.removeItem('refresh_token');
                     await useAuthStore.getState().checkAuth();
-                }""",password)
+                }""",secretary_token)
                 expect(launch).to_be_visible(timeout=30000)
                 launch.click()
                 expect(panel).to_be_visible()
@@ -699,7 +701,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         db.get(models.User,secretary_id).permissions=original
                         db.commit()
                     ctx.close()
-                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA auth service secretary login + checkAuth; synthetic permission fixture"}
+                report["fullApplication"]={"login":"PASS","protectedRoute":"PASS","sameSpaPrincipal":"PASS","staffDevis":"PASS","prescriptionRevocation":"PASS","scope":"actual App entry, pre-enrolled real workstation, UI owner login, same-SPA switch to existing real secretary bearer + checkAuth (fixture credential transition, not a second UI login); synthetic permission fixture"}
             finally:browser.close()
     finally:
         vite.terminate()
