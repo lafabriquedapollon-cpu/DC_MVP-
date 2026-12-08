@@ -715,7 +715,18 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             need(denied.value.status==403,"FINAL_APP_REVOKED_CONFIRM")
                             expect(card).to_have_count(0)
                             expect(page).to_have_url(front+"/dashboard")
+                            expect(panel.get_by_text("Session verrouillée ou accès refusé. Ouvrez une nouvelle session autorisée.",exact=True)).to_be_visible()
+                            expect(panel.get_by_role("textbox",name="Votre message à Crown Bot")).to_have_value("")
+                            expect(panel.get_by_role("button",name="Envoyer",exact=True)).to_be_disabled()
+                            need(True,"R16_DENIED_CONTEXT_SCRUBBED")
                             full_shot("final-app-revoked")
+                            # The denial keeps the panel open. Close it through
+                            # its real UI only after proving the scrub, then
+                            # start a new conversation after rights restoration.
+                            panel_root=page.get_by_role("button",name="Fermer Crown Bot",exact=True)
+                            panel_root.click()
+                            expect(panel).to_have_count(0)
+                            expect(launch).to_be_visible(timeout=30000)
                     # R14: the previous revocation left accounting granted and
                     # prescriptions denied. Restore the latter, then exercise
                     # a real staff ordonnance and an in-flight stale response.
@@ -729,8 +740,14 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             db.add(patient);db.flush();patients.append(patient.id)
                         db.commit()
                     page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().refreshProfile()""")
+                    profile=ctx.request.get(base+"/api/auth/me")
+                    need(profile.status==200 and profile.json()["id"]==secretary_id and profile.json()["permissions"]["prescriptions"] is True,"R16_STAFF_RIGHT_RESTORED_SERVER")
+                    need(page.evaluate("""async () => (await import('/src/stores/useAuthStore.ts')).useAuthStore.getState().user.permissions.prescriptions""") is True,"R16_STAFF_RIGHT_RESTORED_UI")
                     expect(launch).to_be_visible(timeout=30000)
                     launch.click()
+                    expect(panel).to_be_visible(timeout=30000)
+                    expect(panel.get_by_role("textbox",name="Votre message à Crown Bot")).to_have_value("")
+                    expect(panel.locator('[aria-label="Document à ouvrir"]')).to_have_count(0)
                     doc_endpoint="/api/bot/guided/document-handoff"
                     doc_summary=panel.locator('[aria-label="Document à ouvrir"]')
                     # Independent oracle after fixture setup (not counting fixture inserts).
