@@ -57,6 +57,26 @@ from backend.models_document_provenance_p3 import install_document_provenance_p3
 install_document_provenance_p3()
 register_operator_baseline_metadata(models.Base.metadata)
 assert os.environ["DIGITALCROWN_ISOLATED_RUNTIME"]=="1"
+# CI-only pause after the real final receipt UPDATE and before db.commit.
+# Never change SQL, skip a check, or fabricate an HTTP response.
+import time
+from pathlib import Path
+from sqlalchemy import event
+from backend.database import engine
+lab=Path(os.environ["DC_LAB_ROOT"])
+arm=lab/"precommit-arm"
+reached=lab/"precommit-reached"
+@event.listens_for(engine,"after_cursor_execute")
+def precommit_pause(conn,cursor,statement,params,context,executemany):
+    sql=statement.strip().lower()
+    if not arm.exists() or not sql.startswith("update bot_pending_actions") or "_cb03_receipt" not in str(params):
+        return
+    assert cursor.rowcount==1
+    reached.write_text(str(os.getpid()))
+    # Timeout fails the real transaction if the controller does not kill us.
+    deadline=time.monotonic()+30
+    while time.monotonic()<deadline:time.sleep(.05)
+    raise RuntimeError("precommit controller did not terminate process")
 uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[1]),lifespan="off",
             access_log=False,log_level="warning",proxy_headers=False,workers=1)
 """
@@ -582,6 +602,95 @@ try:
             need(counts()==(stale_before[0]+1,stale_before[1]+3,stale_before[2]+2),"LIFE_STALE_ATOMIC_COUNTS")
             report["lifecycle"]={"staleRevision":"PASS","expiryFixture":"only expires_at aged; real server clock","abandonContract":"local only; no server revocation before TTL"}
             browser_fue(primary,day,clients["owner"],clients["secretary"],service)
+            # Final transaction gate: kill the actual API process after the
+            # receipt UPDATE, before the single real COMMIT, on each DB.
+            pre=counts()
+            target_day=day+timedelta(days=35)
+            response=owner.post("/api/bot/guided/prepare-appointment",json=payload(target_day))
+            need(response.status_code==200 and response.json()["status"]=="prepared","FINAL_PRECOMMIT_PREPARE")
+            pid_action=response.json()["preparation_id"]
+            prepared_counts=(pre[0],pre[1]+1,pre[2])
+            need(counts()==prepared_counts,"FINAL_PRECOMMIT_NO_WRITE")
+            arm=root/"precommit-arm"
+            reached=root/"precommit-reached"
+            assert not arm.exists() and not reached.exists()
+            arm.touch(exist_ok=False)
+            try:
+                def interrupted_confirm():
+                    try:
+                        with httpx.Client(base_url=primary.base_url,headers={"Authorization":owner.headers["Authorization"]},
+                                          cookies={"dc_workstation":owner.cookies.get("dc_workstation")},trust_env=False,timeout=40) as http:
+                            return http.post("/api/bot/guided/confirm",json={"preparation_id":pid_action,"confirm":True}).status_code
+                    except (httpx.RemoteProtocolError,httpx.ReadError,httpx.ConnectError) as exc:
+                        return type(exc).__name__
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    future=pool.submit(interrupted_confirm)
+                    deadline=time.monotonic()+20
+                    while not reached.exists() and not future.done() and time.monotonic()<deadline:time.sleep(.05)
+                    need(reached.exists() and not future.done() and reached.read_text()==str(service.process.pid),"FINAL_PRECOMMIT_REAL_TRANSACTION_PAUSED")
+                    stopped,code=service.stop()
+                    need(code==-9,"FINAL_PRECOMMIT_SIGKILL")
+                    outcome=future.result(timeout=15)
+                    need(outcome in ("RemoteProtocolError","ReadError","ConnectError"),"FINAL_PRECOMMIT_TRANSPORT_LOST")
+            finally:
+                arm.unlink(missing_ok=True)
+                reached.unlink(missing_ok=True)
+            service.start()
+            need(service.process.pid!=stopped,"FINAL_PRECOMMIT_NEW_PID")
+            need(counts()==prepared_counts,"FINAL_PRECOMMIT_ROLLBACK_COUNTS")
+            with oracle_session() as db:
+                row=db.get(models.BotPendingAction,pid_action)
+                need(row.status=="prepared" and "_cb03_receipt" not in row.params_json and db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=pid_action).count()==0,"FINAL_PRECOMMIT_ROLLBACK_ACTION_AUDIT")
+            state=owner.get("/api/bot/guided/actions/"+pid_action)
+            need(state.status_code==200 and state.json()["status"]=="prepared" and state.json()["result"] is None and state.json()["safe_to_retry_automatically"] is False and counts()==prepared_counts,"FINAL_PRECOMMIT_GET_NO_REPLAY")
+
+            # Real parallel HTTP confirms of one action and then two distinct
+            # preparations for one slot, with independent authenticated clients.
+            for variant,offset_race in (("same_action",42),("distinct_actions",49)):
+                race_before=counts()
+                p=payload(day+timedelta(days=offset_race))
+                first=owner.post("/api/bot/guided/prepare-appointment",json=p)
+                need(first.status_code==200 and first.json()["status"]=="prepared","FINAL_RACE_PREPARE_"+variant)
+                a1=first.json()["preparation_id"]
+                if variant=="distinct_actions":
+                    other=sec.post("/api/bot/guided/prepare-appointment",json={**p,"praticien_id":owner_id})
+                    need(other.status_code==200 and other.json()["status"]=="prepared","FINAL_RACE_DISTINCT_PREPARE")
+                    a2=other.json()["preparation_id"]
+                    need(a1!=a2,"FINAL_RACE_DISTINCT_IDS")
+                    actors=(owner,sec)
+                else:
+                    a2=a1
+                    actors=(owner,owner)
+                n_preparations=1 if a1==a2 else 2
+                need(counts()==(race_before[0],race_before[1]+n_preparations,race_before[2]),"FINAL_RACE_NO_RESERVATION_"+variant)
+                gate=threading.Barrier(2,timeout=10)
+                def attempt(actor,aid):
+                    with httpx.Client(base_url=primary.base_url,headers={"Authorization":actor.headers["Authorization"]},
+                                      cookies={"dc_workstation":actor.cookies.get("dc_workstation")},trust_env=False,timeout=45) as http:
+                        gate.wait()
+                        return http.post("/api/bot/guided/confirm",json={"preparation_id":aid,"confirm":True})
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fs=[pool.submit(attempt,actor,aid) for actor,aid in zip(actors,(a1,a2))]
+                    results=[future.result(timeout=55) for future in fs]
+                codes=[r.status_code for r in results]
+                need(sorted(codes)==[200,409],"FINAL_RACE_ONE_WINNER_"+variant)
+                winner=(a1,a2)[codes.index(200)]
+                receipt=results[codes.index(200)].json()["result"]
+                race_after=(race_before[0]+1,race_before[1]+n_preparations,race_before[2]+1)
+                need(counts()==race_after,"FINAL_RACE_ATOMIC_COUNTS_"+variant)
+                with oracle_session() as db:
+                    row=db.get(models.BotPendingAction,winner)
+                    appt=db.get(models.Appointment,receipt["appointment_id"])
+                    need(row.status=="executed" and row.params_json["_cb03_receipt"]==receipt and appt.employer_id==owner_id and db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED",resource_id=winner).count()==1,"FINAL_RACE_DURABLE_RECEIPT_"+variant)
+                    if a1!=a2:
+                        loser=db.get(models.BotPendingAction,(a1,a2)[codes.index(409)])
+                        need(loser.status=="prepared" and "_cb03_receipt" not in loser.params_json,"FINAL_RACE_LOSER_ROLLBACK")
+                for index,(actor,aid) in enumerate(zip(actors,(a1,a2))):
+                    read=actor.get("/api/bot/guided/actions/"+aid)
+                    data=read.json()
+                    need(read.status_code==200 and data["safe_to_retry_automatically"] is False and data["status"]==("executed" if aid==winner else "prepared") and data["result"]==(receipt if aid==winner else None),"FINAL_RACE_GET_"+variant+"_"+str(index))
+                need(counts()==race_after,"FINAL_RACE_READ_ONLY_"+variant)
+            report["finalTransactions"]={"preCommitKill":"PASS","sameActionRace":"PASS","distinctActionsRace":"PASS","raceScope":"concurrent client HTTP barrier; no claim-level barrier","faultScope":"SQLAlchemy observation after final receipt UPDATE before commit; no product SQL changed"}
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)
