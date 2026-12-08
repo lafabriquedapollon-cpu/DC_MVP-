@@ -66,7 +66,7 @@ def _capture():
         stage,stage_media,backups=data/"cabinet.db",data/"media",data/"backups"
         _need(not any(os.path.lexists(x) for x in (stage,stage_media)),"R27_STAGE_EXISTS")
         if not backups.exists():
-            backups.mkdir(mode=0o700)
+            backups.mkdir() if os.name=="nt" else backups.mkdir(mode=0o700)
         _need(backups.is_dir() and not backups.is_symlink(),"R27_BACKUPS")
         original=pair.archive._sha256(source)
         owned_db=owned_media=False
@@ -84,7 +84,7 @@ def _capture():
                     owned_db=True
                     with source.open("rb") as src:
                         shutil.copyfileobj(src,out)
-                stage_media.mkdir(mode=0o700)
+                stage_media.mkdir() if os.name=="nt" else stage_media.mkdir(mode=0o700)
                 owned_media=True
                 for name in files:
                     dst=stage_media/name
