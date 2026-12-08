@@ -339,7 +339,7 @@ class BackupService:
     def backup_active_database() -> dict:
         # R27 opt-in synthetic rehearsal only. A refused pair never falls back
         # to a DB-only success. Normal product behavior is unchanged.
-        if os.environ.get("DC_R27_PAIR_LAB") == "1":
+        if os.environ.get("DC_R27_PAIR_LAB") == "1" or os.environ.get("DC_R28_PRESERVATION_LAB") == "1":
             from backend.services.backup_entry_pair_lab import capture
             return capture()
         started_at = datetime.utcnow().isoformat() + "Z"
