@@ -71,8 +71,8 @@ def worker():
          and not result["boot_permitted"],"PAIR")
     mark("PAIR_ENTRY")
     point=result["pair"]
-    manifest=pair.verify_pair(root,cabinet_id=cabinet,pair_id=point,passphrase=key)
     target=backups/result["backup_filename"]
+    manifest=pair._verify(target,backups,cabinet,point,key)
     need(manifest["inventory"]==files and sha(target)==result["checksum"],"READBACK")
     mark("PAIR_READBACK")
     old=archives()
@@ -113,14 +113,14 @@ def worker():
         stage.unlink()
     mark("STAGE_RESIDUE_REFUSED")
     try:
-        pair.verify_pair(root,cabinet_id=uid(),pair_id=point,passphrase=key)
+        pair._verify(target,backups,uid(),point,key)
     except ValueError as exc:
         need(str(exc)=="PAIR_MANIFEST_IDENTITY","CABINET_REASON")
     else:
         raise AssertionError("R27_WRONG_CABINET")
     mark("WRONG_CABINET")
     try:
-        pair.verify_pair(root,cabinet_id=cabinet,pair_id=point,passphrase=uid())
+        pair._verify(target,backups,cabinet,point,uid())
     except (ValueError,cipher.DatabaseError):
         pass
     else:
