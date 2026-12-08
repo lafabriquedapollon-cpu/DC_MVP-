@@ -1,6 +1,7 @@
 """D5 GATE02 R1: actual CabinetMultiViewLab, R3/R5/R6, real auth/API and SQLCipher.
 Only navigation shell is LAB; no physical monitor or product route activation."""
-import hashlib,json,os
+import copy,hashlib,json,os
+from datetime import datetime,timezone
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 from backend import database,models
@@ -125,6 +126,68 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
             # Simulate loss of detached window (not physical monitor hotplug).
             child.close()
             check("DETACHED_WINDOW_CLOSE_NO_REOPEN",no_reopen(ctx,page))
+            # Make rollback deterministic by saving a known predecessor.
+            layout(page,"media-focus",1)
+            record=layout(page,"dossier-media-suivi-3cols",3)
+            child=opened(page)
+            prefs=page.get_by_test_id("r5-multiview-prefs")
+            prefs.get_by_test_id("r5-multiview-toggle").click()
+            with page.expect_response(lambda r:"/workstation/r5-preferences/rollback" in r.url and r.request.method=="POST",timeout=15000) as undone:
+                prefs.get_by_role("button",name="Rollback",exact=True).click()
+            assert undone.value.status==200
+            expect(page.locator("[data-v15-071-viewslot]")).to_have_count(1,timeout=12000)
+            check("R5_ROLLBACK_CLOSE",undone.value.json()["record"]["layout"]["geometry"]=="single" and closed(child) and button(page).count()==0 and no_reopen(ctx,page))
+            record=layout(page,"dossier-media-suivi-3cols",3)
+            child=opened(page)
+            endpoint=base+"/api/workstation/r5-preferences"
+            prior=ctx.request.get(endpoint).json()
+            assert prior["record"]==record
+            invalid=copy.deepcopy(record);invalid["patientId"]=p2
+            refused=ctx.request.put(endpoint,data={"record":invalid,"expectedRevision":prior["revision"]})
+            check("R5_INVALID_WRITE_REFUSED",refused.status==422 and ctx.request.get(endpoint).json()==prior and not child.is_closed())
+            # Corrupt only the disposable synthetic preference row. Exercise
+            # real server refusal and real UI boot fallback; always restore it.
+            station_id=record["workstationId"]
+            with database.SessionLocal() as db:
+                row=db.query(models.R5DesktopPreference).filter_by(user_id=aid,workstation_id=station_id).one()
+                original=copy.deepcopy(row.payload)
+                row.payload={**original,"patientId":p2};db.commit()
+            try:
+                check("R5_CORRUPT_STORAGE_REFUSED",ctx.request.get(endpoint).status==409)
+                with page.expect_response(lambda r:"/workstation/r5-preferences" in r.url and r.request.method=="GET" and r.status==409,timeout=20000):
+                    page.reload()
+                expect(page.get_by_test_id("multiview-real-dossier")).to_be_visible(timeout=15000)
+                expect(page.locator("[data-v15-071-viewslot]")).to_have_count(2,timeout=12000)
+                check("R5_INVALID_RESTORE_SAFE_DEFAULT",closed(child) and page.get_by_test_id("r5-multiview-prefs").count()==0 and button(page).count()==0 and no_reopen(ctx,page))
+                shot(page,"invalid-r5-safe-default")
+            finally:
+                with database.SessionLocal() as db:
+                    row=db.query(models.R5DesktopPreference).filter_by(user_id=aid,workstation_id=station_id).one()
+                    row.payload=original;db.commit()
+            check("R5_FIXTURE_RESTORED",ctx.request.get(endpoint).json()==prior)
+            page.reload()
+            expect(button(page)).to_be_enabled(timeout=20000)
+            check("R5_VALID_RESTORE_NO_REOPEN",no_reopen(ctx,page))
+            child=opened(page)
+            with database.SessionLocal() as db:
+                row=db.get(models.WorkstationMode,station_id)
+                assert row.revoked_at is None
+                row.revoked_at=datetime.now(timezone.utc).replace(tzinfo=None);db.commit()
+            try:
+                # No UI event required for the ongoing R6 authority poll.
+                check("INTEGRATED_POSTE_REVOCATION_CLOSE",closed(child) and no_reopen(ctx,page))
+                # Exercise the real existing workstation lifecycle event
+                # for the parent composition; this is not monitor hotplug.
+                page.evaluate("window.dispatchEvent(new Event('dc-workstation-mode-changed'))")
+                expect(page.locator("[data-v15-071-viewslot]")).to_have_count(0,timeout=15000)
+                check("REVOKED_POSTE_PARENT_DENIED",button(page).count()==0 and len(ctx.pages)==1)
+                shot(page,"revoked-poste-denied")
+            finally:
+                with database.SessionLocal() as db:
+                    db.get(models.WorkstationMode,station_id).revoked_at=None;db.commit()
+            page.evaluate("window.dispatchEvent(new Event('dc-workstation-mode-changed'))")
+            expect(button(page)).to_be_enabled(timeout=20000)
+            check("POSTE_RESTORED_NO_REOPEN",no_reopen(ctx,page))
             ctx.close();browser.close()
         check("NO_EXTERNAL_REQUEST",not blocked)
         check("NO_PAGE_ERRORS",not errors)
@@ -133,4 +196,4 @@ def run_integrated(base,p,p2,aid,raw,password,cookie_name,digest,before):
         report["externalRequests"]=len(blocked);report["pageErrorCount"]=len(errors)
         (out/"report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(f"D5_INTEGRATED_TOTAL={sum(report['checks'].values())}/{len(report['checks'])}",flush=True)
-    assert len(report["checks"])==19 and all(report["checks"].values())
+    assert len(report["checks"])==28 and all(report["checks"].values())
