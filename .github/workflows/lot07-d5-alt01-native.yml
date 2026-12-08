@@ -1,0 +1,35 @@
+name: LOT07 D5 ALT01 native hidden window LAB
+on:
+  push:
+    branches: [review/lot07-d5-r6-gate-20261208]
+    paths:
+      - '.github/workflows/lot07-d5-alt01-native.yml'
+      - 'lab/lot07_d5_native_target*.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Exact checkout and native isolated synthetic probe
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "HEAD mismatch" }
+          git rev-parse HEAD
+          python -B lab/lot07_d5_native_target_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d5-alt01-native-report
+          path: ${{ runner.temp }}/d5-alt01-report.json
+          if-no-files-found: error
+          retention-days: 7
