@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*', 'backend/routers/ortho_presenter_authority.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -292,6 +292,8 @@ jobs:
           git rev-parse HEAD
           git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
           test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 23e8ef2fe69916e5978d1bde0c6b3951009e1baf
+          test "$(git hash-object backend/routers/ortho_presenter_authority.py)" = 98fbb57e0aa7045d891bd90597aaa6b15fbf4a9f
+          git hash-object backend/routers/ortho_presenter_authority.py
           mkdir "$RUNNER_TEMP/d5-authority-build"
           cp lab/lot07_d5_controller_build.mjs "$RUNNER_TEMP/d5-authority-build/build.mjs"
           cd "$RUNNER_TEMP/d5-authority-build"

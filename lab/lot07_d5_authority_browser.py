@@ -27,7 +27,7 @@ from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
 from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
 from backend.security import create_access_token
 from backend.services.signup_email_otp_rehearsal import desktop_claims
-from backend.routers import auth, patients, workstation_mode, ortho_presenter_sandbox
+from backend.routers import auth, patients, workstation_mode, ortho_presenter_sandbox, ortho_presenter_authority
 from backend.routers.workstation_mode import WORKSTATION_COOKIE,_token_hash
 
 app=FastAPI()
@@ -35,6 +35,7 @@ app.include_router(auth.router,prefix="/api/auth")
 app.include_router(workstation_mode.router,prefix="/api/workstation")
 app.include_router(patients.router,prefix="/api/patients")
 app.include_router(ortho_presenter_sandbox.router,prefix="/api/ortho")
+app.include_router(ortho_presenter_authority.router,prefix="/api/ortho")
 @app.get("/")
 def index():
     return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/controller.js'></script></body></html>")
@@ -120,14 +121,18 @@ try:
         actor=account(db,"actor",a.id,{"patients":True,"clinical":True})
         limited=account(db,"limited",a.id,{"patients":True,"clinical":False})
         denied=account(db,"denied",a.id,{"patients":False,"clinical":False})
-        aid=actor.id
+        clinical_only=account(db,"clinical-only",a.id,{"patients":False,"clinical":True})
+        aid=actor.id;tenant_id=a.id
         p,cid=patient_case(db,a,"A")
         fp,fc=patient_case(db,b,"B")
         sid,raw=station(db,a);sid2,raw2=station(db,a)
         fsid,fraw=station(db,b);_,locked=station(db,a,"station");_,revoked=station(db,a,revoked=True)
-        t,ft,lt,dt=(token(db,u) for u in (actor,b,limited,denied))
+        t,ft,lt,dt,ct=(token(db,u) for u in (actor,b,limited,denied,clinical_only))
+        alien_source=models.CephaloAnalysis(patient_id=fp,image_original_path="SYNTHETIC-UNLINKED",landmarks_data={},angles_data={},is_calibrated=False)
+        db.add(alien_source);db.flush();alien_id=alien_source.id
         db.commit()
     before=clinical_digest()
+    check("SERVER_CANDIDATE_NOT_MOUNTED_IN_PRODUCT", not any("/presenter-authority/" in getattr(r,"path","") for r in registry_app.routes))
     sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
     base="http://127.0.0.1:"+str(sock.getsockname()[1])
     server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,lifespan="off"))
@@ -155,6 +160,37 @@ try:
     # presentation, based on the genuine backend profile, not pretend 403 here.
     limited_profile=request("/auth/me",hdr(lt,raw)).json()
     check("CLINICAL_PERMISSION_PROFILE",limited_profile["permissions"]["clinical"] is False and code(comp,hdr(lt,raw),200))
+    authority_route=f"/ortho/presenter-authority/{p}/{cid}?from_ordinal=0&to_ordinal=1"
+    ar=request(authority_route,h)
+    body=ar.json()
+    expected_projection={"pair":[0,1],"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00","sources":[{"kind":"CEPHALO"}]} for i in range(3)]}
+    check("SERVER_AUTHORITY_MINIMAL",ar.status_code==200 and body=={"scope":{"actorId":str(aid),"tenantId":str(tenant_id),"workstationId":sid},"projection":expected_projection} and "no-store" in ar.headers.get("cache-control",""))
+    check("SERVER_CLINICAL_DENIED",code(authority_route,hdr(lt,raw),403))
+    check("SERVER_PATIENTS_DENIED",code(authority_route,hdr(ct,raw),403))
+    check("SERVER_NO_JWT",code(authority_route,None,401))
+    check("SERVER_FOREIGN_TENANT",code(authority_route,hdr(ft,fraw),403))
+    check("SERVER_FOREIGN_CASE",code(f"/ortho/presenter-authority/{p}/{fc}?from_ordinal=0&to_ordinal=1",h,404))
+    check("SERVER_FOREIGN_POSTE",code(authority_route,hdr(t,fraw),423))
+    check("SERVER_REVOKED_POSTE",code(authority_route,hdr(t,revoked),423))
+    check("SERVER_LOCKED_POSTE",code(authority_route,hdr(t,locked),423))
+    check("SERVER_NO_POSTE",code(authority_route,{"Authorization":"Bearer "+t},423))
+    check("SERVER_BAD_PAIR",code(f"/ortho/presenter-authority/{p}/{cid}?from_ordinal=2&to_ordinal=0",h,422))
+    ar2=request(authority_route,hdr(t,raw2))
+    check("SERVER_SCOPE_SWITCH",ar2.status_code==200 and ar2.json()=={"scope":{"actorId":str(aid),"tenantId":str(tenant_id),"workstationId":sid2},"projection":expected_projection})
+    with database.SessionLocal() as db:
+        tp=db.query(models.OrthoTimepoint).filter_by(patient_id=p,ordinal=2).one()
+        evidence=tp.evidences[0];eid=evidence.id;original_source=evidence.cephalo_analysis_id
+        evidence.cephalo_analysis_id=alien_id;db.commit()
+    check("SERVER_FOREIGN_CANONICAL_SOURCE_DENIED",code(authority_route,h,409))
+    with database.SessionLocal() as db:
+        db.get(models.OrthoTimepointEvidence,eid).cephalo_analysis_id=original_source
+        db.get(models.Patient,p).deleted_at=datetime(2026,1,1);db.commit()
+    check("SERVER_SOFT_DELETED_PATIENT_DENIED",code(authority_route,h,404))
+    with database.SessionLocal() as db:
+        db.get(models.Patient,p).deleted_at=None;db.commit()
+    # Patient/clinical rows were temporarily mutated only in these synthetic
+    # negative fixtures. The original snapshot is restored before browser tests.
+    check("SERVER_FIXTURE_RESTORED",clinical_digest()==before)
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         ctx,page=browser_context(browser,lt,raw,p)
@@ -167,6 +203,7 @@ try:
         # Revocation of the actual database permission, no mock response.
         with database.SessionLocal() as db:
             row=db.get(models.User,aid);row.permissions={"patients":True,"clinical":False};db.commit()
+        check("SERVER_PERMISSION_REVOKED",code(authority_route,h,403))
         check("DB_PERMISSION_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1)
         ctx.close()
         with database.SessionLocal() as db:
@@ -174,6 +211,7 @@ try:
         ctx,page=browser_context(browser,t,raw2,p);child=open_child(page)
         with database.SessionLocal() as db:
             db.get(models.WorkstationMode,sid2).revoked_at=datetime.now(timezone.utc).replace(tzinfo=None);db.commit()
+        check("SERVER_POSTE_REVOKED_RUNTIME",code(authority_route,hdr(t,raw2),423))
         check("DB_POSTE_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1 and code(comp,hdr(t,raw2),423))
         ctx.close();browser.close()
     engine.dispose()
@@ -185,4 +223,4 @@ finally:
     if worker:worker.join(timeout=10)
     database.engine.dispose()
 print(f"D5_AUTH_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-assert len(results)==19 and all(results.values())
+assert len(results)==37 and all(results.values())
