@@ -5,6 +5,8 @@ Only an authenticated same-user same-cabinet POST containing explicit confirm=tr
 may execute. A single DB transaction encompasses action claim, canonical
 business mutation, durable receipt and audit. Unknown network outcome -> GET.
 """
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -16,7 +18,8 @@ from sqlalchemy.orm import Session
 
 from backend import models
 from backend.config import settings
-from backend.database import get_db
+from backend.database import get_db, SessionLocal
+from backend.services.audit_service import audit_service
 from backend.routers.auth import get_current_user, has_permission
 from backend.services.bot.action_dispatcher import ActionDispatcher
 from backend.services.bot.guided_status_cb03 import transition_allowed
@@ -81,6 +84,56 @@ def _owned_action(db: Session, owner: int, user_id: int, action_id: str):
     return record, session
 
 
+
+class _FeatureOff(HTTPException):
+    """Keep the existing 404 and no mutation when a feature is disabled."""
+
+
+@dataclass
+class _RefusalContext:
+    owned_id: str | None = None
+
+
+@contextmanager
+def _audit_post_refusals(db: Session, user: models.User, owner: int, operation: str):
+    """Audit authenticated, in-scope POST denials only, outside the business transaction.
+
+    Never use an unverified request ID, payload, exception detail, or another
+    cabinet's ID in audit. GET, disabled features, and uncertain outcomes are
+    intentionally excluded. A failed audit is explicitly unavailable, never
+    a successful execution or a reason to replay.
+    """
+    actor = user.id
+    event = _RefusalContext()
+    try:
+        yield event
+    except HTTPException as exc:
+        if isinstance(exc, _FeatureOff) or exc.status_code not in (403, 404, 409, 410, 422):
+            raise
+        # Release the original transaction and any locks before writing audit.
+        # Do not touch ORM instances after rollback; use captured scalar IDs.
+        try:
+            db.rollback()
+            with SessionLocal() as audit_db:
+                persisted = audit_service.log(
+                    db=audit_db, user_id=actor, employer_id=owner,
+                    action=("CB03_ACTION_EXPIRED" if exc.status_code == 410
+                            else "CB03_ACTION_REFUSED"),
+                    resource_type="BotPendingAction",
+                    resource_id=event.owned_id,
+                    details=f"{operation}_HTTP_{exc.status_code}",
+                    severity="WARNING",
+                )
+        except Exception:
+            persisted = False
+        if not persisted:
+            raise HTTPException(
+                status_code=503,
+                detail="Audit indisponible ; consultez l'état avant toute nouvelle action.",
+            ) from None
+        raise
+
+
 def _permissions(user: models.User, action_type: str):
     if action_type not in _ALLOWED_TYPES:
         raise HTTPException(status_code=403, detail="Action non autorisée.")
@@ -92,7 +145,7 @@ def _permissions(user: models.User, action_type: str):
     else:
         enabled = settings.CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED
     if not enabled:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise _FeatureOff(status_code=404, detail="Not found")
 
 
 def _integer(value, *, positive: bool = True) -> bool:
@@ -237,104 +290,106 @@ def confirm_preparation(
     retry after an ambiguous network outcome; GET /guided/actions/{id} first.
     """
     owner = _gate(user)
-    if req.confirm is not True:
-        raise HTTPException(status_code=422, detail="Confirmation explicite requise.")
-    action, session = _owned_action(db, owner, user.id, str(req.preparation_id))
-    _permissions(user, action.action_type)
-    if action.status != "prepared":
-        raise HTTPException(status_code=409, detail="Action déjà traitée ; consultez son état.")
-    if action.expires_at <= datetime.utcnow():
-        raise HTTPException(status_code=410, detail="Préparation expirée ; recommencez.")
-    _validate_payload(action.action_type, action.params_json, session.patient_id)
+    with _audit_post_refusals(db, user, owner, "CONFIRM") as audit:
+        if req.confirm is not True:
+            raise HTTPException(status_code=422, detail="Confirmation explicite requise.")
+        action, session = _owned_action(db, owner, user.id, str(req.preparation_id))
+        audit.owned_id = str(action.id)
+        _permissions(user, action.action_type)
+        if action.status != "prepared":
+            raise HTTPException(status_code=409, detail="Action déjà traitée ; consultez son état.")
+        if action.expires_at <= datetime.utcnow():
+            raise HTTPException(status_code=410, detail="Préparation expirée ; recommencez.")
+        _validate_payload(action.action_type, action.params_json, session.patient_id)
 
-    # The conditional UPDATE locks the action row until final COMMIT.
-    # PostgreSQL serializes competing confirmations; SQLite fences writes.
-    from backend.services.bot.atomic_action_claim import claim_prepared_action
-    try:
-        if not claim_prepared_action(
-            db, models.BotPendingAction, action.id, user.id, owner,
-            datetime.utcnow(),
-        ):
-            db.rollback()
-            raise HTTPException(status_code=409, detail="Action déjà traitée ou expirée.")
-        if action.action_type == "CHANGE_STATUS":
-            _validate_live_status(db, owner, action.params_json)
+        # The conditional UPDATE locks the action row until final COMMIT.
+        # PostgreSQL serializes competing confirmations; SQLite fences writes.
+        from backend.services.bot.atomic_action_claim import claim_prepared_action
+        try:
+            if not claim_prepared_action(
+                db, models.BotPendingAction, action.id, user.id, owner,
+                datetime.utcnow(),
+            ):
+                db.rollback()
+                raise HTTPException(status_code=409, detail="Action déjà traitée ou expirée.")
+            if action.action_type == "CHANGE_STATUS":
+                _validate_live_status(db, owner, action.params_json)
 
-        response = dispatcher.execute(
-            {"type": action.action_type, "params": action.params_json},
-            db, user, transactional=True,
-        )
-        if response.action_type != "write_done":
-            raise HTTPException(status_code=409, detail="Exécution refusée ; nouvelle préparation requise.")
-        appointment_id = response.data.get("appointment_id") if isinstance(response.data, dict) else None
-        if not _integer(appointment_id):
-            raise HTTPException(status_code=409, detail="Résultat métier invérifiable.")
-
-        # Prove the affected appointment belongs to the same patient and
-        # cabinet and reflects the outcome BEFORE storing executed receipt.
-        # The status dispatcher uses a bulk SQL CAS; a loaded ORM instance
-        # from the pre-check can still show the old in-memory status.
-        db.expire_all()
-        saved = db.query(models.Appointment).filter(
-            models.Appointment.id == appointment_id,
-            models.Appointment.employer_id == owner,
-            models.Appointment.patient_id == action.params_json["patient_id"],
-            models.Appointment.deleted_at.is_(None),
-        ).first()
-        if saved is None or (
-            action.action_type == "CHANGE_STATUS"
-            and saved.status.name != action.params_json["status"]
-        ):
-            raise HTTPException(status_code=409, detail="Résultat métier non confirmé.")
-
-        outcome = {
-            "appointment_id": appointment_id,
-            "status": (
-                action.params_json["status"]
-                if action.action_type == "CHANGE_STATUS" else "CREATED"
-            ),
-        }
-        db.add(models.AuditLog(
-            user_id=user.id, employer_id=owner,
-            action="CB03_ACTION_CONFIRMED",
-            resource_type="BotPendingAction", resource_id=action.id,
-            details=f"Transaction clinique atomique: {action.action_type}",
-        ))
-        # No separate result table or migration; preserve full DB-owned
-        # original snapshot and durable receipt in JSON.
-        from sqlalchemy import update
-        result = db.execute(
-            update(models.BotPendingAction).where(
-                models.BotPendingAction.id == action.id,
-                models.BotPendingAction.user_id == user.id,
-                models.BotPendingAction.employer_id == owner,
-                models.BotPendingAction.status == "executing",
-            ).values(
-                status="executed", executed_at=datetime.utcnow(),
-                params_json={**action.params_json, "_cb03_receipt": outcome},
+            response = dispatcher.execute(
+                {"type": action.action_type, "params": action.params_json},
+                db, user, transactional=True,
             )
-        )
-        if result.rowcount != 1:
-            raise HTTPException(status_code=409, detail="État d'action incohérent.")
-        db.commit()  # ONE commit: canonical business write + receipt + audit.
-    except HTTPException:
-        db.rollback()
-        raise
-    except Exception:
-        db.rollback()
-        # The connection may fail during commit after the server sends it.
-        # The caller MUST reconcile by action ID; never auto-replay.
-        raise HTTPException(
-            status_code=503, detail="Résultat incertain ; vérifiez l'identifiant de préparation."
-        )
+            if response.action_type != "write_done":
+                raise HTTPException(status_code=409, detail="Exécution refusée ; nouvelle préparation requise.")
+            appointment_id = response.data.get("appointment_id") if isinstance(response.data, dict) else None
+            if not _integer(appointment_id):
+                raise HTTPException(status_code=409, detail="Résultat métier invérifiable.")
 
-    return {
-        "preparation_id": str(req.preparation_id),
-        "status": "executed",
-        "action_type": action.action_type,
-        "result": outcome,
-        "safe_to_retry_automatically": False,
-    }
+            # Prove the affected appointment belongs to the same patient and
+            # cabinet and reflects the outcome BEFORE storing executed receipt.
+            # The status dispatcher uses a bulk SQL CAS; a loaded ORM instance
+            # from the pre-check can still show the old in-memory status.
+            db.expire_all()
+            saved = db.query(models.Appointment).filter(
+                models.Appointment.id == appointment_id,
+                models.Appointment.employer_id == owner,
+                models.Appointment.patient_id == action.params_json["patient_id"],
+                models.Appointment.deleted_at.is_(None),
+            ).first()
+            if saved is None or (
+                action.action_type == "CHANGE_STATUS"
+                and saved.status.name != action.params_json["status"]
+            ):
+                raise HTTPException(status_code=409, detail="Résultat métier non confirmé.")
+
+            outcome = {
+                "appointment_id": appointment_id,
+                "status": (
+                    action.params_json["status"]
+                    if action.action_type == "CHANGE_STATUS" else "CREATED"
+                ),
+            }
+            db.add(models.AuditLog(
+                user_id=user.id, employer_id=owner,
+                action="CB03_ACTION_CONFIRMED",
+                resource_type="BotPendingAction", resource_id=action.id,
+                details=f"Transaction clinique atomique: {action.action_type}",
+            ))
+            # No separate result table or migration; preserve full DB-owned
+            # original snapshot and durable receipt in JSON.
+            from sqlalchemy import update
+            result = db.execute(
+                update(models.BotPendingAction).where(
+                    models.BotPendingAction.id == action.id,
+                    models.BotPendingAction.user_id == user.id,
+                    models.BotPendingAction.employer_id == owner,
+                    models.BotPendingAction.status == "executing",
+                ).values(
+                    status="executed", executed_at=datetime.utcnow(),
+                    params_json={**action.params_json, "_cb03_receipt": outcome},
+                )
+            )
+            if result.rowcount != 1:
+                raise HTTPException(status_code=409, detail="État d'action incohérent.")
+            db.commit()  # ONE commit: canonical business write + receipt + audit.
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            # The connection may fail during commit after the server sends it.
+            # The caller MUST reconcile by action ID; never auto-replay.
+            raise HTTPException(
+                status_code=503, detail="Résultat incertain ; vérifiez l'identifiant de préparation."
+            )
+
+        return {
+            "preparation_id": str(req.preparation_id),
+            "status": "executed",
+            "action_type": action.action_type,
+            "result": outcome,
+            "safe_to_retry_automatically": False,
+        }
 
 
 @router.post("/guided/actions/{preparation_id}/cancel")
@@ -345,32 +400,34 @@ def cancel_preparation(
 ):
     """Explicit abandon: atomic prepared-only cancellation, no business write."""
     owner = _gate(user)
-    action, _ = _owned_action(db, owner, user.id, str(preparation_id))
-    _permissions(user, action.action_type)
-    if action.status != "prepared":
-        raise HTTPException(status_code=409, detail="Action déjà traitée ; consultez son état.")
-    now = datetime.utcnow()
-    if action.expires_at <= now:
-        raise HTTPException(status_code=410, detail="Préparation expirée.")
-    try:
-        updated = db.query(models.BotPendingAction).filter(
-            models.BotPendingAction.id == str(preparation_id),
-            models.BotPendingAction.user_id == user.id,
-            models.BotPendingAction.employer_id == owner,
-            models.BotPendingAction.status == "prepared",
-            models.BotPendingAction.expires_at > now,
-        ).update({"status": "cancelled"}, synchronize_session=False)
-        if updated != 1:
-            raise HTTPException(status_code=409, detail="Action déjà traitée ou expirée.")
-        db.add(models.AuditLog(user_id=user.id, employer_id=owner,
-            action="CB03_ACTION_CANCELLED", resource_type="BotPendingAction",
-            resource_id=str(preparation_id), details="Annulation explicite sans exécution clinique."))
-        db.commit()
-    except HTTPException:
-        db.rollback()
-        raise
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=503, detail="Résultat incertain ; consultez l’état.")
-    return {"preparation_id": str(preparation_id), "status": "cancelled",
-            "safe_to_retry_automatically": False}
+    with _audit_post_refusals(db, user, owner, "CANCEL") as audit:
+        action, _ = _owned_action(db, owner, user.id, str(preparation_id))
+        audit.owned_id = str(action.id)
+        _permissions(user, action.action_type)
+        if action.status != "prepared":
+            raise HTTPException(status_code=409, detail="Action déjà traitée ; consultez son état.")
+        now = datetime.utcnow()
+        if action.expires_at <= now:
+            raise HTTPException(status_code=410, detail="Préparation expirée.")
+        try:
+            updated = db.query(models.BotPendingAction).filter(
+                models.BotPendingAction.id == str(preparation_id),
+                models.BotPendingAction.user_id == user.id,
+                models.BotPendingAction.employer_id == owner,
+                models.BotPendingAction.status == "prepared",
+                models.BotPendingAction.expires_at > now,
+            ).update({"status": "cancelled"}, synchronize_session=False)
+            if updated != 1:
+                raise HTTPException(status_code=409, detail="Action déjà traitée ou expirée.")
+            db.add(models.AuditLog(user_id=user.id, employer_id=owner,
+                action="CB03_ACTION_CANCELLED", resource_type="BotPendingAction",
+                resource_id=str(preparation_id), details="Annulation explicite sans exécution clinique."))
+            db.commit()
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="Résultat incertain ; consultez l’état.")
+        return {"preparation_id": str(preparation_id), "status": "cancelled",
+                "safe_to_retry_automatically": False}
