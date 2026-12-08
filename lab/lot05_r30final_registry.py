@@ -52,7 +52,7 @@ DISPOSITIONS = {
     "clinical_conclusions.proposal_text": "DB_CLINICAL_TEXT",
     "clinical_drugs.brand_names": "DB_CATALOG_TYPED",
     "clinical_drugs.dosages": "DB_CATALOG_TYPED",
-    "clinical_protocols.medications_json": "OPEN_STRUCTURED_CONSUMER",
+    "clinical_protocols.medications_json": "DB_PROTOCOL_HISTORY_BOUNDED",
     "clinical_protocols_db.molecules": "DB_CATALOG_TYPED",
     "clinical_protocols_db.advice": "DB_CATALOG_TYPED",
     "doctor_prescription_preferences.preference_type": "DB_PRESCRIPTION_METADATA_BOUNDED",
@@ -73,7 +73,7 @@ DISPOSITIONS = {
     "document_templates.body_html": "R30B_BOUNDED",
     "document_templates.design_config": "R30B_BOUNDED",
     "dossiers_cliniques.note_honnetete": "DB_PATIENT_TEXT",
-    "ghost_memory_logs.content": "OPEN_TEXT_CONSUMER",
+    "ghost_memory_logs.content": "DB_GHOST_HISTORY_BOUNDED",
     "imaging_trash_records.analysis_id": "BINDING_R30A",
     "installments.notes": "DB_FINANCE_REFERENCE_BOUNDED",
     "journey_milestones.note": "DB_PATIENT_TEXT",
@@ -103,7 +103,7 @@ DISPOSITIONS = {
     "ortho_controls.notable_event": "DB_ORTHO_HISTORY",
     "ortho_controls.next_planned_step": "DB_ORTHO_HISTORY",
     "ortho_phase_events.phase_key": "DB_ORTHO_HISTORY",
-    "ortho_phase_events.note": "OPEN_TEXT_CONSUMER",
+    "ortho_phase_events.note": "DB_ORTHO_HISTORY",
     "ortho_timepoint_evidences.clinical_asset_id": "BINDING_R30A",
     "ortho_timepoint_evidences.cephalo_analysis_id": "BINDING_R30A",
     "ortho_timepoint_evidences.panoramic_analysis_id": "BINDING_R30A",
@@ -146,7 +146,7 @@ DISPOSITIONS = {
     "partner_suppliers.promise": "DB_PARTNER_METADATA",
     "partner_suppliers.api_base_url": "DB_PARTNER_METADATA",
     "partner_suppliers.meta_json": "OPEN_STRUCTURED_CONSUMER",
-    "pathologies.description": "OPEN_TEXT_CONSUMER",
+    "pathologies.description": "DB_CATALOG_TYPED",
     "patient_clinical_contexts.medication_allergies": "DB_CLINICAL_TYPED",
     "patient_clinical_contexts.renal_context_note": "DB_CLINICAL_TYPED",
     "patient_clinical_contexts.hepatic_context_note": "DB_CLINICAL_TYPED",
@@ -191,7 +191,7 @@ DISPOSITIONS = {
     "patients.grade_comment": "DB_PATIENT_TEXT",
     "payments.notes": "DB_FINANCE_REFERENCE_BOUNDED",
     "practitioner_agenda_settings.weekly_schedule_json": "DB_AGENDA_TYPED",
-    "proactive_alerts.message": "OPEN_TEXT_CONSUMER",
+    "proactive_alerts.message": "DB_ALERT_HISTORY_BOUNDED",
     "r5_desktop_preferences.payload": "DB_R5_LAYOUT",
     "r5_desktop_preferences.previous_payload": "DB_R5_LAYOUT",
     "station_print_claim_events.delivery_key": "DB_PRINT_HISTORY_J5",
@@ -410,6 +410,21 @@ REVIEW_EVIDENCE = (
     ("DB_ADMIN_TEXT", "backend/schemas/auth.py", "5e5946ec04a8efaa9e85d3cd7957a732395dd10c",
      "Approval note exposed as optional string in auth schema; no activation claim.",
      ("users.approval_note",)),
+    ("DB_PROTOCOL_HISTORY_BOUNDED", "backend/routers/prescriptions_core.py", "7ffcc688e56368d55ae51233b864f3c55720d78d",
+     "suggest_protocols L67-69 reads ORM ClinicalProtocol rows with prescriptions permission. Preserve JSON in DB, no automatic prescription or validation of arbitrary payload; schema/model and UI use still bounded.",
+     ("clinical_protocols.medications_json",)),
+    ("DB_GHOST_HISTORY_BOUNDED", "backend/routers/ai_feedback.py", "e463c04c03c75154f2749243c387479b5207a4f0",
+     "Tenant-scoped ghost insights L168-182 and snapshot L215-230 serialize content as text; preserve without replay, notification or generation.",
+     ("ghost_memory_logs.content",)),
+    ("DB_ORTHO_HISTORY", "backend/services/ortho_journey_service.py", "3fcd4f7f4ea97e9830fa24065a645ccc2033bbbb",
+     "Transition accepts note str or None L160-164 with case/patient/tenant scope L166-173 and persists note L226-237; no media locator in this consumer.",
+     ("ortho_phase_events.note",)),
+    ("DB_CATALOG_TYPED", "backend/services/cabinet_catalog_store.py", "58af7cb6fe7283b124d863ec01d4e067238c507b",
+     "Legacy pathology description copied as catalogue metadata L121-132; preserve DB text, not a new clinical rule.",
+     ("pathologies.description",)),
+    ("DB_ALERT_HISTORY_BOUNDED", "backend/routers/intelligence.py", "623f71b51bff75f901bb44e6971ae1aa5e5e3835",
+     "Tenant-scoped alert query L223-238 serializes message separately from action L240-255; preserve inert, no scheduler, push or replay.",
+     ("proactive_alerts.message",)),
 )
 KNOWN = frozenset(k for k,v in DISPOSITIONS.items() if not v.startswith("OPEN_"))
 EXPECTED = 195
@@ -445,6 +460,8 @@ def check(db,key):
                 or not reason or any(k in reviewed or DISPOSITIONS.get(k)!=kind for k in keys)):
             raise ValueError("R30FINAL_REVIEW_EVIDENCE")
         reviewed.update(keys)
-    if len(reviewed)!=152:
+    if len(reviewed)!=157:
         raise ValueError("R30FINAL_REVIEW_COUNT")
+    if set(DISPOSITIONS)-KNOWN != {"doctor_trigger_habits.context_key", "partner_suppliers.meta_json"}:
+        raise ValueError("R30FINAL_OPEN_REGISTER")
     return dict(sorted(Counter(DISPOSITIONS.values()).items()))
