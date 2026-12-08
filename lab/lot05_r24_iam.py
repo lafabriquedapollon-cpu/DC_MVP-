@@ -58,6 +58,14 @@ def bound_evidence(path,identity,target):
         return False
 
 def marks(group):
+    if group=="global":
+        from lab.lot05_r24_global import STAGES
+        checks=tuple(g.upper()+"_"+label for g in ("mobile","station","remote","pocket")
+                     for label in ("TARGET_CONSUMER_DENIED","SECONDARY_DENIED","OTHER_TENANT_ACTIVE"))
+        return (MARKS[:1]+("ACTIVE_CONTROL","ALL_D_POPULATED")+MARKS[2:6]
+                +tuple("ROLLBACK_AFTER_"+g.upper() for g in STAGES)
+                +("CRASH_AFTER_COMMIT","PENDING_RESTART_DENIED","TENANT_SCOPE")
+                +checks+MARKS[14:])
     if group=="pocket":
         return MARKS
     rename={"SHARED_IDENTITY_ACTIVE":"ACTIVE_CONTROL","ACCESS_REVOKED":"TARGET_CONSUMER_DENIED",
@@ -82,7 +90,16 @@ def mutate(mode,tenant,group):
         c.execute("PRAGMA synchronous=FULL")
         c.execute("BEGIN IMMEDIATE")
         now=datetime.utcnow().isoformat(" ")
-        if group=="pocket":
+        if group=="global":
+            from lab.lot05_r24_global import STAGES,apply_stage
+            for stage in STAGES:
+                apply_stage(c,stage,tenant,now)
+                if mode==stage:
+                    need(c.in_transaction and c.execute("PRAGMA foreign_key_check").fetchone() is None
+                         and not attempts,"GLOBAL_STAGE")
+                    os._exit(73)
+            need(c.in_transaction,"GLOBAL_TRANSACTION")
+        elif group=="pocket":
             need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL",
                            (now,tenant)).rowcount==1,"ACCESS_COUNT")
             need(c.execute("UPDATE patient_companion_invitations SET revoked_at=? WHERE employer_id=? AND revoked_at IS NULL AND consumed_at IS NULL",
@@ -103,7 +120,7 @@ def run_child(mode,tenant,group):
     for line in p.stderr.splitlines():
         if re.fullmatch(r"R24_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R24_[A-Z_]+)",line):
             print(line,file=sys.stderr,flush=True)
-    need(p.returncode==(73 if mode=="before" else 74),"CHILD_EXIT")
+    need(p.returncode==(74 if mode=="after" else 73),"CHILD_EXIT")
 
 def worker(group):
     from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
@@ -133,7 +150,11 @@ def worker(group):
         need(set(FAMILIES["D"])=={t for g in GROUPS.values() for t in g} and len(FAMILIES["D"])==23,"REGISTRY")
         mark("REGISTRY")
         with database.SessionLocal() as db:
-            if group=="pocket":
+            if group=="global":
+                from lab.lot05_r24_global import prepare_global
+                a,b,ta=prepare_global(db)
+                tb=None
+            elif group=="pocket":
                 a,b=seed("pocket",db)
                 db.execute(text("UPDATE patient_companion_accesses SET identity_id=:i,revoked_at=NULL WHERE id=:a"),
                            {"i":a["identity"],"a":b["access"]})
@@ -154,6 +175,9 @@ def worker(group):
         before=sha(source)
         initial=offline.inventory(source,key,check_scope=False)
         mark("SHARED_IDENTITY_ACTIVE" if group=="pocket" else "ACTIVE_CONTROL")
+        if group=="global":
+            need(all(len(initial[1][t])>=2 for t in FAMILIES["D"]),"GLOBAL_POPULATED")
+            mark("ALL_D_POPULATED")
         data=root/"data"
         stage=data/"cabinet.db"
         backups=data/"backups"
@@ -189,36 +213,39 @@ def worker(group):
         anchor_create(anchor,installation)
         need(not bound_evidence(anchor,installation,target),"PENDING")
         mark("ANCHOR_PENDING")
-        run_child("before",a["tenant"],group)
-        mark("CRASH_BEFORE_COMMIT")
-        # SQLite may retain a non-hot rollback journal after an abrupt exit.
-        # First verify logical rollback on the existing DB, without deleting
-        # or bypassing the journal. If retained, let SQLite retire it through
-        # a real, deliberately rolled-back write on this synthetic copy.
-        with closing(pair._open_db(target,key)) as c:
-            need(c.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"RECOVERY")
-        need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK_BEFORE_RECOVERY")
-        journal=Path(str(target)+"-journal")
-        need(not any(os.path.lexists(str(target)+s) for s in ("-wal","-shm")),"UNEXPECTED_SIDECARS")
-        if os.path.lexists(journal):
-            need(journal.is_file() and not journal.is_symlink() and journal.stat().st_nlink==1,"JOURNAL_PATH")
+        boundaries=("mobile","station","pocket","remote") if group=="global" else ("before",)
+        for boundary in boundaries:
+            run_child(boundary,a["tenant"],group)
+            if group!="global":
+                mark("CRASH_BEFORE_COMMIT")
+            # SQLite may retain a non-hot rollback journal after an abrupt exit.
+            # First verify logical rollback on the existing DB, without deleting
+            # or bypassing the journal. If retained, let SQLite retire it through
+            # a real, deliberately rolled-back write on this synthetic copy.
             with closing(pair._open_db(target,key)) as c:
-                c.execute("PRAGMA foreign_keys=ON")
-                need(c.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"RECOVERY_JOURNAL_MODE")
-                c.execute("PRAGMA synchronous=FULL")
-                c.execute("BEGIN IMMEDIATE")
-                try:
-                    if group=="pocket":
-                        need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE id=? AND employer_id=? AND revoked_at IS NULL",
-                                       ("2000-01-01 00:00:00",a["access"],a["tenant"])).rowcount==1,"RECOVERY_WRITE")
-                    else:
-                        from lab.lot05_r24_profiles import recover_write
-                        recover_write(c,group,a["tenant"])
-                finally:
-                    c.rollback()
-        offline._sidecars(target)
-        need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK")
-        mark("ROLLBACK_EXACT")
+                need(c.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"RECOVERY")
+            need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK_BEFORE_RECOVERY")
+            journal=Path(str(target)+"-journal")
+            need(not any(os.path.lexists(str(target)+s) for s in ("-wal","-shm")),"UNEXPECTED_SIDECARS")
+            if os.path.lexists(journal):
+                need(journal.is_file() and not journal.is_symlink() and journal.stat().st_nlink==1,"JOURNAL_PATH")
+                with closing(pair._open_db(target,key)) as c:
+                    c.execute("PRAGMA foreign_keys=ON")
+                    need(c.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"RECOVERY_JOURNAL_MODE")
+                    c.execute("PRAGMA synchronous=FULL")
+                    c.execute("BEGIN IMMEDIATE")
+                    try:
+                        if group=="pocket":
+                            need(c.execute("UPDATE patient_companion_accesses SET revoked_at=? WHERE id=? AND employer_id=? AND revoked_at IS NULL",
+                                           ("2000-01-01 00:00:00",a["access"],a["tenant"])).rowcount==1,"RECOVERY_WRITE")
+                        else:
+                            from lab.lot05_r24_profiles import recover_write
+                            recover_write(c,"mobile" if group=="global" else group,a["tenant"])
+                    finally:
+                        c.rollback()
+            offline._sidecars(target)
+            need(offline.inventory(target,key,check_scope=False)==initial,"ROLLBACK")
+            mark("ROLLBACK_AFTER_"+boundary.upper() if group=="global" else "ROLLBACK_EXACT")
         run_child("after",a["tenant"],group)
         mark("CRASH_AFTER_COMMIT")
         need(not bound_evidence(anchor,installation,target),"PENDING_RESTART")
@@ -226,14 +253,20 @@ def worker(group):
         offline._sidecars(target)
         after=offline.inventory(target,key,check_scope=False)
         changed={t for t in initial[1] if initial[1][t]!=after[1][t]}
-        if group=="pocket":
+        if group=="global":
+            from lab.lot05_r24_global import TABLES
+            expected_tables=TABLES
+        elif group=="pocket":
             expected_tables={"patient_companion_accesses","patient_companion_invitations"}
         else:
             from lab.lot05_r24_profiles import SPECS
             expected_tables={item[0] for item in SPECS[group]}
         need(after[0]==initial[0] and changed==expected_tables,"SCOPE")
         with closing(offline._conn(old,key)) as c,closing(offline._conn(target,key)) as d:
-            if group=="pocket":
+            if group=="global":
+                from lab.lot05_r24_global import verify_global
+                verify_global(c,d,a,b)
+            elif group=="pocket":
                 for table in changed:
                     cols=[x[1] for x in c.execute("PRAGMA table_info("+table+")")]
                     select=",".join('"'+x+'"' for x in cols if x!="revoked_at")
@@ -249,7 +282,10 @@ def worker(group):
                   creator=lambda:offline._conn(target,key),poolclass=NullPool,hide_parameters=True)
         try:
             with Session(engine) as db:
-                if group=="pocket":
+                if group=="global":
+                    from lab.lot05_r24_global import check_consumers
+                    check_consumers(db,a,b,ta)
+                elif group=="pocket":
                     identity=db.get(PatientCompanionIdentity,a["identity"])
                     expect_http(401,lambda:pc._patient_device_identity(ta,db))
                     expect_http(404,lambda:pc.principal_for_access(db,identity,a["public"]))
@@ -332,7 +368,7 @@ def launch(group):
 
 if __name__=="__main__":
     try:
-        groups=("pocket","mobile","station","remote")
+        groups=("pocket","mobile","station","remote","global")
         if len(sys.argv)==3 and sys.argv[1]=="worker" and sys.argv[2] in groups:
             worker(sys.argv[2])
         elif len(sys.argv)==5 and sys.argv[1]=="mutate" and sys.argv[4] in groups:

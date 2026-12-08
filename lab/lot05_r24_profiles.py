@@ -83,10 +83,10 @@ def escape(d):
         "rev":1,"sub":str(d["tenant"]),"sid":d["jti"],"exp":datetime.now(timezone.utc)+timedelta(minutes=30)},
         SECRET_KEY,algorithm=ALGORITHM)
 
-def prepare(group,db):
+def prepare(group,db,owners=None):
     from sqlalchemy import text
     from backend import models
-    a,b=seed(group,db)
+    a,b=seed(group,db) if owners is None else owners
     # Reactivate the minimum B witness on the disposable source only.
     if group=="mobile":
         from backend.routers import mobile_legacy
@@ -130,7 +130,7 @@ def prepare(group,db):
     need(a["tenant"]!=b["tenant"],"TENANTS")
     return a,b,ta,tb
 
-def consumers(group,db,a,b,ta,tb):
+def consumers(group,db,a,b,ta,tb,emit=mark):
     from backend import models
     from fastapi import Response
     if group=="mobile":
@@ -139,23 +139,23 @@ def consumers(group,db,a,b,ta,tb):
         from backend.services.mobile_push_service import send_push_for_alert_types
         expect_http(401,lambda:mobile_legacy._decode_mobile_identity(ta,db))
         expect_http(401,lambda:mobile_resource_bridge._validated_mobile_context(db,ta,a["context"]))
-        mark("TARGET_CONSUMER_DENIED")
+        emit("TARGET_CONSUMER_DENIED")
         cred=bio.credential_for_device(db,user_id=a["tenant"],employer_id=a["tenant"],device_id=a["device"])
         need(cred is not None and cred.enabled_at is None,"PASSKEY_DISABLED")
         expect_http(410,lambda:bio.consume_challenge(db,challenge_id=a["challenge"],purpose="authentication",
                     user_id=a["tenant"],employer_id=a["tenant"],device_id=a["device"]))
         need(send_push_for_alert_types(db,a["tenant"],["synthetic-alert"])==0,"PUSH")
-        mark("SECONDARY_DENIED")
+        emit("SECONDARY_DENIED")
         need(mobile_legacy._decode_mobile_identity(tb,db)[1]==b["tenant"],"OTHER_MOBILE")
     elif group=="station":
         from backend.routers import workstation_mode as ws,station_patient_session as station
         need(ws._find_workstation(request(a["cookie"]),db,a["tenant"]) is None,"STATION_REVOKED")
         expect_http(423,lambda:ws.enforce_workstation_access_from_values(db=db,user=db.get(models.User,a["tenant"]),
             workstation_cookie=a["cookie"],escape_cookie=ta,session_jti=a["jti"]))
-        mark("TARGET_CONSUMER_DENIED")
+        emit("TARGET_CONSUMER_DENIED")
         expect_http(409,lambda:station.claim_station_patient_session(
             station.StationPatientClaim(token=a["claim"],accessId=a["public"]),Response(),db,identity=None))
-        mark("SECONDARY_DENIED")
+        emit("SECONDARY_DENIED")
         need(ws._find_workstation(request(b["cookie"]),db,b["tenant"]).id==b["station"]
              and ws._find_workstation(request(b["cookie"]),db,a["tenant"]) is None,"OTHER_STATION")
         ws.enforce_workstation_access_from_values(db=db,user=db.get(models.User,b["tenant"]),
@@ -174,14 +174,14 @@ def consumers(group,db,a,b,ta,tb):
         denied(lambda:remote._cabinet_key(db,employer_id=a["tenant"],kid=a["sig"],key_use="sig"))
         denied(lambda:remote.process_remote_envelope(db,access=db.get(PatientCompanionAccess,a["access"]),
             keyset=db.get(PatientCompanionRemoteKeyset,a["keyset"]),compact_jwe="synthetic"))
-        mark("TARGET_CONSUMER_DENIED")
+        emit("TARGET_CONSUMER_DENIED")
         binding=db.get(PatientCompanionRelayBinding,a["binding"])
         need(relay._active_keyset(db,binding)==(None,None) and
              relay.process_relay_binding_once(db,binding=binding,client=None)=={"processed":0,"delivered":0,"invalid":0},"RELAY_INERT")
         expect_value("SESSION_CLOSED",lambda:tele.add_signal(db,db.get(PatientCompanionTeleconsultSession,a["access"]),
             sender_kind="PATIENT",sender_user_id=None,client_signal_id=uid(),signal_type="offer",payload={}))
-        mark("SECONDARY_DENIED")
+        emit("SECONDARY_DENIED")
         need(remote._cabinet_key(db,employer_id=b["tenant"],kid=b["sig"],key_use="sig").kid==b["sig"],"OTHER_KEY")
         access,keyset=relay._active_keyset(db,db.get(PatientCompanionRelayBinding,b["binding"]))
         need(access is not None and keyset is not None and access.employer_id==b["tenant"],"OTHER_RELAY")
-    mark("OTHER_TENANT_ACTIVE")
+    emit("OTHER_TENANT_ACTIVE")

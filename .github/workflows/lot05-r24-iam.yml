@@ -1,4 +1,4 @@
-name: LOT05 R24 four-surface transaction LAB
+name: LOT05 R24 global atomic transaction LAB
 on:
   push:
     branches: [review/lot05-r24-iam-20261207]
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        scenario: [pocket, mobile, station, remote]
+        scenario: [global]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
@@ -36,8 +36,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD
-          test "$(git diff --name-only 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r24-iam.yml' 'lab/lot05_r24_iam.py' 'lab/lot05_r24_profiles.py' | sort)"
-          python -m py_compile lab/lot05_r24_iam.py lab/lot05_r24_profiles.py
+          test "$(git diff --name-only 8144df70b75ffe816296e61ce0f5cba8e88a7adf HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r24-iam.yml' 'lab/lot05_r24_iam.py' 'lab/lot05_r24_profiles.py' 'lab/lot05_r24_global.py' | sort)"
+          python -m py_compile lab/lot05_r24_iam.py lab/lot05_r24_profiles.py lab/lot05_r24_global.py
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash
