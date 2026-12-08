@@ -123,14 +123,14 @@ def counts():
     with database.SessionLocal() as db:
         return (db.query(models.Appointment).count(),db.query(models.BotPendingAction).count(),
             db.query(models.AuditLog).filter_by(action="CB03_ACTION_CONFIRMED").count())
-def browser_fue(primary, day):
+def browser_fue(primary, day, owner_client):
     """Actual G5 component -> FastAPI -> independent DB reads; no clinical API stubs."""
     from playwright.sync_api import sync_playwright, expect
     base=str(primary.base_url).rstrip("/")
     front="http://127.0.0.1:5173"
     evidence=root/"browser-evidence"
     evidence.mkdir()
-    report["browser"]={"scope":"actual MainLayout/G5; login/enrollment via real HTTP; /auth/me in wrapper; no full LoginPage or ProtectedRoute; headless Chromium", "scenarios":[], "screenshots":[]}
+    report["browser"]={"scope":"actual MainLayout/G5; owner reuses real HTTP login/enrollment, secretary fresh real HTTP login; /auth/me verified in browser context and wrapper; no full LoginPage or ProtectedRoute; headless Chromium", "scenarios":[], "screenshots":[]}
     env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","XDG_DATA_HOME") if k in os.environ}
     env.update(VITE_API_URL=base,VITE_CB03_G501_MAINLAYOUT_LAB="true",VITE_CB03_G501_REAL_HTTP_LAB="true",
         VITE_CB03_G501_SYNTHETIC_OWNER_ID=str(owner_id),VITE_CB03_G501_SYNTHETIC_SECRETARY_ID=str(secretary_id),
@@ -153,17 +153,27 @@ def browser_fue(primary, day):
             try:
                 for role,actor,actor_id,offset in (("dentist","owner",owner_id,7),("secretary","secretary",secretary_id,14)):
                     ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block")
-                    login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.com","password":password})
-                    need(login.status==200,"BROWSER_LOGIN_"+role)
-                    token=login.json()["access_token"]
+                    # The four real API logins already consumed four slots of the
+                    # five-attempt IP budget. Reuse the genuine owner session rather
+                    # than log the same actor in twice; keep a fresh secretary login.
+                    # No limiter reset, alternate IP, mock, or product change.
                     if actor=="owner":
-                        enroll=ctx.request.post(base+"/api/workstation/enroll",headers={"Authorization":"Bearer "+token},data={"accountPassword":password})
-                        need(enroll.status==200,"BROWSER_OWNER_ENROLL")
+                        auth=owner_client.headers["Authorization"]
+                        assert auth.startswith("Bearer ")
+                        token=auth.removeprefix("Bearer ")
+                        owner_cookie=next(c for c in owner_client.cookies.jar if c.name=="dc_workstation")
+                        need(bool(token) and bool(owner_cookie.value) and owner_cookie.has_nonstandard_attr("HttpOnly"),"BROWSER_OWNER_SESSION_FROM_REAL_HTTP")
+                        ctx.add_cookies([{"name":"dc_workstation","value":owner_cookie.value,"url":base,"httpOnly":True,"secure":owner_cookie.secure}])
                         workstation=[c for c in ctx.cookies(base) if c["name"]=="dc_workstation"]
-                        assert len(workstation)==1 and workstation[0]["httpOnly"]
+                        need(len(workstation)==1 and workstation[0]["httpOnly"],"BROWSER_OWNER_WORKSTATION")
                     else:
+                        login=ctx.request.post(base+"/api/auth/login",form={"username":f"cb03-{actor}@example.com","password":password})
+                        need(login.status==200,"BROWSER_LOGIN_"+role)
+                        token=login.json()["access_token"]
                         assert workstation is not None
                         ctx.add_cookies(workstation)
+                    profile=ctx.request.get(base+"/api/auth/me",headers={"Authorization":"Bearer "+token})
+                    need(profile.status==200 and profile.json()["id"]==actor_id and profile.json()["email"]==f"cb03-{actor}@example.com","BROWSER_REAL_PROFILE_"+role)
                     ctx.add_init_script("localStorage.setItem('token',"+json.dumps(token)+");")
                     page=ctx.new_page()
                     calls=[]
@@ -317,7 +327,7 @@ try:
                 row=db.get(models.Appointment,appt)
                 need(row.status==models.AppointmentStatus.EN_SALLE_ATTENTE and row.clinical_revision>j["summary"]["expected_revision"],"STATUS_PERSISTED_REVISION")
             need(counts()==(after[0],after[1]+1,after[2]+1),"STATUS_ONE_AUDIT_NO_NEW_RDV")
-            browser_fue(primary,day)
+            browser_fue(primary,day,clients["owner"])
     report["verdict"]="GREEN"
 finally:
     for n in flags:setattr(settings,n,False)
