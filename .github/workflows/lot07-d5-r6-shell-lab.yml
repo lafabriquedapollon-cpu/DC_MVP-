@@ -24,7 +24,7 @@ jobs:
           git rev-parse HEAD
           test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 0d5fa607944e192a5179bf3e13b9c1d13c63f03c
           git hash-object backend/routers/ortho_presenter_sandbox.py
-          test "$(git hash-object frontend/src/features/ortho/r6PatientPresenter.ts)" = 52dfaef63c2423a7d8ce0517188f558cd04d68d3
+          test "$(git hash-object frontend/src/features/ortho/r6PatientPresenter.ts)" = f986c4e52cfb9bc7556fad93fb0f1ad55d9982cf
           git hash-object frontend/src/features/ortho/r6PatientPresenter.ts
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
@@ -246,7 +246,7 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 23e8ef2fe69916e5978d1bde0c6b3951009e1baf
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 3e50f1f8bddc3a30ace6f6c0315f57d7db66855c
           git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
@@ -291,7 +291,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
           git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
-          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 23e8ef2fe69916e5978d1bde0c6b3951009e1baf
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 3e50f1f8bddc3a30ace6f6c0315f57d7db66855c
           test "$(git hash-object backend/routers/ortho_presenter_authority.py)" = 98fbb57e0aa7045d891bd90597aaa6b15fbf4a9f
           git hash-object backend/routers/ortho_presenter_authority.py
           mkdir "$RUNNER_TEMP/d5-authority-build"

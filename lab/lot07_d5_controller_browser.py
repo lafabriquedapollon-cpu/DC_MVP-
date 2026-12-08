@@ -15,7 +15,7 @@ state={}
 actor={"id":101,"employer_id":201,"role":"DENTISTE","permissions":{"patients":True,"clinical":True},"is_active":True}
 def reset():
     state.clear()
-    state.update(profile=dict(actor),station="SYNTHETIC-STATION-A",locked=False,deny=False,delay=0,flip=False,compare_count=0,profile_count=0,station_count=0)
+    state.update(profile=dict(actor),station="SYNTHETIC-STATION-A",locked=False,deny=False,delay=0,flip=False,compare_count=0,profile_count=0,station_count=0,authority_count=0,authority_deny=False,authority_extra=False,authority_mismatch=False)
 reset()
 def points(patient):
     return [{"id":patient*10+i,"ordinal":i,"patient_id":patient,"ortho_case_id":patient+100,
@@ -52,6 +52,15 @@ async def compare(patient:int,case_id:int,from_ordinal:int,to_ordinal:int):
         state["station"]="SYNTHETIC-STATION-B"
     values=points(patient)
     return {"patient_id":patient,"ortho_case_id":case_id,"from_timepoint":values[from_ordinal],"to_timepoint":values[to_ordinal],"interpretation_policy":"NUMERIC_ONLY_CLINICIAN_INTERPRETATION","measurements":[],"measurement_status":"NO_COMMON_MEASUREMENTS"}
+@app.get("/api/ortho/presenter-authority/{patient}/{case_id}")
+def authority(patient:int,case_id:int,from_ordinal:int,to_ordinal:int):
+    state["authority_count"]+=1
+    if state["authority_deny"]:raise HTTPException(403)
+    data={"scope":{"actorId":str(state["profile"]["id"]),"tenantId":str(state["profile"]["employer_id"]),"workstationId":state["station"]},
+          "projection":{"pair":[from_ordinal,to_ordinal],"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00Z","sources":[{"kind":"CEPHALO"}]} for i in range(3)]}}
+    if state["authority_extra"]:data["projection"]["points"][0]["sources"][0]["refId"]=123
+    if state["authority_mismatch"]:data["projection"]["points"][0]["occurred_at"]="2025-01-01T11:00:00Z"
+    return data
 sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
 base=f"http://127.0.0.1:{sock.getsockname()[1]}"
 server=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False))
@@ -86,10 +95,10 @@ try:
         browser=pw.chromium.launch(headless=True)
         ctx,p=new(browser);c=open_child(p)
         check("REAL_REACT_OPEN",c.locator("article").count()==3)
-        check("AUTHORITY_BRACKETS",state["profile_count"]==2 and state["station_count"]==2 and state["compare_count"]==1)
+        check("AUTHORITY_BRACKETS",state["profile_count"]==1 and state["station_count"]==1 and state["compare_count"]==1 and state["authority_count"]==1)
         check("WIRE_MINIMAL",p.evaluate("window.labWire.length")==1 and "11000" not in str(p.evaluate("window.labWire")))
         p.wait_for_function("window.labWire.length===2",timeout=14000)
-        check("FRESH_POLL",state["profile_count"]==4 and state["station_count"]==4 and state["compare_count"]==2)
+        check("FRESH_POLL",state["profile_count"]==2 and state["station_count"]==2 and state["compare_count"]==2 and state["authority_count"]==2)
         p.get_by_role("button",name="Fermer la présentation").click()
         check("MANUAL_CLOSE",closed(c,p));ctx.close()
 
@@ -133,8 +142,16 @@ try:
         ctx,p=new(browser);c=open_child(p);state["deny"]=True
         check("REMOTE_REVOCATION_CLOSE",closed(c,p,timeout=14000))
         check("NO_REVOKED_UPDATE",p.evaluate("window.labWire.length")==1);ctx.close()
+        ctx,p=new(browser);state["authority_deny"]=True;click(p)
+        check("DEDICATED_DENIAL_NO_FALLBACK",no_popup(ctx,p) and state["compare_count"]==1 and state["authority_count"]==1);ctx.close()
+        ctx,p=new(browser);state["authority_extra"]=True;click(p)
+        check("DEDICATED_EXTRA_FIELD_DENIED",no_popup(ctx,p));ctx.close()
+        ctx,p=new(browser);state["authority_mismatch"]=True;click(p)
+        check("DEDICATED_STALE_PROJECTION_DENIED",no_popup(ctx,p));ctx.close()
+        ctx,p=new(browser);c=open_child(p);state["authority_deny"]=True
+        check("DEDICATED_REVOKED_CLOSE",closed(c,p,timeout=14000) and p.evaluate("window.labWire.length")==1);ctx.close()
         browser.close()
 finally:
     server.should_exit=True;worker.join(timeout=5)
 print(f"D5_CONTROL_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-assert len(results)==20 and all(results.values()),"controller qualification failed"
+assert len(results)==24 and all(results.values()),"controller qualification failed"

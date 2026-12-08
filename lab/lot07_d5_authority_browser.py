@@ -196,10 +196,14 @@ try:
         ctx,page=browser_context(browser,lt,raw,p)
         check("REAL_PROFILE_CLINICAL_UI_DENIAL",page.get_by_role("button",name="Ouvrir sur un autre écran").is_disabled() and len(ctx.pages)==1)
         ctx.close()
-        ctx,page=browser_context(browser,t,raw,p);child=open_child(page)
+        ctx,page=browser_context(browser,t,raw,p)
+        with page.expect_response(lambda r:"/presenter-authority/" in r.url and r.status==200,timeout=12000) as authority_response:
+            child=open_child(page)
+        check("BROWSER_DEDICATED_REAL_AUTHORITY",authority_response.value.json()["projection"]==expected_projection)
         check("REAL_BACKEND_REACT_POPUP",child.locator("article").count()==3 and child.evaluate("self.origin")== "null")
         wire=page.evaluate("window.labWire")
         check("REAL_BACKEND_WIRE_MINIMAL",len(wire)==1 and set(wire[0]["snapshot"])=={"pair","points"} and all(set(s)=={"kind"} for x in wire[0]["snapshot"]["points"] for s in x["sources"]))
+        check("WIRE_EQUALS_SERVER_PROJECTION",wire[0]["snapshot"]==expected_projection)
         # Revocation of the actual database permission, no mock response.
         with database.SessionLocal() as db:
             row=db.get(models.User,aid);row.permissions={"patients":True,"clinical":False};db.commit()
@@ -223,4 +227,4 @@ finally:
     if worker:worker.join(timeout=10)
     database.engine.dispose()
 print(f"D5_AUTH_TOTAL={sum(results.values())}/{len(results)}",flush=True)
-assert len(results)==37 and all(results.values())
+assert len(results)==39 and all(results.values())

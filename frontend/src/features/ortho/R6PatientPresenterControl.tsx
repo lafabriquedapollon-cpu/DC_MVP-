@@ -9,7 +9,7 @@ import {
   type OrthoLongitudinalCompare,
 } from './orthoLongitudinalCompare';
 import { gateR6ThreeTimepoints, type R6Trajectory } from './r6ThreeTimepoints';
-import { normalizeR6PresenterUserId, projectR6Presenter, R6PresenterWindow } from './r6PatientPresenter';
+import { normalizeR6PresenterUserId, projectR6Presenter, R6PresenterWindow, type R6PresenterPayload } from './r6PatientPresenter';
 
 type Props = {
   patientId: number;
@@ -46,6 +46,51 @@ async function authority(userId: string | null, principal: string): Promise<stri
      typeof station.workstationId!=='string' || !station.workstationId.trim())
     throw Error('R6_WORKSTATION');
   return JSON.stringify([principal,station.workstationId]);
+}
+
+
+function exactRecord(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return !!value && typeof value==='object' && !Array.isArray(value) &&
+    Object.keys(value).length===keys.length &&
+    keys.every(k=>Object.prototype.hasOwnProperty.call(value,k));
+}
+
+// The dedicated endpoint is mandatory. Legacy reads are only a consistency
+// check, never a fallback grant. Scope remains in the authenticated parent.
+async function serverProjection(patientId: number,caseId: number,principal: string,
+  bound: string,expected: R6PresenterPayload): Promise<R6PresenterPayload> {
+  const {data}=await api.get<unknown>(`/ortho/presenter-authority/${patientId}/${caseId}`,{
+    params:{from_ordinal:expected.pair[0],to_ordinal:expected.pair[1]},
+  });
+  if(!exactRecord(data,['scope','projection']) ||
+     !exactRecord(data.scope,['actorId','tenantId','workstationId']) ||
+     typeof data.scope.actorId!=='string' || typeof data.scope.tenantId!=='string' ||
+     typeof data.scope.workstationId!=='string' ||
+     JSON.stringify([JSON.stringify([data.scope.actorId,data.scope.tenantId]),data.scope.workstationId])!==bound ||
+     JSON.stringify([data.scope.actorId,data.scope.tenantId])!==principal)
+    throw Error('R6_SCOPE');
+  const projection=data.projection;
+  if(!exactRecord(projection,['pair','points']) || !Array.isArray(projection.pair) ||
+     projection.pair.length!==2 || projection.pair[0]!==expected.pair[0] ||
+     projection.pair[1]!==expected.pair[1] || !Array.isArray(projection.points) ||
+     projection.points.length!==3)throw Error('R6_PROJECTION');
+  const points=projection.points.map((point:unknown,i:number)=>{
+    const local=expected.points[i];
+    if(!exactRecord(point,['ordinal','occurred_at','sources']) ||
+       point.ordinal!==i || typeof point.occurred_at!=='string' ||
+       !Number.isFinite(Date.parse(point.occurred_at)) ||
+       Date.parse(point.occurred_at)!==Date.parse(local.occurred_at) ||
+       !Array.isArray(point.sources) || point.sources.length<1 ||
+       point.sources.length>32 || point.sources.length!==local.sources.length)
+      throw Error('R6_POINT');
+    const sources=point.sources.map((source:unknown,j:number)=>{
+      if(!exactRecord(source,['kind']) || source.kind!==local.sources[j].kind)
+        throw Error('R6_SOURCE');
+      return {kind:local.sources[j].kind};
+    });
+    return {ordinal:i,occurred_at:point.occurred_at,sources};
+  });
+  return {pair:[expected.pair[0],expected.pair[1]],points};
 }
 
 /** DEV-only presentation. Every emitted snapshot follows fresh authority and
@@ -129,16 +174,15 @@ export const R6PatientPresenterControl = ({
         if(!current())return;
         const verified=projectR6Presenter(fresh.trajectory,pair,userId,fromOrdinal,toOrdinal);
         if(!verified){deny();return;}
-        const after=await authority(userId,principal);
+        const projection=await serverProjection(patientId,caseId,principal,before,verified);
         if(!current())return;
-        if(before!==after || (boundScope!==null && after!==boundScope)){deny();return;}
-        boundScope=after;
+        boundScope=before;
         window.clearTimeout(deadline.current);
         if(presenter.current){
-          if(!presenter.current.update(verified)){deny();return;}
+          if(!presenter.current.update(projection)){deny();return;}
         } else {
           // This branch is reachable only on the explicit initial attempt.
-          const next=R6PresenterWindow.open(verified);
+          const next=R6PresenterWindow.open(projection);
           if(!next){deny();return;}
           presenter.current=next;
           setOpened(true);

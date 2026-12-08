@@ -66,7 +66,7 @@ export function projectR6Presenter(
 
 // Internal references remain in the controller's verified snapshot only.
 // The cross-origin display protocol carries source categories, never IDs.
-type R6PresenterPayload = Readonly<{
+export type R6PresenterPayload = Readonly<{
   pair: readonly [number, number];
   points: readonly Readonly<{
     ordinal: number;
@@ -125,7 +125,7 @@ export class R6PresenterWindow {
     this.refreshExpiry();
   }
 
-  static open(snapshot: R6PresenterSnapshot): R6PresenterWindow | null {
+  static open(snapshot: R6PresenterPayload): R6PresenterWindow | null {
     const bytes=new Uint8Array(16);
     crypto.getRandomValues(bytes);
     const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
@@ -166,7 +166,7 @@ export class R6PresenterWindow {
     });
   }
 
-  update(snapshot: R6PresenterSnapshot): boolean {
+  update(snapshot: R6PresenterPayload): boolean {
     if(!this.isOpen()){this.close();return false;}
     this.latest={
       pair:[...snapshot.pair] as [number,number],
