@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit, parse_qs
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
@@ -50,8 +51,7 @@ def cdp_attempt(session, method, args=None):
     except Error as e:
         return {"ok": False, "error": str(e).splitlines()[0][:250]}
 
-def probe(browser, base, label):
-    result = {"browser": label, "version": browser.version}
+def probe(browser, base, result):
     ctx = browser.new_context(no_viewport=True)
     try:
         p = ctx.new_page()
@@ -91,7 +91,18 @@ def probe(browser, base, label):
               window.open(url.href,'_blank','popup,left='+left+',top=40,width=800,height=600');
             }""", {"base": base, "channel": channel, "left": target_left + 40})
         child = popup.value
-        child.wait_for_load_state("domcontentloaded")
+        # Popup may initially be about:blank, especially on newer Chrome.
+        # Bind the final document to the exact URL, channel and actual shell DOM.
+        def expected_url(url):
+            u = urlsplit(str(url))
+            q = parse_qs(u.query)
+            return (u.scheme + "://" + u.netloc == base
+                    and u.path == "/api/ortho/presenter-window"
+                    and q.get("origin") == [base] and q.get("channel") == [channel])
+        child.wait_for_url(expected_url, wait_until="domcontentloaded", timeout=5000)
+        child.locator("main[role=status]").wait_for(state="visible", timeout=3000)
+        assert child.title() == "Digital Crown · Présentation du suivi"
+        result["shellLoaded"] = True
         result["opaque"] = child.evaluate(PROBE)
         assert result["opaque"]["origin"] == "null", "opaque origin lost"
         assert result["opaque"]["storage"] == "SecurityError", "storage unexpectedly accessible"
@@ -147,6 +158,13 @@ def main():
         time.sleep(.05)
     assert server.started, "loopback startup failed"
     results = []
+    errors = []
+    def write_report():
+        report = {"head": os.environ.get("GITHUB_SHA"),
+                  "scope": "VIRTUAL_BROWSER_NO_PAYLOAD", "results": results,
+                  "errors": errors, "product_modified": False, "physical": False}
+        out = Path(os.environ["RUNNER_TEMP"]) / "d5-gate04-probe.json"
+        out.write_text(json.dumps(report, indent=2))
     try:
         with sync_playwright() as pw:
             # Pinned baseline then installed runner Chrome, recorded versions.
@@ -158,19 +176,24 @@ def main():
                     results.append({"browser": label, "verdict": "UNTESTABLE_BROWSER",
                                     "error": str(exc).splitlines()[0][:250]})
                     continue
+                row = {"browser": label, "version": browser.version}
+                results.append(row)
                 try:
-                    row = probe(browser, base, label)
-                    results.append(row)
-                    print("D5_GATE04_PROBE " + json.dumps(row, sort_keys=True), flush=True)
+                    probe(browser, base, row)
+                except Exception as exc:
+                    # Keep failed browser evidence without converting failures to PASS.
+                    row["verdict"] = "ERROR_DIAGNOSTIC"
+                    row["error"] = str(exc)[:500]
+                    errors.append(label)
                 finally:
+                    print("D5_GATE04_PROBE " + json.dumps(row, sort_keys=True), flush=True)
+                    write_report()
                     browser.close()
     finally:
         server.should_exit = True
         worker.join(timeout=5)
-    report = {"head": os.environ.get("GITHUB_SHA"), "scope": "VIRTUAL_BROWSER_NO_PAYLOAD",
-              "results": results, "product_modified": False, "physical": False}
-    out = Path(os.environ["RUNNER_TEMP"]) / "d5-gate04-probe.json"
-    out.write_text(json.dumps(report, indent=2))
+        write_report()
+    assert not errors, "Browser diagnostic failed: " + ", ".join(errors)
     assert any(r.get("noPayload") for r in results), "No browser diagnostic completed"
     print("D5_GATE04_DIAGNOSTIC_COMPLETE; implementation gate remains OPEN", flush=True)
 

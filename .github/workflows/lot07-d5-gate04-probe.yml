@@ -36,5 +36,5 @@ jobs:
         with:
           name: d5-gate04-target-probe
           path: ${{ runner.temp }}/d5-gate04-probe.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
