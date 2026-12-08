@@ -38,7 +38,7 @@ def worker():
     initial=offline.inventory(source,key)
     files=pair._inventory(media)
     with closing(offline._conn(source,key)) as c:
-        cabinet,=c.execute("SELECT public_id FROM cabinet_configs").fetchone()
+        cabinet,=c.execute("SELECT id FROM cabinet_configs").fetchone()
     os.environ.pop(flag,None)
     legacy=BackupService.backup_active_database()
     need(legacy["status"]=="SUCCESS" and legacy["backup_scope"]=="DATABASE_ONLY"
