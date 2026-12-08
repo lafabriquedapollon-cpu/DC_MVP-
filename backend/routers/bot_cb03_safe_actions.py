@@ -5,7 +5,7 @@ call can consume the resulting action (status='prepared', never 'pending').
 G2 must add a distinct explicit confirmation endpoint with fresh checks.
 """
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -203,3 +203,60 @@ def prepare_guided_appointment(
         },
         "executable": False,
     }
+
+
+class CB03DocumentHandoffRequest(BaseModel):
+    """Read-only authorization to open an existing manual document editor."""
+    model_config = ConfigDict(extra="forbid")
+    document: Literal["devis", "ordonnance"]
+    selector: str = Field(..., min_length=1, max_length=80)
+    chosen_patient_id: Optional[int] = Field(default=None, gt=0, strict=True)
+    confirm: bool = Field(..., strict=True)
+
+
+@router.post("/guided/document-handoff")
+def guided_document_handoff(
+    req: CB03DocumentHandoffRequest,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """Re-resolve the original selector on EVERY call, including consent.
+    No pending action, prescription suggestions, document generation or DB writes.
+    The canonical patient/editor routes independently enforce their own rights.
+    """
+    if not (
+        settings.CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED
+        and settings.CROWN_BOT_GUIDED_NLU_ENABLED
+        and settings.CROWN_BOT_CB03_PREPARATION_ENABLED
+        and settings.CROWN_BOT_CB03_CONFIRMATION_ENABLED
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    permission = "accounting" if req.document == "devis" else "prescriptions"
+    owner = user.get_employer_id()
+    if (type(owner) is not int or owner <= 0 or type(user.id) is not int or user.id <= 0
+            or not all(has_permission(user, p) for p in ("patients", permission))):
+        raise HTTPException(status_code=403, detail="Accès refusé.")
+    from backend.services.bot.patient_selector import lookup_patient_candidates
+    patients, truncated = lookup_patient_candidates(db, employer_id=owner, selector=req.selector)
+    if not patients:
+        raise HTTPException(status_code=404, detail="Patient introuvable.")
+    if truncated:
+        if req.confirm or req.chosen_patient_id is not None:
+            raise HTTPException(status_code=409, detail="Précisez le dossier.")
+        return {"status":"clarification","document":req.document,"candidates":[]}
+    def identity(patient):
+        return {"id":patient.id,"nom":patient.nom,"prenom":patient.prenom,
+                "numero_dossier":patient.numero_dossier}
+    if req.confirm and req.chosen_patient_id is None:
+        raise HTTPException(status_code=422, detail="Patient confirmé requis.")
+    if req.chosen_patient_id is not None:
+        patient = next((p for p in patients if p.id == req.chosen_patient_id), None)
+        if patient is None:
+            raise HTTPException(status_code=404, detail="Patient introuvable.")
+    elif len(patients) != 1:
+        return {"status":"disambiguation","document":req.document,
+                "candidates":[identity(p) for p in patients]}
+    else:
+        patient = patients[0]
+    return {"status":"authorized" if req.confirm else "verified",
+            "document":req.document,"patient":identity(patient)}

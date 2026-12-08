@@ -45,7 +45,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
   // CrownBotChat tree (sessions, insights, patient previews). Revoking a right
   // without logging out must not leave cached patient data on-screen.
   // The key remains stable across viewport resize, preserving in-progress drafts.
-  const crownBotEffectiveRights = (['patients', 'agenda', 'accounting'] as const)
+  const crownBotEffectiveRights = (['patients', 'agenda', 'accounting', 'prescriptions'] as const)
     .map(permission => hasAccess(user, permission) ? '1' : '0').join('');
   const crownBotPrincipalKey = user
     ? `${user.id}:${user.employer_id ?? user.id}:${user.role}:${crownBotEffectiveRights}`

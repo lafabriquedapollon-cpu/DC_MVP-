@@ -10,7 +10,7 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -226,7 +226,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
         VITE_CB03_G501_SYNTHETIC_OWNER_ID=str(owner_id),VITE_CB03_G501_SYNTHETIC_SECRETARY_ID=str(secretary_id),
         VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED="true",VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED="true",
         VITE_CROWN_BOT_GUIDED_NLU_ENABLED="true",VITE_CROWN_BOT_CB03_G3_ENABLED="true",
-        VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false")
+        VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED="true",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false")
     vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
         with httpx.Client(trust_env=False,timeout=2) as readiness:
@@ -274,7 +274,7 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         u=urlsplit(route.request.url)
                         origin=f"{u.scheme}://{u.netloc}"
                         if origin not in (base,front):return route.abort()
-                        if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm"):
+                        if origin==base and route.request.method not in ("GET","HEAD","OPTIONS") and u.path not in ("/api/bot/guided/prepare-appointment","/api/bot/guided/prepare-status","/api/bot/guided/confirm","/api/bot/guided/document-handoff"):
                             return route.abort()
                         if origin==base and route.request.method=="POST" and u.path=="/api/bot/guided/confirm" and fault["id"] is not None:
                             # Forward exactly once to the REAL backend. Drop only the
@@ -316,8 +316,6 @@ def browser_fue(primary, day, owner_client, competitor, service):
                         file=label+".png"
                         page.screenshot(path=str(evidence/file))
                         report["browser"]["screenshots"].append({"file":file,"sha256":hashlib.sha256((evidence/file).read_bytes()).hexdigest()})
-                    # The existing G5 pilot explicitly does NOT open documents.
-                    # This is a fail-closed regression, not proof of delivery.
                     for doc in ("devis","ordonnance"):
                         initial=document_oracle()
                         calls.clear()
@@ -327,17 +325,46 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             if f"{u.scheme}://{u.netloc}"==base and req.method not in ("GET","HEAD","OPTIONS"):
                                 attempts.append((req.method,u.path))
                         page.on("request",capture_write)
-                        refusal=panel.get_by_text("Crown Bot : Pour un RDV : « Prépare un RDV demain 10h pour Mme Benali contrôle ». Pour un statut : « Statut RDV 32 en fauteuil ». Je ne peux pas exécuter d’autres demandes dans ce pilote sécurisé.",exact=True)
-                        previous=refusal.count()
-                        draft.fill(f"Ouvrir un {doc} pour Mme Benali" if doc=="devis" else "Ouvrir une ordonnance pour Mme Benali")
-                        submit.click()
-                        expect(refusal).to_have_count(previous+1)
-                        expect(confirm).to_have_count(0)
-                        expect(page.locator("[data-cb03-g501-workspace]")).to_be_visible()
-                        need(not attempts and not calls and document_oracle()==initial,"DOC_CURRENT_G5_REFUSAL_"+role+"_"+doc)
+                        endpoint="/api/bot/guided/document-handoff"
+                        phrase="Ouvrir un devis pour Mme Benali" if doc=="devis" else "Ouvrir une ordonnance pour Mme Benali"
+                        draft.fill(phrase)
+                        with page.expect_response(lambda r:urlsplit(r.url).path==endpoint and r.request.method=="POST") as pr:
+                            submit.click()
+                        response=pr.value
+                        if role=="secretary":
+                            need(response.status==403,"DOC_R10_DENIED_"+role+"_"+doc)
+                            expect(panel.get_by_text("Crown Bot : Session verrouillée ou accès refusé. Ouvrez une nouvelle session autorisée.",exact=True)).to_be_visible()
+                            expect(panel.get_by_role("button",name="Confirmer et ouvrir le brouillon")).to_have_count(0)
+                            need(document_oracle()==initial,"DOC_R10_DENIED_NO_MUTATION_"+doc)
+                            shot("doc-denied-"+role+"-"+doc)
+                        else:
+                            need(response.status==200 and response.json()["status"]=="verified","DOC_R10_VERIFIED_"+doc)
+                            card=panel.locator('[aria-label="Document à ouvrir"]')
+                            consent=card.get_by_role("checkbox",name="J’ai vérifié le patient et le type de document.")
+                            open_button=card.get_by_role("button",name="Confirmer et ouvrir le brouillon")
+                            expect(card).to_be_visible()
+                            expect(open_button).to_be_disabled()
+                            expect(consent).not_to_be_checked()
+                            need(document_oracle()==initial,"DOC_R10_PREVIEW_NO_MUTATION_"+doc)
+                            shot("doc-prepared-"+doc)
+                            consent.check()
+                            with page.expect_response(lambda r:urlsplit(r.url).path==endpoint and r.request.method=="POST") as confirmed:
+                                open_button.click()
+                            receipt=confirmed.value
+                            need(receipt.status==200 and receipt.json()["status"]=="authorized" and receipt.json()["patient"]==response.json()["patient"],"DOC_R10_CONFIRM_"+doc)
+                            tab=page.locator('[aria-label="Types de documents"]').get_by_role("button",name="Devis" if doc=="devis" else "Ordonnance",exact=True)
+                            expect(tab).to_have_attribute("aria-pressed","true",timeout=60000)
+                            shot("doc-opened-"+doc)
+                            final=document_oracle()
+                            # Read audits can be appended by actual patient GET.
+                            need({k:v for k,v in final.items() if "audit" not in k}=={k:v for k,v in initial.items() if "audit" not in k},"DOC_R10_EDITOR_NO_MUTATION_"+doc)
+                            page.get_by_role("button",name="Retour au laboratoire").click()
+                            expect(page.locator("[data-cb03-g501-workspace]")).to_be_visible(timeout=30000)
+                            page.get_by_role("button",name="Ouvrir CrownBot",exact=True).click()
+                            expect(panel).to_be_visible()
+                        need(attempts==[("POST",endpoint)]*(1 if role=="secretary" else 2) and calls==attempts,"DOC_R10_NO_GENERATION_OR_LEGACY_"+role+"_"+doc)
                         page.remove_listener("request",capture_write)
-                        shot("doc-current-refusal-"+role+"-"+doc)
-                    report["browser"]["documentOpening"]="UNIMPLEMENTED_G5_FAIL_CLOSED_ONLY"
+                    report["browser"]["documentOpening"]="REAL_DOCUMENT_HUB_OWNER_AND_DENIED_SECRETARY"
                     appt=None
                     for mode in ("appointment","status"):
                         name=role+"_"+mode
@@ -591,7 +618,23 @@ try:
             need(clients["foreign"].post(preview,json=request).status_code==404,"DOC_PREVIEW_FOREIGN_PATIENT_DENIED")
             need(owner.post(preview,json={"messages":["/ordonnance","Mme Benali"]}).status_code==422,"DOC_PRESCRIPTION_PREVIEW_UNSUPPORTED")
             need(document_oracle()==doc_before,"DOC_PREVIEW_NO_DB_MUTATION")
-            report["documentAudit"]={"devisPreview":"NONEXECUTABLE_ONLY","ordonnancePreview":"UNSUPPORTED","g5Opening":"NOT_IMPLEMENTED","businessTablesObserved":len(doc_before),"verdict":"FUNCTIONAL_GAP_NOT_CLOSED"}
+            handoff="/api/bot/guided/document-handoff"
+            for doc in ("devis","ordonnance"):
+                data={"document":doc,"selector":"Mme Benali","confirm":False}
+                prepared=owner.post(handoff,json=data)
+                need(prepared.status_code==200 and prepared.json()["status"]=="verified","DOC_R10_API_PREPARE_"+doc)
+                pid=prepared.json()["patient"]["id"]
+                need(owner.post(handoff,json={**data,"confirm":True}).status_code==422,"DOC_R10_API_EXPLICIT_ID_"+doc)
+                need(owner.post(handoff,json={**data,"confirm":"true","chosen_patient_id":pid}).status_code==422,"DOC_R10_API_STRICT_BOOL_"+doc)
+                need(owner.post(handoff,json={**data,"confirm":True,"chosen_patient_id":pid+99999}).status_code==404,"DOC_R10_API_FORGED_ID_"+doc)
+                need(owner.post(handoff,json={**data,"confirm":True,"chosen_patient_id":pid,"redirect_url":"https://example.com"}).status_code==422,"DOC_R10_API_NO_URL_"+doc)
+                for actor in ("secretary","denied"):
+                    need(clients[actor].post(handoff,json={**data,"confirm":True,"chosen_patient_id":pid}).status_code==403,"DOC_R10_API_DENIED_"+actor+"_"+doc)
+                need(clients["foreign"].post(handoff,json={**data,"confirm":True,"chosen_patient_id":pid}).status_code==404,"DOC_R10_API_TENANT_"+doc)
+                approved=owner.post(handoff,json={**data,"confirm":True,"chosen_patient_id":pid})
+                need(approved.status_code==200 and approved.json()=={"status":"authorized","document":doc,"patient":prepared.json()["patient"]},"DOC_R10_API_AUTHORIZED_"+doc)
+            need(document_oracle()==doc_before,"DOC_R10_API_NO_DB_MUTATION")
+            report["documentAudit"]={"devisPreview":"NONEXECUTABLE_ONLY","ordonnancePreview":"UNSUPPORTED_LEGACY_PREVIEW","handoff":"READ_ONLY_AUTHORIZATION","businessTablesObserved":len(doc_before)}
             sec=clients["secretary"]; before=counts()
             r=sec.post("/api/bot/guided/prepare-appointment",json=payload(day))
             need(r.status_code==422 and counts()==before,"SECRETARY_NO_PRACTITIONER_FAIL_CLOSED")

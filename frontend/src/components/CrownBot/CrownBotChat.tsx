@@ -543,6 +543,11 @@ export function CrownBotChat({
           <CrownBotGuidedConversationG5
             key={`${user?.id ?? 'unknown'}:${employerId ?? 'unknown'}:${location.pathname}`}
             practitionerId={user?.role === 'DENTISTE' ? Number(user.id) : undefined}
+            onOpenDocument={(id,kind) => {
+              if (!Number.isSafeInteger(id) || id <= 0 || !['devis','ordonnance'].includes(kind)) return;
+              navigate(`/patients/${id}?tab=admin&documentTab=${kind}`);
+              onClose?.();
+            }}
           />
         </div>
       )}

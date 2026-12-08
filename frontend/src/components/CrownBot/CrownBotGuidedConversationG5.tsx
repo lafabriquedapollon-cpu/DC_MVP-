@@ -11,6 +11,9 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { useAuthStore } from '../../stores/useAuthStore';
+
+type DocumentKind = 'devis' | 'ordonnance';
 
 type Mode = 'appointment' | 'status';
 type Patient = { id: number; prenom: string; nom: string; numero_dossier: string | null };
@@ -31,6 +34,8 @@ type Result = { appointment_id: number; status: string };
 type Turn = { id: number; author: 'user' | 'bot'; text: string };
 type Phase =
   | { kind: 'choose'; phrase: string; candidates: Patient[] }
+  | { kind: 'docChoose'; document: DocumentKind; selector: string; candidates: Patient[] }
+  | { kind: 'docReady'; document: DocumentKind; selector: string; patient: Patient }
   | { kind: 'prepared'; mode: Mode; receipt: Prepared }
   | { kind: 'uncertain'; mode: Mode; id: string }
   | { kind: 'finished'; mode: Mode; id: string; result: Result }
@@ -91,10 +96,17 @@ const normalize = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u03
 type Command =
   | { type: 'appointment'; phrase: string }
   | { type: 'status'; appointmentId: number; target: string }
+  | { type: 'document'; document: DocumentKind; selector: string }
   | { type: 'unsupported' };
 export function parseCB03ChatCommand(raw: string): Command {
   const phrase = raw.trim();
   const normalized = normalize(phrase).replace(/[’]/g, "'");
+  const documentMatch = phrase.match(/^(?:ouvrir|ouvre)\s+(?:(?:un|une|le|la|l['’])\s*)?(devis|ordonnance)\s+pour\s+(.+)$/i);
+  if (documentMatch) {
+    const selector = documentMatch[2].trim();
+    if (selector.length > 80 || !selector) return { type: 'unsupported' };
+    return { type: 'document', document: documentMatch[1].toLowerCase() as DocumentKind, selector };
+  }
   // Deliberately strict. Unrecognized language cannot mutate clinical data.
   if (/\bstatut\b/.test(normalized)) {
     const match = normalized.match(/(?:^|\s)statut\s+(?:du\s+)?(?:rdv|rendez[\s-]?vous)\s*#?\s*(\d{1,15})\s+(?:en|a|vers)\s+(salle d'attente|fauteuil|termine|annule)\s*$/);
@@ -110,7 +122,14 @@ export function parseCB03ChatCommand(raw: string): Command {
   return { type: 'unsupported' };
 }
 
-export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerId?: number } = {}) {
+export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }: {
+  practitionerId?: number; onOpenDocument?: (id: number, kind: DocumentKind) => void;
+} = {}) {
+  const documentsEnabled = import.meta.env.VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED === 'true' && !!onOpenDocument;
+  const liveScope = () => {
+    const u = useAuthStore.getState().user;
+    return u ? JSON.stringify([u.id,u.employer_id,u.role,u.permissions]) : null;
+  };
   const [turns, setTurns] = useState<Turn[]>([{
     id: 0, author: 'bot',
     text: 'Je peux préparer un rendez-vous ou un changement de statut, ici dans Crown Bot. Je vérifie les données auprès du serveur avant toute confirmation.',
@@ -167,10 +186,53 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
     setBusy(false);
   }
 
+  async function documentHandoff(document: DocumentKind, selector: string, patient?: Patient, consent = false) {
+    if (!documentsEnabled || locked.current || (consent && (!checked || !patient))) return;
+    const scope = liveScope();
+    if (!scope) return;
+    const op = ++epoch.current;
+    locked.current = true; setBusy(true); setChecked(false); setError('');
+    pendingFocus.current = true;
+    try {
+      const data = (await api.post('/bot/guided/document-handoff', {
+        document, selector, confirm: consent, ...(patient ? {chosen_patient_id:patient.id} : {}),
+      })).data as {status?: unknown; document?: unknown; patient?: unknown; candidates?: unknown};
+      if (op !== epoch.current || liveScope() !== scope) return;
+      if (!data || data.document !== document) throw Error('Invalid document response');
+      if (consent) {
+        if (data.status !== 'authorized' || !validPatient(data.patient) || !patient
+            || data.patient.id !== patient.id || person(data.patient) !== person(patient)) throw Error('Patient changed');
+        setPhase(null);
+        // No backend-controlled URL, no generated document, no auto retry.
+        onOpenDocument?.(data.patient.id, document);
+        return;
+      }
+      if (data.status === 'disambiguation' && Array.isArray(data.candidates)
+          && data.candidates.length > 1 && data.candidates.every(validPatient)) {
+        setPhase({kind:'docChoose',document,selector,candidates:data.candidates});
+      } else if (data.status === 'clarification') {
+        setPhase(null); setError('Précisez le numéro de dossier.');
+      } else if (data.status === 'verified' && validPatient(data.patient)
+                 && (!patient || patient.id === data.patient.id)) {
+        setPhase({kind:'docReady',document,selector,patient:data.patient});
+      } else throw Error('Invalid document response');
+    } catch (err) {
+      if (op !== epoch.current || liveScope() !== scope) return;
+      if (DENIED.has(codeOf(err) ?? 0)) scrub();
+      else { setPhase(null); setError('Ouverture non autorisée ou patient modifié. Aucun document généré.'); }
+    } finally {
+      locked.current = false;
+      if (op === epoch.current) setBusy(false);
+    }
+  }
+
   async function prepare(phrase: string, choiceId?: number) {
     if (locked.current || phrase.length > 160 || !phrase.trim()) return;
     const command = parseCB03ChatCommand(phrase);
-    if (command.type === 'unsupported') {
+    if (command.type === 'document' && documentsEnabled) {
+      setPhase(null); await documentHandoff(command.document, command.selector); return;
+    }
+    if (command.type === 'unsupported' || command.type === 'document') {
       setError('');
       add('bot', 'Pour un RDV : « Prépare un RDV demain 10h pour Mme Benali contrôle ». Pour un statut : « Statut RDV 32 en fauteuil ». Je ne peux pas exécuter d’autres demandes dans ce pilote sécurisé.');
       return;
@@ -238,7 +300,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   function send() {
     const message = draft.trim();
     if (!message || busy || locked.current || message.length > 160) return;
-    if (phase?.kind === 'prepared' || phase?.kind === 'uncertain' || phase?.kind === 'choose') {
+    if (phase?.kind === 'prepared' || phase?.kind === 'uncertain' || phase?.kind === 'choose' || phase?.kind === 'docChoose' || phase?.kind === 'docReady') {
       add('bot', 'Terminez ou abandonnez la proposition en cours avant de formuler une autre demande. Une confirmation incertaine doit être réconciliée.');
       return;
     }
@@ -256,10 +318,10 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   }
 
   function discard() {
-    if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose')) return;
+    if (locked.current || (phase?.kind !== 'prepared' && phase?.kind !== 'choose' && phase?.kind !== 'docChoose' && phase?.kind !== 'docReady')) return;
     pendingFocus.current = true;
     setPhase(null);setChecked(false);setError('');
-    add('bot', 'Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.');
+    add('bot', phase?.kind === 'docReady' || phase?.kind === 'docChoose' ? 'Ouverture abandonnée. Aucun document généré.' : 'Proposition abandonnée localement. Aucune exécution clinique. Toute préparation serveur non confirmée expirera.');
   }
 
   async function confirm() {
@@ -344,7 +406,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
   const status = prepared && phase?.kind === 'prepared' && phase.mode === 'status'
     ? prepared.summary as StatusSummary : null;
   const composerDisabled = busy || phase?.kind === 'prepared' || phase?.kind === 'choose'
-    || phase?.kind === 'uncertain';
+    || phase?.kind === 'uncertain' || phase?.kind === 'docChoose' || phase?.kind === 'docReady';
 
   return (
     <section ref={panel} aria-label="Conversation Crown Bot — actions guidées CB-03"
@@ -372,6 +434,29 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
             ))}
             <button type="button" disabled={busy} onClick={discard}
               className="min-h-11 text-xs font-semibold underline">Annuler la proposition</button>
+          </div>
+        )}
+        {phase?.kind === 'docChoose' && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+            <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-semibold">Choisissez le dossier vérifié</p>
+            {phase.candidates.map(p => <button key={p.id} type="button" disabled={busy}
+              className="block min-h-11 w-full rounded-lg border bg-white p-2 text-left text-xs"
+              onClick={() => { void documentHandoff(phase.document,phase.selector,p); }}>{person(p)}</button>)}
+            <button type="button" disabled={busy} onClick={discard} className="min-h-11 text-xs underline">Annuler l’ouverture</button>
+          </div>
+        )}
+        {phase?.kind === 'docReady' && (
+          <div aria-label="Document à ouvrir" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+            <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-bold">Patient vérifié · ouverture manuelle uniquement</p>
+            <p className="text-xs break-words">{person(phase.patient)} · {phase.document === 'devis' ? 'Devis' : 'Ordonnance'}</p>
+            <p className="text-xs">Aucun médicament, acte, montant, signature ou document généré automatiquement.</p>
+            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-white p-2 text-xs">
+              <input type="checkbox" disabled={busy} checked={checked} onChange={e=>setChecked(e.target.checked)} />
+              J’ai vérifié le patient et le type de document.
+            </label>
+            <button type="button" disabled={!checked || busy} className="min-h-11 w-full rounded-lg bg-emerald-700 p-2 text-xs font-bold text-white disabled:opacity-50"
+              onClick={() => { void documentHandoff(phase.document,phase.selector,phase.patient,true); }}>Confirmer et ouvrir le brouillon</button>
+            <button type="button" disabled={busy} onClick={discard} className="min-h-11 w-full text-xs underline">Annuler l’ouverture</button>
           </div>
         )}
         {prepared && (
@@ -451,6 +536,10 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
             className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">
             Changer un statut
           </button>
+          {documentsEnabled && <>
+            <button type="button" disabled={composerDisabled} onClick={()=>setDraft('Ouvrir un devis pour ')} className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">Ouvrir un devis</button>
+            <button type="button" disabled={composerDisabled} onClick={()=>setDraft('Ouvrir une ordonnance pour ')} className="min-h-11 shrink-0 rounded-full border border-indigo-200 px-3 text-xs font-semibold">Ouvrir une ordonnance</button>
+          </>}
         </div>
         {!POSITIVE(practitionerId) && <div className="mb-2 min-w-0">
           <label htmlFor="cb03-g5-practitioner" className="block text-xs font-semibold">Praticien pour le RDV</label>
