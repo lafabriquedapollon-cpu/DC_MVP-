@@ -2,7 +2,7 @@ import {build} from 'esbuild';
 import {resolve} from 'node:path';
 const repo=process.env.GITHUB_WORKSPACE;
 const output=process.env.RUNNER_TEMP+'/r6-controller.js';
-await build({entryPoints:[resolve(repo,'lab/lot07_d5_controller_entry.tsx')],outfile:output,bundle:true,platform:'browser',format:'esm',jsx:'automatic',nodePaths:[resolve(process.cwd(),'node_modules')],plugins:[{
+await build({entryPoints:[resolve(repo,process.env.DC_CONTROLLER_ENTRY || 'lab/lot07_d5_controller_entry.tsx')],outfile:output,bundle:true,platform:'browser',format:'esm',jsx:'automatic',nodePaths:[resolve(process.cwd(),'node_modules')],plugins:[{
   name:'isolated-http-and-auth-adapters',
   setup(b){
     b.onResolve({filter:/^(\.\.\/\.\.\/services\/api|\.\/api)$/},()=>({path:'api',namespace:'lab'}));

@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*', 'lab/lot07_d5_authority_*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -260,3 +260,79 @@ jobs:
           set -eu
           export PYTHONDONTWRITEBYTECODE=1
           python lab/lot07_d5_controller_browser.py
+
+  authority:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install existing pinned dependencies
+        run: |
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip install playwright==1.51.0
+          python -m pip check
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/d5-auth-browsers" python -m playwright install --with-deps chromium
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Bundle actual R6 controller for real authority LAB
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 23e8ef2fe69916e5978d1bde0c6b3951009e1baf
+          mkdir "$RUNNER_TEMP/d5-authority-build"
+          cp lab/lot07_d5_controller_build.mjs "$RUNNER_TEMP/d5-authority-build/build.mjs"
+          cd "$RUNNER_TEMP/d5-authority-build"
+          npm install --no-audit --no-fund --ignore-scripts esbuild@0.25.5 react@19.2.0 react-dom@19.2.0
+          DC_CONTROLLER_ENTRY=lab/lot07_d5_authority_entry.tsx node build.mjs
+      - name: Isolated real R6 authority HTTP and SQLCipher gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-r6auth.XXXXXXXX")
+          ns="dc-r6auth-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          evidence="$RUNNER_TEMP/lot07-race-evidence"
+          mkdir -p "$evidence"
+          cleanup() {
+            sudo ip netns del "$ns" 2>/dev/null || true
+            rm -rf -- "$lab"
+          }
+          trap cleanup EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_EVIDENCE="$evidence" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/d5-auth-browsers" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=test SUPERADMIN_EMAIL=ci-platform-admin@example.invalid
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/r6-fresh.db" MEDIA_ROOT="$DC_LAB_ROOT/media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/r6-fresh.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
+          "$DC_PYTHON" -B lab/lot07_d5_authority_browser.py
+          LAB

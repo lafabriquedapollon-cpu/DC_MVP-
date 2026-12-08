@@ -1,0 +1,183 @@
+"""D5 R5: real routes, real JWT validation, fresh SQLCipher, real React/Chromium.
+No product middleware/lifespan, full auth store or physical workstation certification.
+Synthetic cookies injected by harness; no login or external service."""
+import os, secrets, sqlite3, socket, threading, time, hashlib
+from pathlib import Path
+from datetime import datetime, timezone
+from uuid import uuid4
+
+root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+path=root/"r6-fresh.db"
+assert os.environ["GITHUB_ACTIONS"]=="true"
+assert root.parent==Path(os.environ["RUNNER_TEMP"]).resolve() and root.name.startswith("dc-r6auth.")
+assert os.environ["ENVIRONMENT"]=="test" and os.environ["DATABASE_URL"]=="sqlite:///"+str(path)
+assert not path.exists() and not path.is_symlink()
+import sqlalchemy as sa
+import httpx, uvicorn
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, Response
+from playwright.sync_api import sync_playwright
+from backend.config import settings
+from backend.core.runtime_safety import assert_runtime_startup_allowed, DEV_BOOTSTRAP
+assert assert_runtime_startup_allowed(settings)==DEV_BOOTSTRAP
+from backend.main import app as registry_app
+from backend import models, database
+from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
+from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
+from backend.security import create_access_token
+from backend.services.signup_email_otp_rehearsal import desktop_claims
+from backend.routers import auth, patients, workstation_mode, ortho_presenter_sandbox
+from backend.routers.workstation_mode import WORKSTATION_COOKIE,_token_hash
+
+app=FastAPI()
+app.include_router(auth.router,prefix="/api/auth")
+app.include_router(workstation_mode.router,prefix="/api/workstation")
+app.include_router(patients.router,prefix="/api/patients")
+app.include_router(ortho_presenter_sandbox.router,prefix="/api/ortho")
+@app.get("/")
+def index():
+    return HTMLResponse("<!doctype html><html><body><div id='root'></div><script type='module' src='/controller.js'></script></body></html>")
+@app.get("/controller.js")
+def js():
+    return Response(Path(os.environ["RUNNER_TEMP"],"r6-controller.js").read_text(),media_type="text/javascript")
+results={}
+def check(name,condition):
+    assert name not in results
+    results[name]=bool(condition)
+    print("D5_AUTH_"+name+"="+("PASS" if condition else "FAIL"),flush=True)
+    assert condition,name
+def account(db,label,employer=None,permissions=None):
+    row=models.User(email="d5-"+label+"@example.invalid",hashed_password="SYNTHETIC-NOT-A-LOGIN",
+        role=models.UserRole.DENTISTE,is_active=True,is_licensed=True,
+        approval_status=models.ApprovalStatus.APPROVED.value,employer_id=employer,permissions=permissions)
+    db.add(row);db.flush();return row
+def station(db,owner,mode="cabinet",revoked=False):
+    raw=secrets.token_hex(32)
+    row=models.WorkstationMode(id=str(uuid4()),employer_id=owner.id,token_hash=_token_hash(raw),
+        display_name="D5-SYNTHETIC",default_experience=mode,
+        revoked_at=datetime.now(timezone.utc).replace(tzinfo=None) if revoked else None)
+    db.add(row);db.flush();return row.id,raw
+def patient_case(db,owner,label):
+    p=models.Patient(nom="SYNTHETIC-"+label,prenom="LAB",date_naissance=datetime(2000,1,1),sexe="M",employer_id=owner.id)
+    db.add(p);db.flush()
+    c=models.OrthoCase(employer_id=owner.id,patient_id=p.id,started_at=datetime(2025,1,1),lifecycle_status="ACTIVE",created_by=owner.id)
+    db.add(c);db.flush()
+    for i in range(3):
+        date=datetime(2025,1,i+1,12)
+        point=models.OrthoTimepoint(ortho_case_id=c.id,employer_id=owner.id,patient_id=p.id,ordinal=i,occurred_at=date,created_by=owner.id)
+        ceph=models.CephaloAnalysis(patient_id=p.id,image_original_path="SYNTHETIC-NO-MEDIA",landmarks_data={},angles_data={},is_calibrated=False,created_at=date)
+        db.add_all([point,ceph]);db.flush()
+        db.add(models.OrthoTimepointEvidence(ortho_timepoint_id=point.id,employer_id=owner.id,patient_id=p.id,cephalo_analysis_id=ceph.id,created_by=owner.id))
+    db.flush();return p.id,c.id
+def token(db,u):return create_access_token(desktop_claims(db,u))
+def hdr(t,raw):
+    return {"Authorization":"Bearer "+t,"Cookie":WORKSTATION_COOKIE+"="+raw}
+def request(route,h=None):
+    with httpx.Client(base_url=base,timeout=15,trust_env=False) as c:
+        return c.get("/api"+route,headers=h)
+def code(route,h,expected):return request(route,h).status_code==expected
+def clinical_digest():
+    names=["patients","ortho_cases","ortho_timepoints","ortho_timepoint_evidences","cephalo_analyses"]
+    with database.engine.connect() as c:
+        return hashlib.sha256(repr([(n,sorted(map(repr,c.execute(sa.text('SELECT * FROM "'+n+'"')).fetchall()))) for n in names]).encode()).hexdigest()
+def browser_context(browser,t,raw,pid):
+    ctx=browser.new_context()
+    ctx.add_cookies([{"name":"access_token","value":t,"url":base,"httpOnly":True},{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
+    page=ctx.new_page();page.goto(base+"/?patient="+str(pid))
+    page.get_by_role("button",name="Ouvrir sur un autre écran").wait_for(timeout=12000)
+    return ctx,page
+def open_child(page):
+    with page.expect_popup(timeout=12000) as info:
+        page.get_by_role("button",name="Ouvrir sur un autre écran").click()
+    child=info.value
+    child.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+    return child
+def wait_close(child):
+    if not child.is_closed():child.wait_for_event("close",timeout=18000)
+    return child.is_closed()
+server=None;worker=None
+try:
+    engine=database.engine
+    assert registry_app is not None and engine.dialect.driver=="pysqlcipher" and Path(engine.url.database).resolve()==path
+    register_operator_baseline_metadata(models.Base.metadata)
+    with engine.begin() as c:
+        assert c.execute(sa.text("PRAGMA cipher_version")).scalar()
+        assert c.execute(sa.text("PRAGMA foreign_keys")).scalar()==1
+        assert bootstrap_empty_sqlite_to_head(c,models.Base.metadata,[CURRENT_ALEMBIC_HEAD])
+    assert_database_at_current_head(engine)
+    with sqlite3.connect(path) as plain:
+        try:plain.execute("SELECT name FROM sqlite_master").fetchall()
+        except sqlite3.DatabaseError:encrypted=True
+        else:encrypted=False
+    check("FRESH_SQLCIPHER",encrypted)
+    with database.SessionLocal() as db:
+        a=account(db,"a");b=account(db,"b")
+        actor=account(db,"actor",a.id,{"patients":True,"clinical":True})
+        limited=account(db,"limited",a.id,{"patients":True,"clinical":False})
+        denied=account(db,"denied",a.id,{"patients":False,"clinical":False})
+        aid=actor.id
+        p,cid=patient_case(db,a,"A")
+        fp,fc=patient_case(db,b,"B")
+        sid,raw=station(db,a);sid2,raw2=station(db,a)
+        fsid,fraw=station(db,b);_,locked=station(db,a,"station");_,revoked=station(db,a,revoked=True)
+        t,ft,lt,dt=(token(db,u) for u in (actor,b,limited,denied))
+        db.commit()
+    before=clinical_digest()
+    sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen(128)
+    base="http://127.0.0.1:"+str(sock.getsockname()[1])
+    server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,lifespan="off"))
+    worker=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);worker.start()
+    end=time.monotonic()+15
+    while not server.started and time.monotonic()<end:time.sleep(.05)
+    assert server.started
+    h=hdr(t,raw);route=f"/patients/{p}/ortho-case";cp=route+f"/{cid}"
+    comp=cp+"/compare?from_ordinal=0&to_ordinal=1"
+    profile=request("/auth/me",h)
+    check("REAL_JWT_PROFILE",profile.status_code==200 and profile.json()["id"]==aid and profile.json()["permissions"]["clinical"] is True)
+    boot=request("/workstation/bootstrap",h)
+    check("REAL_COOKIE_BOUND_POSTE",boot.status_code==200 and boot.json()["workstationId"]==sid and boot.json()["defaultExperience"]=="cabinet")
+    case=request(route,h);points=request(cp+"/timepoints",h);comparison=request(comp,h)
+    check("CANONICAL_REAL_TRIPLE",case.status_code==200 and case.json()["id"]==cid and points.status_code==200 and [x["ordinal"] for x in points.json()]==[0,1,2] and all(len(x["evidences"])==1 for x in points.json()) and comparison.status_code==200 and comparison.json()["interpretation_policy"]=="NUMERIC_ONLY_CLINICIAN_INTERPRETATION")
+    check("NO_TOKEN_DENIED",all(code(x,None,401) for x in (route,cp+"/timepoints",comp)))
+    check("PATIENT_PERMISSION_DENIED",all(code(x,hdr(dt,raw),403) for x in (route,cp+"/timepoints",comp)))
+    check("FOREIGN_TENANT_DENIED",all(code(x,hdr(ft,fraw),403) for x in (route,cp+"/timepoints",comp)))
+    check("FOREIGN_CASE_DENIED",code(route+f"/{fc}/timepoints",h,404) and code(route+f"/{fc}/compare?from_ordinal=0&to_ordinal=1",h,404))
+    check("FOREIGN_COOKIE_DENIED",code(comp,hdr(t,fraw),423) and request("/workstation/bootstrap",hdr(t,fraw)).json()["workstationId"] is None)
+    check("LOCKED_POSTE_DENIED",code(comp,hdr(t,locked),423))
+    check("REVOKED_POSTE_DENIED",code(comp,hdr(t,revoked),423))
+    # Existing routes require patients, not clinical. R6 itself must deny the
+    # presentation, based on the genuine backend profile, not pretend 403 here.
+    limited_profile=request("/auth/me",hdr(lt,raw)).json()
+    check("CLINICAL_PERMISSION_PROFILE",limited_profile["permissions"]["clinical"] is False and code(comp,hdr(lt,raw),200))
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        ctx,page=browser_context(browser,lt,raw,p)
+        check("REAL_PROFILE_CLINICAL_UI_DENIAL",page.get_by_role("button",name="Ouvrir sur un autre écran").is_disabled() and len(ctx.pages)==1)
+        ctx.close()
+        ctx,page=browser_context(browser,t,raw,p);child=open_child(page)
+        check("REAL_BACKEND_REACT_POPUP",child.locator("article").count()==3 and child.evaluate("self.origin")== "null")
+        wire=page.evaluate("window.labWire")
+        check("REAL_BACKEND_WIRE_MINIMAL",len(wire)==1 and set(wire[0]["snapshot"])=={"pair","points"} and all(set(s)=={"kind"} for x in wire[0]["snapshot"]["points"] for s in x["sources"]))
+        # Revocation of the actual database permission, no mock response.
+        with database.SessionLocal() as db:
+            row=db.get(models.User,aid);row.permissions={"patients":True,"clinical":False};db.commit()
+        check("DB_PERMISSION_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1)
+        ctx.close()
+        with database.SessionLocal() as db:
+            db.get(models.User,aid).permissions={"patients":True,"clinical":True};db.commit()
+        ctx,page=browser_context(browser,t,raw2,p);child=open_child(page)
+        with database.SessionLocal() as db:
+            db.get(models.WorkstationMode,sid2).revoked_at=datetime.now(timezone.utc).replace(tzinfo=None);db.commit()
+        check("DB_POSTE_REVOCATION_CLOSE",wait_close(child) and page.evaluate("window.labWire.length")==1 and code(comp,hdr(t,raw2),423))
+        ctx.close();browser.close()
+    engine.dispose()
+    check("NO_CLINICAL_MUTATION",clinical_digest()==before)
+    with engine.connect() as c:
+        check("DB_INTEGRITY",c.execute(sa.text("PRAGMA integrity_check")).scalar()=="ok" and not c.execute(sa.text("PRAGMA foreign_key_check")).fetchall())
+finally:
+    if server:server.should_exit=True
+    if worker:worker.join(timeout=10)
+    database.engine.dispose()
+print(f"D5_AUTH_TOTAL={sum(results.values())}/{len(results)}",flush=True)
+assert len(results)==19 and all(results.values())
