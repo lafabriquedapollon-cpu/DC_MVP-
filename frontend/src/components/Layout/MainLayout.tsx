@@ -280,7 +280,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
             <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-slate-800">Crown Bot · Associate</p>
-                <p className="text-[11px] text-slate-500">Aperçu expérimental — aucune écriture</p>
+                <p className="text-[11px] text-slate-500">{guidedActionsLayout ? "Actions guidées — confirmation explicite requise" : "Aperçu expérimental — aucune écriture"}</p>
               </div>
               <button
                 type="button"

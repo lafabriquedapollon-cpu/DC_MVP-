@@ -13,7 +13,7 @@ assert.equal(require('playwright-core/package.json').version,'1.61.0');
 const {chromium}=require('playwright-core');
 const root=process.env.DC_LAB_ROOT, evidence=process.env.DC_EVIDENCE;
 const origin='http://127.0.0.1:5173'; let url=origin+'/cb03-g5-01-mainlayout-lab.html?role=dentist';
-const report={scope:'real MainLayout/CrownBotChat/G5, Windows native browser zoom, intercepted API; separate real HTTP DB jobs; no NVDA yet',head:process.env.GITHUB_SHA,cases:[],screenshots:[],failures:[]};
+const report={scope:'real MainLayout/CrownBotChat/G5, Windows native browser zoom, intercepted API; targeted actual NVDA speech and Windows native keys; separate real HTTP DB jobs',head:process.env.GITHUB_SHA,cases:[],screenshots:[],failures:[],speech:[],diagnostics:[]};
 const ext=path.join(root,'zoom-probe');
 fs.mkdirSync(ext);
 fs.writeFileSync(path.join(ext,'manifest.json'),JSON.stringify({manifest_version:3,name:'CB03 local zoom probe',version:'1.0',permissions:['tabs'],host_permissions:['http://127.0.0.1/*'],background:{service_worker:'worker.js'}}));
@@ -43,6 +43,36 @@ try {
   const focus=()=>page.evaluate(()=>({tag:document.activeElement?.tagName, text:(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent||'').trim().slice(0,120),id:document.activeElement?.id||'',target:document.activeElement?.getAttribute('data-cb03-focus')||''}));
   const shot=async name=>{const file=name+'.png',target=path.join(evidence,file);await page.screenshot({path:target,fullPage:true,scale:'device'});report.screenshots.push({file,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});};
   const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
+  let stage='setup';
+  const send=keys=>{
+  assert(['{TAB}','+{TAB}','{ENTER}'].includes(keys));
+  const activated=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+
+    "using System; using System.Runtime.InteropServices; using System.Text;\n"+
+    "public static class CB03FocusProbe { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n); }\n'@\n"+
+    "function IsLabForeground { $h=[CB03FocusProbe]::GetForegroundWindow(); [uint32]$id=0; [CB03FocusProbe]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB03FocusProbe]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('CB03 G5 Windows LAB')) }; "+
+    "$w=New-Object -ComObject WScript.Shell; $before=IsLabForeground; if(-not $w.AppActivate('CB03 G5 Windows LAB')){throw 'Chrome window not active'}; Start-Sleep -Milliseconds 250; $pre=IsLabForeground; if(-not $pre){throw 'LAB not foreground before key'}; $w.SendKeys('"+keys+"'); $after=IsLabForeground; @{before=$before;pre=$pre;after=$after;sent=$true}|ConvertTo-Json -Compress");
+  const native=JSON.parse(activated.trim());
+  report.diagnostics.push({stage,key:keys,native});
+  console.log('CB03_G501_FOCUS_NATIVE='+JSON.stringify({stage,key:keys,native}));
+  assert.equal(native.sent,true);
+};
+
+  const logPath=process.env.CB02_NVDA_LOG;
+  assert(logPath&&fs.existsSync(logPath),'NVDA log unavailable');
+  assert(ps("if(-not (Get-Process -Name nvda -ErrorAction SilentlyContinue)){throw 'NVDA absent'}; 'NVDA_RUNNING'").includes('NVDA_RUNNING'));
+  const readLog=()=>fs.readFileSync(logPath,'utf8');
+  const normalized=s=>s.normalize('NFC').replace(/[’‘]/g,"'").toLowerCase();
+  async function announced(checkpoint,phrase,label){
+    for(let i=0;i<75;i++){
+      const all=readLog();assert(all.length>=checkpoint,'NVDA log reset');
+      const lines=all.slice(checkpoint).split(/\r?\n/).filter(l=>/\bSpeaking\s*[:\[]/i.test(l));
+      const n=lines.filter(l=>normalized(l).includes(normalized(phrase))).length;
+      if(n){report.speech.push({label,phrase,matchingLineCount:n,source:'NVDA speech log'});console.log('CB03_G501_NVDA_PASS '+label);return;}
+      await sleep(200);
+    }
+    report.diagnostics.push({label,freshChars:readLog().length-checkpoint});
+    throw Error('Missing fresh NVDA speech: '+label);
+  }
   const nativeShot=async(name,expectedZoom,control)=>{
     assert.equal(await zoom(null),expectedZoom);
     if(control)await control.scrollIntoViewIfNeeded();
@@ -145,6 +175,17 @@ try {
         const launcher=page.getByRole('button',{name:'Ouvrir CrownBot',exact:true});
         await launcher.waitFor();assert.equal(await zoom(factor),factor);await sleep(400);
         await press(launcher);await input.waitFor();
+        const nvdaCase=factor===2&&((role==='dentist'&&mode==='appointment'&&scenario==='conflict')||(role==='secretary'&&scenario==='success'));
+        const calibration=factor===1&&role==='dentist'&&mode==='appointment'&&scenario==='success';
+        stage=name;
+        if(factor===1)check('accurate_action_header',await page.getByText('Actions guidées — confirmation explicite requise',{exact:true}).isVisible()&&await page.getByText('Aperçu expérimental — aucune écriture',{exact:true}).count()===0);
+        if(calibration){
+          const preceding=chat.getByRole('button',{name:'Changer un statut',exact:true});
+          await reach(preceding);await page.bringToFront();await sleep(700);
+          const checkpoint=readLog().length;send('{TAB}');await sleep(300);
+          assert(await active(input),'Native calibration focus');
+          await announced(checkpoint,'Votre message à Crown Bot',name+'-input-calibration');
+        }
         check('real_mainlayout_and_g5',await page.locator('[data-cb03-g8-workspace], [data-cb03-g501-workspace]').count()===1&&await chat.count()===1);
         if(role==='secretary'&&mode==='appointment'){
           const choice=chat.getByLabel('Praticien pour le RDV');
@@ -155,9 +196,11 @@ try {
         }
         await reach(input);
         await page.keyboard.insertText(mode==='appointment'?'Prépare un RDV demain 10h pour Mme Benali contrôle':"Statut RDV 501 en salle d'attente");
-        await page.keyboard.press('Enter');
+        const prepareCheckpoint=readLog().length;
+        if(nvdaCase)send('{ENTER}');else await page.keyboard.press('Enter');
           await prepared.waitFor({timeout:12000});await sleep(250);
           entry.focus.prepared=await focus();
+          if(nvdaCase)await announced(prepareCheckpoint,'Préparation vérifiée',name+'-prepared');
           check('prepared_focus_in_chat',entry.focus.prepared.target==='result'&&entry.focus.prepared.text.includes('Préparation vérifiée'));
           check('prepared_visible_unobscured',await focusVisible());
           check('consent_required',await confirm.isDisabled()&&calls.length===1);
@@ -167,19 +210,28 @@ try {
           await nativeShot(name+'-prepared',factor);
           await reach(ack);check('consent_visible_unobscured',await focusVisible());await nativeShot(name+'-consent',factor);
           await page.keyboard.press('Space');assert(await ack.isChecked());
-          await page.keyboard.press('Tab');check('tab_to_confirm',await active(confirm));
+          const confirmCheckpoint=readLog().length;
+          if(nvdaCase){send('{TAB}');await sleep(300);}else await page.keyboard.press('Tab');
+          check('tab_to_confirm',await active(confirm));
+          if(nvdaCase)await announced(confirmCheckpoint,'Confirmer explicitement cette action',name+'-confirm');
           check('confirm_visible_unobscured',await focusVisible());await nativeShot(name+'-confirm',factor);
-          await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
-          await press(confirm);
+          if(nvdaCase){send('+{TAB}');await sleep(300);}else await page.keyboard.press('Shift+Tab');check('shift_tab_to_ack',await active(ack));
+          const outcomeCheckpoint=readLog().length;
+          if(nvdaCase){await reach(confirm);send('{ENTER}');}else await press(confirm);
           await reconcile.waitFor();await sleep(300);
           entry.focus.confirmed=await focus();
+          if(nvdaCase)await announced(outcomeCheckpoint,scenario==='conflict'?'Résultat incertain':'Exécution déjà vérifiée',name+'-outcome');
           check('outcome_focus_in_chat',entry.focus.confirmed.target===(scenario==='success'?'result':'error'));
           check('outcome_visible_unobscured',await focusVisible());await nativeShot(name+'-outcome',factor);
           check('confirm_removed',await confirm.count()===0);
           if(scenario!=='success')check('no_optimistic_success',await chat.getByText(/Action exécutée et vérifiée · RDV/).count()===0);
-          await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());await nativeShot(name+'-verify',factor);
-          await page.keyboard.press('Enter');await sleep(350);
+          const verifyCheckpoint=readLog().length;
+          await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());
+          if(nvdaCase)await announced(verifyCheckpoint,'Vérifier l’état',name+'-verify');await nativeShot(name+'-verify',factor);
+          const getCheckpoint=readLog().length;
+          if(nvdaCase)send('{ENTER}');else await page.keyboard.press('Enter');await sleep(350);
           entry.focus.reconciled=await focus();
+          if(nvdaCase)await announced(getCheckpoint,scenario==='conflict'?'Résultat à réconcilier':'Exécution déjà vérifiée',name+'-reconciled');
           check('reconciliation_focus_in_chat',entry.focus.reconciled.target==='result');
           check('reconciled_visible_unobscured',await focusVisible());
           check('one_confirm_one_get',calls.length===3&&calls[1]?.method==='POST'&&calls[2]?.method==='GET');
@@ -195,4 +247,4 @@ try {
     }
   }
 }catch(e){report.failures.push({stage:'setup',type:e.name,message:String(e.message).slice(0,200)});}
-finally{await ctx?.close();report.status=report.cases.length===12&&report.cases.every(c=>c.status==='PASS')?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/12');if(report.status!=='PASS')process.exitCode=1;}
+finally{await ctx?.close();report.status=report.cases.length===12&&report.cases.every(c=>c.status==='PASS')&&report.speech.length===16?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/12');if(report.status!=='PASS')process.exitCode=1;}
