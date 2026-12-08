@@ -76,7 +76,8 @@ def _capture():
                 offline._sidecars(source)
                 schema,rows=offline.inventory(source,key)
                 _need(len(rows)==130 and set(offline.REVIEWED)<=set(rows),"R27_BASELINE")
-                owners=lock.execute("SELECT public_id FROM cabinet_configs").fetchall()
+                # The pair identity is a canonical UUID, not the 16-character URL slug.
+                owners=lock.execute("SELECT id FROM cabinet_configs").fetchall()
                 _need(len(owners)==1,"R27_CABINET")
                 cabinet=pair._identity(owners[0][0])
                 refs,files=offline.references(source,media,key)
@@ -126,7 +127,23 @@ def capture():
     # No fallback to database-only success when a pair was requested.
     try:
         result=_capture()
-    except Exception:
+    except Exception as exc:
+        # Safe diagnostics only for an independently attested LAB root.
+        # Never print exception text, paths, SQL or local values.
+        try:
+            _guard()
+        except Exception:
+            pass
+        else:
+            import re, traceback
+            for frame in traceback.extract_tb(exc.__traceback__):
+                name=Path(frame.filename).name
+                if name in {"backup_entry_pair_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py","backup_service.py","windows_pair_acl_lab.py"}:
+                    print("R27_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
+            if type(exc) in (ValueError,RuntimeError,FileExistsError,FileNotFoundError,PermissionError,AssertionError):
+                print("R27_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+            else:
+                print("R27_SAFE_ERROR OtherError",file=sys.stderr,flush=True)
         return {"status":"FAILED","error_code":"R27_PAIR_REFUSED","backup_scope":"LAB_DB_MEDIA_PAIR",
                 "backup_filename":None,"database_verified":False,"media_pair_verified":False,
                 "cabinet_backup_verified":False,"apply_permitted":False,"boot_permitted":False}
