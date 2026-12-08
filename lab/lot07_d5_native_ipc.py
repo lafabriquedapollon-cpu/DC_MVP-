@@ -48,17 +48,37 @@ class Inbox:
     def __init__(self, stream):
         self.q = queue.Queue(maxsize=8)
         self.failed = threading.Event()
+        # A daemon blocked on BufferedReader.readline can retain its lock
+        # during interpreter shutdown. Read raw pipe bytes instead, bounding
+        # the pending frame and queue; never share buffered reads on this FD.
+        fd = stream.fileno()
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.setmode(fd, os.O_BINARY)
+        def enqueue(line):
+            try:
+                self.q.put_nowait(line)
+                return True
+            except queue.Full:
+                self.failed.set()
+                return False
         def read():
+            pending = bytearray()
             try:
                 while True:
-                    line = stream.readline(MAX+1)
-                    try:
-                        self.q.put_nowait(line)
-                    except queue.Full:
-                        self.failed.set()
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        enqueue(bytes(pending))
                         return
-                    if not line or len(line)>MAX or not line.endswith(b"\n"):
-                        return
+                    for byte in chunk:
+                        pending.append(byte)
+                        if len(pending)>MAX:
+                            enqueue(bytes(pending))
+                            return
+                        if byte == 10:
+                            if not enqueue(bytes(pending)):
+                                return
+                            pending.clear()
             except Exception:
                 self.failed.set()
         threading.Thread(target=read, daemon=True).start()
