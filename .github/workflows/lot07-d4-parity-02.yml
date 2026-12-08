@@ -41,7 +41,18 @@ jobs:
       - name: Integrated parity lab
         env:
           ENVIRONMENT: lot07_parity_rehearsal
-        run: python lab/lot07_d4_parity_test.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Existing LOT04 provisioner reads only wheel metadata and assets.
+          python -m pip install --no-deps --only-binary=:all: 'matplotlib==3.10.8'
+          test ! -e backend/static/assets/fonts/dc-latin-v1
+          test ! -L backend/static/assets/fonts/dc-latin-v1
+          test -z "$(git ls-files -- backend/static/assets/fonts/dc-latin-v1)"
+          trap 'rm -rf -- backend/static/assets/fonts/dc-latin-v1' EXIT
+          python -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
+          python lab/lot07_d4_parity_test.py
+          git diff --exit-code
       - name: Real interprocess write lab
         run: python lab/lot07_d4_write_process_test.py
       - name: Previous write lab
