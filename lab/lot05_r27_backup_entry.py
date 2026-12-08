@@ -49,13 +49,29 @@ def worker():
     before=sha(source)
     def archives():
         return {p.name:sha(p) for p in backups.glob("pair-*.zip")}
-    def refused():
-        old=archives()
-        value=BackupService.backup_active_database()
+    def refused(expected=None):
+        # The actual entry must refuse, without even changing legacy DB archives.
+        # Record the native inventory exception only for the specific scope test;
+        # preserve the real function and its exception unchanged.
+        from unittest.mock import patch
+        observed=[]
+        original=offline.inventory
+        def witness(*args,**kwargs):
+            try:
+                return original(*args,**kwargs)
+            except ValueError as exc:
+                if expected is not None and str(exc)==expected:
+                    observed.append(expected)
+                raise
+        old={p.name:sha(p) for p in backups.iterdir() if p.is_file()}
+        with patch.object(offline,"inventory",side_effect=witness):
+            value=BackupService.backup_active_database()
         need(value["status"]=="FAILED" and value["error_code"]=="R27_PAIR_REFUSED"
             and not value["database_verified"] and not value["media_pair_verified"]
             and not value["cabinet_backup_verified"] and value["backup_filename"] is None
-            and archives()==old,"FAILED_CLOSED")
+            and {p.name:sha(p) for p in backups.iterdir() if p.is_file()}==old,"FAILED_CLOSED")
+        if expected is not None:
+            need(observed==[expected],"EXACT_SCOPE_REFUSAL")
     os.environ[flag]="1"
     actual=os.environ["DC_LAB_ROOT"]
     os.environ["DC_LAB_ROOT"]=str(root/"outside")
@@ -152,10 +168,17 @@ def worker():
             is_default=False,body_html="<p>Synthetic</p>",design_config={}))
         db.commit()
     database.engine.dispose()
+    # ORM reconnect enables WAL. Reuse the exact offline DELETE-mode fixture
+    # preparation from the positive path, rather than counting a sidecar
+    # refusal as proof of the populated-table policy.
+    with closing(pair._open_db(source,key)) as c:
+        need(c.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"MIXED_JOURNAL")
+    offline._sidecars(source)
     mixed=offline.inventory(source,key,check_scope=False)
+    offline._sidecars(source)
     mixed_hash=sha(source)
     need(len(mixed[1]["document_templates"])==1,"MIXED")
-    refused()
+    refused("OFFLINE_UNREVIEWED_POPULATED_TABLE:document_templates")
     mark("NON_A_REFUSED")
     need(sha(source)==mixed_hash and offline.inventory(source,key,check_scope=False)==mixed
          and pair._inventory(media)==files and archives()==new
