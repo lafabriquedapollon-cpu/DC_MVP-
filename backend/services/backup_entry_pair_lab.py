@@ -11,17 +11,24 @@ import sys
 from uuid import uuid4
 
 FLAG="DC_R27_PAIR_LAB"
+PRESERVE_FLAG="DC_R28_PRESERVATION_LAB"
+
+def _preservation():
+    return os.environ.get(PRESERVE_FLAG)=="1"
 
 def _guard():
     from backend.core.paths import AppPaths
     from backend.core.runtime_safety import is_explicitly_isolated
-    if (os.environ.get(FLAG)!="1" or os.environ.get("GITHUB_ACTIONS")!="true"
+    preserve=_preservation()
+    if ((preserve and os.environ.get(FLAG)=="1") or (not preserve and os.environ.get(FLAG)!="1")
+            or os.environ.get("GITHUB_ACTIONS")!="true"
             or os.environ.get("ENVIRONMENT")!="e2e_install_rehearsal"
             or getattr(sys,"frozen",False)):
         raise ValueError("R27_GUARD")
     root=Path(os.environ["DC_LAB_ROOT"])
+    prefixes=("dc-j41-r22-r28-","dc-j41-win-r22-r28-") if preserve else ("dc-j41-r22-r27-","dc-j41-win-r22-r27-")
     if (root.resolve(strict=True)!=root or root.parent!=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-            or not root.name.startswith(("dc-j41-r22-r27-","dc-j41-win-r22-r27-"))):
+            or not root.name.startswith(prefixes)):
         raise ValueError("R27_ROOT")
     db,media,data,runtime=root/"fresh-rehearsal.db",root/"rehearsal-media",root/"data",root/"runtime"
     if (os.environ.get("DATABASE_URL")!=f"sqlite:///{db}" or os.environ.get("MEDIA_ROOT")!=str(media)
@@ -47,6 +54,7 @@ def _need(ok,reason):
 
 def _capture():
     root,source,media,data,runtime=_guard()
+    preserve=_preservation()
     from backend.core.key_material import sqlcipher_passphrase
     from backend.core.runtime_supervisor import RuntimeSupervisor
     from backend.core.media_paths import get_media_root
@@ -63,6 +71,18 @@ def _capture():
     _need(get_media_root()==media,"R27_ACTIVE_MEDIA_PATH")
     _need(database.engine.dialect.name=="sqlite" and database.engine.dialect.driver=="pysqlcipher","R27_ENGINE")
     key=sqlcipher_passphrase()
+    # Scope exception is local to guarded evidence capture, not admission.
+    def evidence_inventory(path):
+        value=offline.inventory(path,key,check_scope=not preserve)
+        if preserve:
+            from lab.lot05_j44a2_schema import describe
+            from lab.lot05_j44a3_r3_photos import check_schema
+            from lab.lot05_j44full_families import FAMILIES
+            with closing(offline._conn(path,key)) as conn:
+                check_schema(describe(conn))
+            _need(set(value[1])=={n for names in FAMILIES.values() for n in names}
+                  and set(FAMILIES["A"])==offline.REVIEWED,"R28_REGISTRY")
+        return value
     supervisor=RuntimeSupervisor(8765,runtime_dir=runtime)
     _need(not supervisor.lock_path.is_symlink(),"R27_LOCK_PATH")
     lease=supervisor.try_acquire_instance()
@@ -82,7 +102,7 @@ def _capture():
             lock.execute("BEGIN IMMEDIATE")
             try:
                 offline._sidecars(source)
-                schema,rows=offline.inventory(source,key)
+                schema,rows=evidence_inventory(source)
                 _need(len(rows)==130 and set(offline.REVIEWED)<=set(rows),"R27_BASELINE")
                 # The pair identity is a canonical UUID, not the 16-character URL slug.
                 owners=lock.execute("SELECT id FROM cabinet_configs").fetchall()
@@ -110,15 +130,31 @@ def _capture():
                 with pair._scratch_directory(prefix=".r27-oracle-",dir=root) as tmp:
                     scratch=Path(tmp)
                     pair._unpack(target,scratch)
-                    restored=scratch/"restored.db"
+                    if preserve:
+                        from lab.lot05_j44full_iam_persistent_lock import create_marker
+                        quarantine=scratch/"dc-restore-quarantine"
+                        quarantine.mkdir()
+                        create_marker(quarantine)
+                        restored=quarantine/"restored.db"
+                    else:
+                        restored=scratch/"restored.db"
                     restored.write_bytes(pair.BackupService._load_existing_key().decrypt((scratch/"database.enc").read_bytes()))
                     recovered=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
                     _need(pair.archive._sha256(restored)==manifest["snapshot_sha256"]
-                          and offline.inventory(restored,key)==(schema,rows)
+                          and evidence_inventory(restored)==(schema,rows)
                           and offline.references(restored,recovered,key)==(refs,files),"R27_RESTORED")
                 _need(pair.archive._sha256(source)==original and pair._inventory(media)==files
-                      and offline.inventory(source,key)==(schema,rows),"R27_SOURCE_CHANGED")
+                      and evidence_inventory(source)==(schema,rows),"R27_SOURCE_CHANGED")
                 offline._sidecars(source)
+                if preserve:
+                    # Derived report bound to verified archive hash, not a receipt.
+                    return {"status":"LAB_PRESERVATION_VERIFIED","backup_scope":"LAB_EVIDENCE_ONLY",
+                            "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
+                            "table_counts":{n:len(v) for n,v in sorted(rows.items())},
+                            "blockers":[n for n,v in sorted(rows.items()) if v and n not in offline.REVIEWED],
+                            "database_verified":True,"media_pair_verified":True,
+                            "references_scope":"A_ONLY","cabinet_backup_verified":False,
+                            "apply_permitted":False,"boot_permitted":False,"identity_activation":False}
                 return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
                         "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
                         "database_verified":True,"media_pair_verified":True,"cabinet_backup_verified":False,
@@ -152,7 +188,8 @@ def capture():
                 print("R27_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
             else:
                 print("R27_SAFE_ERROR OtherError",file=sys.stderr,flush=True)
-        return {"status":"FAILED","error_code":"R27_PAIR_REFUSED","backup_scope":"LAB_DB_MEDIA_PAIR",
+        return {"status":"FAILED","error_code":"R28_PRESERVATION_REFUSED" if _preservation() else "R27_PAIR_REFUSED",
+                "backup_scope":"LAB_EVIDENCE_ONLY" if _preservation() else "LAB_DB_MEDIA_PAIR",
                 "backup_filename":None,"database_verified":False,"media_pair_verified":False,
                 "cabinet_backup_verified":False,"apply_permitted":False,"boot_permitted":False}
     return result
