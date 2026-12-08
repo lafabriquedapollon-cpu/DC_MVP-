@@ -234,7 +234,8 @@ def browser_fue(primary, day):
                         appt=receipt["appointment_id"]
                         expected="CREATED" if mode=="appointment" else "EN_SALLE_ATTENTE"
                         need(receipt["status"]==expected,"BROWSER_RECEIPT_"+name)
-                        expect(panel.get_by_text(f"Action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
+                        expect(panel.get_by_text(f"Crown Bot : Action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
+                        expect(panel.get_by_text("Exécution déjà vérifiée · aucune répétition",exact=True)).to_be_visible()
                         expect(confirm).to_have_count(0)
                         after=counts()
                         need(after==(before[0]+(mode=="appointment"),before[1]+1,before[2]+1),"BROWSER_ATOMIC_COUNTS_"+name)
@@ -250,7 +251,7 @@ def browser_fue(primary, day):
                             verify.click()
                         res=pending.value
                         need(res.status==200 and res.json()["result"]==receipt and res.json()["safe_to_retry_automatically"] is False,"BROWSER_READ_ONLY_RECEIPT_"+name)
-                        expect(panel.get_by_text(f"Reçu retrouvé en lecture seule : action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
+                        expect(panel.get_by_text(f"Crown Bot : Reçu retrouvé en lecture seule : action exécutée et vérifiée · RDV #{appt} · {expected}.",exact=True)).to_be_visible()
                         need(counts()==after and calls==[("POST","/api/bot/guided/prepare-"+mode),("POST","/api/bot/guided/confirm"),("GET","/api/bot/guided/actions/"+action_id)],"BROWSER_EXACT_HTTP_NO_RETRY_"+name)
                         shot(name+"-reconciled")
                         report["browser"]["scenarios"].append(name)
