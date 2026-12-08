@@ -424,6 +424,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
                 : 'Exécution déjà vérifiée · aucune répétition'}
             </p>
             <p className="text-xs break-all">Identifiant de suivi : {phase.id}</p>
+            {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
             <button type="button" disabled={busy} onClick={()=>{void reconcile();}}
               className="min-h-11 w-full rounded-lg border border-indigo-300 bg-indigo-50 p-2 text-xs font-bold text-indigo-900">
               Vérifier l’état (lecture seule)
@@ -434,7 +435,7 @@ export function CrownBotGuidedConversationG5({ practitionerId }: { practitionerI
           className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
           Action terminée sans exécution : {phase.status}
         </p>}
-        {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
+        {phase?.kind !== 'uncertain' && phase?.kind !== 'finished' && !!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
         {busy && <p role="status" className="text-xs text-slate-600">Vérification en cours…</p>}
         <div ref={bottom}/>
       </div>

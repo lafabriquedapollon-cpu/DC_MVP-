@@ -310,7 +310,13 @@ public static class CB03NativeInput {
           check('confirm_removed',await confirm.count()===0);
           if(scenario!=='success')check('no_optimistic_success',await chat.getByText(/Action exécutée et vérifiée · RDV/).count()===0);
           const verifyCheckpoint=readLog().length;
-          if(nvdaCase)await nativeReach(reconcile,'reconcile');else await reach(reconcile);check('reconcile_control_visible_unobscured',await focusVisible());
+          // The very next Tab after a focused result/error must reach the safe
+          // read-only action, not leave Crown Bot or circle the dashboard.
+          assert(await reconcile.isEnabled(),'Read-only follow-up not available');
+          if(nvdaCase){await send('{TAB}');await waitActive(reconcile);}else await page.keyboard.press('Tab');
+          check('direct_tab_to_read_only_reconcile',await active(reconcile));
+          assert(await active(reconcile),'Tab did not reach read-only follow-up: '+JSON.stringify(await focus()));
+          check('reconcile_control_visible_unobscured',await focusVisible());
           if(nvdaCase)await announced(verifyCheckpoint,'Vérifier l’état',name+'-verify');await nativeShot(name+'-verify',factor);
           const getCheckpoint=readLog().length;
           if(nvdaCase)await send('{ENTER}');else await page.keyboard.press('Enter');await sleep(350);
