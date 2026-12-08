@@ -1,14 +1,14 @@
 """R30-C independent readback of the R30-A/B reference-bearing pair.
 No live apply, startup, IAM recovery or cabinet success.
 """
-import hashlib,json,os,re,secrets,shutil,subprocess,sys
+import hashlib,json,os,re,secrets,shutil,stat,subprocess,sys
 from contextlib import closing
 from pathlib import Path
 from lab.lot05_r22_iam import network_guard,sha,uid
 from lab.lot05_r29_convergence import new_root,transfer_root,native_hold
 from lab.lot05_j44full_windows_envelope import environment,digest
 
-TARGET_MARKS=("TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRODUCT_ATTACHMENT","TARGET_HOLD")
+TARGET_MARKS=("TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","TARGET_HOLD")
 
 def need(ok,label):
     if not ok:
@@ -73,7 +73,16 @@ def target_case(transfer,receipt,code):
         create_marker(quarantine)
         restored=quarantine/"restored.db"
         restored.write_bytes(pair.BackupService._load_existing_key().decrypt((scratch/"database.enc").read_bytes()))
-        media=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
+        if os.name=="nt":
+            media=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
+        else:
+            # Deliberately permissive process umask inside isolated target.
+            # Restored files/directories must be private without repair.
+            previous_umask=os.umask(0)
+            try:
+                media=pair._recover_media(scratch/"media.enc",scratch,manifest["inventory"])
+            finally:
+                os.umask(previous_umask)
         schema,rows=offline.inventory(restored,key,check_scope=False)
         refs,files=references(restored,media,key)
         with closing(offline._conn(restored,key)) as c:
@@ -81,10 +90,15 @@ def target_case(transfer,receipt,code):
         need(sha(restored)==manifest["snapshot_sha256"] and sha(local)==args["pair_sha256"]
              and digest([schema,rows,refs,files])==receipt["oracle"],"INDEPENDENT")
         mark("INDEPENDENT_READBACK")
-        # Explicit private permission preparation of the disposable restored root.
-        # Archive inventory authenticates bytes, not restored POSIX permissions.
-        if os.name!="nt":
-            (media/"acte-attachments").chmod(0o700)
+        if os.name=="nt":
+            assert_private_tree(root)
+        else:
+            for p in [media,*media.rglob("*")]:
+                mode=p.lstat().st_mode
+                need((stat.S_ISDIR(mode) and stat.S_IMODE(mode)==0o700) or
+                     (stat.S_ISREG(mode) and stat.S_IMODE(mode)==0o600 and p.stat().st_nlink==1),
+                     "PRIVATE_MEDIA")
+        mark("PRIVATE_MEDIA")
         previous=os.environ["MEDIA_ROOT"]
         try:
             os.environ["MEDIA_ROOT"]=str(media)
