@@ -14,7 +14,9 @@ def need(ok,label):
 def mark(label):
     print("R30_"+label+"_PASS",flush=True)
 
-def worker():
+B_MARKS=("DOCUMENT_CONTEXT_SOURCE","TEMPLATE_EXTERNAL","TEMPLATE_DESIGN","DOCUMENT_JSON_UNKNOWN","CONTEXT_CROSS_TENANT","CONTEXT_UNKNOWN")
+
+def worker(documents=False):
     root=guard()
     need("r28-r30-" in root.name,"ROOT")
     attempts=network_guard()
@@ -63,6 +65,8 @@ def worker():
         offline._sidecars(source)
     write("UPDATE actes SET attachments=? WHERE id=901",(json.dumps([url]),))
     os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1")
+    if documents:
+        os.environ["DC_R30B_DOCUMENT_CONTEXT_LAB"]="1"
     schema,rows=offline.inventory(source,key,check_scope=False)
     populated={n for n,v in rows.items() if v}
     need(len(rows)==130 and len(populated)==51 and all(populated.intersection(v) for v in FAMILIES.values()),"MIXED")
@@ -73,6 +77,9 @@ def worker():
          and refs["bc.consent_requests"]==2 and refs["bc.consent_evidence"]==1
          and refs["bc.photo_assembled"]==1 and refs["bc.photo_received"]==1 and refs["bc.shares"]==1,"BC_SOURCE")
     mark("BC_SOURCE")
+    if documents:
+        need(refs["b.templates"]==1 and refs["b.document_json"]==1 and refs["d.context_resources"]==2,"DOCUMENT_CONTEXT_SOURCE")
+        mark("DOCUMENT_CONTEXT_SOURCE")
     original=sha(source)
     with closing(offline._conn(source,key)) as c:
         cabinet,=c.execute("SELECT id FROM cabinet_configs").fetchone()
@@ -86,7 +93,7 @@ def worker():
             print("R30_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
         raise
     result=BackupService.backup_active_database()
-    need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["references_scope"]=="A_PLUS_BC_BOUNDED"
+    need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["references_scope"]==("A_PLUS_BC_DOCUMENT_CONTEXT_BOUNDED" if documents else "A_PLUS_BC_BOUNDED")
          and result["blockers"]==blockers and all(result.get(n) is False for n in
          ("cabinet_backup_verified","apply_permitted","boot_permitted","identity_activation")),"ENTRY")
     mark("ENTRY")
@@ -155,6 +162,12 @@ def worker():
                 (b["patient"],),"A3_RESOURCE_PATIENT")
         db_case("UNKNOWN_SHARE","UPDATE patient_companion_share_grants SET resource_id=? WHERE id=901",
                 (999999,),"A3_CONSENT_SHARE_BINDING")
+        if documents:
+            db_case("TEMPLATE_EXTERNAL","UPDATE document_templates SET body_html=?",("<img src='file:///fixture'>",),"HTML_UNQUALIFIED")
+            db_case("TEMPLATE_DESIGN","UPDATE document_templates SET design_config=?",("{}",),"DESIGN_UNQUALIFIED")
+            db_case("DOCUMENT_JSON_UNKNOWN","UPDATE document_archives SET clinical_data=json_set(clinical_data, '$.unreviewed_locator', 'synthetic')",(),"R30_DOCUMENT_JSON_UNQUALIFIED")
+            db_case("CONTEXT_CROSS_TENANT","UPDATE mobile_bridge_contexts SET resource_id=? WHERE employer_id=?",(b["patient"],a["tenant"]),"A3_PATIENT_TENANT")
+            db_case("CONTEXT_UNKNOWN","UPDATE mobile_bridge_contexts SET resource_type=? WHERE employer_id=?",("unknown",a["tenant"]),"R30_CONTEXT_RESOURCE_KIND")
     need(sha(source)==original and offline.inventory(source,key,check_scope=False)==(schema,rows)
          and references(source,media,key)==(refs,files) and archives()==old,"SOURCE")
     mark("SOURCE_UNCHANGED")
@@ -162,7 +175,7 @@ def worker():
     mark("NO_NETWORK")
     print("R30_PREFLIGHT_COMPLETE_KEEP_HOLD",flush=True)
 
-def launch():
+def launch(documents=False):
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -181,9 +194,14 @@ def launch():
         need(p.returncode==0 and all(x in p.stdout.splitlines() for x in required),"BASELINE")
         for x in required:
             print(x,flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30_references","worker"],env=env,
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30_references","worker"]+(["documents"] if documents else []),env=env,
             capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
-        expected=["R30_"+x+"_PASS" for x in MARKS]+["R30_PREFLIGHT_COMPLETE_KEEP_HOLD"]
+        marks=list(MARKS)
+        if documents:
+            marks.insert(marks.index("BC_SOURCE")+1,B_MARKS[0])
+            at=marks.index("SOURCE_UNCHANGED")
+            marks[at:at]=B_MARKS[1:]
+        expected=["R30_"+x+"_PASS" for x in marks]+["R30_PREFLIGHT_COMPLETE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
@@ -202,6 +220,10 @@ if __name__=="__main__":
     try:
         if sys.argv[1:]==["worker"]:
             worker()
+        elif sys.argv[1:]==["worker","documents"]:
+            worker(True)
+        elif sys.argv[1:]==["documents"]:
+            launch(True)
         elif len(sys.argv)==1:
             launch()
         else:
