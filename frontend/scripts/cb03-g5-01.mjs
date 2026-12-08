@@ -300,6 +300,22 @@ public static class CB03NativeInput {
         }
         await reach(input);
         await page.keyboard.insertText(mode==='appointment'?'Prépare un RDV demain 10h pour Mme Benali contrôle':"Statut RDV 501 en salle d'attente");
+        // With NVDA, use the ordinary accessible submit button rather than
+        // the textarea's convenience Enter shortcut (which browse mode may consume).
+        // No retries or programmatic clicks: verify the next Tab and real speech,
+        // then send precisely one native Enter to the actual submit control.
+        if(nvdaCase){
+          const submit=chat.getByRole('button',{name:'Envoyer',exact:true});
+          assert(await active(input),'Composer not focused before submit navigation');
+          assert(await submit.isEnabled(),'Submit unavailable for the entered request');
+          assert.equal(calls.length,0,'Unexpected guided request before submit');
+          const submitCheckpoint=readLog().length;
+          await send('{TAB}');await waitActive(submit);
+          check('direct_tab_to_submit',await active(submit));
+          assert(await active(submit),'Native Tab did not reach Envoyer: '+JSON.stringify(await focus()));
+          check('submit_visible_unobscured',await focusVisible());
+          await announced(submitCheckpoint,'Envoyer',name+'-submit');
+        }
         const prepareCheckpoint=readLog().length;
         if(nvdaCase)await send('{ENTER}');else await page.keyboard.press('Enter');
           await prepared.waitFor({timeout:12000});await sleep(250);
@@ -384,4 +400,4 @@ public static class CB03NativeInput {
     }
   }
 }catch(e){report.failures.push({stage:'setup',type:e.name,message:String(e.message).slice(0,200)});}
-finally{await ctx?.close();report.status=report.cases.length===12&&report.cases.every(c=>c.status==='PASS')&&report.speech.length===16?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/12');if(report.status!=='PASS')process.exitCode=1;}
+finally{await ctx?.close();report.status=report.cases.length===12&&report.cases.every(c=>c.status==='PASS')&&report.speech.length===19?'PASS':'FAIL';fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log('CB03_G501_RESULT '+report.status+' '+report.cases.length+'/12');if(report.status!=='PASS')process.exitCode=1;}
