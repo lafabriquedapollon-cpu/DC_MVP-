@@ -56,6 +56,9 @@ def _capture():
     root,source,media,data,runtime=_guard()
     preserve=_preservation()
     extended=os.environ.get("DC_R30_REFERENCES_LAB")=="1"
+    documents=os.environ.get("DC_R30B_DOCUMENT_CONTEXT_LAB")=="1"
+    if documents:
+        _need(extended,"R30B_CONTEXT")
     if extended:
         _need(preserve and root.name.startswith(("dc-j41-r22-r28-r30-","dc-j41-win-r22-r28-r30-")),"R30_CONTEXT")
     envelope=os.environ.get("DC_R29_ENVELOPE_LAB")=="1"
@@ -182,7 +185,7 @@ def _capture():
                             "table_counts":{n:len(v) for n,v in sorted(rows.items())},
                             "blockers":[n for n,v in sorted(rows.items()) if v and n not in offline.REVIEWED],
                             "database_verified":True,"media_pair_verified":True,
-                            "references_scope":"A_PLUS_BC_BOUNDED" if extended else "A_ONLY","cabinet_backup_verified":False,
+                            "references_scope":("A_PLUS_BC_DOCUMENT_CONTEXT_BOUNDED" if documents else "A_PLUS_BC_BOUNDED") if extended else "A_ONLY","cabinet_backup_verified":False,
                             "lab_envelope_verified":envelope,
                             "apply_permitted":False,"boot_permitted":False,"identity_activation":False}
                 return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
