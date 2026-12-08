@@ -23,6 +23,8 @@ if (role !== 'dentist' && role !== 'secretary') throw new Error('REFUSED: role')
 useAuthStore.setState({
   user: {id: role === 'dentist' ? ownerId : ownerId + 1, employer_id: ownerId, role: role === 'dentist' ? 'DENTISTE' : 'SECRETAIRE', nom_complet: "Synthetic Person", is_licensed: true, permissions: {agenda:true,patients:true,settings:false}} as never,
   isAuthenticated: true,
+  isLoading: false,
+  error: null,
 });
 const root = document.getElementById('root');
 if (!root) throw new Error('No G501 root');
@@ -30,9 +32,9 @@ createRoot(root).render(
   <QueryClientProvider client={new QueryClient()}>
     <MemoryRouter initialEntries={['/dashboard']}>
       <MainLayout>
-        <section aria-label="Espace clinique synthétique G501" data-cb03-g8-workspace>
+        <section aria-label="Espace clinique synthétique G501" data-cb03-g501-workspace data-role={role}>
           <h1>Cabinet synthétique — certification MainLayout</h1>
-          <p>Patient fictif. Les demandes sont traitées dans un environnement d’essai avec une base chiffrée temporaire.</p>
+          <p>Patient fictif. API interceptée dans ce banc navigateur ; aucune base clinique connectée.</p>
         </section>
       </MainLayout>
     </MemoryRouter>

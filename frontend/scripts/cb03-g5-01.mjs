@@ -57,6 +57,25 @@ try {
   const shot=async name=>{const file=name+'.png',target=path.join(evidence,file);await page.screenshot({path:target,fullPage:true,scale:'device'});report.screenshots.push({file,sha256:createHash('sha256').update(fs.readFileSync(target)).digest('hex')});};
   const ps=script=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:20000,windowsHide:true});
   let stage='setup';
+  // Bounded startup diagnostics, no request payload, cookies, or arbitrary console text.
+  let startupEvents=[];
+  const recordStartup=(event,data)=>{
+    startupEvents.push({stage,event,...data});
+    if(startupEvents.length>40)startupEvents.shift();
+  };
+  const localPath=raw=>{
+    try{const u=new URL(raw);return u.origin===origin?u.pathname:'non-lab-origin';}
+    catch{return 'unparseable';}
+  };
+  page.on('pageerror',e=>recordStartup('pageerror',{kind:e.name||'Error',message:String(e.message).slice(0,160)}));
+  page.on('requestfailed',req=>{
+    const p=localPath(req.url());
+    if(!p.startsWith('/api/'))recordStartup('requestfailed',{path:p,resource:req.resourceType(),reason:req.failure()?.errorText});
+  });
+  page.on('response',res=>{
+    const p=localPath(res.url());
+    if(res.status()>=400&&!p.startsWith('/api/'))recordStartup('static-response',{path:p,status:res.status()});
+  });
   // Native Windows INPUT records with a checked return count. Never reactivate
   // the window between keystrokes: that can desynchronize NVDA virtual focus.
   const nativeSource = `using System;
@@ -241,11 +260,24 @@ public static class CB03NativeInput {
       const check=(label,pass)=>{entry.checks.push({label,pass:!!pass});if(!pass)report.failures.push({role,mode,scenario,zoom:factor,check:label});};
       const name=factor+'-'+role+'-'+mode+'-'+scenario;
       try{
-        url=origin+'/cb03-g5-01-mainlayout-lab.html?role='+role;
-        await page.goto(url);
+        stage=name;
+        // Fresh document and isolated browser storage for every independent fixture.
+        // This is preflight only; never retry or reinitialize a scenario after a business request.
+        await page.goto('about:blank',{waitUntil:'load'});
+        const reset=await ctx.newCDPSession(page);
+        try{await reset.send('Storage.clearDataForOrigin',{origin,storageTypes:'all'});}
+        finally{await reset.detach();}
+        startupEvents=[];
+        url=origin+'/cb03-g5-01-mainlayout-lab.html?role='+role+'&case='+counter;
+        const nav=await page.goto(url,{waitUntil:'load',timeout:45000});
+        assert(nav?.ok(),'LAB document HTTP status '+nav?.status());
         await page.bringToFront();
+        assert.equal(await zoom(factor),factor);
+        await page.locator('[data-cb03-g501-workspace]').waitFor({state:'visible',timeout:30000});
+        assert.equal(await page.locator('[data-cb03-g501-workspace]').getAttribute('data-role'),role,'Fixture role mismatch');
         const launcher=page.getByRole('button',{name:'Ouvrir CrownBot',exact:true});
-        await launcher.waitFor();assert.equal(await zoom(factor),factor);await sleep(400);
+        await launcher.waitFor({state:'visible',timeout:12000});await sleep(400);
+        assert.equal(calls.length,0,'Business call before launcher');
         await press(launcher);await input.waitFor();
         const nvdaCase=factor===2&&((role==='dentist'&&mode==='appointment'&&scenario==='conflict')||(role==='secretary'&&scenario==='success'));
         const calibration=factor===1&&role==='dentist'&&mode==='appointment'&&scenario==='success';
@@ -331,7 +363,22 @@ public static class CB03NativeInput {
           check('native_zoom_readback',await zoom(null)===factor);
           await nativeShot(name+'-reconciled',factor);
         entry.status=entry.checks.every(c=>c.pass)?'PASS':'FAIL';
-      }catch(e){entry.error={type:e.name,message:String(e.message).slice(0,200)};report.failures.push({role,mode,scenario,zoom:factor,check:'journey',error:entry.error});}
+      }catch(e){
+        entry.error={type:e.name,message:String(e.message).slice(0,200)};
+        if(calls.length===0){
+          const snapshot=await page.evaluate(()=>({
+            pathname:location.pathname,ready:document.readyState,
+            rootPresent:!!document.getElementById('root'),
+            rootChildren:document.getElementById('root')?.childElementCount??0,
+            workspace:!!document.querySelector('[data-cb03-g501-workspace]'),
+            launcher:!!document.querySelector('[aria-label="Ouvrir CrownBot"]'),
+            chatOpen:!!document.querySelector('[aria-label="Conversation Crown Bot — actions guidées CB-03"]')
+          })).catch(()=>({unavailable:true}));
+          entry.startup={snapshot,events:startupEvents.slice()};
+          console.log('CB03_G501_STARTUP_FAIL '+JSON.stringify({stage,...entry.startup}));
+        }
+        report.failures.push({role,mode,scenario,zoom:factor,check:'journey',error:entry.error});
+      }
       entry.calls=calls.map(c=>({method:c.method,path:c.path,practitioner:c.body?.praticien_id??null}));
       console.log('CB03_G501_CASE '+JSON.stringify(entry));
     }
