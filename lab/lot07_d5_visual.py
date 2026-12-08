@@ -130,14 +130,21 @@ try:
         close(p,c);ctx.close();browser.close()
         with tempfile.TemporaryDirectory(prefix="d5-native-") as lab:
             lab=Path(lab);ext=lab/"extension";ext.mkdir()
-            (ext/"manifest.json").write_text(json.dumps({"manifest_version":3,"name":"D5 synthetic zoom","version":"1.0","permissions":["tabs"],"host_permissions":["http://127.0.0.1/*"],"background":{"service_worker":"worker.js"}}))
-            (ext/"worker.js").write_text("chrome.runtime.onInstalled.addListener(()=>{});")
-            ctx=pw.chromium.launch_persistent_context(lab/"profile",headless=False,no_viewport=True,args=["--disable-extensions-except="+str(ext),"--load-extension="+str(ext),"--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--window-size=1440,900"])
+            # Public, synthetic extension identity only; no signing/private key.
+            public_key="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsNyV85JiOPIX5y1LCsH6QJtuY3XEYmqM7tQKUeXfEMLfC0Hb+tn4NmKWq8hGIynDRbG50PR+VnpG6m+DrHS5GvGk0avGA/4rNxrvaRMgjDR499Z9412stngYBhoCAO5dRccL45a9c/UOEr8JDbgXwyndeSMvCFsjQGU2B8CMDLCdi6PwvAgf/j9KrHSxpqFfAVSz018ooWf7RRKRmIl9ujkKD+0CVI3wRtRge+nJEXxV178DfwbYClKj2AGs/nweSYpEMIqXa0/15eBM/aHUjJ/AAjlGByL4JfyAQ+5l8soZ2h4klH6Q5JY/wMe7b+vNJPGKjShfiNgvZi+k0bxm/wIDAQAB"
+            extension_id=hashlib.sha256(base64.b64decode(public_key)).hexdigest()[:32].translate(str.maketrans("0123456789abcdef","abcdefghijklmnop"))
+            (ext/"manifest.json").write_text(json.dumps({"manifest_version":3,"name":"D5 synthetic zoom","version":"1.0","key":public_key,"permissions":["tabs"],"host_permissions":["http://127.0.0.1/*"]}))
+            (ext/"zoom.html").write_text("<!doctype html><html lang='en'><title>Isolated zoom probe</title><body>Native zoom probe</body></html>")
+            ctx=pw.chromium.launch_persistent_context(lab/"profile",executable_path=pw.chromium.executable_path,headless=False,no_viewport=True,ignore_default_args=["--disable-extensions"],args=["--disable-extensions-except="+str(ext),"--load-extension="+str(ext),"--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--window-size=1440,900"])
             try:
-                worker=ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker",timeout=20000)
+                # A stable extension page replaces the transient MV3 worker.
+                # Fail explicitly if Chromium did not load the unpacked extension.
+                probe=ctx.new_page()
+                probe.goto("chrome-extension://"+extension_id+"/zoom.html",timeout=15000)
+                assert probe.evaluate("typeof chrome.tabs.setZoom==='function' && typeof chrome.tabs.getZoom==='function'")
                 p,c=opened(ctx)
                 def zoom(factor):
-                    return worker.evaluate("""async({url,factor})=>{
+                    return probe.evaluate("""async({url,factor})=>{
                       const tab=(await chrome.tabs.query({})).find(t=>t.url===url);
                       if(!tab||tab.id===undefined)throw Error('popup tab not found');
                       if(factor!==null)await chrome.tabs.setZoom(tab.id,factor);
