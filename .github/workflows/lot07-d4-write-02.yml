@@ -1,0 +1,48 @@
+name: LOT07 D4 write real isolated SQLCipher
+on:
+  push:
+    branches: [review/lot07-d4-steiner-20261207]
+    paths: ['.github/workflows/lot07-d4-write-02.yml','lab/cephalo_write_v2_lab.py','lab/lot07_d4_write_test.py']
+permissions:
+  contents: read
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ENVIRONMENT: lot07_write_rehearsal
+      DIGITALCROWN_ISOLATED_RUNTIME: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          python - <<'PY'
+          import subprocess
+          expected=['lab/cephalo_write_v2_lab.py','lab/lot07_d4_write_test.py','docs/lot07/LOT07-D4-WRITE-02.md','.github/workflows/lot07-d4-write-02.yml']
+          actual=subprocess.check_output(['git','diff','--name-status','ff24f399262821b140cf4c501228342a871ec633','HEAD'],text=True).splitlines()
+          assert sorted(actual)==sorted('A\t'+p for p in expected),actual
+          print('WRITE02_SCOPE_PASS',len(expected))
+          PY
+      - name: Install pinned subset
+        run: python -m pip install 'SQLAlchemy==2.0.28' 'sqlcipher3==0.6.2' 'cryptography==49.0.0' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'pydantic==2.6.3' 'email-validator==2.3.0' 'python-dotenv==1.2.1' 'fastapi==0.115.6'
+      - name: Real write lab
+        run: python lab/lot07_d4_write_test.py
+      - name: Python previous contracts and source
+        env:
+          ENVIRONMENT: lot07_source_rehearsal
+        run: |
+          python lab/lot07_d4_source_test.py
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+          python lab/lot07_d4_provenance_test.py
