@@ -1,7 +1,7 @@
-name: CB03 AUDIT-01 real PostgreSQL and SQLCipher
+name: CB03 AUDIT-01 post-merge real PostgreSQL and SQLCipher
 on:
   push:
-    branches: [review/cb03-audit-01-20261208]
+    branches: [review/cb03-audit-postmerge-20261208]
     paths:
       - 'lab/cb03_audit_01_http.py'
       - '.github/workflows/cb03-audit-01.yml'
@@ -26,6 +26,9 @@ jobs:
       - name: Check exact base and syntax
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "7913e67d0f2f8f303965111e26682eaa4df5ab33" HEAD
+          test "$(git diff --name-only 7913e67d0f2f8f303965111e26682eaa4df5ab33 HEAD)" = ".github/workflows/cb03-audit-01.yml"
+          git diff --exit-code 7913e67d0f2f8f303965111e26682eaa4df5ab33 HEAD -- backend lab
           git merge-base --is-ancestor "3164feb05ad82fc3ceb8bbb8c65d76256c66cfe4" HEAD
           test "$(git diff --name-only 3164feb05ad82fc3ceb8bbb8c65d76256c66cfe4 HEAD | wc -l)" -eq 3
           python -m py_compile lab/cb03_audit_01_http.py backend/routers/bot_cb03_confirm_g2.py
