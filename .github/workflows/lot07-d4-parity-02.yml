@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   write:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       ENVIRONMENT: lot07_write_rehearsal
