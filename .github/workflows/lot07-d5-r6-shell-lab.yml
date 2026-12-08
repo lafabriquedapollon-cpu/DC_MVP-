@@ -1,0 +1,168 @@
+name: LOT07 D5 R6 shell browser LAB
+on:
+  push:
+    branches: [review/lot07-d5-r6-gate-20261208]
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source and provision isolated browser
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          git hash-object backend/routers/ortho_presenter_sandbox.py
+          python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Real HTTP CSP and synthetic browser controls
+        run: |
+          set -eu
+          export PYTHONDONTWRITEBYTECODE=1
+          python - <<'PY'
+          import importlib.util, threading, time, urllib.request, socket, uuid
+          from fastapi import FastAPI
+          from fastapi.responses import HTMLResponse
+          import uvicorn
+          from playwright.sync_api import sync_playwright
+
+          spec = importlib.util.spec_from_file_location("r6_shell", "backend/routers/ortho_presenter_sandbox.py")
+          shell = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(shell)
+          app = FastAPI()
+          app.include_router(shell.router, prefix="/api/ortho")
+          @app.get("/")
+          def parent():
+              return HTMLResponse("<!doctype html><html><body>Synthetic parent harness only</body></html>")
+          sock = socket.socket()
+          sock.bind(("127.0.0.1",0))
+          sock.listen(128)
+          port = sock.getsockname()[1]
+          base = f"http://127.0.0.1:{port}"
+          server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+          worker = threading.Thread(target=server.run, kwargs={"sockets":[sock]}, daemon=True)
+          worker.start()
+          for _ in range(100):
+              if server.started:
+                  break
+              time.sleep(.05)
+          assert server.started, "loopback server failed"
+          results = {}
+          def check(name, condition):
+              assert name not in results
+              results[name] = bool(condition)
+              print("D5_SHELL_" + name + "=" + ("PASS" if condition else "FAIL"), flush=True)
+          def snapshot(pair):
+              return {"pair":pair,"points":[{"ordinal":i,"occurred_at":f"2025-01-0{i+1}T12:00:00Z","sources":[{"kind":"CEPHALO","refId":80001+i}]} for i in range(3)]}
+          def open_child(ctx, handshake=True):
+              p = ctx.new_page()
+              p.goto(base)
+              channel = str(uuid.uuid4())
+              p.evaluate("""({channel,handshake})=>{
+                window.labChannel=channel; window.labReady=false;
+                window.addEventListener('message',e=>{
+                  if(e.source!==window.labChild || e.origin!=='null' ||
+                     e.data?.type!=='DC_PRESENTER_HELLO' || e.data.channel!==channel) return;
+                  if(!handshake) return;
+                  const mc=new MessageChannel();
+                  window.labPort=mc.port1;
+                  window.labPort.onmessage=m=>{
+                    if(m.data?.channel===channel && m.data.type==='DC_PRESENTER_READY')window.labReady=true;
+                  };
+                  window.labPort.start();
+                  e.source.postMessage({type:'DC_PRESENTER_INIT',channel},'*',[mc.port2]);
+                });
+              }""", {"channel":channel,"handshake":handshake})
+              with p.expect_popup() as popup:
+                  p.evaluate("""({base,channel})=>{
+                    const u=new URL(base+'/api/ortho/presenter-window');
+                    u.searchParams.set('origin',location.origin);
+                    u.searchParams.set('channel',channel);
+                    window.labChild=window.open(u.href,'_blank','popup,width=1120,height=720');
+                  }""", {"base":base,"channel":channel})
+              child = popup.value
+              child.wait_for_load_state()
+              if handshake:
+                  p.wait_for_function("window.labReady===true",timeout=5000)
+              return p,child
+          def send(p, seq, data, wrong=False):
+              p.evaluate("""({seq,data,wrong})=>window.labPort.postMessage({
+                 type:'DC_PRESENTER_UPDATE',channel:wrong?'wrong':window.labChannel,seq,snapshot:data
+              })""",{"seq":seq,"data":data,"wrong":wrong})
+          def shown(child, pair):
+              if child.is_closed():
+                  return False
+              return child.get_by_test_id("r6d-pair").inner_text(timeout=3000).endswith(pair)
+          def cleanup(p, child):
+              if not child.is_closed():
+                  child.close()
+              if not p.is_closed():
+                  p.close()
+          try:
+              with urllib.request.urlopen(base+"/api/ortho/presenter-window") as response:
+                  csp=response.headers["Content-Security-Policy"]
+                  check("HTTP_POLICY", "sandbox allow-scripts;" in csp and "allow-same-origin" not in csp and "connect-src 'none'" in csp and "frame-ancestors 'none'" in csp)
+                  check("CACHE_REFERRER", "no-store" in response.headers["Cache-Control"] and response.headers["Referrer-Policy"]=="no-referrer")
+                  check("EMPTY_SHELL", b"80001" not in response.read())
+              with sync_playwright() as pw:
+                  browser=pw.chromium.launch(headless=True)
+                  ctx=browser.new_context()
+                  p,c=open_child(ctx)
+                  check("OPAQUE_ORIGIN", c.evaluate("self.origin")== "null")
+                  check("NO_OPENER", c.evaluate("window.opener===null"))
+                  check("NO_STORAGE", c.evaluate("""()=>{try{localStorage.getItem('synthetic');return false}catch(e){return e.name==='SecurityError'}}"""))
+                  check("NO_CONNECT", c.evaluate("""async()=>{try{await fetch(location.href);return false}catch{return true}}"""))
+                  send(p,1,snapshot([0,1]))
+                  c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+                  check("TRAJECTORY_RENDER", c.locator("article").count()==3 and shown(c,"T0 → T1"))
+                  check("MINIMIZED_IDENTIFIERS", "80001" not in c.locator("body").inner_text())
+                  send(p,2,snapshot([1,2]))
+                  c.wait_for_function("document.querySelector('[data-testid=r6d-pair]')?.textContent.endsWith('T1 → T2')")
+                  send(p,3,snapshot([0,1]),wrong=True)
+                  c.wait_for_timeout(250)
+                  check("WRONG_CHANNEL_IGNORED", shown(c,"T1 → T2"))
+                  send(p,1,snapshot([0,1]))
+                  p.wait_for_timeout(300)
+                  check("STALE_SEQUENCE_REFUSED", c.is_closed() or shown(c,"T1 → T2"))
+                  cleanup(p,c)
+                  p,c=open_child(ctx)
+                  send(p,1,snapshot([0,1]))
+                  c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+                  send(p,1,snapshot([1,2]))
+                  p.wait_for_timeout(300)
+                  check("DUPLICATE_SEQUENCE_REFUSED", c.is_closed() or shown(c,"T0 → T1"))
+                  cleanup(p,c)
+                  p,c=open_child(ctx)
+                  send(p,1,{"pair":[0,2],"points":[]})
+                  p.wait_for_timeout(300)
+                  check("MALFORMED_FAIL_CLOSED", c.is_closed() or c.locator("body").inner_text()=="")
+                  cleanup(p,c)
+                  p,c=open_child(ctx)
+                  send(p,1,snapshot([0,2]))
+                  c.get_by_test_id("r6d-readonly-presenter").wait_for(timeout=5000)
+                  c.wait_for_event("close",timeout=11000)
+                  check("HEARTBEAT_LOSS_CLOSE", c.is_closed())
+                  cleanup(p,c)
+                  p,c=open_child(ctx,False)
+                  c.wait_for_event("close",timeout=13000)
+                  check("NO_HANDSHAKE_CLOSE", c.is_closed())
+                  cleanup(p,c)
+                  ctx.close()
+                  browser.close()
+          finally:
+              server.should_exit=True
+              worker.join(timeout=5)
+          print(f"D5_SHELL_TOTAL={sum(results.values())}/{len(results)}",flush=True)
+          assert len(results)==15, "incomplete test collection"
+          assert all(results.values()), "one or more required shell controls failed"
+          PY
