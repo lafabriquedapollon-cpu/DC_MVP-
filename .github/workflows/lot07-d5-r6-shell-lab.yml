@@ -2,7 +2,7 @@ name: LOT07 D5 R6 shell browser LAB
 on:
   push:
     branches: [review/lot07-d5-r6-gate-20261208]
-    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py']
+    paths: ['.github/workflows/lot07-d5-r6-shell-lab.yml', 'backend/routers/ortho_presenter_sandbox.py', 'frontend/src/features/ortho/R6PatientPresenterControl.tsx', 'frontend/src/features/ortho/r6PatientPresenter.ts', 'lab/lot07_d5_controller_*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -225,3 +225,38 @@ jobs:
           assert len(results)==23, "incomplete test collection"
           assert all(results.values()), "one or more required shell controls failed"
           PY
+
+  controller:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify controller source and provision browser
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          test "$(git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx)" = 23e8ef2fe69916e5978d1bde0c6b3951009e1baf
+          git hash-object frontend/src/features/ortho/R6PatientPresenterControl.tsx
+          python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
+          python -m playwright install --with-deps chromium
+          mkdir "$RUNNER_TEMP/d5-controller-build"
+          cp lab/lot07_d5_controller_build.mjs "$RUNNER_TEMP/d5-controller-build/build.mjs"
+          cd "$RUNNER_TEMP/d5-controller-build"
+          npm install --no-audit --no-fund --ignore-scripts esbuild@0.25.5 react@19.2.0 react-dom@19.2.0
+          node build.mjs
+      - name: Real React controller with synthetic HTTP authority
+        run: |
+          set -eu
+          export PYTHONDONTWRITEBYTECODE=1
+          python lab/lot07_d5_controller_browser.py
