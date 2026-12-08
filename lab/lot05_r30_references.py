@@ -41,7 +41,16 @@ def worker():
     out=io.BytesIO()
     Image.new("RGB",(48,48),(40,80,120)).save(out,format="PNG")
     plain=out.getvalue()
+    if os.name=="nt":
+        # Python 3.12's special mkdir(0700) DACL differs from the LAB's
+        # single-SID inheritance contract. Prepare only the disposable
+        # fixture directory via the existing private-child helper.
+        from backend.services.windows_pair_acl_lab import mkdir_private_child,assert_private_tree
+        mkdir_private_child(media,"acte-attachments")
+        assert_private_tree(root)
     url=storage.stage_attachment(binding,plain)
+    if os.name=="nt":
+        assert_private_tree(root)
     name=url[len(storage.PREFIX):]
     need(storage.read_attachment(binding,name)[0]==plain,"PRODUCT_READER")
     path,_=storage._location(binding,name)
@@ -68,6 +77,14 @@ def worker():
     with closing(offline._conn(source,key)) as c:
         cabinet,=c.execute("SELECT id FROM cabinet_configs").fetchone()
     blockers=sorted(populated-offline.REVIEWED)
+    from backend.services import backup_entry_pair_lab as entry
+    # Surface guard failures as bounded diagnostics before capture masks them.
+    try:
+        entry._guard()
+    except (ValueError,RuntimeError) as exc:
+        if re.fullmatch(r"(?:WINPAIR|R27|OFFLINE)_[A-Z_]+",str(exc)):
+            print("R30_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
+        raise
     result=BackupService.backup_active_database()
     need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["references_scope"]=="A_PLUS_BC_BOUNDED"
          and result["blockers"]==blockers and all(result.get(n) is False for n in
