@@ -11,15 +11,20 @@ from fastapi.responses import HTMLResponse
 
 router = APIRouter()
 
-_STYLE = """html{font-family:system-ui,Arial,sans-serif;background:#0d1b2a;color:#f5f8fc}
-body{margin:0;padding:clamp(20px,5vw,70px)}header{border-bottom:1px solid #526175;padding-bottom:26px}
-h1{font-size:clamp(24px,3vw,42px);margin:8px 0}
-small,p{color:#cfdae9}small{letter-spacing:.13em;text-transform:uppercase}
-main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:32px}
-article{border:1px solid #566983;border-radius:18px;background:#1b3045;padding:22px;min-height:158px}
-h2{font-size:30px;margin:0 0 12px}li{margin:8px 0;word-wrap:break-word}
-footer{padding-top:32px;font-size:15px;color:#c5d2e2}
-@media(max-width:650px){main{grid-template-columns:1fr}}"""
+_STYLE = """html{font-family:system-ui,Arial,sans-serif;background:#0d1b2a;color:#f5f8fc;font-size:100%;line-height:1.5}
+body{box-sizing:border-box;max-width:1600px;margin:0 auto;padding:clamp(16px,4vw,64px)}
+header{border-bottom:1px solid #526175;padding-bottom:clamp(12px,2vw,24px)}
+h1{font-size:clamp(1.5rem,3vw,2.75rem);line-height:1.2;margin:.35em 0;overflow-wrap:anywhere}
+small,p{color:#cfdae9}small{font-size:.875rem;letter-spacing:.08em;text-transform:uppercase}
+p{font-size:clamp(1rem,1.35vw,1.25rem);margin:.5em 0}
+main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.7vw,24px);margin-top:clamp(16px,2.5vw,36px)}
+article{min-width:0;border:1px solid #566983;border-radius:16px;background:#1b3045;padding:clamp(16px,2.2vw,32px)}
+h2{font-size:clamp(1.75rem,3vw,2.75rem);line-height:1.15;margin:0 0 .4em}
+ul{padding-inline-start:1.25em;margin:.65em 0 .25em}
+li{font-size:clamp(1rem,1.5vw,1.375rem);margin:.3em 0;overflow-wrap:anywhere}
+footer{padding-top:clamp(16px,2.5vw,32px);font-size:clamp(.9375rem,1.2vw,1.125rem);color:#c5d2e2;overflow-wrap:anywhere}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+@media(forced-colors:active){article,header{border-color:CanvasText}}"""
 _SCRIPT = r"""(() => {
 'use strict';
 const params=new URLSearchParams(location.search);
@@ -88,10 +93,15 @@ const render=(snapshot)=>{
     card.append(make('h2','T'+point.ordinal),
       make('p',date.toLocaleDateString('fr-FR',{year:'numeric',month:'long',day:'numeric'})));
     const sources=document.createElement('ul');
-    for(const source of point.sources){
-      const label=source.kind==='CEPHALO'?'Céphalo':
-        source.kind==='PANORAMIC'?'Panoramique':'Média';
-      sources.append(make('li',label));
+    // Group identical categories for readability, without exposing source IDs.
+    // Counts preserve the exact number of server-authorized source references.
+    const counts=new Map();
+    for(const source of point.sources)counts.set(source.kind,(counts.get(source.kind)||0)+1);
+    for(const [kind,count] of counts){
+      const label=kind==='CEPHALO'?'Céphalo':kind==='PANORAMIC'?'Panoramique':'Média';
+      const item=make('li',label+(count>1?' · '+count+' sources':''));
+      item.setAttribute('data-source-count',String(count));
+      sources.append(item);
     }
     card.append(sources);
     main.append(card);

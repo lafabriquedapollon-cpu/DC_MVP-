@@ -22,7 +22,7 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 0d5fa607944e192a5179bf3e13b9c1d13c63f03c
+          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 5481290ed43bd0be13966ef60457cb65dcaaf991
           git hash-object backend/routers/ortho_presenter_sandbox.py
           test "$(git hash-object frontend/src/features/ortho/r6PatientPresenter.ts)" = f986c4e52cfb9bc7556fad93fb0f1ad55d9982cf
           git hash-object frontend/src/features/ortho/r6PatientPresenter.ts
@@ -354,17 +354,17 @@ jobs:
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse HEAD
-          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 0d5fa607944e192a5179bf3e13b9c1d13c63f03c
+          test "$(git hash-object backend/routers/ortho_presenter_sandbox.py)" = 5481290ed43bd0be13966ef60457cb65dcaaf991
           git hash-object backend/routers/ortho_presenter_sandbox.py
           python -m pip install fastapi==0.115.12 uvicorn==0.34.2 playwright==1.51.0
           python -m playwright install --with-deps chromium
           sudo apt-get install -y xvfb xauth
-      - name: R9 synthetic opaque shell visual and native zoom baseline
+      - name: R10 synthetic opaque shell visual and native zoom AFTER
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python lab/lot07_d5_visual.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: d5-r9-visual-evidence
+          name: d5-r10-visual-evidence
           path: ${{ runner.temp }}/d5-visual-evidence/
           if-no-files-found: error
           retention-days: 7
