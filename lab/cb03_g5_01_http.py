@@ -715,7 +715,10 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             need(denied.value.status==403,"FINAL_APP_REVOKED_CONFIRM")
                             expect(card).to_have_count(0)
                             expect(page).to_have_url(front+"/dashboard")
-                            expect(panel.get_by_text("Session verrouillée ou accès refusé. Ouvrez une nouvelle session autorisée.",exact=True)).to_be_visible()
+                            # Match the complete live log, including its real screen-reader author prefix.
+                            denied_log=panel.get_by_role("log",name="Échanges Crown Bot sécurisés",exact=True)
+                            expect(denied_log).to_be_visible()
+                            expect(denied_log).to_have_text("Crown Bot : Session verrouillée ou accès refusé. Ouvrez une nouvelle session autorisée.")
                             expect(panel.get_by_role("textbox",name="Votre message à Crown Bot")).to_have_value("")
                             expect(panel.get_by_role("button",name="Envoyer",exact=True)).to_be_disabled()
                             need(True,"R16_DENIED_CONTEXT_SCRUBBED")
