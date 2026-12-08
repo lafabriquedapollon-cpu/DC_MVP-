@@ -1,0 +1,50 @@
+name: LOT07 D4 write interprocess SQLCipher
+on:
+  push:
+    branches: [review/lot07-d4-steiner-20261207]
+    paths: ['.github/workflows/lot07-d4-write-03.yml','lab/lot07_d4_write_process_test.py']
+permissions:
+  contents: read
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ENVIRONMENT: lot07_write_rehearsal
+      DIGITALCROWN_ISOLATED_RUNTIME: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+          python - <<'PY'
+          import subprocess
+          expected=['lab/lot07_d4_write_process_test.py','docs/lot07/LOT07-D4-WRITE-03.md','.github/workflows/lot07-d4-write-03.yml']
+          actual=subprocess.check_output(['git','diff','--name-status','9cf343b79a1fcea0eb794ce6b7e479636560e2b1','HEAD'],text=True).splitlines()
+          assert sorted(actual)==sorted('A\t'+p for p in expected),actual
+          print('WRITE03_SCOPE_PASS',len(expected))
+          PY
+      - name: Install pinned subset
+        run: python -m pip install 'SQLAlchemy==2.0.28' 'sqlcipher3==0.6.2' 'cryptography==49.0.0' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'pydantic==2.6.3' 'email-validator==2.3.0' 'python-dotenv==1.2.1' 'fastapi==0.115.6'
+      - name: Real interprocess write lab
+        run: python lab/lot07_d4_write_process_test.py
+      - name: Previous write lab
+        run: python lab/lot07_d4_write_test.py
+      - name: Python previous contracts and source
+        env:
+          ENVIRONMENT: lot07_source_rehearsal
+        run: |
+          python lab/lot07_d4_source_test.py
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+          python lab/lot07_d4_provenance_test.py
