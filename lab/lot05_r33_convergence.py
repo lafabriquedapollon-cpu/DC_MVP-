@@ -1,0 +1,161 @@
+"""R33-A combined LAB candidate: R30 final reference corpus + R31 callback + R32 policy.
+No global writer wiring, atomic publication journal, positive archive fallback or live activation.
+"""
+import os,re,shutil,subprocess,sys,tempfile,threading,time
+from pathlib import Path
+from lab.lot05_r30final_campaign import MARKS
+
+def need(ok,label):
+    if not ok:
+        raise AssertionError("R33_"+label)
+
+def worker():
+    from lab.lot05_r22_iam import guard,network_guard,sha
+    root=guard()
+    attempts=network_guard()
+    from backend.main import app
+    from backend.services.backup_orchestration_lab import Quiescence,Scheduler
+    from backend.services.backup_policy_lab import destination,revalidate,capacity,Generation,retention_dry_run,MAX_BYTES
+    from backend.services.backup_service import BackupService
+    from lab.lot05_r30final_campaign import worker as replay
+    gate=Quiescence()
+    source,media,data=root/"fresh-rehearsal.db",root/"rehearsal-media",root/"data"
+    backups=data/"backups"
+    if not backups.exists():
+        backups.mkdir() if os.name=="nt" else backups.mkdir(mode=0o700)
+    binding=destination(backups,data,[media])
+    actual=BackupService.backup_active_database
+    successful=[]
+    failed=[]
+    callback_budget=1800 if os.name=="nt" else 600
+    def archive_hashes():
+        return {p.name:sha(p) for p in backups.iterdir() if p.is_file()}
+    def invoke():
+        for kind in ("db","media"):
+            try:
+                with gate.writer(kind):
+                    raise AssertionError("R33_WRITER_ADMITTED")
+            except RuntimeError as exc:
+                need(str(exc)=="R31_WRITER_BLOCKED","WRITER_REASON")
+        revalidate(binding,data,[media])
+        before=archive_hashes()
+        try:
+            capacity(binding,snapshot_bytes=MAX_BYTES,media_bytes=0,workspace_bytes=0,publication_bytes=0,reserve_bytes=0)
+        except OSError as exc:
+            need(str(exc)=="R32_INSUFFICIENT_CAPACITY","CAPACITY_REASON")
+        else:
+            raise AssertionError("R33_CAPACITY_ALLOWED")
+        need(archive_hashes()==before,"CAPACITY_MUTATION")
+        db_size=source.stat().st_size
+        media_size=sum(p.stat().st_size for p in media.rglob("*") if p.is_file())
+        total=db_size+media_size
+        # LAB estimate only, not a proven production upper bound.
+        decision=capacity(binding,snapshot_bytes=db_size,media_bytes=media_size,
+                          workspace_bytes=4*total,publication_bytes=4*total,reserve_bytes=64*1024*1024)
+        need(decision.free>=decision.required,"CAPACITY")
+        value=actual()
+        revalidate(binding,data,[media])
+        need(value.get("cabinet_backup_verified") is False and value.get("apply_permitted") is False and value.get("boot_permitted") is False,"CABINET_FLAGS")
+        if value["status"]=="LAB_PRESERVATION_VERIFIED":
+            filename=value["backup_filename"]
+            need(filename=="pair-"+value["pair"]+".zip" and sha(backups/filename)==value["checksum"],"PAIR_BINDING")
+            successful.append((value["pair"],filename))
+        elif value["status"]=="FAILED":
+            failed.append(value["status"])
+            need(archive_hashes()==before,"FAILED_MUTATION")
+        else:
+            raise AssertionError("R33_UNEXPECTED_STATUS")
+        return value
+    def scheduled():
+        started=time.monotonic()
+        done=threading.Event()
+        outcome=[]
+        errors=[]
+        def run():
+            try:
+                outcome.append(gate.capture(invoke,timeout=5))
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+        timer=Scheduler(run,initial=0,interval=86400)
+        try:
+            need(timer.start(),"START")
+            need(done.wait(callback_budget),"CALLBACK_TIMEOUT")
+        finally:
+            drained=timer.stop(timeout=600)
+            print(f"R33_CALLBACK_TIMING elapsed_ms={int((time.monotonic()-started)*1000)} drained={int(drained)}",flush=True)
+            need(drained,"DRAIN")
+        if errors:
+            raise errors[0]
+        need(len(outcome)==1,"CALLBACK_RESULT")
+        return outcome[0]
+    BackupService.backup_active_database=staticmethod(scheduled)
+    try:
+        replay()
+    finally:
+        BackupService.backup_active_database=staticmethod(actual)
+    need(len(successful)==2 and len(failed)==3,"STATUS")
+    before=archive_hashes()
+    need(all(filename in before for _,filename in successful),"OLD_PAIR")
+    records=[Generation(successful[0][0],1,"UNKNOWN"),Generation(successful[1][0],2,"RECOVERABLE")]
+    plan=retention_dry_run(records,keep=1)
+    need(plan["status"]=="DRY_RUN_ONLY" and not plan["candidates"] and set(plan["preserve"])=={x[0] for x in successful},"RETENTION")
+    need(archive_hashes()==before and not attempts,"UNCHANGED")
+    print("R33_COMBINED_CALLBACK_POLICY_PASS",flush=True)
+    print("R33_REAL_PAIR_RETENTION_PASS",flush=True)
+    print("R33_CONVERGENCE_KEEP_HOLD",flush=True)
+
+def launch():
+    from lab.lot05_j44full_windows_envelope import environment
+    need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+    base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=base)).resolve(strict=True)
+    try:
+        if os.name=="nt":
+            from backend.services.windows_pair_acl_lab import protect_new_root
+            protect_new_root(root)
+        env=environment(root,True)
+        if os.name!="nt":
+            for name in ("data","rehearsal-media","runtime","home"):
+                (root/name).chmod(0o700)
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+        baseline="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
+        need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
+        print(baseline,flush=True)
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
+        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        observed=[x for x in p.stdout.splitlines() if x in expected]
+        for x in observed:
+            print(x,flush=True)
+        timings=[x for x in p.stdout.splitlines() if re.fullmatch(r"R33_CALLBACK_TIMING elapsed_ms=[0-9]{1,10} drained=[01]",x)]
+        for x in timings:
+            print(x,flush=True)
+        need(len(timings)==5 and all(x.endswith("drained=1") for x in timings),"CALLBACK_TIMINGS")
+        for x in p.stderr.splitlines():
+            if re.fullmatch(r"R(?:27|28|29|30|33|30FINAL)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R(?:30|33|30FINAL)_[A-Z_]+)",x):
+                print(x,flush=True)
+        need(p.returncode==0 and observed==expected,"MARKERS")
+    finally:
+        shutil.rmtree(root)
+        need(not root.exists(),"CLEANUP")
+        print("R33_RUNTIME_CLEANUP_PASS",flush=True)
+
+if __name__=="__main__":
+    try:
+        if sys.argv[1:]==["worker"]:
+            worker()
+        elif len(sys.argv)==1:
+            launch()
+        else:
+            raise AssertionError("R33_ARGS")
+    except BaseException as exc:
+        import traceback
+        for frame in traceback.extract_tb(exc.__traceback__):
+            name=Path(frame.filename).name
+            if re.fullmatch(r"[a-z_0-9]+\.py",name):
+                print("R33_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
+        print("R33_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+        if re.fullmatch(r"R(?:30|31)_[A-Z_]+",str(exc)):
+            print("R33_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
+        sys.exit(1)

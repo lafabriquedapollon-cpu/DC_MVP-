@@ -1,0 +1,99 @@
+name: LOT05 R33-A combined reference callback policy LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-convergence
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
+          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r30final-legacy.yml' '.github/workflows/lot05-r31-contract.yml' '.github/workflows/lot05-r32-contract.yml' 'backend/services/backup_orchestration_lab.py' 'backend/services/backup_policy_lab.py' 'lab/lot05_r30_reference_contract.py' 'lab/lot05_r30final_campaign.py' 'lab/lot05_r30final_legacy.py' 'lab/lot05_r30final_recovery.py' 'lab/lot05_r30final_registry.py' 'lab/lot05_r31_contract.py' 'lab/lot05_r31_runtime.py' 'lab/lot05_r32_contract.py' 'lab/lot05_r32_runtime.py' 'lab/lot05_r33_convergence.py' '.github/workflows/lot05-r33-convergence.yml' | sort)"
+          test "$(git rev-parse HEAD:.github/workflows/lot05-r30final-legacy.yml)" = "fe363f5e0bef0dbb155c09141ff9b3863332172a"
+          test "$(git rev-parse HEAD:.github/workflows/lot05-r31-contract.yml)" = "b1ff70d6bd7fea21a2c0b1cb3403dcb7b8859f2b"
+          test "$(git rev-parse HEAD:.github/workflows/lot05-r32-contract.yml)" = "a2cd5845ea1b97bb3c4400859425aeb70a912740"
+          test "$(git rev-parse HEAD:backend/services/backup_orchestration_lab.py)" = "afb4f5a43f6ad10753abcbc0e117ca1659c462d2"
+          test "$(git rev-parse HEAD:backend/services/backup_policy_lab.py)" = "a212a3282f223184611d9b06a5630e94639ba21e"
+          test "$(git rev-parse HEAD:lab/lot05_r30_reference_contract.py)" = "84b2a0ded68173f559366ecce13022efff47c592"
+          test "$(git rev-parse HEAD:lab/lot05_r30final_campaign.py)" = "72e4e5b2b871ff298825d3c9e80974999eba436b"
+          test "$(git rev-parse HEAD:lab/lot05_r30final_legacy.py)" = "2a2bd0a204f0b1209e04645249159875a651c1c6"
+          test "$(git rev-parse HEAD:lab/lot05_r30final_recovery.py)" = "b66872802d3a6c7605b788d55bacdaa532dabf47"
+          test "$(git rev-parse HEAD:lab/lot05_r30final_registry.py)" = "0f6e8bad578d8816da19c588b42c423959d1e646"
+          test "$(git rev-parse HEAD:lab/lot05_r31_contract.py)" = "f0515fe1398fe1b76bc73e498ea8070e6e33fd72"
+          test "$(git rev-parse HEAD:lab/lot05_r31_runtime.py)" = "1394e259f519e3f658305442f7f9fa5aec265c87"
+          test "$(git rev-parse HEAD:lab/lot05_r32_contract.py)" = "692062a2ddddfc2aa88e75e08ac121f0be75f9b2"
+          test "$(git rev-parse HEAD:lab/lot05_r32_runtime.py)" = "0c0b6210cde8dfa2fcdc20c400faa91fe44397ad"
+          python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract
+          python -m py_compile lab/lot05_r33_convergence.py
+          echo R33_EXACT_INPUT_BLOBS_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_convergence
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r33_convergence
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
