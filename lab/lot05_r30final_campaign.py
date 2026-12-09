@@ -7,9 +7,9 @@ from pathlib import Path
 from uuid import uuid4
 from lab.lot05_r22_iam import guard,network_guard,sha
 from lab.lot05_r29_convergence import seed_extra,native_hold
-MARKS=("REGISTER","MIXED","CONTEXT_TYPES","SOURCE_PLAN","LEGACY_DEFAULT_REFUSED","MISSING_SOURCE",
+MARKS=("REGISTER","OPAQUE_SOURCE","MIXED","CONTEXT_TYPES","SOURCE_PLAN","LEGACY_DEFAULT_REFUSED","MISSING_SOURCE",
        "EXTERNAL_ROOT_REFUSED","SOURCE_STAGE","CHANGED_SOURCE_REFUSED","CROSS_TENANT_REFUSED","CONTEXT_ABSENT_REFUSED","CONTEXT_CROSS_TENANT_REFUSED","ARCHIVE_LEGACY_REFUSED",
-       "ENTRY","READBACK","LEGACY_PRODUCT_PATH","CORRUPT_RESTORED_REFUSED","HOLD","ENVELOPE_ENTRY","TRANSFER_BOUND","TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","INDEPENDENT_LEGACY_PATH","TARGET_HOLD","OLD_ARCHIVES","SOURCE_UNCHANGED","NO_NETWORK")
+       "ENTRY","READBACK","LEGACY_PRODUCT_PATH","CORRUPT_RESTORED_REFUSED","HOLD","ENVELOPE_ENTRY","TRANSFER_BOUND","TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","OPAQUE_INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","INDEPENDENT_LEGACY_PATH","TARGET_HOLD","OLD_ARCHIVES","SOURCE_UNCHANGED","NO_NETWORK")
 def need(ok,label):
     if not ok:
         raise AssertionError("R30FINAL_"+label)
@@ -38,7 +38,7 @@ def worker():
     from lab.lot05_j44a3_r4_attachments import plan
     from lab.lot05_r30_reference_contract import references
     from lab.lot05_r30final_legacy import mkdir,stage,inventory
-    from lab.lot05_r30final_registry import check
+    from lab.lot05_r30final_registry import check,opaque_witness,OPAQUE_KEYS,OPAQUE_META
     from PIL import Image
     import fitz
     source,media,data=root/"fresh-rehearsal.db",root/"rehearsal-media",root/"data"
@@ -53,6 +53,25 @@ def worker():
     seed_bc(source,media,key,a)
     seed_extra(a)
     database.engine.dispose()
+    from backend import models
+    with database.SessionLocal() as db:
+        need(db.query(models.DoctorTriggerHabit).count()==0 and
+             db.query(models.PartnerSupplier).count()==0,"OPAQUE_EMPTY")
+        for i,owner in enumerate((a,b)):
+            db.add(models.DoctorTriggerHabit(
+                id=940+i,doctor_id=owner["tenant"],trigger_type="R30_SYNTHETIC",
+                context_key=OPAQUE_KEYS[i],action_suggestion="R30_NO_ACTION",
+                priority=1,is_active=False))
+            db.add(models.PartnerSupplier(
+                id=940+i,employer_id=owner["tenant"],supplier_key=OPAQUE_KEYS[i],
+                name=OPAQUE_KEYS[i],sync_mode="manual",is_active=False,meta_json=OPAQUE_META[i]))
+        db.commit()
+    database.engine.dispose()
+    offline._sidecars(source)
+    with closing(offline._conn(source,key)) as c:
+        witness=opaque_witness(c)
+        need([row[1] for row in witness[0]]==[a["tenant"],b["tenant"]],"OPAQUE_OWNERS")
+    mark("OPAQUE_SOURCE")
     binding=(a["tenant"],a["patient"],901)
     buf=io.BytesIO()
     Image.new("RGB",(48,48),(40,80,120)).save(buf,format="PNG")
@@ -106,7 +125,7 @@ def worker():
     os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1",DC_R30B_DOCUMENT_CONTEXT_LAB="1")
     schema,rows=offline.inventory(source,key,check_scope=False)
     populated={n for n,v in rows.items() if v}
-    need(len(rows)==130 and len(populated)==51,"MIXED")
+    need(len(rows)==130 and len(populated)==53 and {"doctor_trigger_habits","partner_suppliers"}<=populated,"MIXED")
     mark("MIXED")
     with closing(offline._conn(source,key)) as c:
         from lab.lot05_r30_reference_contract import document_context
@@ -207,6 +226,8 @@ def worker():
         recovered=pair._recover_media(scratch/"media.enc",scratch,files)
         need(sha(restored)==manifest["snapshot_sha256"] and offline.inventory(restored,key,check_scope=False)==(schema,rows)
              and references(restored,recovered,key)==(refs,files),"READBACK")
+        with closing(offline._conn(restored,key)) as c:
+            need(opaque_witness(c)==witness,"OPAQUE_LOCAL_READBACK")
         mark("READBACK")
         for n,content in ((n1,pdf),(n2,png)):
             need(legacy_attachment_path(str(recovered/"legacy-actes-v1"),n).read_bytes()==content,"LEGACY_READ")

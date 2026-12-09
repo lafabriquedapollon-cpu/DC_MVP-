@@ -465,3 +465,30 @@ def check(db,key):
     if set(DISPOSITIONS)-KNOWN != {"doctor_trigger_habits.context_key", "partner_suppliers.meta_json"}:
         raise ValueError("R30FINAL_OPEN_REGISTER")
     return dict(sorted(Counter(DISPOSITIONS.values()).items()))
+
+# Inert synthetic witnesses only. This does NOT resolve consumer semantics,
+# permit replay, or admit arbitrary historical structured values.
+OPAQUE_KEYS = ("R30_INERT_A", "R30_INERT_B")
+OPAQUE_META = (
+    {"fixture": "R30-A", "nested": {"values": [0, False, None, "é"]}},
+    {"fixture": "R30-B", "nested": {"values": [1, True, None, "字"]}},
+)
+
+def opaque_witness(conn):
+    import json
+    habits = conn.execute(
+        "SELECT id,doctor_id,context_key,is_active FROM doctor_trigger_habits ORDER BY id"
+    ).fetchall()
+    suppliers = conn.execute(
+        "SELECT id,employer_id,meta_json,is_active,sync_mode FROM partner_suppliers ORDER BY id"
+    ).fetchall()
+    if not (len(habits) == len(suppliers) == 2 and
+            len({row[1] for row in habits}) == 2):
+        raise ValueError("R30FINAL_OPAQUE_COUNT")
+    for i,(habit,supplier) in enumerate(zip(habits,suppliers)):
+        if not (habit[0] == supplier[0] == 940+i and habit[1] == supplier[1]
+                and habit[2] == OPAQUE_KEYS[i] and habit[3] == supplier[3] == 0
+                and supplier[4] == "manual" and json.loads(supplier[2]) == OPAQUE_META[i]):
+            raise ValueError("R30FINAL_OPAQUE_WITNESS")
+    # Include exact raw JSON serialization and identities, not just decoded values.
+    return [habits,suppliers]

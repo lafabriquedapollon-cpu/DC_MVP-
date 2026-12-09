@@ -8,7 +8,7 @@ from lab.lot05_r22_iam import network_guard,sha,uid
 from lab.lot05_r29_convergence import new_root,transfer_root,native_hold
 from lab.lot05_j44full_windows_envelope import environment,digest
 
-TARGET_MARKS=("TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","INDEPENDENT_LEGACY_PATH","TARGET_HOLD")
+TARGET_MARKS=("TARGET_EMPTY","WRONG_CODE","WRONG_IDENTITY","INDEPENDENT_READBACK","OPAQUE_INDEPENDENT_READBACK","PRIVATE_MEDIA","PRODUCT_ATTACHMENT","INDEPENDENT_LEGACY_PATH","TARGET_HOLD")
 
 def need(ok,label):
     if not ok:
@@ -90,6 +90,10 @@ def target_case(transfer,receipt,code):
         need(sha(restored)==manifest["snapshot_sha256"] and sha(local)==args["pair_sha256"]
              and digest([schema,rows,refs,files])==receipt["oracle"],"INDEPENDENT")
         mark("INDEPENDENT_READBACK")
+        from lab.lot05_r30final_registry import opaque_witness
+        with closing(offline._conn(restored,key)) as c:
+            need(digest(opaque_witness(c))==receipt["opaque_oracle"],"OPAQUE_INDEPENDENT")
+        mark("OPAQUE_INDEPENDENT_READBACK")
         if os.name=="nt":
             assert_private_tree(root)
         else:
@@ -150,7 +154,11 @@ def convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,bi
         if os.name!="nt":
             for n in ("data","rehearsal-media","runtime","home"):
                 (target/n).chmod(0o700)
-        receipt={**args,"oracle":digest([schema,rows,refs,files]),"blocker":blockers[0],
+        from lab.lot05_r30final_registry import opaque_witness
+        from backend.services import offline_backup_runtime_lab as offline
+        with closing(offline._conn(source,key)) as c:
+            opaque_oracle=digest(opaque_witness(c))
+        receipt={**args,"oracle":digest([schema,rows,refs,files]),"opaque_oracle":opaque_oracle,"blocker":blockers[0],
                  "binding":binding,"name":name,"plain_sha256":hashlib.sha256(plain).hexdigest(),"legacy":legacy}
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30final_recovery","target",str(transfer)],
             env=env,input=json.dumps({"receipt":receipt,"code":code}),capture_output=True,text=True,

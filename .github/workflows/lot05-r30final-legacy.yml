@@ -37,6 +37,18 @@ jobs:
           git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
           test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_r30_reference_contract.py' 'lab/lot05_r30final_registry.py' 'lab/lot05_r30final_legacy.py' 'lab/lot05_r30final_campaign.py' 'lab/lot05_r30final_recovery.py' '.github/workflows/lot05-r30final-legacy.yml' | sort)"
           python -m py_compile lab/lot05_r30_reference_contract.py lab/lot05_r30final_registry.py lab/lot05_r30final_legacy.py lab/lot05_r30final_campaign.py lab/lot05_r30final_recovery.py
+      - name: Exact tracked source inventory (identifiers only)
+        if: runner.os == 'Linux' && matrix.group == 'convergence'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'R30FINAL_SOURCE_AUDIT_SHA %s\n' "$GITHUB_SHA"
+          # Match only identifier tokens, never source lines or row values.
+          # Search the exact committed tree rather than an incomplete hosted index.
+          git grep -n -o -I -E 'DoctorTriggerHabit|doctor_trigger_habits|context_key|contextKey|meta_json|metaJson' "$GITHUB_SHA" -- '*.py' '*.sql' '*.ts' '*.tsx' '*.js' '*.jsx' '*.rs' '*.mjs' '*.cjs' '*.ps1' '*.json' '*.vue' '*.svelte'
+          git grep -l -I -E 'PartnerSupplier|partner_suppliers' "$GITHUB_SHA" -- '*.py' '*.sql' '*.ts' '*.tsx' '*.js' '*.jsx' '*.rs' '*.mjs' '*.cjs' '*.ps1' '*.json' '*.vue' '*.svelte'
+          printf 'R30FINAL_SOURCE_AUDIT_COMPLETE\n'
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash
