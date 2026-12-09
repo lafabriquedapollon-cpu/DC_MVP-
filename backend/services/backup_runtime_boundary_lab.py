@@ -3,10 +3,41 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
+import threading
 
 from backend.services.backup_orchestration_lab import OperationQuiescence
 
 FLAG="DC_R33_BOUNDARY_LAB"
+_media_lock=threading.RLock()
+_media_runtime=None
+_media_active=0
+
+
+@contextmanager
+def media_writer(*,lease=None):
+    """Guard only the explicit LAB context; no change to ordinary product calls."""
+    global _media_active
+    with _media_lock:
+        runtime=_media_runtime
+        if runtime is None:
+            if os.environ.get(FLAG)=="1" or lease is not None:
+                raise RuntimeError("R33_MEDIA_BOUNDARY_REQUIRED")
+            scope=None
+            token=None
+        else:
+            scope=runtime.writer("media",lease=lease)
+            token=scope.__enter__()
+            _media_active+=1
+    try:
+        yield token
+    finally:
+        if scope is not None:
+            with _media_lock:
+                try:
+                    scope.__exit__(None,None,None)
+                finally:
+                    _media_active-=1
+
 
 class RehearsalRuntimeBoundary:
     def __init__(self):
@@ -64,17 +95,34 @@ class RehearsalRuntimeBoundary:
                 yield session
 
     def stage_attachment(self,binding,data,*,lease=None):
-        with self.writer("media",lease=lease):
+        with self.writer("media",lease=lease) as token:
             from backend.services.acte_attachment_storage import stage_attachment
-            return stage_attachment(binding,data)
+            return stage_attachment(binding,data,_lease=token)
 
     def append_attachment(self,user,aid,data):
         # Hold one root lease across DB and media publication, including close.
         with self.writer("db") as lease:
             with self.db_session(lease=lease) as session:
-                with self.writer("media",lease=lease):
+                with self.writer("media",lease=lease) as token:
                     from backend.services.acte_attachment_storage import append_upload
-                    return append_upload(session,user,aid,data)
+                    return append_upload(session,user,aid,data,_lease=token)
+
+    @contextmanager
+    def protect_media_writers(self):
+        """Register exactly one process-local LAB boundary for attachment entry points."""
+        global _media_runtime
+        self.require()
+        with _media_lock:
+            if _media_runtime is not None or _media_active:
+                raise RuntimeError("R33_MEDIA_BOUNDARY_BUSY")
+            _media_runtime=self
+        try:
+            yield
+        finally:
+            with _media_lock:
+                if _media_runtime is not self or _media_active:
+                    raise RuntimeError("R33_MEDIA_UNDRAINED")
+                _media_runtime=None
 
 
     @contextmanager
