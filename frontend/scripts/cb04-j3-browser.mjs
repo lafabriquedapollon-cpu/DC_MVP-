@@ -114,6 +114,23 @@ try{
      check('result_scroll_exists',await scroll.evaluate(e=>e.clientHeight>0&&e.scrollHeight>=e.clientHeight));
      check('guided_chat_hidden',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===0);
      check('scroll_region_fits',await boxFits(scroll));
+     item.sourceGrid=await briefing.locator('[data-cb04-source-grid]').evaluate(grid=>{
+       const cards=[...grid.querySelectorAll(':scope > section')],bounds=grid.getBoundingClientRect(),region=grid.closest('[aria-busy]').getBoundingClientRect();
+       const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+       const boxes=cards.map(rect),heads=cards.map(c=>rect(c.querySelector('h5')));
+       const gap=parseFloat(getComputedStyle(grid).columnGap),rem=parseFloat(getComputedStyle(document.documentElement).fontSize);
+       const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').filter(t=>parseFloat(t)>0.5).length;
+       const expected=Math.min(3,Math.max(1,Math.floor((bounds.width+gap+0.5)/(15*rem+gap))));
+       const overlap=boxes.some((a,i)=>boxes.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1));
+       return {width:bounds.width,columns,expected,cardOrder:cards.map(c=>c.getAttribute('aria-label')),boxes,heads,regionHeight:region.height,
+         noOverflow:grid.scrollWidth<=grid.clientWidth+1&&cards.every(c=>c.scrollWidth<=c.clientWidth+1),overlap,
+         headingsInitiallyVisible:heads.every(h=>h.top>=region.top-1&&h.bottom<=region.bottom+1&&h.bottom<=innerHeight+1)};
+     });
+     check('source_grid_responsive',item.sourceGrid.columns===item.sourceGrid.expected);
+     check('source_grid_order',JSON.stringify(item.sourceGrid.cardOrder)===JSON.stringify(['Agenda','Impayés du jour','Laboratoire']));
+     check('source_grid_no_clipping_or_overlap',item.sourceGrid.noOverflow&&!item.sourceGrid.overlap);
+     check('wide_grid_all_titles_visible',item.sourceGrid.columns!==3||item.sourceGrid.headingsInitiallyVisible);
+     console.log('CB04_SOURCE_GRID '+name+' '+JSON.stringify(item.sourceGrid));
      await shot(page,name);
      await reach(page,scroll);
      const tail=briefing.getByText('Les échéances laboratoire ne sont pas évaluées.',{exact:true});

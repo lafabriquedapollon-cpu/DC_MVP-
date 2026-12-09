@@ -153,17 +153,19 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     {open&&<div className="mt-2 min-h-0 flex-1 overflow-y-auto space-y-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Résultats du briefing" aria-busy={busy}>
       {busy&&<p className="text-sm">Chargement du briefing…</p>}
       {message&&<p role="alert" className="text-sm">{message}</p>}
+      <div data-cb04-source-grid className="grid items-start gap-2" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))'}}>
       {SOURCES.map(source=>{
         const result=results[source];
         if(!result)return null;
-        return <section key={source} aria-label={TITLES[source]} className="rounded-lg border border-border-main p-2">
+        return <section key={source} aria-label={TITLES[source]} className="min-w-0 rounded-lg border border-border-main p-2">
           <h5 className="text-sm font-semibold">{TITLES[source]}</h5>
           {result.kind==='ready'?<>
             <p className="break-words text-xs text-slate-600 dark:text-slate-300">Source : {TITLES[source]} · <time dateTime={result.snapshot.asOf}>{result.snapshot.asOf.slice(0,16).replace('T',' ')} ({result.snapshot.asOf.slice(-6)==='Z'?'UTC':result.snapshot.asOf.endsWith('Z')?'UTC':result.snapshot.asOf.slice(-6)})</time></p>
-            <dl className="mt-1 space-y-1">{result.snapshot.rows.map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-x-2"><dt className="text-xs">{label}</dt><dd className="text-sm font-semibold tabular-nums break-all">{value}</dd></div>)}</dl>
+            <dl className="mt-1">{result.snapshot.rows.map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-x-2 leading-4"><dt className="min-w-0 break-words text-xs leading-4">{label}</dt><dd className="text-sm leading-4 font-semibold tabular-nums break-all">{value}</dd></div>)}</dl>
           </>:<p className="text-xs">{ERRORS[result.kind]}</p>}
         </section>;
       })}
+      </div>
       <p className="text-xs text-slate-600 dark:text-slate-300">Les échéances laboratoire ne sont pas évaluées.</p>
     </div>}
   </section>;
