@@ -1,12 +1,21 @@
-name: LOT05 R33-B writer and scheduler candidate inventory
+name: LOT05 R33-C operation quiescence and scheduler boundary LAB
 on:
   push:
     branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - backend/services/backup_orchestration_lab.py
 permissions:
   contents: read
+concurrency:
+  group: lot05-r33-convergence
+  cancel-in-progress: false
 jobs:
-  inventory:
-    runs-on: ubuntu-latest
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -19,53 +28,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify frozen R33-A inputs
+      - name: Verify scoped delta and execute contracts
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only 8c559096fee8a68483201a897417f070647d0ac7 HEAD)" = ".github/workflows/lot05-r33-convergence.yml"
-          python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract
-          echo R33B_FROZEN_INPUT_PASS
-      - name: Enumerate AST candidate call sites (no imports or runtime activation)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -B - <<'PY'
-          import ast, collections, pathlib, subprocess
-          paths=subprocess.check_output(["git","ls-files","-z"],text=False).decode("utf-8").split("\0")
-          files=[p for p in paths if p.endswith(".py") and p.startswith(("backend/","desktop/","scripts/"))]
-          assert files and "backend/database.py" in files and "backend/services/daily_scheduler.py" in files
-          db={"commit","flush","execute","executemany","executescript","bulk_save_objects","bulk_insert_mappings","bulk_update_mappings","add","add_all","delete","merge","create_all","drop_all","connect","begin","backup"}
-          media={"write_bytes","write_text","unlink","rmdir","mkdir","makedirs","rename","replace","remove","removedirs","rmtree","copy","copy2","copyfile","copytree","move","link","symlink","truncate","ftruncate","save","writestr","extract","extractall","mkstemp","NamedTemporaryFile","TemporaryDirectory","open"}
-          background={"Timer","Thread","Process","Popen","run_in_executor","to_thread","create_task","add_task","start_daily_scheduler","stop_daily_scheduler","run_daily_backup","backup_active_database","schedule","submit"}
-          categories={"DB_CANDIDATE":db,"FS_CANDIDATE":media,"ASYNC_PROCESS_CANDIDATE":background}
-          counts=collections.Counter()
-          groups=collections.Counter()
-          parse_errors=[]
-          for p in sorted(files):
-              try:
-                  t=ast.parse(pathlib.Path(p).read_bytes(),filename=p)
-              except (SyntaxError,UnicodeError) as e:
-                  parse_errors.append(p)
-                  print("R33_MAP_PARSE_ERROR",p,type(e).__name__)
-                  continue
-              found=collections.defaultdict(set)
-              for node in ast.walk(t):
-                  if not isinstance(node,ast.Call):
-                      continue
-                  name=node.func.attr if isinstance(node.func,ast.Attribute) else node.func.id if isinstance(node.func,ast.Name) else ""
-                  for label,names in categories.items():
-                      if name in names:
-                          found[label].add((node.lineno,name))
-              if found:
-                  group="LAB_TEST_SCRIPT" if ("_lab.py" in p or "/tests/" in p or "/scripts/" in p or p.startswith("scripts/")) else "REVIEW_RUNTIME_CANDIDATE"
-                  groups[group]+=1
-                  for label,points in sorted(found.items()):
-                      counts[label]+=len(points)
-                      print("R33_MAP",group,label,p,"count="+str(len(points)),"sites="+",".join(f"{n}:{s}" for n,s in sorted(points)))
-          print("R33_MAP_SUMMARY files="+str(len(files))+" parse_errors="+str(len(parse_errors))+" "+" ".join(f"{k}={v}" for k,v in sorted(counts.items()))+" "+" ".join(f"{k}={v}" for k,v in sorted(groups.items())))
-          assert not parse_errors and all(counts[k]>0 for k in categories)
-          print("R33_MAP_STATIC_ONLY_KEEP_HOLD")
-          PY
+          test "$(git diff --name-only 7cf98c5516920d9f8294d76644a45c1fe6c339d8 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_orchestration_lab.py' 'lab/lot05_r33_operation_contract.py' | sort)"
+          python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
           git diff --exit-code
+          echo R33C_CONTRACT_ONLY_KEEP_HOLD
