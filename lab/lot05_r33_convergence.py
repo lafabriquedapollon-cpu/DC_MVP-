@@ -360,7 +360,11 @@ def worker():
         with runtime.protect_engine_checkouts(),runtime.protect_media_writers():
             prove_real_writer_drain()
             prove_real_media_drain()
-            replay(runtime=runtime,backup_callback=scheduled)
+            os.environ["DC_R33_BASE_ARCHIVE_LAB"]="1"
+            try:
+                replay(runtime=runtime,backup_callback=scheduled)
+            finally:
+                os.environ.pop("DC_R33_BASE_ARCHIVE_LAB",None)
     finally:
         os.environ.pop(FLAG,None)
     need(BackupService.backup_active_database is actual,"BACKUP_ENTRY_CHANGED")
@@ -402,6 +406,8 @@ def launch():
         expected=["R33_ORDINARY_MEDIA_COMPAT_PASS","R33_CAPTURE_ENTRY_REFUSED_PASS","R33_PREEXISTING_HANDLE_REFUSED_PASS","R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")
         expected.insert(expected.index("R30FINAL_ENTRY_PASS"),"R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")
+        expected.insert(expected.index("R30FINAL_MIXED_PASS"),"R33_BASE_SOURCE_STAGE_PASS")
+        expected.insert(expected.index("R30FINAL_TARGET_HOLD_PASS"),"R33_BASE_TARGET_READBACK_PASS")
         expected.insert(expected.index("R33_DIRECT_MEDIA_REFUSED_PASS"),"R33_SOURCE_FS_REFUSED_PASS")
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
