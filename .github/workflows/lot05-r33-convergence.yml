@@ -4,6 +4,7 @@ on:
     branches: [review/lot05-r33-convergence-20261209]
     paths:
       - lab/lot05_r33_convergence.py
+      - lab/lot05_r30final_recovery.py
 permissions:
   contents: read
 concurrency:
