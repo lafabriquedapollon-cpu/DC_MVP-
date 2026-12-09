@@ -115,13 +115,30 @@ try{
      check('guided_chat_hidden',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===0);
      check('scroll_region_fits',await boxFits(scroll));
      await shot(page,name);
-     await scroll.focus();await page.keyboard.press('End');
-     await sleep(150);
+     await reach(page,scroll);
      const tail=briefing.getByText('Les échéances laboratoire ne sont pas évaluées.',{exact:true});
-     check('last_row_reachable',await tail.evaluate(e=>{
-       const r=e.getBoundingClientRect(),p=e.closest('[aria-busy]').getBoundingClientRect();
-       return r.bottom<=p.bottom+1&&r.top>=p.top-1&&r.bottom<=innerHeight+1;
-     }));
+     const measureTail=()=>tail.evaluate(e=>{
+       const p=e.closest('[aria-busy]'),r=e.getBoundingClientRect(),b=p.getBoundingClientRect();
+       const x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
+       const hit=document.elementFromPoint(x,y);
+       return {focus:document.activeElement===p,scrollTop:p.scrollTop,maxScroll:p.scrollHeight-p.clientHeight,
+         tailTop:r.top,tailBottom:r.bottom,regionTop:b.top,regionBottom:b.bottom,
+         fullyVisible:r.bottom<=b.bottom+1&&r.top>=b.top-1&&r.top>=0&&r.bottom<=innerHeight+1,
+         hit:!!hit&&(hit===e||e.contains(hit))};
+     });
+     item.scrollBefore=await measureTail();
+     check('scroll_keyboard_focus',item.scrollBefore.focus);
+     await page.keyboard.press('End');
+     // One real keyboard event; observe animation settling, never scroll by script or retry the action.
+     const deadline=Date.now()+2000;
+     let sample=await measureTail();
+     while(Date.now()<deadline&&!(sample.focus&&sample.fullyVisible&&sample.hit&&Math.abs(sample.maxScroll-sample.scrollTop)<=1)){
+       await sleep(50);sample=await measureTail();
+     }
+     item.scrollAfter=sample;
+     console.log('CB04_SCROLL_GEOMETRY '+name+' '+JSON.stringify({before:item.scrollBefore,after:sample}));
+     if(!(sample.focus&&sample.fullyVisible&&sample.hit&&Math.abs(sample.maxScroll-sample.scrollTop)<=1))await shot(page,name+'-scroll-failure');
+     check('last_row_reachable',sample.focus&&sample.fullyVisible&&sample.hit&&Math.abs(sample.maxScroll-sample.scrollTop)<=1);
      await shot(page,name+'-scroll');
      if(m.w===1280&&m.theme==='light'){
       scenario='denied';await briefing.getByRole('button',{name:'Actualiser'}).click();
