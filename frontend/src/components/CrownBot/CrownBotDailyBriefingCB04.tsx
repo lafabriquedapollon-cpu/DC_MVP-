@@ -131,6 +131,11 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
       if(active.current===controller){active.current=null;setBusy(false);}
     }
   };
+  const announcement=busy?'Chargement du briefing…':open&&!message&&Object.keys(results).length
+    ? ['Briefing chargé.',...SOURCES.flatMap(source=>{
+      const result=results[source];
+      return result&&result.kind!=='ready'?[TITLES[source]+': '+ERRORS[result.kind]]:[];
+    })].join(' '):'';
   const close=()=>{
     active.current?.abort();active.current=null;
     setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
@@ -140,12 +145,13 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
       <div className="min-w-0"><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
         <p className="text-xs text-slate-600 dark:text-slate-300">Lecture seule · données du cabinet</p></div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" ref={loadButton} disabled={busy||sessionEnded} onClick={()=>void load()} className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60">{open?'Actualiser':'Charger le briefing'}</button>
+        <button type="button" ref={loadButton} disabled={sessionEnded} aria-disabled={busy||sessionEnded} onClick={()=>void load()} className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60 aria-disabled:opacity-60">{open?'Actualiser':'Charger le briefing'}</button>
         {open&&<button type="button" onClick={close} className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Fermer le briefing</button>}
       </div>
     </div>
+    <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>
     {open&&<div className="mt-2 min-h-0 flex-1 overflow-y-auto space-y-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Résultats du briefing" aria-busy={busy}>
-      {busy&&<p role="status" className="text-sm">Chargement du briefing…</p>}
+      {busy&&<p className="text-sm">Chargement du briefing…</p>}
       {message&&<p role="alert" className="text-sm">{message}</p>}
       {SOURCES.map(source=>{
         const result=results[source];
@@ -155,7 +161,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
           {result.kind==='ready'?<>
             <p className="break-words text-xs text-slate-600 dark:text-slate-300">Source : {TITLES[source]} · <time dateTime={result.snapshot.asOf}>{result.snapshot.asOf.slice(0,16).replace('T',' ')} ({result.snapshot.asOf.slice(-6)==='Z'?'UTC':result.snapshot.asOf.endsWith('Z')?'UTC':result.snapshot.asOf.slice(-6)})</time></p>
             <dl className="mt-1 space-y-1">{result.snapshot.rows.map(([label,value])=><div key={label} className="flex flex-wrap justify-between gap-x-2"><dt className="text-xs">{label}</dt><dd className="text-sm font-semibold tabular-nums break-all">{value}</dd></div>)}</dl>
-          </>:<p role="status" className="text-xs">{ERRORS[result.kind]}</p>}
+          </>:<p className="text-xs">{ERRORS[result.kind]}</p>}
         </section>;
       })}
       <p className="text-xs text-slate-600 dark:text-slate-300">Les échéances laboratoire ne sont pas évaluées.</p>

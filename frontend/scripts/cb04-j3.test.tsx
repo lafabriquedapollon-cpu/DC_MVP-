@@ -48,5 +48,20 @@ describe('CB04 component, synthetic transport',()=>{
     await act(async()=>resolve({status:200,data:agenda}));expect(screen.queryByText('Rendez-vous (tous statuts)')).toBeNull();
   });
   it('clears on close and logout',async()=>{render(<CrownBotDailyBriefingCB04/>);start();await done();fireEvent.click(screen.getByRole('button',{name:'Fermer le briefing'}));expect(screen.queryByText('Solde connu')).toBeNull();start();await done();act(()=>window.dispatchEvent(new Event('digitalcrown:desktop-session-exit')));expect(screen.queryByText('Solde connu')).toBeNull();expect((screen.getByRole('button',{name:'Charger le briefing'}) as HTMLButtonElement).disabled).toBe(true)});
+  it('stable live announcement and focus during request, duplicate click ignored',async()=>{
+    let resolve!: (value:unknown)=>void;const pending=new Promise(r=>resolve=r);
+    mocks.get.mockReturnValue(pending);
+    render(<CrownBotDailyBriefingCB04/>);
+    const button=screen.getByRole('button',{name:'Charger le briefing'});
+    button.focus();fireEvent.click(button);
+    expect(document.activeElement).toBe(button);expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('status').textContent).toBe('Chargement du briefing…');
+    fireEvent.click(button);expect(mocks.get).toHaveBeenCalledTimes(3);
+    await act(async()=>resolve({status:403,data:{detail:'SYNTHETIC_PRIVATE'}}));
+    expect(screen.getByRole('status').textContent).toContain('Briefing chargé.');
+    expect(screen.getByRole('status').textContent).toContain('Impayés du jour: Accès non autorisé.');
+    expect(screen.getByRole('status').textContent).not.toContain('SYNTHETIC_PRIVATE');
+    expect(document.activeElement).toBe(button);expect(button.getAttribute('aria-disabled')).toBe('false');
+  });
   it('refresh clears stale values before failure',async()=>{render(<CrownBotDailyBriefingCB04/>);start();await done();mocks.get.mockImplementation(async()=>({status:503,data:{}}));fireEvent.click(screen.getByRole('button',{name:'Actualiser'}));await waitFor(()=>expect(screen.getAllByText('Source indisponible. Réessayez manuellement.')).toHaveLength(3));expect(screen.queryByText('Solde connu')).toBeNull()});
 });
