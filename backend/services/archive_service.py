@@ -250,6 +250,9 @@ class ArchiveService:
     def _resolve_archive_storage_path(self, doc: models.DocumentArchive) -> Path:
         if doc.file_path.startswith("static/archives/") or doc.file_path.startswith("static/documents/"):
             return MEDIA_DIR / doc.file_path.replace("static/", "", 1)
+        if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1":
+            from backend.services.backup_base_archive_lab import resolve_document
+            return resolve_document(doc,get_media_root())
         return BASE_DIR / doc.file_path
 
     def _replace_document_in_place(
