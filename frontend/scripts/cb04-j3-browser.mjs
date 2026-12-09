@@ -112,8 +112,16 @@ try{
      check('no_horizontal_overflow',await briefing.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
      const scroll=briefing.locator('[aria-busy]');
      check('result_scroll_exists',await scroll.evaluate(e=>e.clientHeight>0&&e.scrollHeight>=e.clientHeight));
+     check('guided_chat_hidden',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===0);
+     check('scroll_region_fits',await boxFits(scroll));
      await shot(page,name);
-     await scroll.evaluate(e=>e.scrollTop=e.scrollHeight);
+     await scroll.focus();await page.keyboard.press('End');
+     await sleep(150);
+     const tail=briefing.getByText('Les échéances laboratoire ne sont pas évaluées.',{exact:true});
+     check('last_row_reachable',await tail.evaluate(e=>{
+       const r=e.getBoundingClientRect(),p=e.closest('[aria-busy]').getBoundingClientRect();
+       return r.bottom<=p.bottom+1&&r.top>=p.top-1&&r.bottom<=innerHeight+1;
+     }));
      await shot(page,name+'-scroll');
      if(m.w===1280&&m.theme==='light'){
       scenario='denied';await briefing.getByRole('button',{name:'Actualiser'}).click();
@@ -126,6 +134,8 @@ try{
      }
      await briefing.getByRole('button',{name:'Fermer le briefing'}).click();
      check('close_clears',await briefing.getByText('Rendez-vous (tous statuts)',{exact:true}).count()===0);
+     check('focus_restored',await load.evaluate(e=>document.activeElement===e));
+     check('guided_chat_restored',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===1);
      check('no_background_refresh',calls.length===(m.w===1280&&m.theme==='light'?9:3));
     }
    }finally{await ctx.close();}

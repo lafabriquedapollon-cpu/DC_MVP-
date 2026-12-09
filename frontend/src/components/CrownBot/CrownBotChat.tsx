@@ -135,6 +135,7 @@ export function CrownBotChat({
     && import.meta.env.VITE_CROWN_BOT_CB03_CHAT_ENABLED === 'true';
 
   const dailyBriefingEnabled = import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true';
+  const [briefingExpanded, setBriefingExpanded] = useState(false);
 
   // Chat state
   const [messages, setMessages] = useState<Message[]>([{
@@ -505,7 +506,13 @@ export function CrownBotChat({
       </div>
 
       {dailyBriefingEnabled && user && activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && (
-        <CrownBotDailyBriefingCB04 key={JSON.stringify([ghostScopeKey, user.role, user.permissions, location.pathname])} />
+        <div role={briefingExpanded ? 'tabpanel' : undefined}
+          id={briefingExpanded ? 'cb01-panel-chat' : undefined}
+          aria-labelledby={briefingExpanded ? 'cb01-tab-chat' : undefined}
+          className={briefingExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'shrink-0'}>
+          <CrownBotDailyBriefingCB04 key={JSON.stringify([ghostScopeKey, user.role, user.permissions, location.pathname])}
+            onExpandedChange={setBriefingExpanded} />
+        </div>
       )}
 
       {/* ── TAB: CHAT — Bientôt disponible ── */}
@@ -545,7 +552,9 @@ export function CrownBotChat({
       {activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && guidedChatEnabled && (
         // This is the genuine bottom-right CrownBotChat instance mounted by
         // MainLayout, not a standalone G3 test form or a forged chat history.
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex min-h-0 min-w-0 flex-1 flex-col">
           <CrownBotGuidedConversationG5
             key={`${user?.id ?? 'unknown'}:${employerId ?? 'unknown'}:${location.pathname}`}
@@ -562,7 +571,9 @@ export function CrownBotChat({
         // Clinical safety: route or staff identity changes invalidate a prior
         // patient's scoped read/proposal. A responsive 200% reflow leaves the
         // key unchanged and therefore preserves the unfinished draft.
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex min-h-0 min-w-0 flex-1 flex-col">
           <CrownBotWorkflowPreview
             key={`${user?.id ?? 'unknown'}:${employerId ?? 'unknown'}:${location.pathname}`}
@@ -572,7 +583,9 @@ export function CrownBotChat({
         </div>
       )}
       {activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && !guidedChatEnabled && !zeroLlmPreviewEnabled && (
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex-1 flex flex-col items-center justify-center gap-6 p-8 bg-slate-50/50">
           <div className="relative">
             <div className="w-20 h-20 rounded-[2rem] bg-gradient-to-tr from-primary/20 to-secondary/20 flex items-center justify-center shadow-inner border border-white/60">

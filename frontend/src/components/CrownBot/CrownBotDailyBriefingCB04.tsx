@@ -75,18 +75,19 @@ const ERRORS: Record<Exclude<Result['kind'],'ready'>,string>={
 };
 const codeOf=(e:unknown)=>(e as {response?:{status?:number}})?.response?.status;
 
-export function CrownBotDailyBriefingCB04() {
+export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?: (expanded:boolean)=>void} = {}) {
   const [open,setOpen]=useState(false);
   const [busy,setBusy]=useState(false);
   const [results,setResults]=useState<Results>({});
   const [message,setMessage]=useState('');
   const [sessionEnded,setSessionEnded]=useState(false);
   const active=useRef<AbortController|null>(null);
+  const loadButton=useRef<HTMLButtonElement>(null);
   useEffect(()=>{
     let scope=liveScope();
     const reset=()=>{
       active.current?.abort(); active.current=null;
-      setResults({});setBusy(false);setOpen(false);setMessage('');
+      setResults({});setBusy(false);setOpen(false);setMessage('');onExpandedChange?.(false);
     };
     const unsubscribe=useAuthStore.subscribe(()=>{
       const next=liveScope();
@@ -94,14 +95,14 @@ export function CrownBotDailyBriefingCB04() {
     });
     const exit=()=>{reset();setSessionEnded(true);};
     window.addEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);
-    return ()=>{active.current?.abort();active.current=null;unsubscribe();window.removeEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);};
-  },[]);
+    return ()=>{active.current?.abort();active.current=null;unsubscribe();window.removeEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);onExpandedChange?.(false);};
+  },[onExpandedChange]);
   const load=async()=>{
     const scope=liveScope();
     if(!scope||sessionEnded||active.current)return;
     const controller=new AbortController();
     active.current=controller;
-    setResults({});setMessage('');setOpen(true);setBusy(true);
+    setResults({});setMessage('');setOpen(true);setBusy(true);onExpandedChange?.(true);
     try {
       const entries=await Promise.all(SOURCES.map(async(source):Promise<[Source,Result| 'locked']>=>{
         try {
@@ -132,18 +133,18 @@ export function CrownBotDailyBriefingCB04() {
   };
   const close=()=>{
     active.current?.abort();active.current=null;
-    setBusy(false);setResults({});setMessage('');setOpen(false);
+    setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
   };
-  return <section aria-label="Briefing du jour" className="shrink-0 min-w-0 border-b border-border-main bg-card px-3 py-2">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="min-w-0"><h4 className="text-sm font-bold text-primary">Briefing du jour</h4>
+  return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 py-2`}>
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0"><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
         <p className="text-xs text-slate-600 dark:text-slate-300">Lecture seule · données du cabinet</p></div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy||sessionEnded} onClick={()=>void load()} className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60">{open?'Actualiser':'Charger le briefing'}</button>
+        <button type="button" ref={loadButton} disabled={busy||sessionEnded} onClick={()=>void load()} className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60">{open?'Actualiser':'Charger le briefing'}</button>
         {open&&<button type="button" onClick={close} className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Fermer le briefing</button>}
       </div>
     </div>
-    {open&&<div className="mt-2 max-h-[34vh] overflow-y-auto space-y-2" aria-busy={busy}>
+    {open&&<div className="mt-2 min-h-0 flex-1 overflow-y-auto space-y-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Résultats du briefing" aria-busy={busy}>
       {busy&&<p role="status" className="text-sm">Chargement du briefing…</p>}
       {message&&<p role="alert" className="text-sm">{message}</p>}
       {SOURCES.map(source=>{
