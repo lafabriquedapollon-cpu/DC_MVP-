@@ -53,6 +53,9 @@ def _need(ok,reason):
         raise ValueError(reason)
 
 def _capture():
+    if os.environ.get("DC_R33_BOUNDARY_LAB")=="1":
+        from backend.services.backup_runtime_boundary_lab import require_capture_owner
+        require_capture_owner()
     root,source,media,data,runtime=_guard()
     preserve=_preservation()
     extended=os.environ.get("DC_R30_REFERENCES_LAB")=="1"
