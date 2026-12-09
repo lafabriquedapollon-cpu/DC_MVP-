@@ -22,7 +22,7 @@ def refused(fn,reason):
         need(str(exc)==reason,"REASON")
     else:
         raise AssertionError("R30FINAL_NEGATIVE_ALLOWED")
-def worker(runtime=None):
+def worker(runtime=None,backup_callback=None):
     root=guard()
     need("r28-r30-c-final-" in root.name,"ROOT")
     attempts=network_guard()
@@ -31,6 +31,7 @@ def worker(runtime=None):
     from backend.core.key_material import sqlcipher_passphrase
     from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline,acte_attachment_storage as storage
     from backend.services.backup_service import BackupService
+    capture=backup_callback if backup_callback is not None else BackupService.backup_active_database
     from backend.services.acte_attachment_access import legacy_attachment_path
     from lab.lot05_r24_global import prepare_global
     from lab.lot05_r26_bc import seed_clinical,seed_bc
@@ -78,7 +79,17 @@ def worker(runtime=None):
     png=buf.getvalue()
     if os.name=="nt":
         mkdir(media/"acte-attachments")
-    url=(runtime.stage_attachment(binding,png) if runtime is not None else storage.stage_attachment(binding,png))
+    if runtime is not None:
+        with runtime.db_session() as db:
+            owner=db.get(models.User,a["tenant"])
+            need(owner is not None,"APPEND_OWNER")
+            url,new=storage.append_upload(db,owner,901,png)
+            need(new==[url],"APPEND_REFERENCE")
+            need(storage.read_attachment(binding,url[len(storage.PREFIX):])==(png,"image/png"),"APPEND_READBACK")
+        database.engine.dispose()
+        print("R33_COMBINED_APPEND_PASS",flush=True)
+    else:
+        url=storage.stage_attachment(binding,png)
     n1="acte_902_1893456000_fixture.pdf"
     n2="acte_902_1893456000_fixture.png"
     oldroot=root/"legacy-actes-fixture"
@@ -143,7 +154,7 @@ def worker(runtime=None):
     refused(lambda:references(source,media,key),"R30_LEGACY_UNCAPTURED")
     from backend.services import backup_entry_pair_lab as entry
     entry._guard()
-    fail=BackupService.backup_active_database()
+    fail=capture()
     need(fail["status"]=="FAILED" and fail["backup_filename"] is None and not fail["cabinet_backup_verified"],"DEFAULT")
     mark("LEGACY_DEFAULT_REFUSED")
     held=root/"held-legacy.pdf"
@@ -200,14 +211,14 @@ def worker(runtime=None):
             try:
                 write("UPDATE document_archives SET file_path=?",(historical,))
                 refused(lambda:references(source,media,key),"OFFLINE_LEGACY_REFERENCE")
-                result=BackupService.backup_active_database()
+                result=capture()
                 need(result["status"]=="FAILED" and result["backup_filename"] is None and not result["cabinet_backup_verified"],"ARCHIVE_FAIL_CLOSED")
             finally:
                 shutil.copyfile(saved,source)
         mark("ARCHIVE_LEGACY_REFUSED")
     need(sha(source)==original,"SOURCE_RESET_DB")
     entry._guard()
-    result=BackupService.backup_active_database()
+    result=capture()
     blockers=sorted(populated-offline.REVIEWED)
     need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["blockers"]==blockers and
          all(result.get(n) is False for n in ("cabinet_backup_verified","apply_permitted","boot_permitted","identity_activation")),"ENTRY")
