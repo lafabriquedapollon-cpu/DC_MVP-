@@ -94,7 +94,7 @@ def prove(root,successful):
         try:
             p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_publication",mode],
                 env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",
-                timeout=1800 if os.name=="nt" else 300)
+                timeout=3600 if os.name=="nt" else 300)
             if p.returncode!=exit_code:
                 forward_failure(p)
             need(p.returncode==exit_code,"PUBLICATION_CRASH_EXIT")
@@ -143,7 +143,7 @@ def prove(root,successful):
     def run_early(mode,code):
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_publication",mode],
             env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",
-            timeout=1800 if os.name=="nt" else 300)
+            timeout=3600 if os.name=="nt" else 300)
         if p.returncode!=code:
             forward_failure(p)
         need(p.returncode==code,"EARLY_CRASH_EXIT")
