@@ -1,0 +1,34 @@
+name: CB04 J4 isolated notification contract
+on:
+  push:
+    branches: [review/cb04-j2a-agenda-20261209]
+    paths:
+      - 'frontend/src/components/CrownBot/cb04Notifications.ts'
+      - 'frontend/scripts/cb04-j4*'
+      - '.github/workflows/cb04-j4-contract.yml'
+permissions:
+  contents: read
+jobs:
+  notification-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact isolated scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 2d4a6ecb839481f7d48d047d00be0aa52010297a HEAD
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/cb04Notifications.ts' 'frontend/scripts/cb04-j4.test.ts' 'frontend/scripts/cb04-j4-vitest.config.ts' '.github/workflows/cb04-j4-contract.yml' | sort) <(git diff --name-only 2d4a6ecb839481f7d48d047d00be0aa52010297a HEAD | sort)
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run --config scripts/cb04-j4-vitest.config.ts --reporter verbose
+      - run: npx --no-install vitest run --config scripts/cb04-j3-vitest.config.ts --reporter verbose
+      - run: npx --no-install tsc --noEmit -p tsconfig.app.json
