@@ -1,0 +1,307 @@
+name: LOT05 R33 native mobile signature and deferred PDF LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-mobile-signature.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-mobile-signature
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "6e42fe1af72a0fbe7285f39cc44e51f9eaf667ba"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-mobile-signature.yml"
+          cat > lab/r33_mobile_signature_ci.py <<'PY'
+          import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
+          from pathlib import Path
+          from contextlib import closing,ExitStack,contextmanager
+          import asyncio
+          from concurrent.futures import ThreadPoolExecutor
+          def need(ok,label):
+              if not ok: raise AssertionError("R33_ARCHIVE_"+label)
+          @contextmanager
+          def local_asgi_loop():
+              # CPython on Windows creates an internal loopback socketpair when
+              # constructing the event loop. Establish only that infrastructure
+              # before installing the unchanged network audit hook and importing app.
+              loop=asyncio.new_event_loop()
+              ready=threading.Event()
+              def run():
+                  asyncio.set_event_loop(loop)
+                  try:
+                      loop.call_soon(ready.set)
+                      loop.run_forever()
+                  finally:
+                      loop.run_until_complete(loop.shutdown_asyncgens())
+                      loop.run_until_complete(loop.shutdown_default_executor())
+                      loop.close()
+                      asyncio.set_event_loop(None)
+              thread=threading.Thread(target=run,name="r33-asgi-loop",daemon=True)
+              thread.start()
+              try:
+                  need(ready.wait(10),"LOOP_READY")
+                  yield loop
+              finally:
+                  loop.call_soon_threadsafe(loop.stop)
+                  thread.join(30)
+                  need(not thread.is_alive() and loop.is_closed(),"LOOP_CLEANUP")
+          def worker():
+              from lab.lot05_r22_iam import guard
+              root=guard()
+              with local_asgi_loop() as loop:
+                  exercise_http(root,loop)
+              print("R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS",flush=True)
+          def exercise_http(root,loop):
+              import base64,io,uuid,json
+              from datetime import datetime,timedelta
+              from PIL import Image,ImageDraw
+              from lab.lot05_r22_iam import network_guard
+              attempts=network_guard()
+              from backend.main import app,_license_cache
+              from backend import database,models
+              from backend.routers import mobile
+              from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG,HTTP_FLAG
+              from backend.services.backup_pair_lab import _open_db
+              from backend.core.key_material import sqlcipher_passphrase
+              from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
+              from backend.services.daily_scheduler import create_rehearsal_backup_boundary
+              import httpx,fitz
+              # Legacy signature path is relative. All writes must stay inside disposable root.
+              os.chdir(root)
+              source=root/"fresh-rehearsal.db"
+              media=root/"rehearsal-media"
+              key=sqlcipher_passphrase()
+              orig=media/"archives"/"r33-mobile"
+              orig.mkdir(parents=True,exist_ok=False)
+              img=Image.new("RGBA",(96,64),(255,255,255,0))
+              ImageDraw.Draw(img).line([(8,40),(25,10),(45,50),(80,20)],fill=(0,0,0,255),width=4)
+              buf=io.BytesIO()
+              img.save(buf,format="PNG")
+              signature="data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode("ascii")
+              with fitz.open() as pdf:
+                  pdf.new_page().insert_text((72,72),"SYNTHETIC UNSIGNED")
+                  unsigned=pdf.tobytes()
+              digest=hashlib.sha256(unsigned).hexdigest()
+              files=[]
+              with database.SessionLocal() as db:
+                  a=_make_user(db,"r33-mobile-a@example.invalid")
+                  b=_make_user(db,"r33-mobile-b@example.invalid")
+                  a.license_expires_at=b.license_expires_at=datetime.utcnow()+timedelta(days=30)
+                  ids=[]
+                  tokens=[]
+                  for owner,label in ((a,"A"),(b,"B")):
+                      p=_make_patient(db,owner.id,"MOBILE"+label)
+                      db.add(models.CabinetConfig(owner_id=owner.id,nom_cabinet="SYNTHETIC"))
+                      d=uuid.uuid4().hex
+                      db.add(models.MobilePairedDevice(device_id=d,user_id=owner.id,employer_id=owner.id,
+                          client_public_key_hex="04"+"0"*128,refresh_jti=uuid.uuid4().hex))
+                      tokens.append(mobile._create_mobile_jwt(owner.id,"DENTISTE",owner.id,d))
+                      fp=orig/(label+".pdf")
+                      fp.write_bytes(unsigned)
+                      files.append(fp)
+                      record=models.DocumentArchive(patient_id=p.id,uploaded_by_id=owner.id,
+                          document_type=models.DocumentType.DEVIS,filename=fp.name,original_filename=fp.name,
+                          document_group_id=uuid.uuid4().hex,file_path=str(fp),file_hash=digest,
+                          file_size=len(unsigned),clinical_data={"items":[{"acte":"SYNTHETIC","dent":"11","prix_unitaire":100.0}]})
+                      db.add(record);db.flush()
+                      ids.append((owner.id,record.id))
+                  db.commit()
+              database.engine.dispose()
+              (aid,adoc),(bid,bdoc)=ids
+              def rows():
+                  with closing(_open_db(source,key)) as c:
+                      return c.execute("SELECT id,file_path,file_hash,file_size,clinical_data FROM document_archives ORDER BY id").fetchall()
+              def signatures():
+                  return sorted((root/"static"/"uploads"/"signatures").glob("*.png"))
+              before=rows()
+              need(len(before)==2 and all(p.read_bytes()==unsigned for p in files),"BASELINE_DOCS")
+              def unchanged():
+                  return rows()==before and not signatures() and all(p.is_file() and p.read_bytes()==unsigned for p in files)
+              def req(doc,token=None,body=None):
+                  headers={"Authorization":"Bearer "+token} if token else {}
+                  async def invoke():
+                      async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver",trust_env=False) as client:
+                          return await client.post(f"/api/mobile/documents/{doc}/sign",headers=headers,json={"signature_base64":signature if body is None else body})
+                  return asyncio.run_coroutine_threadsafe(invoke(),loop).result(timeout=90)
+              need(not app.dependency_overrides,"NO_OVERRIDES")
+              os.environ[FLAG]="1"
+              os.environ[HTTP_FLAG]="1"
+              rt=RehearsalRuntimeBoundary()
+              try:
+                  with rt.protect_http_sessions():
+                      need(req(bdoc,tokens[0]).status_code==403,"TENANT")
+                      need(req(adoc,tokens[0],"not-a-png").status_code==422,"BAD_SIGNATURE")
+                      need(unchanged(),"DENIED_MUTATION")
+                      print("R33_ARCHIVE_MOBILE_AUTH_NEGATIVES_PASS",flush=True)
+                      need(_license_cache.get(f"mobile-user:{aid}",(None,))[0] is True and f"mobile-user:{bid}" not in _license_cache,"CACHE_PRE")
+                      def probe():
+                          warm=req(adoc,tokens[0])
+                          cold=req(bdoc,tokens[1])
+                          need(warm.status_code==503 and warm.json()["detail"]=="R33_HTTP_CAPTURE_BUSY","WARM")
+                          need(cold.status_code==403 and cold.json()["detail"]=="LICENSE_STATUS_UNAVAILABLE","COLD")
+                          need(f"mobile-user:{bid}" not in _license_cache,"COLD_NOT_CACHED")
+                          need(unchanged(),"CAPTURE_MUTATION")
+                          print("R33_ARCHIVE_MOBILE_CAPTURE_REFUSALS_PASS",flush=True)
+                          return "KEEP_HOLD"
+                      boundary=create_rehearsal_backup_boundary(rt,probe,drain_timeout=60)
+                      need(boundary.run_once()=="KEEP_HOLD","CAPTURE")
+                      need(req(adoc,tokens[1]).status_code==403 and unchanged(),"RECOVERY_RBAC")
+                      need(_license_cache.get(f"mobile-user:{bid}",(None,))[0] is True,"RECOVERY_LICENSE")
+                      print("R33_ARCHIVE_MOBILE_RECOVERY_RBAC_PASS",flush=True)
+                      response=req(adoc,tokens[0])
+                      need(response.status_code==200 and response.json().get("signed") is True,"SIGN_RESPONSE")
+                      rr=rows()
+                      own=rr[0]
+                      other=rr[1]
+                      need(own[0]==adoc and other==before[1] and files[1].read_bytes()==unsigned,"TENANT_PERSISTENCE")
+                      data=json.loads(own[4])
+                      need(data.get("signed") is True and len(signatures())==1,"SIGN_PERSISTENCE")
+                      sig=(root/str(data["signature_path"])).resolve(strict=True)
+                      need(sig==signatures()[0].resolve(strict=True) and sig.is_relative_to(root),"SIGN_PATH")
+                      with Image.open(sig) as decoded:
+                          need(decoded.format=="PNG" and decoded.size==(96,64),"SIGN_PNG")
+                      print("R33_ARCHIVE_MOBILE_SIGN_PERSISTED_PASS",flush=True)
+                      fp=Path(own[1]).resolve(strict=True)
+                      need(fp.is_relative_to(root) and fp.is_file(),"PDF_PATH")
+                      content=fp.read_bytes()
+                      with fitz.open(stream=content,filetype="pdf") as pdf:
+                          need(pdf.page_count>=1,"PDF_PARSE")
+                      # Characterize rather than accept the legacy mismatch.
+                      if fp==files[0] and content==unsigned:
+                          print("R33_ARCHIVE_MOBILE_PDF_ORIGINAL_RETAINED",flush=True)
+                      elif hashlib.sha256(content).hexdigest()!=own[2] or len(content)!=own[3]:
+                          print("R33_ARCHIVE_MOBILE_PDF_METADATA_MISMATCH",flush=True)
+                      else:
+                          print("R33_ARCHIVE_MOBILE_PDF_METADATA_MATCH",flush=True)
+                      if sig.is_relative_to(media):
+                          print("R33_ARCHIVE_MOBILE_SIGNATURE_INSIDE_MEDIA",flush=True)
+                      else:
+                          print("R33_ARCHIVE_MOBILE_SIGNATURE_OUTSIDE_MEDIA",flush=True)
+                      snapshot=rows()
+                      need(req(adoc,tokens[0]).status_code==409 and rows()==snapshot and len(signatures())==1,"REPLAY")
+                      need(not attempts and not app.dependency_overrides,"FINAL")
+                      print("R33_ARCHIVE_MOBILE_REPLAY_NO_NETWORK_KEEP_HOLD",flush=True)
+              finally:
+                  os.environ.pop(HTTP_FLAG,None)
+                  os.environ.pop(FLAG,None)
+                  database.engine.dispose()
+
+          def launch():
+              from lab.lot05_j44full_windows_envelope import environment
+              need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+              root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))).resolve(strict=True)
+              try:
+                  if os.name=="nt":
+                      from backend.services.windows_pair_acl_lab import protect_new_root
+                      protect_new_root(root)
+                  env=environment(root,True)
+                  if os.name!="nt":
+                      for name in ("data","rehearsal-media","runtime","home"): (root/name).chmod(0o700)
+                  p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  marker="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
+                  need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
+                  print(marker,flush=True)
+                  p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  expected=["R33_ARCHIVE_MOBILE_AUTH_NEGATIVES_PASS","R33_ARCHIVE_MOBILE_CAPTURE_REFUSALS_PASS","R33_ARCHIVE_MOBILE_RECOVERY_RBAC_PASS","R33_ARCHIVE_MOBILE_SIGN_PERSISTED_PASS","R33_ARCHIVE_MOBILE_REPLAY_NO_NETWORK_KEEP_HOLD","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  pdf_states={"R33_ARCHIVE_MOBILE_PDF_ORIGINAL_RETAINED","R33_ARCHIVE_MOBILE_PDF_METADATA_MISMATCH","R33_ARCHIVE_MOBILE_PDF_METADATA_MATCH"}
+                  sig_states={"R33_ARCHIVE_MOBILE_SIGNATURE_INSIDE_MEDIA","R33_ARCHIVE_MOBILE_SIGNATURE_OUTSIDE_MEDIA"}
+                  for labels in (pdf_states,sig_states):
+                      found=[x for x in p.stdout.splitlines() if x in labels]
+                      for x in found: print(x,flush=True)
+                      if p.returncode==0: need(len(found)==1,"CHARACTERIZATION")
+                  observed=[x for x in p.stdout.splitlines() if x in expected]
+                  for x in observed: print(x,flush=True)
+                  for x in p.stderr.splitlines():
+                      if re.fullmatch(r"R33_ARCHIVE_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_ARCHIVE_[A-Z_]+)",x): print(x,flush=True)
+                  need(p.returncode==0 and observed==expected,"WORKER")
+              finally:
+                  shutil.rmtree(root)
+                  need(not root.exists(),"CLEANUP")
+                  print("R33_ARCHIVE_CLEANUP_PASS",flush=True)
+          if __name__=="__main__":
+              try:
+                  if sys.argv[1:]==["worker"]: worker()
+                  elif len(sys.argv)==1: launch()
+                  else: raise AssertionError("R33_ARCHIVE_ARGS")
+              except BaseException as e:
+                  import traceback
+                  for f in traceback.extract_tb(e.__traceback__):
+                      n=Path(f.filename).name
+                      if re.fullmatch(r"[a-z_0-9]+\.py",n): print("R33_ARCHIVE_SAFE_FRAME "+n+" "+str(f.lineno),file=sys.stderr,flush=True)
+                  print("R33_ARCHIVE_SAFE_ERROR "+type(e).__name__,file=sys.stderr,flush=True)
+                  if re.fullmatch(r"R33_ARCHIVE_[A-Z_]+",str(e)): print("R33_ARCHIVE_SAFE_REASON "+str(e),file=sys.stderr,flush=True)
+                  sys.exit(1)
+          PY
+          python -m py_compile lab/r33_mobile_signature_ci.py backend/main.py
+          echo R33_ARCHIVE_EXACT_DELTA_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.r33_mobile_signature_ci
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.r33_mobile_signature_ci
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
