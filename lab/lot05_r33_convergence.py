@@ -38,6 +38,7 @@ def worker():
     successful=[]
     failed=[]
     direct_refusals=[]
+    direct_media_refusals=[]
     drained_writer=[]
     callback_budget=1800 if os.name=="nt" else 600
     def archive_hashes():
@@ -70,6 +71,16 @@ def worker():
                     raise AssertionError("R33_WRITER_ADMITTED")
             except RuntimeError as exc:
                 need(str(exc)=="R31_WRITER_BLOCKED","WRITER_REASON")
+        from backend.services import acte_attachment_storage as storage
+        for direct in (lambda:storage.stage_attachment((1,1,1),b""),
+                       lambda:storage.append_upload(None,None,1,b"")):
+            try:
+                direct()
+            except RuntimeError as exc:
+                need(str(exc)=="R31_WRITER_BLOCKED","DIRECT_MEDIA_REASON")
+                direct_media_refusals.append(1)
+            else:
+                raise AssertionError("R33_DIRECT_MEDIA_ADMITTED")
         # Exercise actual adapter entry points, not only the abstract gate.
         for attempt in (lambda:runtime.stage_attachment((1,1,1),b""),):
             try:
@@ -199,16 +210,82 @@ def worker():
         offline._sidecars(source)
         print("R33_WRITER_PREFLIGHT_PASS",flush=True)
 
+    def prove_real_media_drain():
+        from backend.services import acte_attachment_storage as storage
+        from PIL import Image
+        import io
+        ready=threading.Event()
+        release=threading.Event()
+        done=threading.Event()
+        errors=[]
+        outcome=[]
+        results=[]
+        binding=(1,1,901)
+        buf=io.BytesIO()
+        Image.new("RGB",(16,16),(40,80,120)).save(buf,format="PNG")
+        payload=buf.getvalue()
+        folder=media/"acte-attachments"
+        need(not folder.exists(),"MEDIA_PREFLIGHT_EMPTY")
+        def holder():
+            try:
+                with runtime.writer("media") as lease:
+                    ready.set()
+                    need(release.wait(15),"MEDIA_WRITER_RELEASE")
+                    # Real public entry under an already admitted operation,
+                    # including write, fsync and authenticated readback.
+                    outcome.append(storage.stage_attachment(binding,payload,_lease=lease))
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+        def probe():
+            need(len(outcome)==1,"MEDIA_WRITER_OUTCOME")
+            name=outcome[0][len(storage.PREFIX):]
+            need(storage.read_attachment(binding,name)==(payload,"image/png"),"MEDIA_WRITER_READBACK")
+            return "HOLD"
+        def observe(value):
+            results.append(value)
+            done.set()
+        timer=create_rehearsal_backup_boundary(runtime,probe,drain_timeout=15,
+                                              initial=0,interval=86400,on_result=observe)
+        t=threading.Thread(target=holder)
+        t.start()
+        try:
+            need(ready.wait(10) and not errors,"MEDIA_WRITER_READY")
+            need(timer.start(),"MEDIA_TIMER_START")
+            with gate._cv:
+                need(gate._cv.wait_for(lambda:gate._capture,timeout=5),"MEDIA_DRAIN_GATE")
+                need(bool(gate._leases) and not done.is_set(),"MEDIA_DRAIN_WAIT")
+            release.set()
+            t.join(16)
+            need(not t.is_alive() and not errors and len(outcome)==1,"MEDIA_WRITER_DRAINED")
+            need(done.wait(15) and results==["HOLD"],"MEDIA_PROBE_RESULT")
+        finally:
+            release.set()
+            t.join(16)
+            need(timer.stop(timeout=30),"MEDIA_TIMER_STOP")
+        # Remove only the preflight-owned encrypted file and empty directory,
+        # before the reference campaign computes its immutable source oracle.
+        name=outcome[0][len(storage.PREFIX):]
+        target,_=storage._location(binding,name)
+        need(target.parent==folder and set(folder.iterdir())=={target},"MEDIA_FIXTURE_SCOPE")
+        target.unlink()
+        folder.rmdir()
+        need(not folder.exists(),"MEDIA_PREFLIGHT_CLEANUP")
+        print("R33_MEDIA_PREFLIGHT_PASS",flush=True)
+
     BackupService.backup_active_database=staticmethod(scheduled)
     try:
-        with runtime.protect_engine_checkouts():
+        with runtime.protect_engine_checkouts(),runtime.protect_media_writers():
             prove_real_writer_drain()
+            prove_real_media_drain()
             replay(runtime=runtime)
     finally:
         BackupService.backup_active_database=staticmethod(actual)
         os.environ.pop(FLAG,None)
     need(len(successful)==2 and len(failed)==3,"STATUS")
     need(len(direct_refusals)==11 and drained_writer==[1],"DIRECT_DB_PROOF")
+    need(len(direct_media_refusals)==10,"DIRECT_MEDIA_PROOF")
+    print("R33_DIRECT_MEDIA_REFUSED_PASS",flush=True)
     print("R33_DIRECT_ENGINE_DRAIN_PASS",flush=True)
     before=archive_hashes()
     need(all(filename in before for _,filename in successful),"OLD_PAIR")
@@ -239,7 +316,7 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R33_WRITER_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
