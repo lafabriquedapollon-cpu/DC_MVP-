@@ -8,7 +8,7 @@ permissions:
 jobs:
   synthetic-http:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,11 +16,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install minimal pinned HTTP and ORM dependencies
+      - name: Install native runtime prerequisites
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+      - name: Install canonical backend dependencies in isolated venv
+        run: |
+          set -euo pipefail
           python -m venv "$RUNNER_TEMP/cb04-http-venv"
-          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2 fastapi==0.115.6 httpx==0.28.1 pydantic==2.6.3 pydantic-settings==2.2.1 python-jose==3.5.0 passlib==1.7.4 python-dotenv==1.2.1 python-multipart==0.0.22 email-validator==2.3.0
+          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
       - name: Execute isolated HTTP lab (no external network or product startup)
         shell: bash
         run: |
@@ -44,6 +51,9 @@ jobs:
           export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
           export SECRET_KEY="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
           export CABINET_MASTER_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
           export CB04_SYNTHETIC_HTTP_LAB=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
           test "$(ip -o link show | wc -l)" -eq 1
           "$CB04_PYTHON" -m pytest -vv lab/test_cb04_j2a_http.py
