@@ -137,6 +137,10 @@ def _capture():
                 _need(len(owners)==1,"R27_CABINET")
                 cabinet=pair._identity(owners[0][0])
                 refs,files=reference_inventory(source,media)
+                if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1":
+                    from backend.services.backup_base_archive_lab import validate_source
+                    base_witness=validate_source(lock,media)
+                    _need(bool(base_witness) and all(files.get(k)==v for k,v in base_witness.items()),"R33_BASE_ARCHIVE_SOURCE")
                 with stage.open("xb") as out:
                     owned_db=True
                     with source.open("rb") as src:
@@ -187,6 +191,8 @@ def _capture():
                     _need(receipt["status"]==("LAB_RECOVERY_WINDOWS_READBACK_VERIFIED" if os.name=="nt" else "LAB_RECOVERY_ENVELOPE_VERIFIED")
                           and receipt["pair_sha256"]==result["sha256"]
                           and receipt["cabinet_recovery_verified"] is False,"R29_ENVELOPE")
+                if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1":
+                    _need(validate_source(lock,media)==base_witness,"R33_BASE_ARCHIVE_CHANGED")
                 if preserve:
                     # Derived report bound to verified archive hash, not a receipt.
                     return {"status":"LAB_PRESERVATION_VERIFIED","backup_scope":"LAB_EVIDENCE_ONLY",
