@@ -33,14 +33,14 @@ try {
   const page=ctx.pages()[0]||await ctx.newPage();
   await page.addInitScript(()=>{
     // Diagnostic only: never synthesize events, change focus or record typed text.
-    const trace=[];
+    const trace=[];let sequence=0;
     Object.defineProperty(window,'__cb03NativeTrace',{value:trace});
     const target=e=>({tag:e?.tagName||'',id:e?.id||'',type:e?.getAttribute?.('type')||'',
       marker:e?.getAttribute?.('data-cb03-focus')||'',
       checked:e?.type==='checkbox'?e.checked:undefined});
     for(const name of ['keydown','keyup','focusin','change'])document.addEventListener(name,e=>{
       if((name==='keydown'||name==='keyup')&&!['Tab','Enter',' ','Shift','End','Home'].includes(e.key))return;
-      trace.push({event:name,key:e.key,shift:e.shiftKey,trusted:e.isTrusted,target:target(e.target),active:target(document.activeElement)});
+      trace.push({sequence:++sequence,event:name,key:e.key,shift:e.shiftKey,trusted:e.isTrusted,target:target(e.target),active:target(document.activeElement),inResults:e.target===document.querySelector('[aria-label="Résultats du briefing"]')});
       if(trace.length>100)trace.shift();
     },true);
   });
@@ -108,28 +108,30 @@ public static class CB03NativeInput {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int v);
  static void Edge(ushort vk,bool up) {
-   INPUT i=new INPUT(); i.type=1; i.u.ki.wVk=vk; i.u.ki.dwFlags=up?2u:0u;
+   INPUT i=new INPUT(); i.type=1; i.u.ki.wVk=vk; i.u.ki.dwFlags=(up?2u:0u)|((vk==0x2D||vk==0x23||vk==0x24)?1u:0u);
    if(SendInput(1,new INPUT[]{i},Marshal.SizeOf(typeof(INPUT)))!=1)
      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"SendInput");
  }
- public static void Tap(ushort vk,bool shift) {
-   if((GetAsyncKeyState(0x10)&0x8000)!=0||(GetAsyncKeyState(0x11)&0x8000)!=0||(GetAsyncKeyState(0x12)&0x8000)!=0)
+ public static void Tap(ushort vk,bool shift,bool nvda) {
+   if((GetAsyncKeyState(0x10)&0x8000)!=0||(GetAsyncKeyState(0x11)&0x8000)!=0||(GetAsyncKeyState(0x12)&0x8000)!=0||(GetAsyncKeyState(0x2D)&0x8000)!=0)
      throw new InvalidOperationException("Unexpected held modifier");
-   if(shift)Edge(0x10,false);
-   try {Edge(vk,false);Thread.Sleep(90);Edge(vk,true);}
-   finally {if(shift)Edge(0x10,true);}
+   if(shift&&nvda)throw new InvalidOperationException("Unexpected modifier combination");
+   ushort modifier=shift?(ushort)0x10:nvda?(ushort)0x2D:(ushort)0;
+   if(modifier!=0){Edge(modifier,false);Thread.Sleep(60);}
+   try {Edge(vk,false);try{Thread.Sleep(90);}finally{Edge(vk,true);}}
+   finally {if(modifier!=0)Edge(modifier,true);}
  }
 }`;
   const keyTrace = async()=>page.evaluate(()=>window.__cb03NativeTrace?.slice(-24)||[]);
   async function send(keys) {
-    const codes={'{TAB}':9,'+{TAB}':9,'{ENTER}':13,' ':32,'{END}':35};
+    const codes={'{TAB}':9,'+{TAB}':9,'{ENTER}':13,' ':32,'{END}':35,'{NVDA+F2}':113};
     assert(Object.hasOwn(codes,keys),'Unknown native key');
     const beforeFocus=await focus();
     const beforeTrace=await keyTrace();
     const raw=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+nativeSource+"\n'@\n"+
       "function IsLabForeground { $h=[CB03NativeInput]::GetForegroundWindow(); [uint32]$id=0; [CB03NativeInput]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB03NativeInput]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('CB04 J3 MainLayout LAB')) }; "+
       "if(-not (IsLabForeground)){throw 'LAB not foreground before SendInput'}; "+
-      "[CB03NativeInput]::Tap("+codes[keys]+","+(keys==='+{TAB}'?'$true':'$false')+"); "+
+      "[CB03NativeInput]::Tap("+codes[keys]+","+(keys==='+{TAB}'?'$true':'$false')+","+(keys==='{NVDA+F2}'?'$true':'$false')+"); "+
       "if(-not (IsLabForeground)){throw 'LAB lost foreground after SendInput'}; @{pre=$true;after=$true;sent=$true;transport='Win32 SendInput'}|ConvertTo-Json -Compress");
     const native=JSON.parse(raw.trim());
     await sleep(450);
@@ -137,6 +139,7 @@ public static class CB03NativeInput {
     report.diagnostics.push(diag);
     console.log('CB04_J3_NATIVE_FOCUS_NATIVE='+JSON.stringify(diag));
     assert.equal(native.sent,true);
+    return diag;
   }
 
   const logPath=process.env.CB02_NVDA_LOG;
@@ -289,12 +292,20 @@ public static class CB03NativeInput {
       check('results_focus_visible',await active(results)&&await hit(results));
       await announced(checkpoint,'Résultats du briefing',stage+'-results-focus');
       item.scrollBefore=await geometry();
-      // NVDA can intercept End in browse mode; test actual native key, not DOM scroll.
-      await send('{END}');
+      // NVDA browse mode consumes End. Use its documented one-shot pass-through
+      // (Insert+F2), not sleep mode, disabling NVDA, a DOM scroll or a repeated End.
+      // https://download.nvaccess.org/releases/2026.3beta2/documentation/keyCommands.html
+      await send('{NVDA+F2}');
+      const end=await send('{END}');
+      const lastSequence=end.beforeTrace.at(-1)?.sequence??0;
+      const received=end.afterTrace.some(e=>e.sequence>lastSequence&&e.event==='keydown'&&e.key==='End'&&e.trusted&&e.inResults);
+      item.endDelivered=received;
+      check('trusted_end_delivered_to_results',received);
       const deadline=Date.now()+2500;
       let g=await geometry();
       while(Date.now()<deadline&&!(g.focus&&g.visible&&g.hit&&Math.abs(g.scrollTop-g.maxScroll)<=1)){await sleep(50);g=await geometry();}
       item.scrollAfter=g;
+      console.log('CB04_NATIVE_SCROLL '+stage+' '+JSON.stringify({before:item.scrollBefore,after:g,endDelivered:item.endDelivered}));
       check('last_row_reachable',g.focus&&g.visible&&g.hit&&Math.abs(g.scrollTop-g.maxScroll)<=1);
       await nativeShot(stage+'-end',factor);
       scenario='denied';
