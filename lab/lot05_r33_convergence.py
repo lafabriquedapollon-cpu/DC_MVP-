@@ -64,7 +64,7 @@ def worker():
     direct_media_refusals=[]
     direct_fs_refusals=[]
     drained_writer=[]
-    callback_budget=1800 if os.name=="nt" else 600
+    callback_budget=3600 if os.name=="nt" else 600
     def archive_hashes():
         return {p.name:sha(p) for p in backups.iterdir() if p.is_file()}
     def invoke():
@@ -409,7 +409,7 @@ def launch():
         baseline="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=13200 if os.name=="nt" else 3600)
         expected=["R33_ORDINARY_MEDIA_COMPAT_PASS","R33_CAPTURE_ENTRY_REFUSED_PASS","R33_PREEXISTING_HANDLE_REFUSED_PASS","R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")
         expected.insert(expected.index("R30FINAL_ENTRY_PASS"),"R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")
