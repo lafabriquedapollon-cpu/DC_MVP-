@@ -225,6 +225,17 @@ def store_clinical_asset_bytes(
     to the same opaque content-addressed storage key. Different tenants always map to
     different HMAC namespaces and AES-GCM AAD domains, even when plaintext is identical.
     """
+    from backend.services.backup_runtime_boundary_lab import media_writer
+    with media_writer():
+        return _store_clinical_asset_bytes(
+            db, employer_id=employer_id, patient_id=patient_id,
+            asset_id=asset_id, content=content, media_root=media_root)
+
+
+def _store_clinical_asset_bytes(
+    db: Session, *, employer_id: int, patient_id: int, asset_id: int,
+    content: bytes, media_root: Optional[Path] = None,
+) -> ClinicalAssetStoreResult:
     employer_id = int(employer_id)
     patient_id = int(patient_id)
     asset_id = int(asset_id)
