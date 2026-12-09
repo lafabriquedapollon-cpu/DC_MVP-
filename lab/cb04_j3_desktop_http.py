@@ -19,7 +19,7 @@ exact_delta(BASE,R3,{"lab/cb04_j3_desktop_http.py",".github/workflows/cb04-j3-de
 R5="2d4a6ecb839481f7d48d047d00be0aa52010297a"
 assert subprocess.run(["git","merge-base","--is-ancestor",R5,"HEAD"],check=False).returncode==0
 exact_delta(R3,R5,{"frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j3-browser.mjs",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/CrownBotChat.tsx","frontend/scripts/cb04-j3-native.mjs"})
-exact_delta(R5,"HEAD",{"frontend/src/components/CrownBot/cb04Notifications.ts","frontend/scripts/cb04-j4.test.ts","frontend/scripts/cb04-j4-vitest.config.ts",".github/workflows/cb04-j4-contract.yml","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j4-ui.test.tsx",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/cb04BriefingProjection.ts","frontend/scripts/cb04-j4-browser.mjs",".github/workflows/cb04-j4-browser.yml"})
+exact_delta(R5,"HEAD",{"frontend/src/components/CrownBot/cb04Notifications.ts","frontend/scripts/cb04-j4.test.ts","frontend/scripts/cb04-j4-vitest.config.ts",".github/workflows/cb04-j4-contract.yml","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j4-ui.test.tsx",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/cb04BriefingProjection.ts","frontend/scripts/cb04-j4-browser.mjs",".github/workflows/cb04-j4-browser.yml","frontend/scripts/cb04-j3-native.mjs"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -341,7 +341,7 @@ def check_lab(r,counts,unassigned,remakes,label):
 from contextlib import ExitStack
 from playwright.sync_api import sync_playwright, expect
 report["verdict"]="RED"
-report["browser"]={"scope":"Actual MainLayout and CrownBotChat; genuine login and workstation enrollment via HTTP, browser auth/me, real briefing responses. No full LoginPage or ProtectedRoute; headless Chrome, lifespan off. External requests and unrelated writes blocked, no response mocks.","scenarios":[],"screenshots":[]}
+report["browser"]={"notificationScenarios":[],"scope":"J4 ON; Actual MainLayout and CrownBotChat; genuine login and workstation enrollment via HTTP, browser auth/me, real briefing responses. No full LoginPage or ProtectedRoute; headless Chrome, lifespan off. External requests and unrelated writes blocked, no response mocks.","scenarios":[],"screenshots":[]}
 evidence=root/"browser-evidence"
 evidence.mkdir()
 front="http://127.0.0.1:5173"
@@ -451,10 +451,37 @@ def open_browser(browser,base,clients,label):
         stage(label+"_ERROR_CONTEXT_CLOSE")
         ctx.close();raise
 
+NOTICE_LABELS={PATH:"Rendez-vous en salle d’attente",DEBTS:"Patients avec impayé",LAB:"Travaux sans laboratoire affecté"}
+def notification_region(panel):
+    return panel.get_by_role("region",name="Notifications du briefing",exact=True)
+def notification_opt(panel):
+    return notification_region(panel).get_by_role("checkbox",name="Notifications de cette consultation")
+def verify_notifications(panel,responses,label,active,hidden=()):
+    region=notification_region(panel)
+    if any(r.status==423 for r in responses):
+        need(region.count()==0,label+"_J4_LOCK_CLEARS")
+        return
+    expect(notification_opt(panel)).to_be_checked(checked=active)
+    expected_notices={}
+    if active:
+        for r in responses:
+            if r.status!=200:continue
+            path=urlsplit(r.url).path
+            data=r.json()
+            count=data["status_counts"].get("EN_S_ATTENTE",0) if path==PATH else data["patients_with_debt"] if path==DEBTS else data["unassigned_open_jobs"]
+            if count>0 and path not in hidden:expected_notices[path]=(count,data["as_of"])
+    expect(region.get_by_role("group")).to_have_count(len(expected_notices))
+    for path,(count,as_of) in expected_notices.items():
+        group=region.get_by_role("group",name=NOTICE_LABELS[path],exact=True)
+        expect(group.get_by_text(f"{NOTICE_LABELS[path]} : {count}",exact=True)).to_have_count(1)
+        expect(group.locator("time")).to_have_attribute("datetime",as_of)
+    need("SYNTHETIC_PRIVATE" not in region.inner_text() and "CB04-" not in region.inner_text(),label+"_J4_PROJECTION")
+    report["browser"]["notificationScenarios"].append({"name":label,"count":len(expected_notices),"active":active})
 def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,first=False):
     stage(label+"_ORACLE_BEFORE")
     calls.clear();responses.clear()
     before=snapshot()
+    notice_active=False if first else (notification_opt(panel).is_checked() if notification_region(panel).count() else False)
     entry={"name":label,"expectedStatuses":statuses,"status":"RED"}
     report["browser"]["scenarios"].append(entry)
     button=panel.get_by_role("button",name="Charger le briefing" if first else "Actualiser",exact=True)
@@ -500,7 +527,8 @@ def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,fi
             assert res.json().get("detail")=="WORKSTATION_STATION_LOCKED"
             expect(panel.get_by_role("region",name=titles[p],exact=True)).to_have_count(0)
         else:raise AssertionError("Unexpected status")
-    need(panel.locator("dl").count()==ready and panel.locator("time").count()==ready,label+"_UI_PROJECTION")
+    need(panel.locator("dl").count()==ready and panel.locator("[data-cb04-source-grid] time").count()==ready,label+"_UI_PROJECTION")
+    verify_notifications(panel,responses,label,notice_active)
     need("SYNTHETIC_PRIVATE" not in panel.inner_text() and "CB04-" not in panel.inner_text(),label+"_NO_PRIVATE_DETAIL")
     need(not [x for x in writes if x[1] in titles],label+"_NO_BRIEFING_WRITE")
     stage(label+"_ORACLE_AFTER")
@@ -509,11 +537,39 @@ def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,fi
     shot(page,label)
     entry["status"]="GREEN"
     stage(label+"_COMPLETE")
+def j4_refresh(page,panel,calls,responses,writes,errors,base,label,statuses,hidden=()):
+    before=snapshot()
+    calls.clear();responses.clear()
+    panel.get_by_role("button",name="Actualiser",exact=True).click()
+    expect(panel.get_by_role("region",name="Résultats du briefing")).to_have_attribute("aria-busy","false",timeout=30000)
+    expect(panel.get_by_role("status")).to_contain_text("Briefing chargé.",timeout=30000)
+    need(sorted(calls)==sorted([("GET",path,"",base) for path in titles]),label+"_J4_EXACT_GETS")
+    need(len(responses)==3 and {urlsplit(r.url).path:r.status for r in responses}==statuses,label+"_J4_HTTP")
+    # The same independent fixture oracle as J3 for every extra real response.
+    for res in responses:
+        if res.status!=200:continue
+        path=urlsplit(res.url).path
+        actual=native_response(res)
+        foreign=label.startswith("foreign")
+        if path==PATH:check_payload(actual,{"PRÉVU":1} if foreign else expected,label+"_J4")
+        elif path==DEBTS:check_debts(actual,*( (1,1,0,250.0) if foreign else (3,1,1,675.0)),label+"_J4")
+        else:check_lab(actual,*( ({"READY":1},0,0) if foreign else (LAB_A,1,2)),label+"_J4")
+    verify_notifications(panel,responses,label,True,hidden)
+    need(snapshot()==before and not errors and not [x for x in writes if x[1] in titles],label+"_J4_NO_MUTATION")
+    shot(page,label)
+def enable_j4(page,panel,calls,responses,writes,errors,base,label,statuses):
+    before=list(calls)
+    opt=notification_opt(panel)
+    expect(opt).not_to_be_checked()
+    opt.check()
+    expect(notification_region(panel).get_by_role("group")).to_have_count(0)
+    need(calls==before,label+"_J4_OPT_IN_NO_HTTP")
+    j4_refresh(page,panel,calls,responses,writes,errors,base,label+"_j4_enabled",statuses)
 def close_panel(page,panel,calls,label):
     before=list(calls)
     panel.get_by_role("button",name="Fermer le briefing",exact=True).click()
     expect(panel.get_by_role("button",name="Charger le briefing",exact=True)).to_be_focused()
-    need(panel.locator("dl").count()==0 and panel.locator("time").count()==0 and calls==before,label+"_CLOSED_CLEARED")
+    need(panel.locator("dl").count()==0 and panel.locator("time").count()==0 and notification_region(panel).count()==0 and calls==before,label+"_CLOSED_CLEARED")
     shot(page,label+"_closed")
 
 faulthandler.enable()
@@ -529,7 +585,7 @@ try:
         env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","XDG_DATA_HOME") if k in os.environ}
         env.update(VITE_API_URL=base,VITE_CB04_J3_REAL_HTTP_LAB="true",
             VITE_CB04_J3_REAL_ACTORS=json.dumps(actors,separators=(",",":")),
-            VITE_CROWN_BOT_CB04_READONLY_ENABLED="true",VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED="true",
+            VITE_CROWN_BOT_CB04_READONLY_ENABLED="true",VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED="true",VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED="true",
             VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED="true",VITE_CROWN_BOT_GUIDED_NLU_ENABLED="true",
             VITE_CROWN_BOT_CB03_G3_ENABLED="true",VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",
             VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED="false",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false")
@@ -559,6 +615,18 @@ try:
                         ctx,page,panel,calls,responses,writes,errors=open_browser(browser,base,clients,label)
                         try:
                             phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,True)
+                            enable_j4(page,panel,calls,responses,writes,errors,base,label,statuses)
+                            if label=="owner":
+                                reg=notification_region(panel)
+                                wait=reg.get_by_role("group",name=NOTICE_LABELS[PATH],exact=True)
+                                debt=reg.get_by_role("group",name=NOTICE_LABELS[DEBTS],exact=True)
+                                before=list(calls);mark_before=snapshot()
+                                wait.get_by_role("button",name="Marquer vu : "+NOTICE_LABELS[PATH],exact=True).click()
+                                debt.get_by_role("button",name="Masquer : "+NOTICE_LABELS[DEBTS],exact=True).click()
+                                expect(notification_opt(panel)).to_be_focused()
+                                need(calls==before and snapshot()==mark_before,"owner_J4_MARKERS_NO_WRITE")
+                                j4_refresh(page,panel,calls,responses,writes,errors,base,"owner_j4_markers",statuses,(DEBTS,))
+                                expect(wait.get_by_role("button",name="Marquer vu : "+NOTICE_LABELS[PATH],exact=True)).to_have_attribute("aria-pressed","true")
                             if label=="secretary":
                                 with oracle_session() as db:
                                     original=dict(db.get(models.User,secretary_id).permissions)
@@ -576,6 +644,7 @@ try:
                                             ws=db.query(models.WorkstationMode).filter_by(employer_id=owner_id,revoked_at=None).one()
                                             ws.default_experience=previous;ws.mode_revision+=1;db.commit()
                                     phase(page,panel,calls,responses,writes,errors,base,"station_restored",all_ok,owner_values)
+                                    enable_j4(page,panel,calls,responses,writes,errors,base,"station_restored",all_ok)
                                     service.stop();service.start(flags_on=True,debts_on=False,lab_on=True)
                                     phase(page,panel,calls,responses,writes,errors,base,"finance_flag_off",{PATH:200,DEBTS:404,LAB:200},owner_values)
                                     service.stop();service.start()

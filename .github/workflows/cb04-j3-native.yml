@@ -35,7 +35,7 @@ jobs:
           if (Compare-Object $uxExpected $uxActual) { throw 'Unexpected UX delta' }
           git merge-base --is-ancestor 2d4a6ecb839481f7d48d047d00be0aa52010297a HEAD
           if ($LASTEXITCODE) { throw 'Wrong R5 base' }
-          $j4Expected = @('frontend/src/components/CrownBot/cb04Notifications.ts','frontend/scripts/cb04-j4.test.ts','frontend/scripts/cb04-j4-vitest.config.ts','.github/workflows/cb04-j4-contract.yml','frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j4-ui.test.tsx','.github/workflows/cb04-j3-native.yml','.github/workflows/cb04-j3-desktop-http.yml','lab/cb04_j3_desktop_http.py','frontend/src/components/CrownBot/cb04BriefingProjection.ts','frontend/scripts/cb04-j4-browser.mjs','.github/workflows/cb04-j4-browser.yml')
+          $j4Expected = @('frontend/src/components/CrownBot/cb04Notifications.ts','frontend/scripts/cb04-j4.test.ts','frontend/scripts/cb04-j4-vitest.config.ts','.github/workflows/cb04-j4-contract.yml','frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j4-ui.test.tsx','.github/workflows/cb04-j3-native.yml','.github/workflows/cb04-j3-desktop-http.yml','lab/cb04_j3_desktop_http.py','frontend/src/components/CrownBot/cb04BriefingProjection.ts','frontend/scripts/cb04-j4-browser.mjs','.github/workflows/cb04-j4-browser.yml','frontend/scripts/cb04-j3-native.mjs')
           $j4Actual = @(git diff --name-only 2d4a6ecb839481f7d48d047d00be0aa52010297a HEAD)
           if (Compare-Object $j4Expected $j4Actual) { throw 'Unexpected J4 delta' }
           Write-Host "CB04_NATIVE_HEAD=$env:GITHUB_SHA"
@@ -65,6 +65,7 @@ jobs:
           $env:DC_CB04_NATIVE_LAB='1'
           $env:VITE_CB04_J3_MAINLAYOUT_LAB='true'
           $env:VITE_CROWN_BOT_CB04_READONLY_ENABLED='true'
+          $env:VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED='true'
           $env:VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED='true'
           $env:VITE_CROWN_BOT_GUIDED_NLU_ENABLED='true'
           $env:VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED='true'
