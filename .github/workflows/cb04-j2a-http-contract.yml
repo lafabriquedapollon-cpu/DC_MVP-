@@ -57,5 +57,7 @@ jobs:
           export CB04_SYNTHETIC_HTTP_LAB=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
           test "$(ip -o link show | wc -l)" -eq 1
           "$CB04_PYTHON" -c 'import os; from backend.core.media_paths import get_media_root; from backend.core.runtime_safety import is_explicitly_isolated; assert str(get_media_root()) == os.environ["MEDIA_ROOT"]; assert is_explicitly_isolated(os.environ["DATABASE_URL"]); print("CB04_ISOLATION_PREFLIGHT_PASS")'
+          # Reuse the canonical LAB asset provisioner; validates all pinned bytes.
+          "$CB04_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$CB04_PYTHON" -m pytest -vv lab/test_cb04_j2a_http.py
           LAB
