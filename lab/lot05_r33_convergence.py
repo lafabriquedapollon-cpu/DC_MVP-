@@ -361,9 +361,16 @@ def worker():
             prove_real_writer_drain()
             prove_real_media_drain()
             os.environ["DC_R33_BASE_ARCHIVE_LAB"]="1"
+            os.environ["DC_R33_PUBLICATION_LAB"]="1"
             try:
                 replay(runtime=runtime,backup_callback=scheduled)
+                from lab.lot05_r33_publication import prove
+                from backend.services import backup_pair_lab as pair
+                witness=(sha(source),pair._inventory(media))
+                prove(root,successful)
+                need((sha(source),pair._inventory(media))==witness,"PUBLICATION_SOURCE_CHANGED")
             finally:
+                os.environ.pop("DC_R33_PUBLICATION_LAB",None)
                 os.environ.pop("DC_R33_BASE_ARCHIVE_LAB",None)
     finally:
         os.environ.pop(FLAG,None)
@@ -408,6 +415,9 @@ def launch():
         expected.insert(expected.index("R30FINAL_ENTRY_PASS"),"R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")
         expected.insert(expected.index("R30FINAL_MIXED_PASS"),"R33_BASE_SOURCE_STAGE_PASS")
         expected.insert(expected.index("R30FINAL_TARGET_HOLD_PASS"),"R33_BASE_TARGET_READBACK_PASS")
+        index=expected.index("R30FINAL_COMPLETE_KEEP_HOLD")+1
+        expected[index:index]=["R33_PUBLICATION_COMMIT_PASS","R33_PUBLICATION_CRASH_BEFORE_PASS",
+                               "R33_PUBLICATION_CRASH_AFTER_PASS","R33_PUBLICATION_OLD_PRESERVED_PASS"]
         expected.insert(expected.index("R33_DIRECT_MEDIA_REFUSED_PASS"),"R33_SOURCE_FS_REFUSED_PASS")
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
