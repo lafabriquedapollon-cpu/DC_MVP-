@@ -271,6 +271,9 @@ public static class CB03NativeInput {
       // Setup opens existing shell; all briefing actions below use Win32 input.
       await launcher.click();
       await visible(briefing);
+      const focusAtOpen=await focus();
+      item.focusAtOpen=focusAtOpen;
+      check('focus_enters_crown_bot',focusAtOpen.id==='cb01-tab-chat'||focusAtOpen.text==='Réduire le panneau Crown Bot');
       check('no_implicit_get',calls.length===0);
       let checkpoint=readLog().length;
       await reach(load,'load');
@@ -332,6 +335,7 @@ public static class CB03NativeInput {
       item.status='PASS';
       console.log('CB04_NATIVE_PASS '+stage);
     }catch(e){
+      if(!report.failures.some(f=>f.stage===stage))report.failures.push({stage,label:'exception_before_check',error:String(e.message).slice(0,200)});
       item.error=String(e.message).slice(0,400);item.startupEvents=startupEvents;
       try{await nativeShot(stage+'-failure',factor);}catch(captureError){item.captureError=String(captureError.message).slice(0,200);}
       throw e;

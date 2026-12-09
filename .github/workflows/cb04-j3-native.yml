@@ -25,7 +25,7 @@ jobs:
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
           git merge-base --is-ancestor a4718be7377a1e0615e18b0028ffbea018afa114 HEAD
           if ($LASTEXITCODE) { throw 'Wrong base' }
-          $expected = @('.github/workflows/cb04-j3-native.yml','frontend/scripts/cb04-j3-native.mjs','frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j3.test.tsx')
+          $expected = @('.github/workflows/cb04-j3-native.yml','frontend/scripts/cb04-j3-native.mjs','frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j3.test.tsx','frontend/src/components/CrownBot/CrownBotChat.tsx')
           $actual = @(git diff --name-only a4718be7377a1e0615e18b0028ffbea018afa114 HEAD)
           if (Compare-Object $expected $actual) { throw 'Unexpected delta' }
           Write-Host "CB04_NATIVE_HEAD=$env:GITHUB_SHA"

@@ -153,6 +153,12 @@ export function CrownBotChat({
   const historyCloseRef = useRef<HTMLButtonElement>(null);
   const brainTabRef = useRef<HTMLButtonElement>(null);
   const chatTabRef = useRef<HTMLButtonElement>(null);
+  // At high zoom the floating overlay does not have the desktop dock's
+  // reducer focus target. Enter the selected tab when this opt-in opens.
+  // MainLayout retains its existing dock/sidecar focus handling.
+  useEffect(() => {
+    if (dailyBriefingEnabled) chatTabRef.current?.focus({ preventScroll: true });
+  }, [dailyBriefingEnabled]);
   const selectTabFromKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>, current: Tab) => {
     let next: Tab;
     switch (event.key) {
