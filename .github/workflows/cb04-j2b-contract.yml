@@ -6,6 +6,7 @@ on:
     paths:
       - "backend/services/bot/daily_debts_cb04.py"
       - "lab/test_cb04_j2b_contract.py"
+      - "lab/cb04_j2b_real_http.py"
       - ".github/workflows/cb04-j2b-contract.yml"
 permissions:
   contents: read
