@@ -346,6 +346,12 @@ public static class CB03NativeInput {
       await visible(waiting);
       check('j4_three_notices',await groups.count()===3&&exactGets(9)&&await notices.locator('time').count()===3);
       check('j4_buttons_44',await notices.getByRole('button').evaluateAll(es=>es.every(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44})));
+      item.compactCards=await groups.evaluateAll(es=>es.map(e=>{const copy=e.querySelector('[data-cb04-notice-copy]'),actions=e.querySelector('[data-cb04-notice-actions]');if(!copy||!actions)throw Error('Missing notification layout');const r=e.getBoundingClientRect(),c=copy.getBoundingClientRect(),a=actions.getBoundingClientRect(),s=getComputedStyle(e),available=e.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight);return {name:e.getAttribute('aria-label'),width:r.width,height:r.height,available,copyHeight:c.height,actionHeight:a.height,inline:a.left>=c.right-1&&a.top<c.bottom&&a.bottom>c.top,overlap:Math.min(c.right,a.right)-Math.max(c.left,a.left)>1&&Math.min(c.bottom,a.bottom)-Math.max(c.top,a.top)>1,overflow:e.scrollWidth>e.clientWidth+1||copy.scrollWidth>copy.clientWidth+1||actions.scrollWidth>actions.clientWidth+1};}));
+      item.j4Geometry=await notices.evaluate(e=>{const p=e.closest('[aria-busy]');return {height:e.getBoundingClientRect().height,readingHeight:p.clientHeight,scrollMax:p.scrollHeight-p.clientHeight};});
+      check('j4_compact_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
+      check('j4_compact_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
+      if(factor===2)check('j4_zoom_200_inline_cards',item.compactCards.length===3&&item.compactCards.every(c=>c.inline));
+      console.log('CB04_NATIVE_J4_COMPACT '+stage+' '+JSON.stringify({cards:item.compactCards,geometry:item.j4Geometry}));
       const seen=waiting.getByRole('button',{name:'Marquer vu : Rendez-vous en salle d’attente',exact:true});
       const hide=debts.getByRole('button',{name:'Masquer : Patients avec impayé',exact:true});
       const last=lab.getByRole('button',{name:'Masquer : Travaux sans laboratoire affecté',exact:true});

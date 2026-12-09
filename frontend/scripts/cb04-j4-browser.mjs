@@ -147,6 +147,10 @@ try{
      check('notification_grid_order',JSON.stringify(item.noticeGrid.order)===JSON.stringify(['Rendez-vous en salle d’attente','Patients avec impayé','Travaux sans laboratoire affecté']));
      check('notification_grid_no_clipping_or_overlap',item.noticeGrid.noOverflow&&!item.noticeGrid.overlap);
      check('notification_grid_wide_same_row',item.noticeGrid.columns!==3||item.noticeGrid.sameRow);
+     item.compactCards=await groups.evaluateAll(es=>es.map(e=>{const copy=e.querySelector('[data-cb04-notice-copy]'),actions=e.querySelector('[data-cb04-notice-actions]');if(!copy||!actions)throw Error('Missing notification layout');const r=e.getBoundingClientRect(),c=copy.getBoundingClientRect(),a=actions.getBoundingClientRect(),s=getComputedStyle(e),available=e.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight);return {name:e.getAttribute('aria-label'),width:r.width,height:r.height,available,copyHeight:c.height,actionHeight:a.height,inline:a.left>=c.right-1&&a.top<c.bottom&&a.bottom>c.top,overlap:Math.min(c.right,a.right)-Math.max(c.left,a.left)>1&&Math.min(c.bottom,a.bottom)-Math.max(c.top,a.top)>1,overflow:e.scrollWidth>e.clientWidth+1||copy.scrollWidth>copy.clientWidth+1||actions.scrollWidth>actions.clientWidth+1};}));
+     check('notification_copy_and_actions_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
+     check('notification_actions_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
+     console.log('CB04_J4_COMPACT '+name+' '+JSON.stringify(item.compactCards));
      if(m.w===1280){
        // R3.1 measured notification region 412 CSS px and scrollMax 363 at both themes.
        check('wide_notification_height_gain_160',412-item.geometry.height>=160);

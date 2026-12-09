@@ -156,10 +156,12 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
         <p className="text-xs text-slate-600 dark:text-slate-300">Sur actualisation manuelle uniquement. Préférences et marqueurs effacés à la fermeture.</p>
         {notificationOptIn&&!busy&&notifications.length===0&&<p className="text-xs">Aucune notification affichée. Actualisez pour consulter les données autorisées.</p>}
         {notificationOptIn&&!busy&&notifications.length>0&&<div data-cb04-notice-grid className="grid items-start gap-2" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))'}}>
-        {notifications.map(notice=><div key={notice.kind} role="group" aria-label={NOTICE_LABELS[notice.kind]} className="min-w-0 rounded-md border border-border-main p-2 space-y-1">
+        {notifications.map(notice=><div key={notice.kind} role="group" aria-label={NOTICE_LABELS[notice.kind]} className="min-w-0 rounded-md border border-border-main p-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <div data-cb04-notice-copy className="min-w-0 flex-[1_1_12rem] space-y-1">
           <p className="text-sm font-semibold break-words">{NOTICE_LABELS[notice.kind]} : {notice.count}</p>
           <p className="text-xs text-slate-600 dark:text-slate-300 break-words">Source : {TITLES[NOTICE_SOURCES[notice.kind]]} · <time dateTime={notice.asOf}>{notice.asOf}</time> · {notice.marker==='seen'?'Vu':'Nouveau'}</p>
-          <div className="flex flex-wrap gap-2">
+          </div>
+          <div data-cb04-notice-actions className="flex max-w-full shrink-0 flex-wrap gap-2">
             <button type="button" aria-label={'Marquer vu : '+NOTICE_LABELS[notice.kind]} aria-pressed={notice.marker==='seen'}
               onClick={()=>setNotifications(notificationEngine.mark(notice.kind,'seen'))}
               className="min-h-11 min-w-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Vu</button>
