@@ -1,0 +1,29 @@
+name: CB04 J3 Desktop component contract
+on:
+  push:
+    branches: [review/cb04-j2a-agenda-20261209]
+    paths:
+      - 'frontend/src/components/CrownBot/CrownBotChat.tsx'
+      - 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx'
+      - 'frontend/scripts/cb04-j3*'
+      - '.github/workflows/cb04-j3-contract.yml'
+permissions:
+  contents: read
+jobs:
+  component-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run --config scripts/cb04-j3-vitest.config.ts --reporter verbose
+      - run: npx --no-install tsc --noEmit -p tsconfig.app.json

@@ -11,6 +11,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { cn } from '../../utils/cn';
 import { CrownBotWorkflowPreview } from './CrownBotWorkflowPreview';
 import { CrownBotGuidedConversationG5 } from './CrownBotGuidedConversationG5';
+import { CrownBotDailyBriefingCB04 } from './CrownBotDailyBriefingCB04';
 
 interface Message {
   id: string;
@@ -133,6 +134,8 @@ export function CrownBotChat({
     && import.meta.env.VITE_CROWN_BOT_CB03_G3_ENABLED === 'true'
     && import.meta.env.VITE_CROWN_BOT_CB03_CHAT_ENABLED === 'true';
 
+  const dailyBriefingEnabled = import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true';
+
   // Chat state
   const [messages, setMessages] = useState<Message[]>([{
     id: 'welcome', sender: 'bot', text: pageCtx.desc, suggestions: pageCtx.suggestions,
@@ -178,7 +181,7 @@ export function CrownBotChat({
   // First value in one click when experimental preview is explicitly ON:
   // display the three useful read-only actions immediately after opening.
   // Flag OFF preserves the legacy contextual memory tab unchanged.
-  const [activeTab, setActiveTab] = useState<Tab>(guidedChatEnabled || zeroLlmPreviewEnabled ? 'chat' : 'brain');
+  const [activeTab, setActiveTab] = useState<Tab>(dailyBriefingEnabled || guidedChatEnabled || zeroLlmPreviewEnabled ? 'chat' : 'brain');
   // One atomic server snapshot; never decrement the unread badge without
   // removing the corresponding insight from the same authoritative version.
   const [ghostState, setGhostState] = useState<{
@@ -500,6 +503,10 @@ export function CrownBotChat({
           </button>
         </div>
       </div>
+
+      {dailyBriefingEnabled && user && activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && (
+        <CrownBotDailyBriefingCB04 key={JSON.stringify([ghostScopeKey, user.role, user.permissions, location.pathname])} />
+      )}
 
       {/* ── TAB: CHAT — Bientôt disponible ── */}
       {activeTab === 'chat' && (historyBusy || !!historyError || !!currentSessionId) && (
