@@ -1,0 +1,84 @@
+name: LOT05 R31 contract and real callback LAB
+on:
+  push:
+    branches: [review/lot05-r31-quiescence-scheduler-20261208]
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r31-contract
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
+          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'backend/services/backup_orchestration_lab.py' 'lab/lot05_r31_contract.py' 'lab/lot05_r31_runtime.py' '.github/workflows/lot05-r31-contract.yml' | sort)"
+          python -B -m unittest -v lab.lot05_r31_contract
+          git grep -l -I -E '\.commit\(|\.flush\(|\.write_bytes\(|\.write_text\(|\.unlink\(|os\.replace\(|shutil\.(copy|move)|run_daily_backup|start_daily_scheduler|stop_daily_scheduler' "$GITHUB_SHA" -- 'backend/*.py'
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r31-venv-XXXXXXXX")"
+          ns="dc-r31-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r31_runtime
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r31-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r31_runtime
+            if ($LASTEXITCODE -ne 0) { throw 'R31_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r31-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R31_VENV_CLEANUP_PASS'
+          }
