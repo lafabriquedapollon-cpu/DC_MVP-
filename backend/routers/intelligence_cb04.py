@@ -43,3 +43,59 @@ def get_daily_briefing_cb04(
         raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+# J2-B: additive endpoint; the agenda contract above is unchanged.
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from backend.services.bot.daily_debts_cb04 import build_daily_debts
+
+
+class DailyDebtsCB04Response(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    date: str
+    as_of: str
+    source: Literal["active_acts_visible_payments"]
+    eligible_patients: int = Field(ge=0)
+    patients_with_debt: int = Field(ge=0)
+    patients_without_billing_basis: int = Field(ge=0)
+    total_known_due: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_counts(self):
+        if self.patients_with_debt + self.patients_without_billing_basis > self.eligible_patients:
+            raise ValueError("Inconsistent patient counts")
+        if (self.patients_with_debt == 0) != (self.total_known_due == 0):
+            raise ValueError("Inconsistent known balance")
+        return self
+
+
+@router.get(
+    "/briefing-cb04-debts",
+    response_model=DailyDebtsCB04Response,
+    dependencies=[Depends(require_permission("accounting")), Depends(require_permission("patients"))],
+)
+def get_daily_debts_cb04(
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(require_permission("agenda")),
+    db: Session = Depends(database.get_db),
+):
+    # Both exact opt-ins are required. No client can activate either flag.
+    if (os.environ.get("CROWN_BOT_CB04_READONLY_ENABLED") != "1"
+            or os.environ.get("CROWN_BOT_CB04_DEBTS_READONLY_ENABLED") != "1"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Aucun paramètre accepté.")
+    employer_id = current_user.get_employer_id()
+    if type(employer_id) is not int or employer_id <= 0:
+        raise HTTPException(status_code=403, detail="Accès refusé.")
+    try:
+        result = DailyDebtsCB04Response.model_validate(
+            build_daily_debts(db, employer_id=employer_id, now=cabinet_now())
+        )
+    except (SQLAlchemyError, ValueError, TypeError, ZoneInfoNotFoundError, ValidationError):
+        raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
