@@ -8,7 +8,22 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from backend.services.backup_policy_lab import destination,revalidate,capacity,validate_identity,Generation,retention_dry_run,observation,MAX_BYTES
+# Load only the standalone LAB contract; backend.services imports the real app.
+# Full product dependencies and callback integration are a separate FUE-I gate.
+import importlib.util
+import sys
+_spec=importlib.util.spec_from_file_location("backup_policy_lab",Path(__file__).resolve().parents[1]/"backend"/"services"/"backup_policy_lab.py")
+_contract=importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name]=_contract
+_spec.loader.exec_module(_contract)
+destination=_contract.destination
+revalidate=_contract.revalidate
+capacity=_contract.capacity
+validate_identity=_contract.validate_identity
+Generation=_contract.Generation
+retention_dry_run=_contract.retention_dry_run
+observation=_contract.observation
+MAX_BYTES=_contract.MAX_BYTES
 
 class R32(unittest.TestCase):
     def setUp(self):
