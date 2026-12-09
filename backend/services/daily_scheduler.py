@@ -232,3 +232,24 @@ def stop_daily_scheduler():
     _stop_flag = True
     if _current_timer:
         _current_timer.cancel()
+
+
+def create_rehearsal_backup_boundary(runtime, callback, *, drain_timeout, initial=0,
+                                     interval=86400, on_result=None):
+    """Explicit synthetic backup-only scheduler entry, never starts email/push.
+
+    The historical scheduler and startup policy remain unchanged. Only the
+    attested R33 rehearsal adapter may construct this candidate.
+    """
+    from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary
+    from backend.services.backup_orchestration_lab import BackupBoundary
+    if type(runtime) is not RehearsalRuntimeBoundary:
+        raise ValueError("R33_BOUNDARY_REQUIRED")
+    runtime.require()
+
+    def guarded():
+        runtime.require()
+        return callback()
+
+    return BackupBoundary(runtime.gate, guarded, drain_timeout=drain_timeout,
+                          initial=initial, interval=interval, on_result=on_result)
