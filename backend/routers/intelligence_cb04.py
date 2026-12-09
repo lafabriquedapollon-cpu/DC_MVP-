@@ -99,3 +99,61 @@ def get_daily_debts_cb04(
         raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+# J2-C: additive read-only aggregate, independent opt-in; no deadline claims.
+from backend.services.bot.daily_lab_cb04 import build_daily_lab
+
+
+class DailyLabCB04Response(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    date: str
+    as_of: str
+    source: Literal["lab_jobs"]
+    total_open_jobs: int = Field(ge=0)
+    status_counts: dict[Literal["PRESCRIPTION", "SENT", "IN_PROGRESS", "TRY_IN", "READY"], int]
+    unassigned_open_jobs: int = Field(ge=0)
+    remake_open_jobs: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_counts(self):
+        if any(n <= 0 for n in self.status_counts.values()):
+            raise ValueError("Invalid status count")
+        if sum(self.status_counts.values()) != self.total_open_jobs:
+            raise ValueError("Inconsistent status counts")
+        if max(self.unassigned_open_jobs, self.remake_open_jobs) > self.total_open_jobs:
+            raise ValueError("Inconsistent subset counts")
+        return self
+
+
+@router.get(
+    "/briefing-cb04-lab",
+    response_model=DailyLabCB04Response,
+    dependencies=[Depends(require_permission("patients"))],
+)
+def get_daily_lab_cb04(
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(require_permission("agenda")),
+    db: Session = Depends(database.get_db),
+):
+    if (os.environ.get("CROWN_BOT_CB04_READONLY_ENABLED") != "1"
+            or os.environ.get("CROWN_BOT_CB04_LAB_READONLY_ENABLED") != "1"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Aucun paramètre accepté.")
+    employer_id = current_user.get_employer_id()
+    if type(employer_id) is not int or employer_id <= 0:
+        raise HTTPException(status_code=403, detail="Accès refusé.")
+    try:
+        now = cabinet_now()
+        result = DailyLabCB04Response.model_validate(
+            build_daily_lab(db, employer_id=employer_id, now=now)
+        )
+        if result.date != now.date().isoformat() or result.as_of != now.isoformat():
+            raise ValueError("Inconsistent snapshot clock")
+    except (SQLAlchemyError, ValueError, TypeError, ZoneInfoNotFoundError, ValidationError):
+        raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result

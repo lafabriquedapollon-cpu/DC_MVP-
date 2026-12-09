@@ -7,6 +7,7 @@ on:
       - "backend/services/bot/daily_debts_cb04.py"
       - "lab/test_cb04_j2b_contract.py"
       - "lab/cb04_j2b_real_http.py"
+      - "backend/routers/intelligence_cb04.py"
       - "backend/services/bot/daily_lab_cb04.py"
       - "lab/test_cb04_j2c_contract.py"
       - ".github/workflows/cb04-j2b-contract.yml"
