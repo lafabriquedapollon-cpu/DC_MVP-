@@ -1,16 +1,13 @@
-name: LOT05 R33-PERF full Windows phase trace LAB
+name: LOT05 R33-PERF Windows isolated environment differential LAB
 on:
   push:
     branches: [review/lot05-r33-perf-20261209]
 permissions:
   contents: read
-concurrency:
-  group: lot05-r33-perf
-  cancel-in-progress: false
 jobs:
-  phase-trace:
+  acl-cost:
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 35
     env:
       ENVIRONMENT: e2e_install_rehearsal
       PYTHONDONTWRITEBYTECODE: '1'
@@ -24,118 +21,84 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Verify frozen R33-A and original contracts
+      - name: Verify frozen R33-A and probe-only delta
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git diff --name-only 8c559096fee8a68483201a897417f070647d0ac7 HEAD)" = ".github/workflows/lot05-r33-perf.yml"
-          python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract
+          test "$(git rev-parse HEAD:backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
           echo R33_PERF_FROZEN_INPUT_PASS
-      - name: Add temporary timing-only wrappers and forward numeric metrics
+      - name: Compare isolated PowerShell environment variants
         shell: bash
         run: |
           set -euo pipefail
           python -B - <<'PY'
-          import pathlib, re, textwrap
-          root=pathlib.Path(".")
-          module=root/"lab/lot05_r33_perf_trace.py"
-          assert not module.exists()
-          module.write_text(textwrap.dedent('''
-              import atexit, functools, sys, threading, time
-              from collections import defaultdict
-              stats=defaultdict(lambda:[0,0,0])
-              lock=threading.Lock()
-              role=sys.argv[1] if len(sys.argv)>1 and sys.argv[1] in ("worker","target","baseline") else "launcher"
-              def timed(label):
-                  def decorate(fn):
-                      @functools.wraps(fn)
-                      def wrapped(*a,**kw):
-                          start=time.perf_counter_ns()
-                          try:
-                              return fn(*a,**kw)
-                          finally:
-                              elapsed=time.perf_counter_ns()-start
-                              with lock:
-                                  row=stats[label]
-                                  row[0]+=1
-                                  row[1]+=elapsed
-                                  row[2]=max(row[2],elapsed)
-                      return wrapped
-                  return decorate
-              @atexit.register
-              def report():
-                  for label,(count,total,maximum) in sorted(stats.items()):
-                      print(f"R33_PERF_TRACE role={role} phase={label} calls={count} total_ms={total//1000000} max_ms={maximum//1000000}",flush=True)
-          ''').lstrip(),encoding="utf-8")
-          targets={
-           "backend/services/windows_pair_acl_lab.py":{"_powershell":"acl_powershell","assert_private_tree":"acl_tree"},
-           "backend/services/offline_backup_runtime_lab.py":{"_conn":"sqlcipher_conn","inventory":"db_inventory"},
-           "backend/services/backup_pair_lab.py":{"_open_db":"sqlcipher_pair_conn","_verify":"pair_verify","_recover_media":"media_recover","build_pair":"pair_build"},
-           "backend/services/backup_recovery_lab.py":{"open_envelope":"envelope_open","create_envelope":"envelope_create"},
-           "backend/services/backup_entry_pair_lab.py":{"capture":"backup_capture"},
-           "lab/lot05_r30_reference_contract.py":{"references":"reference_inventory"},
-          }
-          for name,functions in targets.items():
-              path=root/name
-              source=path.read_text(encoding="utf-8")
-              for fn,label in functions.items():
-                  pattern=r"(?m)^def "+fn+r"\("
-                  replacement=f"from lab.lot05_r33_perf_trace import timed as _r33_perf_timed\n@_r33_perf_timed({label!r})\ndef {fn}("
-                  source,count=re.subn(pattern,lambda _:replacement,source)
-                  assert count==1,(name,fn)
-              compile(source,name,"exec")
-              path.write_text(source,encoding="utf-8")
-          pattern=r"R33_PERF_TRACE role=(?:worker|target|baseline|launcher) phase=[a-z_]+ calls=[0-9]{1,9} total_ms=[0-9]{1,12} max_ms=[0-9]{1,12}"
-          for name,anchor,indent,limit in (
-              ("lab/lot05_r30final_recovery.py",'        expected=["R30FINAL_"+n+"_PASS" for n in TARGET_MARKS]',8,1),
-              ("lab/lot05_r33_convergence.py",'        baseline="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"',8,1),
-              ("lab/lot05_r33_convergence.py",'        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]',8,1),
-          ):
-              path=root/name
-              source=path.read_text(encoding="utf-8")
-              assert source.count(anchor)==limit,name
-              pad=" "*indent
-              forward=pad+"for line in p.stdout.splitlines():\n"+pad+"    if re.fullmatch("+repr(pattern)+",line):\n"+pad+"        print(line,flush=True)\n"
-              source=source.replace(anchor,forward+anchor,1)
-              compile(source,name,"exec")
-              path.write_text(source,encoding="utf-8")
-          print("R33_PERF_TRACE_PATCH_PASS")
+          import importlib.util, os, pathlib, shutil, statistics, subprocess, sys, tempfile, time, re
+          from pathlib import Path
+          assert os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true"
+          assert os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal"
+          spec=importlib.util.spec_from_file_location("acl_probe","backend/services/windows_pair_acl_lab.py")
+          acl=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(acl)
+          base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          root=Path(tempfile.mkdtemp(prefix="dc-j41-win-perf-env-",dir=base)).resolve(strict=True)
+          assert root.parent==base and root.name.startswith("dc-j41-win-perf-env-")
+          child_code=r'''
+          import importlib.util, os, statistics, sys, time
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location("acl_probe","backend/services/windows_pair_acl_lab.py")
+          acl=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(acl)
+          root=Path(sys.argv[1])
+          assert os.environ["USERPROFILE"]==str(root/"home")
+          assert os.environ["APPDATA"]==str(root/"home")
+          assert os.environ["LOCALAPPDATA"]==str(root/"home")
+          assert not any(k in os.environ for k in ("GITHUB_TOKEN","SECRET_KEY","CABINET_MASTER_KEY_HEX","SQLCIPHER_KEY_HEX","MOBILE_PAIRING_KEY_HEX"))
+          for phase,fn in (("noop",lambda:acl._powershell("Write-Output OK",[root])),("tree",lambda:acl.assert_private_tree(root))):
+              elapsed=[]
+              for _ in range(2):
+                  start=time.perf_counter_ns()
+                  fn()
+                  elapsed.append((time.perf_counter_ns()-start)//1000000)
+              print(f"R33_ENV_PHASE phase={phase} n=2 min_ms={min(elapsed)} median_ms={int(statistics.median(elapsed))} max_ms={max(elapsed)}",flush=True)
+          '''
+          try:
+              acl.protect_new_root(root)
+              home=root/"home"
+              home.mkdir()
+              for i in range(30):
+                  (root/f"fixture-{i:03d}.txt").write_bytes(b"synthetic")
+              keep=("SystemRoot","WINDIR","SystemDrive","PATH","PATHEXT","COMSPEC")
+              minimal={k:os.environ[k] for k in keep if k in os.environ}
+              minimal.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
+              minimal.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),ENVIRONMENT="e2e_install_rehearsal",PYTHONUTF8="1",PYTHONDONTWRITEBYTECODE="1")
+              sysmodules=str(Path(minimal["SystemRoot"])/"System32/WindowsPowerShell/v1.0/Modules")
+              assert Path(sysmodules).is_dir()
+              machine_keys=("ProgramFiles","ProgramFiles(x86)","ProgramW6432","ProgramData","ALLUSERSPROFILE","CommonProgramFiles","CommonProgramFiles(x86)","CommonProgramW6432")
+              machine={k:os.environ[k] for k in machine_keys if k in os.environ}
+              assert "ProgramFiles" in machine and "ProgramData" in machine
+              variants=[
+                ("minimal",{}),
+                ("system_modules",{"PSModulePath":sysmodules}),
+                ("machine_dirs",machine),
+                ("machine_and_modules",{**machine,"PSModulePath":sysmodules}),
+                ("module_cache",{**machine,"PSModulePath":sysmodules,"PSModuleAnalysisCachePath":str(home/"module-analysis-cache")}),
+              ]
+              for name,extra in variants:
+                  result=subprocess.run([sys.executable,"-B","-c",child_code,str(root)],env={**minimal,**extra},capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=400)
+                  lines=[l for l in result.stdout.splitlines() if re.fullmatch(r"R33_ENV_PHASE phase=(?:noop|tree) n=2 min_ms=[0-9]{1,9} median_ms=[0-9]{1,9} max_ms=[0-9]{1,9}",l)]
+                  print(f"R33_ENV_VARIANT name={name} rc={result.returncode} measures={len(lines)}",flush=True)
+                  for l in lines:
+                      print(name+" "+l,flush=True)
+                  if name=="minimal":
+                      assert result.returncode==0 and len(lines)==2,"R33_ENV_BASELINE"
+              acl.assert_private_tree(root)
+              print("R33_ENV_COMPLETE_KEEP_HOLD",flush=True)
+          finally:
+              assert root.parent==base and root.name.startswith("dc-j41-win-perf-env-")
+              shutil.rmtree(root)
+              assert not root.exists()
+              print("R33_ENV_CLEANUP_PASS",flush=True)
           PY
-          test "$(git diff --name-only | sort)" = "$(printf '%s\n' 'backend/services/windows_pair_acl_lab.py' 'backend/services/offline_backup_runtime_lab.py' 'backend/services/backup_pair_lab.py' 'backend/services/backup_recovery_lab.py' 'backend/services/backup_entry_pair_lab.py' 'lab/lot05_r30_reference_contract.py' 'lab/lot05_r30final_recovery.py' 'lab/lot05_r33_convergence.py' | sort)"
-      - name: Windows isolated runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
-          try {
-            python -m venv $venv
-            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
-            $py = Join-Path $venv 'Scripts\python.exe'
-            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
-            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
-            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
-            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
-            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
-            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
-            & $py -m pip check
-            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
-            & $py -B -m lab.lot05_r33_convergence
-            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
-          } finally {
-            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
-            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
-            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
-            Write-Host 'R33_VENV_CLEANUP_PASS'
-          }
-
-      - name: Remove only temporary trace instrumentation
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          git restore -- backend/services/windows_pair_acl_lab.py backend/services/offline_backup_runtime_lab.py backend/services/backup_pair_lab.py backend/services/backup_recovery_lab.py backend/services/backup_entry_pair_lab.py lab/lot05_r30_reference_contract.py lab/lot05_r30final_recovery.py lab/lot05_r33_convergence.py
-          rm -f -- lab/lot05_r33_perf_trace.py
           git diff --exit-code
-          test ! -e lab/lot05_r33_perf_trace.py
-          echo R33_PERF_TRACE_SOURCE_RESTORED_PASS
