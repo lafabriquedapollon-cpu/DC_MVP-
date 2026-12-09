@@ -2,6 +2,7 @@
 No application startup, patient data, email, push, or production configuration.
 """
 import sqlite3
+from contextlib import closing
 import tempfile
 import threading
 import unittest
@@ -23,7 +24,7 @@ class R31(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dc-r31-") as temp:
             root=Path(temp)
             db=root/"synthetic.sqlite"
-            with sqlite3.connect(db) as c:
+            with closing(sqlite3.connect(db)) as c, c:
                 c.execute("CREATE TABLE fixture (id INTEGER PRIMARY KEY, value TEXT)")
             ready=threading.Event()
             release=threading.Event()
@@ -33,7 +34,7 @@ class R31(unittest.TestCase):
             def writer():
                 try:
                     with gate.writer("db"):
-                        with sqlite3.connect(db) as c:
+                        with closing(sqlite3.connect(db)) as c, c:
                             c.execute("INSERT INTO fixture VALUES (1,'synthetic')")
                             ready.set()
                             if not release.wait(5):
@@ -44,7 +45,7 @@ class R31(unittest.TestCase):
                     errors.append(e)
             def callback():
                 entered.set()
-                with sqlite3.connect(db) as c:
+                with closing(sqlite3.connect(db)) as c, c:
                     self.assertEqual(c.execute("SELECT * FROM fixture").fetchall(),[(1,"synthetic")])
                 self.assertEqual((root/"media.txt").read_text(encoding="utf-8"),"synthetic")
                 with self.assertRaisesRegex(RuntimeError,"WRITER_BLOCKED"):
