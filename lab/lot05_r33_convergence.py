@@ -14,11 +14,21 @@ def worker():
     root=guard()
     attempts=network_guard()
     from backend.main import app
-    from backend.services.backup_orchestration_lab import Quiescence,Scheduler
+    from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG
+    from backend.services.daily_scheduler import create_rehearsal_backup_boundary
     from backend.services.backup_policy_lab import destination,revalidate,capacity,Generation,retention_dry_run,MAX_BYTES
     from backend.services.backup_service import BackupService
     from lab.lot05_r30final_campaign import worker as replay
-    gate=Quiescence()
+    need(FLAG not in os.environ,"BOUNDARY_UNEXPECTED_FLAG")
+    try:
+        RehearsalRuntimeBoundary()
+    except ValueError as exc:
+        need(str(exc)=="R33_BOUNDARY_GUARD","BOUNDARY_FLAG_REASON")
+    else:
+        raise AssertionError("R33_BOUNDARY_ENABLED_WITHOUT_FLAG")
+    os.environ[FLAG]="1"
+    runtime=RehearsalRuntimeBoundary()
+    gate=runtime.gate
     source,media,data=root/"fresh-rehearsal.db",root/"rehearsal-media",root/"data"
     backups=data/"backups"
     if not backups.exists():
@@ -37,6 +47,19 @@ def worker():
                     raise AssertionError("R33_WRITER_ADMITTED")
             except RuntimeError as exc:
                 need(str(exc)=="R31_WRITER_BLOCKED","WRITER_REASON")
+        # Exercise actual adapter entry points, not only the abstract gate.
+        for attempt in (lambda:runtime.stage_attachment((1,1,1),b""),):
+            try:
+                attempt()
+            except RuntimeError as exc:
+                need(str(exc)=="R31_WRITER_BLOCKED","MEDIA_ADAPTER_REASON")
+            else:
+                raise AssertionError("R33_MEDIA_ADAPTER_ADMITTED")
+        try:
+            with runtime.db_session():
+                raise AssertionError("R33_DB_ADAPTER_ADMITTED")
+        except RuntimeError as exc:
+            need(str(exc)=="R31_WRITER_BLOCKED","DB_ADAPTER_REASON")
         revalidate(binding,data,[media])
         before=archive_hashes()
         try:
@@ -73,12 +96,16 @@ def worker():
         errors=[]
         def run():
             try:
-                outcome.append(gate.capture(invoke,timeout=5))
+                return invoke()
             except BaseException as exc:
                 errors.append(exc)
-            finally:
                 done.set()
-        timer=Scheduler(run,initial=0,interval=86400)
+                raise
+        def observed(value):
+            outcome.append(value)
+            done.set()
+        timer=create_rehearsal_backup_boundary(runtime,run,drain_timeout=5,
+                                               initial=0,interval=86400,on_result=observed)
         try:
             need(timer.start(),"START")
             need(done.wait(callback_budget),"CALLBACK_TIMEOUT")
@@ -92,9 +119,10 @@ def worker():
         return outcome[0]
     BackupService.backup_active_database=staticmethod(scheduled)
     try:
-        replay()
+        replay(runtime=runtime)
     finally:
         BackupService.backup_active_database=staticmethod(actual)
+        os.environ.pop(FLAG,None)
     need(len(successful)==2 and len(failed)==3,"STATUS")
     before=archive_hashes()
     need(all(filename in before for _,filename in successful),"OLD_PAIR")
@@ -102,6 +130,7 @@ def worker():
     plan=retention_dry_run(records,keep=1)
     need(plan["status"]=="DRY_RUN_ONLY" and not plan["candidates"] and set(plan["preserve"])=={x[0] for x in successful},"RETENTION")
     need(archive_hashes()==before and not attempts,"UNCHANGED")
+    print("R33_EXPLICIT_RUNTIME_ADAPTERS_PASS",flush=True)
     print("R33_COMBINED_CALLBACK_POLICY_PASS",flush=True)
     print("R33_REAL_PAIR_RETENTION_PASS",flush=True)
     print("R33_CONVERGENCE_KEEP_HOLD",flush=True)
@@ -124,7 +153,7 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
@@ -156,6 +185,6 @@ if __name__=="__main__":
             if re.fullmatch(r"[a-z_0-9]+\.py",name):
                 print("R33_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
         print("R33_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
-        if re.fullmatch(r"R(?:30|31)_[A-Z_]+",str(exc)):
+        if re.fullmatch(r"R(?:30|31|33)_[A-Z_]+",str(exc)):
             print("R33_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
         sys.exit(1)
