@@ -459,16 +459,16 @@ export function CrownBotChat({
       </div>
 
       {/* Header + tabs */}
-      <div className="flex flex-col bg-primary text-white shrink-0">
-        <div className="flex items-center justify-between px-4 pt-4 pb-2">
-          <div className="flex items-center gap-3">
-            <button type="button" ref={historyToggleRef} aria-label="Ouvrir l'historique Crown Bot" aria-expanded={isSidebarOpen} onClick={() => setIsSidebarOpen(true)} className="min-h-11 min-w-11 p-2 -ml-2 hover:bg-white/10 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+      <div data-cb04-compact-header={briefingExpanded ? true : undefined} className={cn("flex bg-primary text-white shrink-0", briefingExpanded ? "flex-wrap items-center gap-x-1 px-2 py-1" : "flex-col")}>
+        <div className={cn("flex items-center justify-between", briefingExpanded ? "min-w-0 flex-[1_1_auto] gap-2" : "px-4 pt-4 pb-2")}>
+          <div className={cn("flex items-center", briefingExpanded ? "min-w-0 gap-2" : "gap-3")}>
+            <button type="button" ref={historyToggleRef} aria-label="Ouvrir l'historique Crown Bot" aria-expanded={isSidebarOpen} onClick={() => setIsSidebarOpen(true)} className={cn("min-h-11 min-w-11 p-2 hover:bg-white/10 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white", briefingExpanded ? "shrink-0" : "-ml-2")}>
               <Menu size={18} />
             </button>
-            <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
+            {!briefingExpanded && <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
               <Bot size={18} />
-            </div>
-            <div>
+            </div>}
+            <div className={briefingExpanded ? "min-w-0 break-words" : undefined}>
               <h3 className="font-bold font-outfit text-sm leading-tight">Crown Bot</h3>
               <p className="text-xs text-white/90">{pageCtx.title}</p>
             </div>
@@ -481,7 +481,7 @@ export function CrownBotChat({
         </div>
 
         {/* Two keyboard-operable tabs: Arrow keys/Home/End select and focus. */}
-        <div className="flex px-4 gap-1" role="tablist" aria-label="Vues de Crown Bot">
+        <div className={cn("flex gap-1", briefingExpanded ? "max-w-full flex-wrap" : "px-4")} role="tablist" aria-label="Vues de Crown Bot">
           <button type="button" ref={brainTabRef} role="tab"
             id="cb01-tab-brain" aria-controls={activeTab === 'brain' ? 'cb01-panel-brain' : undefined}
             aria-selected={activeTab === 'brain'} tabIndex={activeTab === 'brain' ? 0 : -1}

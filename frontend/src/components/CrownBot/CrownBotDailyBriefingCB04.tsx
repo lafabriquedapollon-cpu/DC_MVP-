@@ -140,7 +140,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     active.current?.abort();active.current=null;
     setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
   };
-  return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 py-2`}>
+  return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 ${open ? "py-1" : "py-2"}`}>
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
       <div className="min-w-0"><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
         <p className="text-xs text-slate-600 dark:text-slate-300">Lecture seule · données du cabinet</p></div>
@@ -150,7 +150,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
       </div>
     </div>
     <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>
-    {open&&<div className="mt-2 min-h-0 flex-1 overflow-y-auto space-y-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Résultats du briefing" aria-busy={busy}>
+    {open&&<div className="mt-1 min-h-0 flex-1 overflow-y-auto space-y-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" tabIndex={0} role="region" aria-label="Résultats du briefing" aria-busy={busy}>
       {busy&&<p className="text-sm">Chargement du briefing…</p>}
       {message&&<p role="alert" className="text-sm">{message}</p>}
       <div data-cb04-source-grid className="grid items-start gap-2" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))'}}>

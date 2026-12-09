@@ -16,7 +16,7 @@ def exact_delta(start, end, expected):
     assert actual==expected, "CB04_SCOPE_MISMATCH missing="+repr(sorted(expected-actual))+" unexpected="+repr(sorted(actual-expected))
 assert subprocess.run(["git","merge-base","--is-ancestor",R3,"HEAD"],check=False).returncode==0
 exact_delta(BASE,R3,{"lab/cb04_j3_desktop_http.py",".github/workflows/cb04-j3-desktop-http.yml","frontend/cb04-j3-real-http-lab.html","frontend/src/components/CrownBot/CB04J3RealHttpLab.tsx"})
-exact_delta(R3,"HEAD",{"frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j3-browser.mjs",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py"})
+exact_delta(R3,"HEAD",{"frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j3-browser.mjs",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/CrownBotChat.tsx","frontend/scripts/cb04-j3-native.mjs"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())

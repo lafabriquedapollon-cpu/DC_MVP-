@@ -20,7 +20,7 @@ const fixtures={
  '/api/intelligence/briefing-cb04-debts':{source:'active_acts_visible_payments',eligible_patients:2,patients_with_debt:1,patients_without_billing_basis:1,total_known_due:700},
  '/api/intelligence/briefing-cb04-lab':{source:'lab_jobs',total_open_jobs:5,status_counts:{PRESCRIPTION:1,SENT:1,IN_PROGRESS:1,TRY_IN:1,READY:1},unassigned_open_jobs:1,remake_open_jobs:2},
 };
-const modes=[{w:1600,h:900,theme:'light'},{w:1280,h:900,theme:'light'},{w:1280,h:900,theme:'dark'},{w:390,h:844,theme:'light'},{w:640,h:450,theme:'dark'}];
+const modes=[{w:1600,h:900,theme:'light'},{w:1280,h:900,theme:'light'},{w:1280,h:900,theme:'dark'},{w:390,h:844,theme:'light'},{w:430,h:844,theme:'light'},{w:768,h:768,theme:'dark'},{w:640,h:450,theme:'dark'}];
 let vite,browser;
 const shot=async(page,name)=>{
  const file=name+'.png',target=path.join(evidence,file);
@@ -98,6 +98,7 @@ try{
     const briefing=page.getByRole('region',{name:'Briefing du jour',exact:true});
     if(!enabled){
      check('flag_off_no_panel',await briefing.count()===0);
+     check('flag_off_header_unchanged',await page.locator('[data-cb04-compact-header]').count()===0);
      await shot(page,name);
     }else{
      await visible(briefing);
@@ -114,6 +115,16 @@ try{
      check('result_scroll_exists',await scroll.evaluate(e=>e.clientHeight>0&&e.scrollHeight>=e.clientHeight));
      check('guided_chat_hidden',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===0);
      check('scroll_region_fits',await boxFits(scroll));
+     const compact=page.locator('[data-cb04-compact-header]');
+     check('briefing_only_compact_header',await compact.count()===1);
+     item.headerGeometry=await compact.evaluate(e=>{const r=e.getBoundingClientRect();return {width:r.width,height:r.height,noOverflow:e.scrollWidth<=e.clientWidth+1};});
+     check('header_no_horizontal_overflow',item.headerGeometry.noOverflow);
+     for(const name of ['Ouvrir l\'historique Crown Bot','Fermer Crown Bot']){
+       const control=compact.getByRole('button',{name,exact:true});
+       check('header_control_'+name,await boxFits(control)&&await control.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44}));
+     }
+     for(const name of ['Mémoire contextuelle','Chat'])check('tab_visible_'+name,await boxFits(compact.getByRole('tab',{name,exact:true})));
+     check('briefing_controls_44',await briefing.getByRole('button').evaluateAll(es=>es.every(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44})));
      item.sourceGrid=await briefing.locator('[data-cb04-source-grid]').evaluate(grid=>{
        const cards=[...grid.querySelectorAll(':scope > section')],bounds=grid.getBoundingClientRect(),region=grid.closest('[aria-busy]').getBoundingClientRect();
        const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
@@ -169,6 +180,7 @@ try{
      await briefing.getByRole('button',{name:'Fermer le briefing'}).click();
      check('close_clears',await briefing.getByText('Rendez-vous (tous statuts)',{exact:true}).count()===0);
      check('focus_restored',await load.evaluate(e=>document.activeElement===e));
+     check('closed_header_restored',await page.locator('[data-cb04-compact-header]').count()===0);
      check('guided_chat_restored',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===1);
      check('no_background_refresh',calls.length===(m.w===1280&&m.theme==='light'?9:3));
     }

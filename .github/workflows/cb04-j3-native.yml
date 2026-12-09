@@ -30,7 +30,7 @@ jobs:
           if (Compare-Object $expected $actual) { throw 'Unexpected delta' }
           git merge-base --is-ancestor d0512fa07c079e896918b1291db5375a66e2ea57 HEAD
           if ($LASTEXITCODE) { throw 'Wrong R3 base' }
-          $uxExpected = @('frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j3-browser.mjs','.github/workflows/cb04-j3-native.yml','.github/workflows/cb04-j3-desktop-http.yml','lab/cb04_j3_desktop_http.py')
+          $uxExpected = @('frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx','frontend/scripts/cb04-j3-browser.mjs','.github/workflows/cb04-j3-native.yml','.github/workflows/cb04-j3-desktop-http.yml','lab/cb04_j3_desktop_http.py','frontend/src/components/CrownBot/CrownBotChat.tsx','frontend/scripts/cb04-j3-native.mjs')
           $uxActual = @(git diff --name-only d0512fa07c079e896918b1291db5375a66e2ea57 HEAD)
           if (Compare-Object $uxExpected $uxActual) { throw 'Unexpected UX delta' }
           Write-Host "CB04_NATIVE_HEAD=$env:GITHUB_SHA"

@@ -295,6 +295,12 @@ public static class CB03NativeInput {
       check('results_focus_visible',await active(results)&&await hit(results));
       await announced(checkpoint,'Résultats du briefing',stage+'-results-focus');
       item.scrollBefore=await geometry();
+      // Same native viewport as R4.1: require a meaningful 32 CSS px gain.
+      const referenceHeight=factor===1?84:108;
+      item.heightGain=item.scrollBefore.regionHeight-referenceHeight;
+      check('reading_height_gain_32px',item.heightGain>=32);
+      check('briefing_compact_header_active',await page.locator('[data-cb04-compact-header]').count()===1);
+      check('briefing_actions_44px',await briefing.getByRole('button').evaluateAll(es=>es.every(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44})));
       // NVDA browse mode consumes End. Use its documented one-shot pass-through
       // (Insert+F2), not sleep mode, disabling NVDA, a DOM scroll or a repeated End.
       // https://download.nvaccess.org/releases/2026.3beta2/documentation/keyCommands.html
@@ -328,6 +334,7 @@ public static class CB03NativeInput {
       await visible(load);
       check('focus_restored',await active(load)&&await hit(load));
       check('cleared',await tail.count()===0);
+      check('header_restored',await page.locator('[data-cb04-compact-header]').count()===0);
       check('guided_restored',await page.getByRole('region',{name:'Conversation Crown Bot — actions guidées CB-03'}).count()===1);
       check('no_implicit_refresh',exactGets(6));
       check('zoom_unchanged',await zoom(null)===factor);
