@@ -133,6 +133,59 @@ def worker(runtime=None,backup_callback=None):
                 (i,str(uuid4()),i,kind,rid,a["tenant"])).rowcount==1,"CONTEXT_INSERT")
         c.commit()
     offline._sidecars(source)
+    if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1":
+        from backend.services import backup_base_archive_lab as historical
+        with closing(offline._conn(source,key)) as conn:
+            doc_id,old_path,size,digest=conn.execute(
+                "SELECT id,file_path,file_size,file_hash FROM document_archives WHERE patient_id=?",(a["patient"],)).fetchone()
+        need(old_path=="static/documents/fake.pdf","BASE_FIXTURE")
+        original_path=media/"documents"/"fake.pdf"
+        payload=historical.verified(original_path,size,digest,root)
+        base=root/"legacy-base-fixture"
+        mkdir(base)
+        mkdir(base/"legacy-archives")
+        relative="legacy-archives/fake.pdf"
+        old_file=base/relative
+        with old_file.open("xb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.name!="nt":
+            old_file.chmod(0o600)
+        write("UPDATE document_archives SET file_path=? WHERE id=?",(relative,doc_id))
+        staged=historical.stage(media,relative,size,digest)
+        need(staged=="legacy-base-v1/legacy-archives/fake.pdf","BASE_MAP")
+        # Only the known synthetic canonical fixture is removed, so restoration
+        # cannot accidentally succeed by falling back to the old path.
+        original_path.unlink()
+        with closing(offline._conn(source,key)) as conn:
+            expected=historical.validate_source(conn,media)
+            need(expected=={staged:[size,digest]},"BASE_SOURCE")
+            for bad in ("legacy-archives/../fake.pdf","legacy-archives//fake.pdf","legacy-archives/a/b.pdf","/legacy-archives/fake.pdf"):
+                try:
+                    historical.mapped(bad)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("R33_BASE_PATH_ALLOWED")
+            old_file.write_bytes(bytes([payload[0]^1])+payload[1:])
+            try:
+                refused(lambda:historical.validate_source(conn,media),"R33_BASE_ARCHIVE_HASH")
+            finally:
+                old_file.write_bytes(payload)
+            held=base/"held.pdf"
+            old_file.rename(held)
+            try:
+                try:
+                    historical.validate_source(conn,media)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise AssertionError("R33_BASE_MISSING_ALLOWED")
+            finally:
+                held.rename(old_file)
+            need(historical.validate_source(conn,media)==expected,"BASE_RESET")
+        print("R33_BASE_SOURCE_STAGE_PASS",flush=True)
     os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1",DC_R30B_DOCUMENT_CONTEXT_LAB="1")
     schema,rows=offline.inventory(source,key,check_scope=False)
     populated={n for n,v in rows.items() if v}
