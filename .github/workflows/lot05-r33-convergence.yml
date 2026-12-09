@@ -1,10 +1,9 @@
-name: LOT05 R33-I atomic publication and restart LAB
+name: LOT05 R33-I residual staging and restart LAB
 on:
   push:
     branches: [review/lot05-r33-convergence-20261209]
     paths:
       - lab/lot05_r33_convergence.py
-      - lab/lot05_r33_publication.py
 permissions:
   contents: read
 concurrency:
@@ -37,7 +36,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
-          test "$(git diff --name-only 36119b00576e8606b2c6e0ad5dbb923486860e6b HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_publication_lab.py' 'backend/services/backup_entry_pair_lab.py' 'lab/lot05_r33_publication.py' 'lab/lot05_r33_convergence.py' | sort)"
+          test "$(git diff --name-only 38e5b1c839b2d5ed2e3d13c4af1fce1eddd15d02 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_publication_lab.py' 'lab/lot05_r33_publication.py' 'lab/lot05_r33_convergence.py' | sort)"
           python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
           python -m py_compile backend/services/backup_publication_lab.py lab/lot05_r33_publication.py backend/services/backup_base_archive_lab.py backend/services/offline_backup_runtime_lab.py backend/services/archive_service.py lab/lot05_r33_external.py lab/lot05_r30final_recovery.py backend/services/backup_entry_pair_lab.py backend/services/backup_service.py backend/services/clinical_asset_storage.py backend/services/acte_attachment_storage.py backend/services/backup_runtime_boundary_lab.py backend/services/daily_scheduler.py lab/lot05_r30final_campaign.py lab/lot05_r33_convergence.py
           echo R33I_EXACT_HEAD_DELTA_PASS
