@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, DESKTOP_SESSION_EXIT_EVENT } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { parseBriefingCB04, type Snapshot } from './cb04BriefingProjection';
+import { createCB04Notifications, type CB04Notification } from './cb04Notifications';
+export { parseBriefingCB04 } from './cb04BriefingProjection';
 
 const SOURCES = ['agenda', 'finance', 'lab'] as const;
 type Source = typeof SOURCES[number];
@@ -10,62 +13,8 @@ const PATHS: Record<Source,string> = {
   lab: '/intelligence/briefing-cb04-lab',
 };
 const TITLES: Record<Source,string> = { agenda:'Agenda', finance:'Impayés du jour', lab:'Laboratoire' };
-const AGENDA: Record<string,string> = {
-  'PRÉVU':'Prévus', EN_S_ATTENTE:'En salle d’attente', EN_FAUTEUIL:'Au fauteuil',
-  'TERMINÉ':'Terminés', 'ANNULÉ':'Annulés', EN_ATTENTE_DEMANDE:'Demandes en attente',
-  EN_ATTENTE_CONFIRM:'Confirmations en attente', 'CONFIRMÉ':'Confirmés',
-  'REFUSÉ':'Refusés', 'EXPIRÉ':'Expirés', ABSENT:'Absents',
-};
-const LAB: Record<string,string> = {
-  PRESCRIPTION:'Prescrits', SENT:'Envoyés', IN_PROGRESS:'En cours', TRY_IN:'Essayage', READY:'Prêts',
-};
-type Snapshot = { date:string; asOf:string; rows: [string,string][] };
 type Result = { kind:'ready'; snapshot:Snapshot } | { kind:'unavailable'|'denied'|'disabled' };
 type Results = Partial<Record<Source,Result>>;
-const object = (v:unknown): v is Record<string,unknown> => !!v && typeof v==='object' && !Array.isArray(v);
-const count = (v:unknown): v is number => typeof v==='number' && Number.isSafeInteger(v) && v>=0;
-const exact = (v:Record<string,unknown>,keys:string[]) => Object.keys(v).length===keys.length && keys.every(k=>Object.hasOwn(v,k));
-const money = new Intl.NumberFormat('fr-MA',{style:'currency',currency:'MAD',maximumFractionDigits:2});
-const statusRows = (v:unknown,labels:Record<string,string>,total:unknown): [string,string][] | null => {
-  if (!object(v) || !count(total)) return null;
-  let sum=0;
-  const rows: [string,string][]=[];
-  for (const [key,n] of Object.entries(v)) {
-    if (!Object.hasOwn(labels,key) || !count(n) || n===0) return null;
-    sum+=n; rows.push([labels[key],String(n)]);
-  }
-  return sum===total ? rows : null;
-};
-export function parseBriefingCB04(source:Source,raw:unknown):Snapshot|null {
-  if (!object(raw)) return null;
-  const {date,as_of:asOf}=raw;
-  if (typeof date!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
-      || typeof asOf!=='string'
-      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(asOf)
-      || !asOf.startsWith(date+'T') || !Number.isFinite(Date.parse(asOf))
-      || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10)!==date) return null;
-  const common=['date','as_of','source'];
-  let rows: [string,string][];
-  if (source==='agenda') {
-    if (raw.source!=='appointments' || !exact(raw,[...common,'total_appointments','status_counts'])) return null;
-    const statuses=statusRows(raw.status_counts,AGENDA,raw.total_appointments);
-    if (!statuses) return null;
-    rows=[['Rendez-vous (tous statuts)',String(raw.total_appointments)],...statuses];
-  } else if (source==='finance') {
-    if (raw.source!=='active_acts_visible_payments' || !exact(raw,[...common,'eligible_patients','patients_with_debt','patients_without_billing_basis','total_known_due'])) return null;
-    const {eligible_patients:e,patients_with_debt:d,patients_without_billing_basis:u,total_known_due:m}=raw;
-    if (!count(e)||!count(d)||!count(u)||d+u>e||typeof m!=='number'||!Number.isFinite(m)||m<0||(d===0)!==(m===0)) return null;
-    rows=[['Patients concernés',String(e)],['Patients avec impayé',String(d)],['Sans base de facturation',String(u)],['Solde connu',money.format(m)]];
-  } else {
-    if (raw.source!=='lab_jobs'||!exact(raw,[...common,'total_open_jobs','status_counts','unassigned_open_jobs','remake_open_jobs'])) return null;
-    const {total_open_jobs:t,unassigned_open_jobs:u,remake_open_jobs:r}=raw;
-    if (!count(t)||!count(u)||!count(r)||u>t||r>t) return null;
-    const statuses=statusRows(raw.status_counts,LAB,t);
-    if (!statuses) return null;
-    rows=[['Travaux ouverts',String(t)],...statuses,['Sans laboratoire affecté',String(u)],['Reprises',String(r)]];
-  }
-  return {date,asOf,rows};
-}
 const liveScope=()=>{
   const {user,isAuthenticated}=useAuthStore.getState();
   return user&&isAuthenticated?JSON.stringify([user.id,user.employer_id,user.role,user.permissions]):null;
@@ -73,6 +22,11 @@ const liveScope=()=>{
 const ERRORS: Record<Exclude<Result['kind'],'ready'>,string>={
   denied:'Accès non autorisé.', disabled:'Source désactivée ou indisponible.', unavailable:'Source indisponible. Réessayez manuellement.',
 };
+const notificationFlag=()=>import.meta.env.VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED==='true';
+const NOTICE_LABELS: Record<CB04Notification['kind'],string>={
+  waiting:'Rendez-vous en salle d’attente',debts:'Patients avec impayé',unassigned:'Travaux sans laboratoire affecté',
+};
+const NOTICE_SOURCES: Record<CB04Notification['kind'],Source>={waiting:'agenda',debts:'finance',unassigned:'lab'};
 const codeOf=(e:unknown)=>(e as {response?:{status?:number}})?.response?.status;
 
 export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?: (expanded:boolean)=>void} = {}) {
@@ -83,10 +37,29 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
   const [sessionEnded,setSessionEnded]=useState(false);
   const active=useRef<AbortController|null>(null);
   const loadButton=useRef<HTMLButtonElement>(null);
+  const notificationToggle=useRef<HTMLInputElement>(null);
+  const [notificationEngine]=useState(createCB04Notifications);
+  const [notificationOptIn,setNotificationOptIn]=useState(false);
+  const [notifications,setNotifications]=useState<CB04Notification[]>([]);
+  const enabled=notificationFlag();
+  const resetNotifications=()=>{
+    notificationEngine.endSession();
+    setNotificationOptIn(false);
+    setNotifications([]);
+  };
+  const toggleNotifications=(value:boolean)=>{
+    const scope=liveScope();
+    if(!enabled||!scope||sessionEnded||busy||message)return;
+    notificationEngine.setContext(scope);
+    notificationEngine.setOptIn(value);
+    setNotificationOptIn(value);
+    setNotifications([]);
+  };
   useEffect(()=>{
     let scope=liveScope();
     const reset=()=>{
       active.current?.abort(); active.current=null;
+      notificationEngine.endSession();setNotificationOptIn(false);setNotifications([]);
       setResults({});setBusy(false);setOpen(false);setMessage('');onExpandedChange?.(false);
     };
     const unsubscribe=useAuthStore.subscribe(()=>{
@@ -95,13 +68,18 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     });
     const exit=()=>{reset();setSessionEnded(true);};
     window.addEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);
-    return ()=>{active.current?.abort();active.current=null;unsubscribe();window.removeEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);onExpandedChange?.(false);};
-  },[onExpandedChange]);
+    return ()=>{active.current?.abort();active.current=null;notificationEngine.endSession();unsubscribe();window.removeEventListener(DESKTOP_SESSION_EXIT_EVENT,exit);onExpandedChange?.(false);};
+  },[onExpandedChange,notificationEngine]);
   const load=async()=>{
     const scope=liveScope();
     if(!scope||sessionEnded||active.current)return;
     const controller=new AbortController();
     active.current=controller;
+    notificationEngine.setContext(scope);
+    const ticket=enabled?notificationEngine.begin():null;
+    setNotifications([]);
+    // Keep only current, authorized, validated responses in this request's local closure.
+    const payload:Partial<Record<Source,unknown>>={};
     setResults({});setMessage('');setOpen(true);setBusy(true);onExpandedChange?.(true);
     try {
       const entries=await Promise.all(SOURCES.map(async(source):Promise<[Source,Result| 'locked']>=>{
@@ -114,6 +92,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
           if(response.status===404)return [source,{kind:'disabled'}];
           if(response.status!==200)return [source,{kind:'unavailable'}];
           const snapshot=parseBriefingCB04(source,response.data);
+          if(ticket&&snapshot)payload[source]=response.data;
           return [source,snapshot?{kind:'ready',snapshot}:{kind:'unavailable'}];
         } catch(e) {
           const code=codeOf(e);
@@ -122,11 +101,12 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
       }));
       if(active.current!==controller||controller.signal.aborted||liveScope()!==scope)return;
       if(entries.some(([,r])=>r==='locked')){
-        setResults({});setMessage('Session ou poste verrouillé. Aucune donnée affichée.');return;
+        resetNotifications();setResults({});setMessage('Session ou poste verrouillé. Aucune donnée affichée.');return;
       }
       const next:Results={};
       for(const [source,r] of entries)if(r!=='locked')next[source]=r;
       setResults(next);
+      if(ticket)setNotifications(notificationEngine.complete(ticket,payload));
     } finally {
       if(active.current===controller){active.current=null;setBusy(false);}
     }
@@ -138,6 +118,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     })].join(' '):'';
   const close=()=>{
     active.current?.abort();active.current=null;
+    resetNotifications();
     setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
   };
   return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 ${open ? "py-1" : "py-2"}`}>
@@ -166,6 +147,27 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
         </section>;
       })}
       </div>
+      {enabled&&!message&&!sessionEnded&&<section aria-label="Notifications du briefing" className="rounded-lg border border-border-main p-2 space-y-1">
+        <label className="flex min-h-11 items-center gap-2 text-xs font-semibold">
+          <input ref={notificationToggle} type="checkbox" checked={notificationOptIn} disabled={busy}
+            onChange={event=>toggleNotifications(event.target.checked)} className="h-5 w-5 shrink-0"/>
+          Notifications de cette consultation
+        </label>
+        <p className="text-xs text-slate-600 dark:text-slate-300">Sur actualisation manuelle uniquement. Préférences et marqueurs effacés à la fermeture.</p>
+        {notificationOptIn&&!busy&&notifications.length===0&&<p className="text-xs">Aucune notification affichée. Actualisez pour consulter les données autorisées.</p>}
+        {notificationOptIn&&!busy&&notifications.map(notice=><div key={notice.kind} role="group" aria-label={NOTICE_LABELS[notice.kind]} className="rounded-md border border-border-main p-2 space-y-1">
+          <p className="text-sm font-semibold break-words">{NOTICE_LABELS[notice.kind]} : {notice.count}</p>
+          <p className="text-xs text-slate-600 dark:text-slate-300 break-words">Source : {TITLES[NOTICE_SOURCES[notice.kind]]} · <time dateTime={notice.asOf}>{notice.asOf}</time> · {notice.marker==='seen'?'Vu':'Nouveau'}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" aria-label={'Marquer vu : '+NOTICE_LABELS[notice.kind]} aria-pressed={notice.marker==='seen'}
+              onClick={()=>setNotifications(notificationEngine.mark(notice.kind,'seen'))}
+              className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Vu</button>
+            <button type="button" aria-label={'Masquer : '+NOTICE_LABELS[notice.kind]}
+              onClick={()=>{setNotifications(notificationEngine.mark(notice.kind,'hidden'));notificationToggle.current?.focus();}}
+              className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Masquer</button>
+          </div>
+        </div>)}
+      </section>}
       <p className="text-xs text-slate-600 dark:text-slate-300">Les échéances laboratoire ne sont pas évaluées.</p>
     </div>}
   </section>;

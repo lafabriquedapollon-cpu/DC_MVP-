@@ -1,10 +1,11 @@
-// Pure, session-memory-only candidate. No transport, storage, timers, or UI integration.
-import { parseBriefingCB04 } from './CrownBotDailyBriefingCB04';
+// Pure session-memory engine; no transport, storage or timers.
+import { parseBriefingCB04 } from './cb04BriefingProjection';
 type Source = 'agenda'|'finance'|'lab';
 type Kind = 'waiting'|'debts'|'unassigned';
 type Marker = 'new'|'seen'|'hidden';
 type Scope = string; // opaque authenticated session + tenant + principal + rights + workstation context
-type Alert = {kind:Kind; date:string; asOf:string; count:number; marker:Marker};
+export type CB04Notification = {kind:Kind; date:string; asOf:string; count:number; marker:Marker};
+type Alert = CB04Notification;
 const kinds:Kind[]=['waiting','debts','unassigned'];
 const sourceOf:Record<Kind,Source>={waiting:'agenda',debts:'finance',unassigned:'lab'};
 const isCount=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
