@@ -137,6 +137,22 @@ try{
      const hide=debts.getByRole('button',{name:'Masquer : Patients avec impayé',exact:true});
      const last=lab.getByRole('button',{name:'Masquer : Travaux sans laboratoire affecté',exact:true});
      item.geometry=await region.evaluate(e=>{const r=e.getBoundingClientRect(),p=e.closest('[aria-busy]'),b=p.getBoundingClientRect();return {width:r.width,height:r.height,readingHeight:p.clientHeight,scrollMax:p.scrollHeight-p.clientHeight,regionTop:b.top,regionBottom:b.bottom,groups:[...e.querySelectorAll('[role=group]')].map(x=>({name:x.getAttribute('aria-label'),height:x.getBoundingClientRect().height})),controls:[...e.querySelectorAll('button')].map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height}))};});
+     item.noticeGrid=await region.locator('[data-cb04-notice-grid]').evaluate(e=>{
+       const r=e.getBoundingClientRect(),style=getComputedStyle(e),gap=parseFloat(style.columnGap),rem=parseFloat(getComputedStyle(document.documentElement).fontSize);
+       const rects=[...e.children].map(c=>{const r=c.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};});
+       const columns=style.gridTemplateColumns.split(' ').filter(s=>parseFloat(s)>0.5).length;
+       return {width:r.width,columns,expected:Math.min(3,Math.max(1,Math.floor((r.width+gap+0.5)/(15*rem+gap)))),order:[...e.children].map(c=>c.getAttribute('aria-label')),noOverflow:e.scrollWidth<=e.clientWidth+1&&[...e.children].every(c=>c.scrollWidth<=c.clientWidth+1),overlap:rects.some((a,i)=>rects.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)),sameRow:rects.every(r=>Math.abs(r.top-rects[0].top)<=1)};
+     });
+     check('notification_grid_responsive',item.noticeGrid.columns===item.noticeGrid.expected);
+     check('notification_grid_order',JSON.stringify(item.noticeGrid.order)===JSON.stringify(['Rendez-vous en salle d’attente','Patients avec impayé','Travaux sans laboratoire affecté']));
+     check('notification_grid_no_clipping_or_overlap',item.noticeGrid.noOverflow&&!item.noticeGrid.overlap);
+     check('notification_grid_wide_same_row',item.noticeGrid.columns!==3||item.noticeGrid.sameRow);
+     if(m.w===1280){
+       // R3.1 measured notification region 412 CSS px and scrollMax 363 at both themes.
+       check('wide_notification_height_gain_160',412-item.geometry.height>=160);
+       check('wide_scroll_gain_160',363-item.geometry.scrollMax>=160);
+     }
+     console.log('CB04_J4_GRID '+name+' '+JSON.stringify({grid:item.noticeGrid,geometry:item.geometry}));
      const targetsFit=item.geometry.controls.every(r=>r.height>=44&&r.width>=44);
      console.log('CB04_J4_TARGETS '+name+' '+JSON.stringify(item.geometry.controls));
      if(!targetsFit)await shot(page,name+'-target-failure');
