@@ -1,0 +1,32 @@
+name: LOT05 R31 quiescence contract LAB
+on:
+  push:
+    branches: [review/lot05-r31-quiescence-scheduler-20261208]
+permissions:
+  contents: read
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact delta and source inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'backend/services/backup_orchestration_lab.py' 'lab/lot05_r31_contract.py' '.github/workflows/lot05-r31-contract.yml' | sort)"
+          git grep -l -I -E '\.commit\(|\.flush\(|\.write_bytes\(|\.write_text\(|\.unlink\(|os\.replace\(|shutil\.(copy|move)|run_daily_backup|start_daily_scheduler|stop_daily_scheduler' "$GITHUB_SHA" -- 'backend/*.py'
+          python -B -m unittest -v lab.lot05_r31_contract
+          git diff --exit-code
