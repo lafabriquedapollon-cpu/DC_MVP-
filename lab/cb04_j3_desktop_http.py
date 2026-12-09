@@ -544,7 +544,7 @@ def j4_refresh(page,panel,calls,responses,writes,errors,base,label,statuses,hidd
     expect(panel.get_by_role("region",name="Résultats du briefing")).to_have_attribute("aria-busy","false",timeout=30000)
     expect(panel.get_by_role("status")).to_contain_text("Briefing chargé.",timeout=30000)
     need(sorted(calls)==sorted([("GET",path,"",base) for path in titles]),label+"_J4_EXACT_GETS")
-    need(len(responses)==3 and {urlsplit(r.url).path:r.status for r in responses}==statuses,label+"_J4_HTTP")
+    need(len(responses)==3 and {urlsplit(r.url).path:r.status for r in responses}==statuses,label+"_J4_RESPONSE_MATRIX_HTTP")
     # The same independent fixture oracle as J3 for every extra real response.
     for res in responses:
         if res.status!=200:continue
@@ -667,6 +667,9 @@ try:
             except subprocess.TimeoutExpired:vite.kill();vite.wait(timeout=10)
             report["viteStopped"]=vite.poll() is not None
     need(report.get("apiStopped") is True and report.get("viteStopped") is True,"API_AND_VITE_STOPPED")
+    from collections import Counter
+    duplicate_labels={label:n for label,n in Counter(c["label"] for c in report["checks"]).items() if n>1}
+    assert not duplicate_labels, "Duplicate control labels: "+repr(duplicate_labels)
     assert len({c["label"] for c in report["checks"]})==len(report["checks"])
     report["verdict"]="GREEN"
     stage("COMPLETE")
