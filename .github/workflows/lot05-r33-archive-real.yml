@@ -1,0 +1,238 @@
+name: LOT05 R33 real archive operation SQLCipher LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-archive-real.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-archive-real
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "68089acd7abc8a0ce4c84a10f3d9486009fe5c54"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-archive-real.yml"
+          cat > lab/r33_archive_real_ci.py <<'PY'
+          import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
+          from pathlib import Path
+          from contextlib import closing
+          from concurrent.futures import ThreadPoolExecutor
+          def need(ok,label):
+              if not ok: raise AssertionError("R33_ARCHIVE_"+label)
+          def worker():
+              from lab.lot05_r22_iam import guard,network_guard
+              root=guard()
+              attempts=network_guard()
+              from backend.main import app
+              from backend import database,models
+              from backend.services.archive_service import ArchiveService,ARCHIVE_BASE_DIR
+              from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG
+              from backend.services.backup_pair_lab import _open_db
+              from backend.core.key_material import sqlcipher_passphrase
+              from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
+              from backend.services.daily_scheduler import create_rehearsal_backup_boundary
+              import fitz
+              source=root/"fresh-rehearsal.db"
+              media=root/"rehearsal-media"
+              need(ARCHIVE_BASE_DIR==media/"archives","ROOT")
+              need(database.engine.dialect.driver=="pysqlcipher","DRIVER")
+              with database.SessionLocal() as db:
+                  owner=_make_user(db,"r33-archive@example.invalid")
+                  patient=_make_patient(db,owner.id,"R33")
+                  uid,pid=owner.id,patient.id
+                  db.commit()
+              database.engine.dispose()
+              os.environ[FLAG]="1"
+              rt=RehearsalRuntimeBoundary()
+              gate=rt.gate
+              key=sqlcipher_passphrase()
+              def rows():
+                  with closing(_open_db(source,key)) as c:
+                      return c.execute("SELECT file_path,file_hash,file_size FROM document_archives WHERE patient_id=?",(pid,)).fetchall()
+              def files():
+                  return {p.relative_to(media).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in ARCHIVE_BASE_DIR.rglob("*.pdf")}
+              def coherent():
+                  rr=rows()
+                  return {p.removeprefix("static/"):h for p,h,n in rr}==files() and all((media/p.removeprefix("static/")).stat().st_size==n for p,h,n in rr)
+              def exercise(guarded):
+                  from contextlib import nullcontext
+                  name="guarded.pdf" if guarded else "negative.pdf"
+                  with fitz.open() as doc:
+                      doc.new_page().insert_text((72,72),"SYNTHETIC "+name)
+                      payload=doc.tobytes()
+                  ready=threading.Event();release=threading.Event()
+                  def writer():
+                      with (rt.writer("db") if guarded else nullcontext()) as lease:
+                          with ThreadPoolExecutor(max_workers=1) as child:
+                              def operation():
+                                  with (rt.writer("media",lease=lease) if guarded else nullcontext()):
+                                      with database.SessionLocal() as db:
+                                          service=ArchiveService(db)
+                                          record,_=service.archive_document(patient_id=pid,file_content=payload,filename=name,doc_type=models.DocumentType.DOCUMENT_LIBRE,uploaded_by_id=uid,commit=False)
+                                          # Real service wrote PDF and flushed actual SQLCipher row.
+                                          ready.set()
+                                          need(release.wait(30),"RELEASE")
+                                          db.commit()
+                                          return record.id
+                              return child.submit(operation).result(timeout=60)
+                  def probe():
+                      need(coherent()==guarded,"CAPTURE_COHERENCE")
+                      if guarded:
+                          try:
+                              with gate.writer("media"): pass
+                          except RuntimeError as e: need(str(e)=="R31_WRITER_BLOCKED","REFUSAL")
+                          else: raise AssertionError("R33_ARCHIVE_WRITER_ADMITTED")
+                          for acquire in (database.engine.connect,database.engine.raw_connection):
+                              try: handle=acquire()
+                              except RuntimeError as e: need(str(e)=="R31_WRITER_BLOCKED","ENGINE_REFUSAL")
+                              else:
+                                  handle.close()
+                                  raise AssertionError("R33_ARCHIVE_ENGINE_ADMITTED")
+                          sentinel=media/"r33-archive-negative"
+                          try: sentinel.write_bytes(b"synthetic")
+                          except RuntimeError as e: need(str(e)=="R33_SOURCE_MEDIA_WRITE_REFUSED","FS_REFUSAL")
+                          else: raise AssertionError("R33_ARCHIVE_FS_ADMITTED")
+                          need(not sentinel.exists(),"SENTINEL")
+                      return "KEEP_HOLD"
+                  with ThreadPoolExecutor(max_workers=2) as pool:
+                      w=pool.submit(writer)
+                      try:
+                          need(ready.wait(30),"READY")
+                          need(not coherent(),"INTERMEDIATE")
+                          if guarded:
+                              boundary=create_rehearsal_backup_boundary(rt,probe,drain_timeout=30)
+                              cap=pool.submit(boundary.run_once)
+                              with gate._cv:
+                                  need(gate._cv.wait_for(lambda:gate._capture,timeout=10),"DRAIN")
+                                  need(bool(gate._leases) and not cap.done(),"WAIT")
+                              release.set()
+                              w.result(timeout=30)
+                              need(cap.result(timeout=30)=="KEEP_HOLD","CAPTURE")
+                          else:
+                              need(gate.capture(probe,timeout=0)=="KEEP_HOLD","NEGATIVE")
+                      finally:
+                          release.set()
+                      w.result(timeout=30)
+                  need(coherent(),"FINAL")
+              # Negative deliberately excludes engine enrollment, as in ordinary product.
+              exercise(False)
+              print("R33_ARCHIVE_REAL_NEGATIVE_PASS",flush=True)
+              database.engine.dispose()
+              with rt.protect_engine_checkouts(),rt.protect_media_writers():
+                  exercise(True)
+              need(len(rows())==2 and coherent() and not attempts,"FINAL_STATE")
+              database.engine.dispose()
+              print("R33_ARCHIVE_REAL_GUARDED_PASS",flush=True)
+              print("R33_ARCHIVE_NO_NETWORK_KEEP_HOLD",flush=True)
+          def launch():
+              from lab.lot05_j44full_windows_envelope import environment
+              need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+              root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))).resolve(strict=True)
+              try:
+                  if os.name=="nt":
+                      from backend.services.windows_pair_acl_lab import protect_new_root
+                      protect_new_root(root)
+                  env=environment(root,True)
+                  if os.name!="nt":
+                      for name in ("data","rehearsal-media","runtime","home"): (root/name).chmod(0o700)
+                  p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  marker="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
+                  need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
+                  print(marker,flush=True)
+                  p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  expected=["R33_ARCHIVE_REAL_NEGATIVE_PASS","R33_ARCHIVE_REAL_GUARDED_PASS","R33_ARCHIVE_NO_NETWORK_KEEP_HOLD"]
+                  observed=[x for x in p.stdout.splitlines() if x in expected]
+                  for x in observed: print(x,flush=True)
+                  for x in p.stderr.splitlines():
+                      if re.fullmatch(r"R33_ARCHIVE_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_ARCHIVE_[A-Z_]+)",x): print(x,flush=True)
+                  need(p.returncode==0 and observed==expected,"WORKER")
+              finally:
+                  shutil.rmtree(root)
+                  need(not root.exists(),"CLEANUP")
+                  print("R33_ARCHIVE_CLEANUP_PASS",flush=True)
+          if __name__=="__main__":
+              try:
+                  if sys.argv[1:]==["worker"]: worker()
+                  elif len(sys.argv)==1: launch()
+                  else: raise AssertionError("R33_ARCHIVE_ARGS")
+              except BaseException as e:
+                  import traceback
+                  for f in traceback.extract_tb(e.__traceback__):
+                      n=Path(f.filename).name
+                      if re.fullmatch(r"[a-z_0-9]+\.py",n): print("R33_ARCHIVE_SAFE_FRAME "+n+" "+str(f.lineno),file=sys.stderr,flush=True)
+                  print("R33_ARCHIVE_SAFE_ERROR "+type(e).__name__,file=sys.stderr,flush=True)
+                  if re.fullmatch(r"R33_ARCHIVE_[A-Z_]+",str(e)): print("R33_ARCHIVE_SAFE_REASON "+str(e),file=sys.stderr,flush=True)
+                  sys.exit(1)
+          PY
+          python -m py_compile lab/r33_archive_real_ci.py
+          echo R33_ARCHIVE_EXACT_DELTA_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.r33_archive_real_ci
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.r33_archive_real_ci
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
