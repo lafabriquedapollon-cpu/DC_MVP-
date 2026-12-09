@@ -6,7 +6,16 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from backend.services.backup_orchestration_lab import Quiescence,Scheduler
+# Load only the standalone LAB contract; backend.services imports the real app.
+# Full product dependencies and callback integration are a separate FUE-I gate.
+import importlib.util
+import sys
+_spec=importlib.util.spec_from_file_location("backup_orchestration_lab",Path(__file__).resolve().parents[1]/"backend"/"services"/"backup_orchestration_lab.py")
+_contract=importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name]=_contract
+_spec.loader.exec_module(_contract)
+Quiescence=_contract.Quiescence
+Scheduler=_contract.Scheduler
 
 class R31(unittest.TestCase):
     def test_real_db_media_drain_and_capture(self):
