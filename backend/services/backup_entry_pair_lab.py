@@ -195,7 +195,7 @@ def _capture():
                     _need(validate_source(lock,media)==base_witness,"R33_BASE_ARCHIVE_CHANGED")
                 if preserve:
                     # Derived report bound to verified archive hash, not a receipt.
-                    return {"status":"LAB_PRESERVATION_VERIFIED","backup_scope":"LAB_EVIDENCE_ONLY",
+                    report={"status":"LAB_PRESERVATION_VERIFIED","backup_scope":"LAB_EVIDENCE_ONLY",
                             "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
                             "table_counts":{n:len(v) for n,v in sorted(rows.items())},
                             "blockers":[n for n,v in sorted(rows.items()) if v and n not in offline.REVIEWED],
@@ -203,7 +203,8 @@ def _capture():
                             "references_scope":("A_PLUS_BC_DOCUMENT_CONTEXT_BOUNDED" if documents else "A_PLUS_BC_BOUNDED") if extended else "A_ONLY","cabinet_backup_verified":False,
                             "lab_envelope_verified":envelope,
                             "apply_permitted":False,"boot_permitted":False,"identity_activation":False}
-                return {"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
+                else:
+                    report={"status":"LAB_PAIR_ENTRY_VERIFIED","backup_scope":"LAB_DB_MEDIA_PAIR",
                         "backup_filename":target.name,"checksum":result["sha256"],"pair":point,
                         "database_verified":True,"media_pair_verified":True,"cabinet_backup_verified":False,
                         "apply_permitted":False,"boot_permitted":False}
@@ -213,6 +214,19 @@ def _capture():
                     stage.unlink()
                 if owned_media:
                     shutil.rmtree(stage_media)
+        # The native instance lock is still held. Publication follows successful
+        # readback, final source revalidation and removal of owned staging.
+        if os.environ.get("DC_R33_PUBLICATION_LAB")=="1":
+            from backend.services.backup_publication_lab import commit
+            _need(preserve and os.environ.get("DC_R33_BOUNDARY_LAB")=="1","R33_PUBLICATION_SCOPE")
+            if envelope:
+                recovery.open_envelope(transfer,cabinet_id=cabinet,pair_id=point,
+                                       pair_sha256=result["sha256"],recovery_code=code)
+            record=commit(root,cabinet=cabinet,pair_id=point,pair_hash=result["sha256"],
+                          envelope_path=(transfer/"recovery.json") if envelope else None)
+            _need(record["pair_sha256"]==report["checksum"],"R33_PUBLICATION_BINDING")
+        return report
+
 
 def capture():
     # Bounded result: never expose a DB path, key or SQL from an exception.
