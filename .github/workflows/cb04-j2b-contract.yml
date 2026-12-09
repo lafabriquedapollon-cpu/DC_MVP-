@@ -25,6 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object backend/services/bot/daily_debts_cb04.py)" = 97b42d9c945b1415548cf6849a115a0cd8c599fd
+          test "$(git hash-object lab/test_cb04_j2b_contract.py)" = 2019c8cf63d8129ec9f9854c5cfd50fa276ff27b
           test "$(git hash-object backend/models.py)" = 893b83ffb5936b554c3d1875e5fd0ce2a511096c
           test "$(git hash-object backend/models_base.py)" = 07467e1fb394b1702e37469656dbf1859a7a0e26
           test "$(git hash-object backend/models_bot_settings.py)" = 782e0af0922999a07ed42ac6491add6c83d6bd6e
@@ -36,8 +38,8 @@ jobs:
       - name: Minimal isolated dependencies
         run: |
           python -m venv "$RUNNER_TEMP/cb04-j2b-venv"
-          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
-          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip check
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip check
       - name: Execute finance contract tests (model-only sandbox)
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
@@ -53,4 +55,4 @@ jobs:
           cp backend/utils/accounting_utils.py "$root/backend/utils/"
           cp lab/test_cb04_j2b_contract.py "$root/lab/"
           cd "$root"
-          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py
