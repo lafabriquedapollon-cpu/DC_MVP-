@@ -63,6 +63,8 @@ def target_case(transfer,receipt,code):
         os.fsync(f.fileno())
     os.environ["CABINET_MASTER_KEY_HEX"]=material.master_hex
     os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1",DC_R30B_DOCUMENT_CONTEXT_LAB="1",DC_R30FINAL_LEGACY_LAB="1")
+    if receipt.get("base_archive") is True:
+        os.environ["DC_R33_BASE_ARCHIVE_LAB"]="1"
     key=material.sqlcipher_passphrase
     manifest=pair.verify_pair(root,cabinet_id=args["cabinet_id"],pair_id=args["pair_id"],passphrase=key)
     with pair._scratch_directory(prefix=".r30-rehearsal-independent-",dir=root) as tmp:
@@ -119,6 +121,23 @@ def target_case(transfer,receipt,code):
             historical=legacy_attachment_path(str(media/"legacy-actes-v1"),rel[len(prefix):])
             need([historical.stat().st_size,sha(historical)]==expected,"LEGACY_PRODUCT")
         mark("INDEPENDENT_LEGACY_PATH")
+        if receipt.get("base_archive") is True:
+            from backend.services.archive_service import ArchiveService
+            from types import SimpleNamespace
+            with closing(offline._conn(restored,key)) as c:
+                row=c.execute("SELECT file_path,file_size,file_hash FROM document_archives WHERE file_path LIKE 'legacy-archives/%'").fetchall()
+            need(len(row)==1,"BASE_TARGET_ROW")
+            value,size,digest=row[0]
+            need(value=="legacy-archives/fake.pdf","BASE_TARGET_REFERENCE")
+            previous=os.environ["MEDIA_ROOT"]
+            try:
+                os.environ["MEDIA_ROOT"]=str(media)
+                path=ArchiveService._resolve_archive_storage_path(None,SimpleNamespace(file_path=value,file_size=size,file_hash=digest))
+                need(path==media/"legacy-base-v1"/value and hashlib.sha256(path.read_bytes()).hexdigest()==digest
+                     and path.stat().st_size==size and not (root/"legacy-base-fixture").exists(),"BASE_TARGET_READ")
+            finally:
+                os.environ["MEDIA_ROOT"]=previous
+            print("R33_BASE_TARGET_READBACK_PASS",flush=True)
         native_hold(restored,key,receipt["blocker"])
         probe(restored)
         probe(restored)
@@ -160,11 +179,14 @@ def convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,bi
         with closing(offline._conn(source,key)) as c:
             opaque_oracle=digest(opaque_witness(c))
         receipt={**args,"oracle":digest([schema,rows,refs,files]),"opaque_oracle":opaque_oracle,"blocker":blockers[0],
-                 "binding":binding,"name":name,"plain_sha256":hashlib.sha256(plain).hexdigest(),"legacy":legacy}
+                 "binding":binding,"name":name,"plain_sha256":hashlib.sha256(plain).hexdigest(),"legacy":legacy,
+                  "base_archive":os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1"}
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r30final_recovery","target",str(transfer)],
             env=env,input=json.dumps({"receipt":receipt,"code":code}),capture_output=True,text=True,
             encoding="utf-8",errors="replace",timeout=1800)
         expected=["R30FINAL_"+n+"_PASS" for n in TARGET_MARKS]
+        if receipt["base_archive"]:
+            expected.insert(expected.index("R30FINAL_TARGET_HOLD_PASS"),"R33_BASE_TARGET_READBACK_PASS")
         observed=[l for l in p.stdout.splitlines() if l in expected]
         for l in observed:
             print(l,flush=True)
