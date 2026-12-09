@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   synthetic-aggregate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -34,10 +34,17 @@ jobs:
           python -m venv "$RUNNER_TEMP/cb04-j2a-venv"
           "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
           "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip check
-      - name: Execute nine synthetic contract tests
+      - name: Execute nine synthetic contract tests (model-only sandbox)
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
         shell: bash
         run: |
           set -euo pipefail
+          # Match the local model-only sandbox; deliberately do not import backend startup.
+          root="$RUNNER_TEMP/cb04-j2a-model-only"
+          mkdir -p "$root/backend/services/bot" "$root/lab"
+          cp backend/models.py backend/models_base.py backend/models_bot_settings.py backend/models_operations.py backend/models_ortho_journey.py backend/models_platform.py "$root/backend/"
+          cp backend/services/bot/daily_briefing_cb04.py "$root/backend/services/bot/"
+          cp lab/test_cb04_j2a_contract.py "$root/lab/"
+          cd "$root"
           "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pytest -vv lab/test_cb04_j2a_contract.py
