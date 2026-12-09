@@ -1,0 +1,159 @@
+name: LOT05 R33 operation boundary scenarios
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths: ['.github/workflows/lot05-r33-operation-scenarios.yml']
+permissions:
+  contents: read
+jobs:
+  scenarios:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify source unchanged and test synthetic operation boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "9ac8c8addbf24ca7927a9ab563827a1d932f2cc9"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-operation-scenarios.yml"
+          python -B -m unittest -v lab.lot05_r33_operation_contract
+          python -B - <<'PY'
+          import importlib.util, pathlib, tempfile, sqlite3, threading, unittest, hashlib
+          from contextlib import closing
+          from concurrent.futures import ThreadPoolExecutor
+          spec=importlib.util.spec_from_file_location("r33_gate",pathlib.Path("backend/services/backup_orchestration_lab.py"))
+          m=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          class Scenarios(unittest.TestCase):
+              def setUp(self):
+                  self.tmp=tempfile.TemporaryDirectory(prefix="dc-r33-ops-")
+                  self.addCleanup(self.tmp.cleanup)
+                  self.root=pathlib.Path(self.tmp.name)
+                  self.db=self.root/"synthetic.db"
+                  self.file=self.root/"synthetic.bin"
+                  self.file.write_bytes(b"before")
+                  with closing(sqlite3.connect(self.db)) as c,c:
+                      c.execute("CREATE TABLE fixture (id INTEGER PRIMARY KEY, digest TEXT)")
+                      c.execute("INSERT INTO fixture VALUES (1,?)",(self.digest(b"before"),))
+                  self.gate=m.OperationQuiescence()
+              def digest(self,b): return hashlib.sha256(b).hexdigest()
+              def update(self,b):
+                  with closing(sqlite3.connect(self.db)) as c,c:
+                      c.execute("UPDATE fixture SET digest=? WHERE id=1",(self.digest(b),))
+              def coherent(self):
+                  with closing(sqlite3.connect(self.db)) as c:
+                      return c.execute("SELECT digest FROM fixture WHERE id=1").fetchone()[0]==self.digest(self.file.read_bytes())
+              def wait_closed(self):
+                  with self.gate._cv:
+                      self.assertTrue(self.gate._cv.wait_for(lambda:self.gate._capture,timeout=5))
+              def blocked_new(self):
+                  with self.assertRaisesRegex(RuntimeError,"WRITER_BLOCKED"):
+                      with self.gate.writer("media"): self.fail("unexpected admission")
+              def snapshot(self):
+                  self.assertTrue(self.coherent())
+                  self.blocked_new()
+                  return {"status":"KEEP_HOLD","cabinet_backup_verified":False}
+              def run_split(self,mode,guarded):
+                  ready=threading.Event(); release=threading.Event()
+                  from contextlib import nullcontext
+                  def worker():
+                      with (self.gate.writer("db") if guarded else nullcontext()) as lease:
+                          if mode=="rollback":
+                              self.file.write_bytes(b"intermediate")
+                          elif mode=="deferred":
+                              self.update(b"after")
+                          else:
+                              self.file.write_bytes(b"after")
+                          ready.set()
+                          if not release.wait(10): raise TimeoutError("synthetic worker")
+                          if mode=="rollback":
+                              self.file.write_bytes(b"before")
+                          elif mode=="deferred":
+                              with ThreadPoolExecutor(max_workers=1) as child:
+                                  def finish():
+                                      with (self.gate.writer("media",lease=lease) if guarded else nullcontext()):
+                                          self.file.write_bytes(b"after")
+                                  child.submit(finish).result(timeout=5)
+                          elif mode=="thread":
+                              with ThreadPoolExecutor(max_workers=1) as child:
+                                  def finish():
+                                      with (self.gate.writer("db",lease=lease) if guarded else nullcontext()):
+                                          self.update(b"after")
+                                  child.submit(finish).result(timeout=5)
+                          else:
+                              self.update(b"after")
+                  with ThreadPoolExecutor(max_workers=2) as pool:
+                      w=pool.submit(worker)
+                      try:
+                          self.assertTrue(ready.wait(5))
+                          self.assertFalse(self.coherent())
+                          if guarded:
+                              cap=pool.submit(self.gate.capture,self.snapshot,timeout=8)
+                              self.wait_closed()
+                              self.assertFalse(cap.done())
+                              self.blocked_new()
+                              release.set()
+                              w.result(timeout=5)
+                              self.assertEqual(cap.result(timeout=5)["status"],"KEEP_HOLD")
+                          else:
+                              self.assertFalse(self.gate.capture(self.coherent,timeout=0))
+                      finally: release.set()
+                      w.result(timeout=5)
+                  self.assertTrue(self.coherent())
+              def test_01_upload_negative(self): self.run_split("upload",False)
+              def test_02_upload_guarded(self): self.run_split("upload",True)
+              def test_03_pdf_thread_negative(self): self.run_split("thread",False)
+              def test_04_pdf_thread_guarded(self): self.run_split("thread",True)
+              def test_05_rollback_negative(self): self.run_split("rollback",False)
+              def test_06_rollback_guarded(self): self.run_split("rollback",True)
+              def test_07_deferred_negative(self): self.run_split("deferred",False)
+              def test_08_deferred_guarded(self): self.run_split("deferred",True)
+              def test_09_new_writer_refused(self):
+                  self.assertEqual(self.gate.capture(self.snapshot,timeout=0)["status"],"KEEP_HOLD")
+              def test_10_manual_and_timer_exclusion(self):
+                  entered=threading.Event(); release=threading.Event(); calls=[]
+                  def callback():
+                      calls.append(1); entered.set()
+                      if not release.wait(10): raise TimeoutError("synthetic capture")
+                      return self.snapshot()
+                  b=m.BackupBoundary(self.gate,callback,drain_timeout=5,initial=0,interval=60)
+                  self.assertTrue(b.start())
+                  try:
+                      self.assertTrue(entered.wait(5))
+                      with self.assertRaisesRegex(RuntimeError,"CAPTURE_BUSY"): b.run_once()
+                      self.blocked_new()
+                  finally:
+                      release.set()
+                      self.assertTrue(b.stop(timeout=5))
+                  self.assertEqual(calls,[1])
+                  self.assertIsNone(b.last_error)
+              def test_11_manual_self_drain_refused(self):
+                  with self.gate.writer("db"):
+                      with self.assertRaisesRegex(TimeoutError,"DRAIN_TIMEOUT"):
+                          self.gate.capture(lambda:self.fail("self drain admitted"),timeout=0)
+                  self.assertEqual(self.gate.capture(self.snapshot,timeout=0)["status"],"KEEP_HOLD")
+              def test_12_uncooperative_direct_db_negative(self):
+                  def callback():
+                      self.update(b"uncooperative")
+                      return self.coherent()
+                  self.assertFalse(self.gate.capture(callback,timeout=0))
+                  self.update(b"before")
+                  self.assertTrue(self.coherent())
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Scenarios))
+          if not result.wasSuccessful(): raise SystemExit(1)
+          assert result.testsRun==12
+          print("R33_OPERATION_SCENARIOS_PASS 12/12 SYNTHETIC_CONTRACT_ONLY KEEP_HOLD")
+          PY
