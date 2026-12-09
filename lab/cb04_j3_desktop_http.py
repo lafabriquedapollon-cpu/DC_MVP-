@@ -10,7 +10,14 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb04_j3_desktop_http.py",".github/workflows/cb04-j3-desktop-http.yml","frontend/cb04-j3-real-http-lab.html","frontend/src/components/CrownBot/CB04J3RealHttpLab.tsx"}
+R3="d0512fa07c079e896918b1291db5375a66e2ea57"
+def exact_delta(start, end, expected):
+    actual=set(subprocess.check_output(["git","diff","--name-only",start,end],text=True).splitlines())
+    assert actual==expected, "CB04_SCOPE_MISMATCH missing="+repr(sorted(expected-actual))+" unexpected="+repr(sorted(actual-expected))
+assert subprocess.run(["git","merge-base","--is-ancestor",R3,"HEAD"],check=False).returncode==0
+exact_delta(BASE,R3,{"lab/cb04_j3_desktop_http.py",".github/workflows/cb04-j3-desktop-http.yml","frontend/cb04-j3-real-http-lab.html","frontend/src/components/CrownBot/CB04J3RealHttpLab.tsx"})
+exact_delta(R3,"HEAD",{"frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j3-browser.mjs",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py"})
+print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
