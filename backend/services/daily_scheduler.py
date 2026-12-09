@@ -187,6 +187,8 @@ _current_timer = None
 
 def start_daily_scheduler():
     """Lance le scheduler récursif — première exécution après 10s, puis toutes les 24h."""
+    from backend.services.backup_runtime_boundary_lab import refuse_legacy_scheduler
+    refuse_legacy_scheduler()
     global _current_timer, _stop_flag
     _stop_flag = False
 
@@ -248,8 +250,8 @@ def create_rehearsal_backup_boundary(runtime, callback, *, drain_timeout, initia
     runtime.require()
 
     def guarded():
-        runtime.require()
-        return callback()
+        with runtime.capture_phase():
+            return callback()
 
     return BackupBoundary(runtime.gate, guarded, drain_timeout=drain_timeout,
                           initial=initial, interval=interval, on_result=on_result)
