@@ -39,6 +39,7 @@ def worker():
     failed=[]
     direct_refusals=[]
     direct_media_refusals=[]
+    direct_fs_refusals=[]
     drained_writer=[]
     callback_budget=1800 if os.name=="nt" else 600
     def archive_hashes():
@@ -81,6 +82,29 @@ def worker():
                 direct_media_refusals.append(1)
             else:
                 raise AssertionError("R33_DIRECT_MEDIA_ADMITTED")
+        from backend.services import clinical_asset_storage
+        try:
+            clinical_asset_storage.store_clinical_asset_bytes(None,employer_id=1,
+                patient_id=1,asset_id=1,content=b"synthetic")
+        except RuntimeError as exc:
+            need(str(exc)=="R31_WRITER_BLOCKED","CLINICAL_MEDIA_REASON")
+            direct_media_refusals.append(1)
+        else:
+            raise AssertionError("R33_CLINICAL_MEDIA_ADMITTED")
+        sentinel=media/"r33-source-write-negative"
+        need(not sentinel.exists(),"SOURCE_SENTINEL")
+        for mutate in (lambda:sentinel.write_bytes(b"synthetic"),
+                       lambda:sentinel.mkdir(),
+                       lambda:sentinel.unlink(),
+                       lambda:os.replace(root/"nonexistent-r33-source",sentinel)):
+            try:
+                mutate()
+            except RuntimeError as exc:
+                need(str(exc)=="R33_SOURCE_MEDIA_WRITE_REFUSED","SOURCE_FS_REASON")
+                direct_fs_refusals.append(1)
+            else:
+                raise AssertionError("R33_SOURCE_FS_ADMITTED")
+        need(not sentinel.exists(),"SOURCE_FS_MUTATION")
         # Exercise actual adapter entry points, not only the abstract gate.
         for attempt in (lambda:runtime.stage_attachment((1,1,1),b""),):
             try:
@@ -273,18 +297,29 @@ def worker():
         need(not folder.exists(),"MEDIA_PREFLIGHT_CLEANUP")
         print("R33_MEDIA_PREFLIGHT_PASS",flush=True)
 
-    BackupService.backup_active_database=staticmethod(scheduled)
+    from backend.services import backup_entry_pair_lab as entry,daily_scheduler
+    for bypass,reason in ((BackupService.backup_active_database,"R33_CAPTURE_BOUNDARY_REQUIRED"),
+                          (entry._capture,"R33_CAPTURE_BOUNDARY_REQUIRED"),
+                          (daily_scheduler.start_daily_scheduler,"R33_LEGACY_SCHEDULER_REFUSED")):
+        try:
+            bypass()
+        except RuntimeError as exc:
+            need(str(exc)==reason,"BOUNDARY_BYPASS_REASON")
+        else:
+            raise AssertionError("R33_BOUNDARY_BYPASS_ADMITTED")
+    print("R33_CAPTURE_ENTRY_REFUSED_PASS",flush=True)
     try:
         with runtime.protect_engine_checkouts(),runtime.protect_media_writers():
             prove_real_writer_drain()
             prove_real_media_drain()
-            replay(runtime=runtime)
+            replay(runtime=runtime,backup_callback=scheduled)
     finally:
-        BackupService.backup_active_database=staticmethod(actual)
         os.environ.pop(FLAG,None)
+    need(BackupService.backup_active_database is actual,"BACKUP_ENTRY_CHANGED")
     need(len(successful)==2 and len(failed)==3,"STATUS")
     need(len(direct_refusals)==11 and drained_writer==[1],"DIRECT_DB_PROOF")
-    need(len(direct_media_refusals)==10,"DIRECT_MEDIA_PROOF")
+    need(len(direct_media_refusals)==15 and len(direct_fs_refusals)==20,"DIRECT_MEDIA_PROOF")
+    print("R33_SOURCE_FS_REFUSED_PASS",flush=True)
     print("R33_DIRECT_MEDIA_REFUSED_PASS",flush=True)
     print("R33_DIRECT_ENGINE_DRAIN_PASS",flush=True)
     before=archive_hashes()
@@ -316,7 +351,9 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R33_CAPTURE_ENTRY_REFUSED_PASS","R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")
+        expected.insert(expected.index("R33_DIRECT_MEDIA_REFUSED_PASS"),"R33_SOURCE_FS_REFUSED_PASS")
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
