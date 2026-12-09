@@ -216,6 +216,10 @@ class RehearsalRuntimeBoundary:
         if (engine.dialect.name!="sqlite" or engine.dialect.driver!="pysqlcipher"
                 or Path(engine.url.database).resolve(strict=True)!=self._root/"fresh-rehearsal.db"):
             raise ValueError("R33_BOUNDARY_ENGINE")
+        # Registration must precede all borrowing; otherwise a pre-existing
+        # checked-out handle would be invisible to the new listeners.
+        if not callable(getattr(engine.pool,"checkedout",None)) or engine.pool.checkedout()!=0:
+            raise RuntimeError("R33_POOL_PREEXISTING_HANDLE")
         lock=threading.RLock()
         leases={}
         def acquire(record):
