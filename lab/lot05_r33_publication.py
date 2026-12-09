@@ -1,5 +1,7 @@
 """Process-crash and restart witness over the real isolated R33 capture engine."""
 import json
+import re
+import traceback
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +21,9 @@ def child(mode):
         report=pub.reconcile(root)
         print(json.dumps({"committed":sorted(report["committed"]),"unknown":report["unknown"]},sort_keys=True),flush=True)
         return
+    # Initialize the same model registry as the already qualified parent.
+    # Import only; never start the ASGI lifespan or serve requests.
+    from backend.main import app
     from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary
     from backend.services.daily_scheduler import create_rehearsal_backup_boundary
     from backend.services.backup_service import BackupService
@@ -38,7 +43,15 @@ def child(mode):
     with runtime.protect_engine_checkouts(),runtime.protect_media_writers():
         boundary=create_rehearsal_backup_boundary(runtime,BackupService.backup_active_database,drain_timeout=15)
         result=boundary.run_once()
+    need(result.get("status")!="FAILED","PUBLICATION_CAPTURE_REFUSED")
     need(False,"CRASH_NOT_REACHED")
+
+def forward_failure(p):
+    # Forward only existing safe markers, never raw output, paths or secrets.
+    for line in p.stderr.splitlines():
+        if re.fullmatch(r"R(?:27|33)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R33_[A-Z_]+)",line):
+            print(line,file=sys.stderr,flush=True)
+
 
 def prove(root,successful):
     from backend.services import backup_publication_lab as pub
@@ -54,6 +67,8 @@ def prove(root,successful):
     def restart():
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_publication","restart"],
             stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=180)
+        if p.returncode!=0:
+            forward_failure(p)
         need(p.returncode==0,"PUBLICATION_RESTART")
         return json.loads(p.stdout.strip().splitlines()[-1])
     for mode,exit_code in (("before-commit",71),("after-commit",72)):
@@ -64,6 +79,8 @@ def prove(root,successful):
             p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_publication",mode],
                 env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",
                 timeout=1800 if os.name=="nt" else 300)
+            if p.returncode!=exit_code:
+                forward_failure(p)
             need(p.returncode==exit_code,"PUBLICATION_CRASH_EXIT")
             need(all(pub.sha(dest/n)==h for n,h in old.items()),"PUBLICATION_OLD_CHANGED")
             need(not (root/"data"/"cabinet.db").exists() and not (root/"data"/"media").exists(),"PUBLICATION_STAGE_LEFT")
@@ -102,5 +119,11 @@ if __name__=="__main__":
         need(len(sys.argv)==2 and sys.argv[1] in ("restart","before-commit","after-commit"),"PUBLICATION_ARGS")
         child(sys.argv[1])
     except BaseException as exc:
-        print("R33_PUBLICATION_CHILD_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+        print("R33_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
+        for frame in traceback.extract_tb(exc.__traceback__):
+            name=Path(frame.filename).name
+            if name in {"lot05_r33_publication.py","backup_publication_lab.py","backup_runtime_boundary_lab.py","backup_entry_pair_lab.py","backup_orchestration_lab.py","daily_scheduler.py","database.py","main.py"}:
+                print(f"R33_SAFE_FRAME {name} {frame.lineno}",file=sys.stderr,flush=True)
+        if isinstance(exc,AssertionError) and re.fullmatch(r"R33_[A-Z_]+",str(exc)):
+            print("R33_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
         sys.exit(1)
