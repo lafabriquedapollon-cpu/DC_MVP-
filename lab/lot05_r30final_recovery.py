@@ -127,13 +127,13 @@ def target_case(transfer,receipt,code):
             with closing(offline._conn(restored,key)) as c:
                 row=c.execute("SELECT file_path,file_size,file_hash FROM document_archives WHERE file_path LIKE 'legacy-archives/%'").fetchall()
             need(len(row)==1,"BASE_TARGET_ROW")
-            value,size,digest=row[0]
+            value,size,document_hash=row[0]
             need(value=="legacy-archives/fake.pdf","BASE_TARGET_REFERENCE")
             previous=os.environ["MEDIA_ROOT"]
             try:
                 os.environ["MEDIA_ROOT"]=str(media)
-                path=ArchiveService._resolve_archive_storage_path(None,SimpleNamespace(file_path=value,file_size=size,file_hash=digest))
-                need(path==media/"legacy-base-v1"/value and hashlib.sha256(path.read_bytes()).hexdigest()==digest
+                path=ArchiveService._resolve_archive_storage_path(None,SimpleNamespace(file_path=value,file_size=size,file_hash=document_hash))
+                need(path==media/"legacy-base-v1"/value and hashlib.sha256(path.read_bytes()).hexdigest()==document_hash
                      and path.stat().st_size==size and not (root/"legacy-base-fixture").exists(),"BASE_TARGET_READ")
             finally:
                 os.environ["MEDIA_ROOT"]=previous
