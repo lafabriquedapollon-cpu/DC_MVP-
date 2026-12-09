@@ -37,10 +37,33 @@ def worker():
     actual=BackupService.backup_active_database
     successful=[]
     failed=[]
+    direct_refusals=[]
+    drained_writer=[]
     callback_budget=1800 if os.name=="nt" else 600
     def archive_hashes():
         return {p.name:sha(p) for p in backups.iterdir() if p.is_file()}
     def invoke():
+        from backend import database
+        from sqlalchemy import text
+        # Force a fresh pool for the first callback, and prove the new-connect
+        # hook as well as the checkout hook on an already established pool.
+        for open_handle in (database.engine.connect,database.engine.raw_connection):
+            try:
+                with_handle=open_handle()
+            except RuntimeError as exc:
+                need(str(exc)=="R31_WRITER_BLOCKED","DIRECT_DB_REASON")
+                direct_refusals.append(1)
+            else:
+                with_handle.close()
+                raise AssertionError("R33_DIRECT_DB_ADMITTED")
+        if not successful and not failed:
+            database.engine.dispose()
+            try:
+                with database.engine.connect():
+                    raise AssertionError("R33_NEW_CONNECT_ADMITTED")
+            except RuntimeError as exc:
+                need(str(exc)=="R31_WRITER_BLOCKED","NEW_CONNECT_REASON")
+                direct_refusals.append(1)
         for kind in ("db","media"):
             try:
                 with gate.writer(kind):
@@ -104,12 +127,46 @@ def worker():
         def observed(value):
             outcome.append(value)
             done.set()
-        timer=create_rehearsal_backup_boundary(runtime,run,drain_timeout=5,
+        timer=create_rehearsal_backup_boundary(runtime,run,drain_timeout=15,
                                                initial=0,interval=86400,on_result=observed)
+        holder=None
+        release=threading.Event()
+        ready=threading.Event()
+        holder_errors=[]
+        def hold_real_writer():
+            try:
+                from backend import database
+                from sqlalchemy import text
+                # Real UPDATE in an uncommitted transaction, then rollback.
+                # This is the already-seeded synthetic act; no persistent change.
+                with database.SessionLocal() as db:
+                    changed=db.execute(text("UPDATE actes SET attachments=attachments WHERE id=901"))
+                    need(changed.rowcount==1,"WRITER_ROW")
+                    ready.set()
+                    need(release.wait(15),"WRITER_RELEASE")
+                    db.rollback()
+                drained_writer.append(1)
+            except BaseException as exc:
+                holder_errors.append(exc)
+                ready.set()
         try:
+            if not successful and not failed:
+                holder=threading.Thread(target=hold_real_writer)
+                holder.start()
+                need(ready.wait(10) and not holder_errors,"WRITER_READY")
             need(timer.start(),"START")
+            if holder is not None:
+                with gate._cv:
+                    need(gate._cv.wait_for(lambda:gate._capture,timeout=5),"WRITER_DRAIN_GATE")
+                    need(bool(gate._leases) and not done.is_set(),"WRITER_DRAIN_WAIT")
+                release.set()
+                holder.join(16)
+                need(not holder.is_alive() and not holder_errors and drained_writer==[1],"WRITER_DRAINED")
             need(done.wait(callback_budget),"CALLBACK_TIMEOUT")
         finally:
+            release.set()
+            if holder is not None and holder.is_alive():
+                holder.join(16)
             drained=timer.stop(timeout=600)
             print(f"R33_CALLBACK_TIMING elapsed_ms={int((time.monotonic()-started)*1000)} drained={int(drained)}",flush=True)
             need(drained,"DRAIN")
@@ -119,11 +176,14 @@ def worker():
         return outcome[0]
     BackupService.backup_active_database=staticmethod(scheduled)
     try:
-        replay(runtime=runtime)
+        with runtime.protect_engine_checkouts():
+            replay(runtime=runtime)
     finally:
         BackupService.backup_active_database=staticmethod(actual)
         os.environ.pop(FLAG,None)
     need(len(successful)==2 and len(failed)==3,"STATUS")
+    need(len(direct_refusals)==11 and drained_writer==[1],"DIRECT_DB_PROOF")
+    print("R33_DIRECT_ENGINE_DRAIN_PASS",flush=True)
     before=archive_hashes()
     need(all(filename in before for _,filename in successful),"OLD_PAIR")
     records=[Generation(successful[0][0],1,"UNKNOWN"),Generation(successful[1][0],2,"RECOVERABLE")]
@@ -153,7 +213,7 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
