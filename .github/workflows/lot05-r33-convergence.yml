@@ -1,10 +1,9 @@
-name: LOT05 R33-G unified offline capture boundary LAB
+name: LOT05 R33-G external contention and compatibility LAB
 on:
   push:
     branches: [review/lot05-r33-convergence-20261209]
     paths:
       - lab/lot05_r33_convergence.py
-      - lab/lot05_r30final_campaign.py
 permissions:
   contents: read
 concurrency:
@@ -37,9 +36,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
-          test "$(git diff --name-only 01f0846aaf44b0a2f3f86912c45a40142069dc61 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_runtime_boundary_lab.py' 'backend/services/clinical_asset_storage.py' 'backend/services/daily_scheduler.py' 'backend/services/backup_service.py' 'backend/services/backup_entry_pair_lab.py' 'lab/lot05_r30final_campaign.py' 'lab/lot05_r30final_recovery.py' 'lab/lot05_r33_convergence.py' | sort)"
+          test "$(git diff --name-only f9303b58ca05ffd5b9a96425ac30be70623aeb7e HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_runtime_boundary_lab.py' 'backend/services/backup_entry_pair_lab.py' 'lab/lot05_r33_convergence.py' 'lab/lot05_r33_external.py' | sort)"
           python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
-          python -m py_compile lab/lot05_r30final_recovery.py backend/services/backup_entry_pair_lab.py backend/services/backup_service.py backend/services/clinical_asset_storage.py backend/services/acte_attachment_storage.py backend/services/backup_runtime_boundary_lab.py backend/services/daily_scheduler.py lab/lot05_r30final_campaign.py lab/lot05_r33_convergence.py
+          python -m py_compile lab/lot05_r33_external.py lab/lot05_r30final_recovery.py backend/services/backup_entry_pair_lab.py backend/services/backup_service.py backend/services/clinical_asset_storage.py backend/services/acte_attachment_storage.py backend/services/backup_runtime_boundary_lab.py backend/services/daily_scheduler.py lab/lot05_r30final_campaign.py lab/lot05_r33_convergence.py
           echo R33G_EXACT_HEAD_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
