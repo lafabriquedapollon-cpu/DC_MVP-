@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13.5'
+          python-version: '3.12'
       - name: Install minimal pinned HTTP and ORM dependencies
         run: |
           python -m venv "$RUNNER_TEMP/cb04-http-venv"
