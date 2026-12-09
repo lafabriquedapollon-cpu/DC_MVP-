@@ -1,7 +1,7 @@
 """R31 FUE-I: real backup callback on the existing R30 mixed SQLCipher LAB.
 No runtime startup or actual scheduler email/push. Global writer wiring remains R33.
 """
-import os,re,shutil,subprocess,sys,tempfile,threading
+import os,re,shutil,subprocess,sys,tempfile,threading,time
 from pathlib import Path
 from lab.lot05_r30_references import MARKS,B_MARKS,C_MARKS
 
@@ -20,7 +20,12 @@ def worker():
     gate=Quiescence()
     actual=BackupService.backup_active_database
     results=[]
+    # Test watchdog only: Windows ACL attestations repeatedly spawn PowerShell.
+    # R32 same fixture took 41m overall on Windows. Keep drain and capture
+    # admission bounds unchanged; do not treat watchdog expiry as success.
+    callback_budget=1800 if os.name=="nt" else 600
     def scheduled():
+        started=time.monotonic()
         done=threading.Event()
         outcome=[]
         errors=[]
@@ -42,9 +47,12 @@ def worker():
         timer=Scheduler(run,initial=0,interval=86400)
         try:
             need(timer.start(),"START")
-            need(done.wait(600),"CALLBACK_TIMEOUT")
+            need(done.wait(callback_budget),"CALLBACK_TIMEOUT")
         finally:
-            need(timer.stop(timeout=600),"DRAIN")
+            drained=timer.stop(timeout=600)
+            elapsed_ms=int((time.monotonic()-started)*1000)
+            print(f"R31_CALLBACK_TIMING elapsed_ms={elapsed_ms} drained={int(drained)}",flush=True)
+            need(drained,"DRAIN")
         if errors:
             raise errors[0]
         need(len(outcome)==1,"CALLBACK_RESULT")
@@ -81,7 +89,7 @@ def launch():
         baseline="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r31_runtime","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=3600)
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r31_runtime","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
         marks=list(MARKS)
         marks.insert(marks.index("BC_SOURCE")+1,B_MARKS[0])
         at=marks.index("SOURCE_UNCHANGED")
@@ -92,6 +100,10 @@ def launch():
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
+        timings=[x for x in p.stdout.splitlines() if re.fullmatch(r"R31_CALLBACK_TIMING elapsed_ms=[0-9]{1,10} drained=[01]",x)]
+        for x in timings:
+            print(x,flush=True)
+        need(bool(timings) and all(x.endswith("drained=1") for x in timings),"CALLBACK_TIMINGS")
         for x in p.stderr.splitlines():
             if re.fullmatch(r"R(?:27|28|29|30|31)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R(?:30|31)_[A-Z_]+)",x):
                 print(x,flush=True)
