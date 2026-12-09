@@ -337,6 +337,11 @@ class BackupService:
 
     @staticmethod
     def backup_active_database() -> dict:
+        if os.environ.get("DC_R33_BOUNDARY_LAB")=="1":
+            from backend.services.backup_runtime_boundary_lab import require_capture_owner
+            require_capture_owner()
+            if os.environ.get("DC_R28_PRESERVATION_LAB")!="1":
+                raise RuntimeError("R33_PRESERVATION_REQUIRED")
         # R27 opt-in synthetic rehearsal only. A refused pair never falls back
         # to a DB-only success. Normal product behavior is unchanged.
         if os.environ.get("DC_R27_PAIR_LAB") == "1" or os.environ.get("DC_R28_PRESERVATION_LAB") == "1":
