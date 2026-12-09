@@ -26,6 +26,29 @@ def worker():
         need(str(exc)=="R33_BOUNDARY_GUARD","BOUNDARY_FLAG_REASON")
     else:
         raise AssertionError("R33_BOUNDARY_ENABLED_WITHOUT_FLAG")
+    # Prove ordinary attachment behavior with the opt-in flag absent.
+    from backend.services import acte_attachment_storage as ordinary_storage
+    from backend.services.backup_runtime_boundary_lab import require_capture_owner,refuse_legacy_scheduler,media_writer
+    from PIL import Image
+    import io
+    require_capture_owner()
+    refuse_legacy_scheduler()
+    with media_writer() as lease:
+        need(lease is None,"ORDINARY_MEDIA_LEASE")
+    ordinary_media=root/"rehearsal-media"/"acte-attachments"
+    need(not ordinary_media.exists(),"ORDINARY_MEDIA_EMPTY")
+    buf=io.BytesIO()
+    Image.new("RGB",(8,8),(12,34,56)).save(buf,format="PNG")
+    plain=buf.getvalue()
+    ordinary_binding=(1,1,901)
+    url=ordinary_storage.stage_attachment(ordinary_binding,plain)
+    name=url[len(ordinary_storage.PREFIX):]
+    need(ordinary_storage.read_attachment(ordinary_binding,name)==(plain,"image/png"),"ORDINARY_READBACK")
+    target,_=ordinary_storage._location(ordinary_binding,name)
+    need(target.parent==ordinary_media and set(ordinary_media.iterdir())=={target},"ORDINARY_SCOPE")
+    target.unlink()
+    ordinary_media.rmdir()
+    print("R33_ORDINARY_MEDIA_COMPAT_PASS",flush=True)
     os.environ[FLAG]="1"
     runtime=RehearsalRuntimeBoundary()
     gate=runtime.gate
@@ -134,7 +157,16 @@ def worker():
         decision=capacity(binding,snapshot_bytes=db_size,media_bytes=media_size,
                           workspace_bytes=4*total,publication_bytes=4*total,reserve_bytes=64*1024*1024)
         need(decision.free>=decision.required,"CAPACITY")
-        value=actual()
+        # Native witness is exercised during the real successful capture,
+        # not in a separately simulated callback. The earlier negative
+        # captures preserve their existing behavior.
+        prove_external=len(failed)==3 and not successful
+        if prove_external:
+            os.environ["DC_R33_EXTERNAL_PROOF"]="1"
+        try:
+            value=actual()
+        finally:
+            os.environ.pop("DC_R33_EXTERNAL_PROOF",None)
         revalidate(binding,data,[media])
         need(value.get("cabinet_backup_verified") is False and value.get("apply_permitted") is False and value.get("boot_permitted") is False,"CABINET_FLAGS")
         if value["status"]=="LAB_PRESERVATION_VERIFIED":
@@ -308,6 +340,22 @@ def worker():
         else:
             raise AssertionError("R33_BOUNDARY_BYPASS_ADMITTED")
     print("R33_CAPTURE_ENTRY_REFUSED_PASS",flush=True)
+    from backend import database
+    from contextlib import closing
+    from backend.core.key_material import sqlcipher_passphrase
+    from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
+    # Enrollment with an already borrowed real connection must fail closed.
+    with database.engine.connect():
+        try:
+            with runtime.protect_engine_checkouts():
+                raise AssertionError("R33_PREEXISTING_HANDLE_ADMITTED")
+        except RuntimeError as exc:
+            need(str(exc)=="R33_POOL_PREEXISTING_HANDLE","PREEXISTING_HANDLE_REASON")
+    database.engine.dispose()
+    with closing(pair._open_db(source,sqlcipher_passphrase())) as conn:
+        need(conn.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"PREEXISTING_JOURNAL")
+    offline._sidecars(source)
+    print("R33_PREEXISTING_HANDLE_REFUSED_PASS",flush=True)
     try:
         with runtime.protect_engine_checkouts(),runtime.protect_media_writers():
             prove_real_writer_drain()
@@ -351,8 +399,9 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R33_CAPTURE_ENTRY_REFUSED_PASS","R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R33_ORDINARY_MEDIA_COMPAT_PASS","R33_CAPTURE_ENTRY_REFUSED_PASS","R33_PREEXISTING_HANDLE_REFUSED_PASS","R33_WRITER_PREFLIGHT_PASS","R33_MEDIA_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_MEDIA_REFUSED_PASS","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")
+        expected.insert(expected.index("R30FINAL_ENTRY_PASS"),"R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")
         expected.insert(expected.index("R33_DIRECT_MEDIA_REFUSED_PASS"),"R33_SOURCE_FS_REFUSED_PASS")
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
