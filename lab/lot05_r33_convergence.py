@@ -129,44 +129,10 @@ def worker():
             done.set()
         timer=create_rehearsal_backup_boundary(runtime,run,drain_timeout=15,
                                                initial=0,interval=86400,on_result=observed)
-        holder=None
-        release=threading.Event()
-        ready=threading.Event()
-        holder_errors=[]
-        def hold_real_writer():
-            try:
-                from backend import database
-                from sqlalchemy import text
-                # Real UPDATE in an uncommitted transaction, then rollback.
-                # This is the already-seeded synthetic act; no persistent change.
-                with database.SessionLocal() as db:
-                    changed=db.execute(text("UPDATE actes SET attachments=attachments WHERE id=901"))
-                    need(changed.rowcount==1,"WRITER_ROW")
-                    ready.set()
-                    need(release.wait(15),"WRITER_RELEASE")
-                    db.rollback()
-                drained_writer.append(1)
-            except BaseException as exc:
-                holder_errors.append(exc)
-                ready.set()
         try:
-            if not successful and not failed:
-                holder=threading.Thread(target=hold_real_writer)
-                holder.start()
-                need(ready.wait(10) and not holder_errors,"WRITER_READY")
             need(timer.start(),"START")
-            if holder is not None:
-                with gate._cv:
-                    need(gate._cv.wait_for(lambda:gate._capture,timeout=5),"WRITER_DRAIN_GATE")
-                    need(bool(gate._leases) and not done.is_set(),"WRITER_DRAIN_WAIT")
-                release.set()
-                holder.join(16)
-                need(not holder.is_alive() and not holder_errors and drained_writer==[1],"WRITER_DRAINED")
             need(done.wait(callback_budget),"CALLBACK_TIMEOUT")
         finally:
-            release.set()
-            if holder is not None and holder.is_alive():
-                holder.join(16)
             drained=timer.stop(timeout=600)
             print(f"R33_CALLBACK_TIMING elapsed_ms={int((time.monotonic()-started)*1000)} drained={int(drained)}",flush=True)
             need(drained,"DRAIN")
@@ -174,9 +140,69 @@ def worker():
             raise errors[0]
         need(len(outcome)==1,"CALLBACK_RESULT")
         return outcome[0]
+    def prove_real_writer_drain():
+        # Run on the fresh synthetic baseline BEFORE the reference campaign
+        # hashes its source. SQLAlchemy's connection initialization may set
+        # journal_mode=WAL even when the transaction is rolled back.
+        from backend import database
+        from sqlalchemy import text
+        from contextlib import closing
+        from backend.core.key_material import sqlcipher_passphrase
+        from backend.services import backup_pair_lab as pair,offline_backup_runtime_lab as offline
+        ready=threading.Event()
+        release=threading.Event()
+        done=threading.Event()
+        errors=[]
+        results=[]
+        def holder():
+            try:
+                with database.SessionLocal() as db:
+                    changed=db.execute(text("UPDATE alembic_version SET version_num=version_num"))
+                    need(changed.rowcount==1,"WRITER_ROW")
+                    ready.set()
+                    need(release.wait(15),"WRITER_RELEASE")
+                    db.rollback()
+                drained_writer.append(1)
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+        def probe():
+            need(drained_writer==[1] or release.is_set(),"WRITER_RELEASE_ORDER")
+            with closing(offline._conn(source,sqlcipher_passphrase())) as conn:
+                need(conn.execute("SELECT version_num FROM alembic_version").fetchall()==[("neo000000033",)],"WRITER_BASELINE")
+            return "HOLD"
+        def observe(result):
+            results.append(result)
+            done.set()
+        timer=create_rehearsal_backup_boundary(runtime,probe,drain_timeout=15,
+                                              initial=0,interval=86400,on_result=observe)
+        t=threading.Thread(target=holder)
+        t.start()
+        try:
+            need(ready.wait(10) and not errors,"WRITER_READY")
+            need(timer.start(),"WRITER_TIMER_START")
+            with gate._cv:
+                need(gate._cv.wait_for(lambda:gate._capture,timeout=5),"WRITER_DRAIN_GATE")
+                need(bool(gate._leases) and not done.is_set(),"WRITER_DRAIN_WAIT")
+            release.set()
+            t.join(16)
+            need(not t.is_alive() and not errors and drained_writer==[1],"WRITER_DRAINED")
+            need(done.wait(15) and results==["HOLD"],"WRITER_PROBE_RESULT")
+        finally:
+            release.set()
+            t.join(16)
+            need(timer.stop(timeout=30),"WRITER_TIMER_STOP")
+        # Restore DELETE mode before freezing any R30 source witness.
+        database.engine.dispose()
+        with closing(pair._open_db(source,sqlcipher_passphrase())) as conn:
+            need(conn.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"WRITER_JOURNAL_RESET")
+        offline._sidecars(source)
+        print("R33_WRITER_PREFLIGHT_PASS",flush=True)
+
     BackupService.backup_active_database=staticmethod(scheduled)
     try:
         with runtime.protect_engine_checkouts():
+            prove_real_writer_drain()
             replay(runtime=runtime)
     finally:
         BackupService.backup_active_database=staticmethod(actual)
@@ -213,18 +239,19 @@ def launch():
         need(p.returncode==0 and baseline in p.stdout.splitlines(),"BASELINE")
         print(baseline,flush=True)
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=6600 if os.name=="nt" else 3600)
-        expected=["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
+        expected=["R33_WRITER_PREFLIGHT_PASS"]+["R30FINAL_"+m+"_PASS" for m in MARKS]+["R30FINAL_COMPLETE_KEEP_HOLD","R33_DIRECT_ENGINE_DRAIN_PASS","R33_EXPLICIT_RUNTIME_ADAPTERS_PASS","R33_COMBINED_CALLBACK_POLICY_PASS","R33_REAL_PAIR_RETENTION_PASS","R33_CONVERGENCE_KEEP_HOLD"]
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed:
             print(x,flush=True)
         timings=[x for x in p.stdout.splitlines() if re.fullmatch(r"R33_CALLBACK_TIMING elapsed_ms=[0-9]{1,10} drained=[01]",x)]
         for x in timings:
             print(x,flush=True)
-        need(len(timings)==5 and all(x.endswith("drained=1") for x in timings),"CALLBACK_TIMINGS")
         for x in p.stderr.splitlines():
-            if re.fullmatch(r"R(?:27|28|29|30|33|30FINAL)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R(?:30|33|30FINAL)_[A-Z_]+)",x):
+            if re.fullmatch(r"R(?:27|28|29|30|33|30FINAL)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py \d+|REASON R(?:30|31|33|30FINAL)_[A-Z_]+)",x):
                 print(x,flush=True)
-        need(p.returncode==0 and observed==expected,"MARKERS")
+        need(p.returncode==0,"WORKER_FAILED")
+        need(len(timings)==5 and all(x.endswith("drained=1") for x in timings),"CALLBACK_TIMINGS")
+        need(observed==expected,"MARKERS")
     finally:
         shutil.rmtree(root)
         need(not root.exists(),"CLEANUP")
@@ -245,6 +272,6 @@ if __name__=="__main__":
             if re.fullmatch(r"[a-z_0-9]+\.py",name):
                 print("R33_SAFE_FRAME "+name+" "+str(frame.lineno),file=sys.stderr,flush=True)
         print("R33_SAFE_ERROR "+type(exc).__name__,file=sys.stderr,flush=True)
-        if re.fullmatch(r"R(?:30|31|33)_[A-Z_]+",str(exc)):
+        if re.fullmatch(r"R(?:30|31|33|30FINAL)_[A-Z_]+",str(exc)):
             print("R33_SAFE_REASON "+str(exc),file=sys.stderr,flush=True)
         sys.exit(1)
