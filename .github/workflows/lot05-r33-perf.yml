@@ -1,4 +1,4 @@
-name: LOT05 R33-PERF Windows isolated environment differential LAB
+name: LOT05 R33-PERF Windows reusable ACL process equivalence LAB
 on:
   push:
     branches: [review/lot05-r33-perf-20261209]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   acl-cost:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 20
     env:
       ENVIRONMENT: e2e_install_rehearsal
       PYTHONDONTWRITEBYTECODE: '1'
@@ -29,12 +29,12 @@ jobs:
           test "$(git diff --name-only 8c559096fee8a68483201a897417f070647d0ac7 HEAD)" = ".github/workflows/lot05-r33-perf.yml"
           test "$(git rev-parse HEAD:backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
           echo R33_PERF_FROZEN_INPUT_PASS
-      - name: Compare isolated PowerShell environment variants
+      - name: Compare reusable process without caching ACL checks
         shell: bash
         run: |
           set -euo pipefail
           python -B - <<'PY'
-          import importlib.util, os, pathlib, shutil, statistics, subprocess, sys, tempfile, time, re
+          import importlib.util,os,re,shutil,subprocess,sys,tempfile
           from pathlib import Path
           assert os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true"
           assert os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal"
@@ -42,27 +42,8 @@ jobs:
           acl=importlib.util.module_from_spec(spec)
           spec.loader.exec_module(acl)
           base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-          root=Path(tempfile.mkdtemp(prefix="dc-j41-win-perf-env-",dir=base)).resolve(strict=True)
-          assert root.parent==base and root.name.startswith("dc-j41-win-perf-env-")
-          child_code=r'''
-          import importlib.util, os, statistics, sys, time
-          from pathlib import Path
-          spec=importlib.util.spec_from_file_location("acl_probe","backend/services/windows_pair_acl_lab.py")
-          acl=importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(acl)
-          root=Path(sys.argv[1])
-          assert os.environ["USERPROFILE"]==str(root/"home")
-          assert os.environ["APPDATA"]==str(root/"home")
-          assert os.environ["LOCALAPPDATA"]==str(root/"home")
-          assert not any(k in os.environ for k in ("GITHUB_TOKEN","SECRET_KEY","CABINET_MASTER_KEY_HEX","SQLCIPHER_KEY_HEX","MOBILE_PAIRING_KEY_HEX"))
-          for phase,fn in (("noop",lambda:acl._powershell("Write-Output OK",[root])),("tree",lambda:acl.assert_private_tree(root))):
-              elapsed=[]
-              for _ in range(2):
-                  start=time.perf_counter_ns()
-                  fn()
-                  elapsed.append((time.perf_counter_ns()-start)//1000000)
-              print(f"R33_ENV_PHASE phase={phase} n=2 min_ms={min(elapsed)} median_ms={int(statistics.median(elapsed))} max_ms={max(elapsed)}",flush=True)
-          '''
+          root=Path(tempfile.mkdtemp(prefix="dc-j41-win-perf-reuse-",dir=base)).resolve(strict=True)
+          assert root.parent==base and root.name.startswith("dc-j41-win-perf-reuse-")
           try:
               acl.protect_new_root(root)
               home=root/"home"
@@ -70,35 +51,21 @@ jobs:
               for i in range(30):
                   (root/f"fixture-{i:03d}.txt").write_bytes(b"synthetic")
               keep=("SystemRoot","WINDIR","SystemDrive","PATH","PATHEXT","COMSPEC")
-              minimal={k:os.environ[k] for k in keep if k in os.environ}
-              minimal.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
-              minimal.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),ENVIRONMENT="e2e_install_rehearsal",PYTHONUTF8="1",PYTHONDONTWRITEBYTECODE="1")
-              sysmodules=str(Path(minimal["SystemRoot"])/"System32/WindowsPowerShell/v1.0/Modules")
-              assert Path(sysmodules).is_dir()
-              machine_keys=("ProgramFiles","ProgramFiles(x86)","ProgramW6432","ProgramData","ALLUSERSPROFILE","CommonProgramFiles","CommonProgramFiles(x86)","CommonProgramW6432")
-              machine={k:os.environ[k] for k in machine_keys if k in os.environ}
-              assert "ProgramFiles" in machine and "ProgramData" in machine
-              variants=[
-                ("minimal",{}),
-                ("system_modules",{"PSModulePath":sysmodules}),
-                ("machine_dirs",machine),
-                ("machine_and_modules",{**machine,"PSModulePath":sysmodules}),
-                ("module_cache",{**machine,"PSModulePath":sysmodules,"PSModuleAnalysisCachePath":str(home/"module-analysis-cache")}),
-              ]
-              for name,extra in variants:
-                  result=subprocess.run([sys.executable,"-B","-c",child_code,str(root)],env={**minimal,**extra},capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=400)
-                  lines=[l for l in result.stdout.splitlines() if re.fullmatch(r"R33_ENV_PHASE phase=(?:noop|tree) n=2 min_ms=[0-9]{1,9} median_ms=[0-9]{1,9} max_ms=[0-9]{1,9}",l)]
-                  print(f"R33_ENV_VARIANT name={name} rc={result.returncode} measures={len(lines)}",flush=True)
-                  for l in lines:
-                      print(name+" "+l,flush=True)
-                  if name=="minimal":
-                      assert result.returncode==0 and len(lines)==2,"R33_ENV_BASELINE"
-              acl.assert_private_tree(root)
-              print("R33_ENV_COMPLETE_KEEP_HOLD",flush=True)
+              env={k:os.environ[k] for k in keep if k in os.environ}
+              env.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
+              env.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),ENVIRONMENT="e2e_install_rehearsal",PYTHONUTF8="1",PYTHONDONTWRITEBYTECODE="1")
+              child_code="import ast,base64,importlib.util,json,os,queue,re,statistics,subprocess,sys,threading,time,types\nfrom pathlib import Path\nroot=Path(sys.argv[1])\nassert os.environ[\"USERPROFILE\"]==str(root/\"home\")\nassert not any(k in os.environ for k in (\"GITHUB_TOKEN\",\"SECRET_KEY\",\"CABINET_MASTER_KEY_HEX\",\"SQLCIPHER_KEY_HEX\",\"MOBILE_PAIRING_KEY_HEX\"))\nsource=Path(\"backend/services/windows_pair_acl_lab.py\")\nspec=importlib.util.spec_from_file_location(\"acl_probe\",source)\nacl=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(acl)\ntree=ast.parse(source.read_text(encoding=\"utf-8\"))\ndef fn(name):\n    return next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)\ndef literal(name):\n    return next(ast.literal_eval(n.value) for n in fn(\"_powershell\").body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==name for t in n.targets))\nprefix,suffix=literal(\"prefix\"),literal(\"suffix\")\nbody=next(ast.literal_eval(n.args[0]) for n in ast.walk(fn(\"assert_private_tree\")) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id==\"_powershell\")\nneedle=\"[Console]::In.ReadToEnd()\"\nassert prefix.count(needle)==1\nscript='while ($null -ne ($line=[Console]::In.ReadLine())) { & {\\\\n'+prefix.replace(needle,\"$line\")+body+suffix+'\\\\n} }'\nscript=script.replace(\"\\\\n\",\"\\n\")\nexe=Path(os.environ[\"SystemRoot\"])/\"System32/WindowsPowerShell/v1.0/powershell.exe\"\ndef measure(label,call,n):\n    times=[]\n    for _ in range(n):\n        t=time.perf_counter_ns()\n        call()\n        times.append((time.perf_counter_ns()-t)//1000000)\n    print(f\"R33_REUSE phase={label} n={n} median_ms={int(statistics.median(times))} max_ms={max(times)}\",flush=True)\nclass Worker:\n    def __init__(self):\n        self.q=queue.Queue()\n        self.p=subprocess.Popen([str(exe),\"-NoLogo\",\"-NoProfile\",\"-NonInteractive\",\"-EncodedCommand\",base64.b64encode(script.encode(\"utf-16-le\")).decode(\"ascii\")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding=\"utf-8\",errors=\"replace\",bufsize=1)\n        def read():\n            for line in self.p.stdout:\n                self.q.put(line.rstrip(\"\\r\\n\"))\n            self.q.put(None)\n        self.reader=threading.Thread(target=read,daemon=True)\n        self.reader.start()\n        self.calls=0\n        self.failed=False\n    def run(self,args,*,input,text,capture_output,timeout):\n        assert not self.failed and args==[str(exe),\"-NoLogo\",\"-NoProfile\",\"-NonInteractive\",\"-Command\",prefix+body+suffix]\n        assert text and capture_output and timeout==90\n        payload=json.loads(input)\n        assert set(payload)=={\"paths\",\"count\"} and 1<=payload[\"count\"]==len(payload[\"paths\"])<=20000\n        assert all(Path(p).is_relative_to(root) for p in payload[\"paths\"])\n        self.calls+=1\n        try:\n            self.p.stdin.write(input+\"\\n\")\n            self.p.stdin.flush()\n            line=self.q.get(timeout=90)\n            if line==\"OK\":\n                return subprocess.CompletedProcess(args,0,\"OK\",\"\")\n            self.failed=True\n            if line and re.fullmatch(r\"WINPAIR_DIAG stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\\d{1,10}\",line):\n                assert self.p.wait(timeout=10)==1\n                return subprocess.CompletedProcess(args,1,\"\",line)\n            raise RuntimeError(\"R33_REUSE_BAD_RESPONSE\")\n        except BaseException:\n            self.failed=True\n            if self.p.poll() is None:\n                self.p.kill()\n            self.p.wait(timeout=10)\n            raise\n    def close(self):\n        try:\n            if self.p.poll() is None:\n                self.p.stdin.close()\n                try:\n                    self.p.wait(timeout=90)\n                except subprocess.TimeoutExpired:\n                    self.p.kill()\n                    self.p.wait(timeout=10)\n                    raise\n            self.reader.join(timeout=10)\n            assert not self.reader.is_alive()\n            assert self.p.returncode==(1 if self.failed else 0)\n        finally:\n            if self.p.poll() is None:\n                self.p.kill()\n                self.p.wait(timeout=10)\n            self.p.stdout.close()\n            self.p.stdin.close()\ndef refuse(call,reason):\n    try:\n        call()\n    except ValueError as e:\n        assert reason in str(e),\"R33_REUSE_REFUSAL_REASON\"\n    else:\n        raise AssertionError(\"R33_REUSE_NEGATIVE_ALLOWED\")\nmeasure(\"original\",lambda:acl.assert_private_tree(root),2)\nworker=Worker()\ntry:\n    acl.subprocess=types.SimpleNamespace(run=worker.run)\n    measure(\"first\",lambda:acl.assert_private_tree(root),1)\n    measure(\"warm\",lambda:acl.assert_private_tree(root),5)\n    child=acl.mkdir_private_child(root,\"exclusive-child\")\n    child.rmdir()\n    alias=root/\"hardlink-negative\"\n    os.link(root/\"fixture-000.txt\",alias)\n    try:\n        n=worker.calls\n        refuse(lambda:acl.assert_private_tree(root),\"WINPAIR_HARDLINK\")\n        assert worker.calls==n\n    finally:\n        alias.unlink()\n    print(\"R33_REUSE_HARDLINK_REFUSED_PASS\",flush=True)\n    foreign=root/\"foreign-negative\"\n    foreign.write_bytes(b\"synthetic\")\n    try:\n        icacls=Path(os.environ[\"SystemRoot\"])/\"System32/icacls.exe\"\n        result=subprocess.run([str(icacls),str(foreign),\"/grant\",\"*S-1-1-0:(R)\"],capture_output=True,timeout=60)\n        assert result.returncode==0,\"R33_REUSE_FIXTURE\"\n        acl.subprocess=subprocess\n        refuse(lambda:acl.assert_private_tree(root),\"stage=CHECK_RULES\")\n        acl.subprocess=types.SimpleNamespace(run=worker.run)\n        refuse(lambda:acl.assert_private_tree(root),\"stage=CHECK_RULES\")\n        assert worker.failed and worker.p.poll()==1\n        print(\"R33_REUSE_FOREIGN_ACE_PARITY_PASS\",flush=True)\n    finally:\n        foreign.unlink()\n    assert worker.calls==9\n    print(\"R33_REUSE_COMPLETE_KEEP_HOLD\",flush=True)\nfinally:\n    acl.subprocess=subprocess\n    worker.close()\n    acl.assert_private_tree(root)\n    print(\"R33_REUSE_WORKER_EXIT_PASS\",flush=True)"
+              compile(child_code,"<probe>","exec")
+              p=subprocess.run([sys.executable,"-B","-c",child_code,str(root)],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=900)
+              pattern=r"R33_REUSE (?:phase=(?:original|first|warm) n=[125] median_ms=[0-9]{1,9} max_ms=[0-9]{1,9})|R33_REUSE_(?:HARDLINK_REFUSED_PASS|FOREIGN_ACE_PARITY_PASS|COMPLETE_KEEP_HOLD|WORKER_EXIT_PASS)"
+              lines=[l for l in p.stdout.splitlines() if re.fullmatch(pattern,l)]
+              for l in lines:
+                  print(l,flush=True)
+              assert p.returncode==0 and len(lines)==7,"R33_REUSE_PROBE_FAILED"
           finally:
-              assert root.parent==base and root.name.startswith("dc-j41-win-perf-env-")
+              assert root.parent==base and root.name.startswith("dc-j41-win-perf-reuse-")
               shutil.rmtree(root)
               assert not root.exists()
-              print("R33_ENV_CLEANUP_PASS",flush=True)
+              print("R33_REUSE_CLEANUP_PASS",flush=True)
           PY
           git diff --exit-code
