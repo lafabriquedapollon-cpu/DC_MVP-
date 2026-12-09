@@ -126,6 +126,9 @@ def _capture():
         with closing(pair._open_db(source,key)) as lock:
             lock.execute("BEGIN IMMEDIATE")
             try:
+                if os.environ.get("DC_R33_BOUNDARY_LAB")=="1" and os.environ.get("DC_R33_EXTERNAL_PROOF")=="1":
+                    from lab.lot05_r33_external import probe_inside_native_locks
+                    probe_inside_native_locks()
                 offline._sidecars(source)
                 schema,rows=evidence_inventory(source)
                 _need(len(rows)==130 and set(offline.REVIEWED)<=set(rows),"R27_BASELINE")
