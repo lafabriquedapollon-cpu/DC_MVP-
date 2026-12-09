@@ -62,9 +62,9 @@ jobs:
               for l in lines:
                   print(l,flush=True)
               for l in p.stdout.splitlines():
-              if re.fullmatch(r"R33_REUSE_DIAG (?:stage=[a-z_]+(?: type=[A-Za-z_][A-Za-z0-9_]*)?(?: rc=-?[0-9]+ stderr_count=[0-9]+)?|frame=[0-9]+|UNCLASSIFIED_STDERR|WINPAIR_DIAG stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?[0-9]{1,10})",l):
-                  print(l,flush=True)
-          assert p.returncode==0 and len(lines)==7,"R33_REUSE_PROBE_FAILED"
+                  if re.fullmatch(r"R33_REUSE_DIAG (?:stage=[a-z_]+(?: type=[A-Za-z_][A-Za-z0-9_]*)?(?: rc=-?[0-9]+ stderr_count=[0-9]+)?|frame=[0-9]+|UNCLASSIFIED_STDERR|WINPAIR_DIAG stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?[0-9]{1,10})",l):
+                      print(l,flush=True)
+              assert p.returncode==0 and len(lines)==7,"R33_REUSE_PROBE_FAILED"
           finally:
               assert root.parent==base and root.name.startswith("dc-j41-win-perf-reuse-")
               shutil.rmtree(root)
