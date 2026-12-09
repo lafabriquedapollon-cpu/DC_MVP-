@@ -151,6 +151,9 @@ def _reference_path(value, prefix):
             raise ValueError("OFFLINE_LEGACY_REFERENCE")
         value = "uploads/" + value
     elif prefix == "":
+        if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1" and value.startswith("legacy-archives/"):
+            from backend.services.backup_base_archive_lab import mapped
+            return mapped(value)
         if value.startswith("static/"):
             value = value.removeprefix("static/")
         else:
