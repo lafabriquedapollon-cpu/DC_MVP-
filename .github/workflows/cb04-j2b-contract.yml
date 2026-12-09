@@ -1,4 +1,4 @@
-name: CB04 J2-B finance contract
+name: CB04 J2-B/C finance and lab contracts
 on:
   push:
     branches:
@@ -7,6 +7,8 @@ on:
       - "backend/services/bot/daily_debts_cb04.py"
       - "lab/test_cb04_j2b_contract.py"
       - "lab/cb04_j2b_real_http.py"
+      - "backend/services/bot/daily_lab_cb04.py"
+      - "lab/test_cb04_j2c_contract.py"
       - ".github/workflows/cb04-j2b-contract.yml"
 permissions:
   contents: read
@@ -41,7 +43,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/cb04-j2b-venv"
           "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
           "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip check
-      - name: Execute finance contract tests (model-only sandbox)
+      - name: Execute finance and lab contract tests (model-only sandbox)
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
         shell: bash
@@ -51,9 +53,9 @@ jobs:
           root="$RUNNER_TEMP/cb04-j2b-model-only"
           mkdir -p "$root/backend/services/bot" "$root/backend/utils" "$root/lab"
           cp backend/models.py backend/models_base.py backend/models_bot_settings.py backend/models_operations.py backend/models_ortho_journey.py backend/models_platform.py "$root/backend/"
-          cp backend/services/bot/daily_debts_cb04.py "$root/backend/services/bot/"
+          cp backend/services/bot/daily_debts_cb04.py backend/services/bot/daily_lab_cb04.py "$root/backend/services/bot/"
           cp backend/services/accounting_service.py "$root/backend/services/"
           cp backend/utils/accounting_utils.py "$root/backend/utils/"
-          cp lab/test_cb04_j2b_contract.py "$root/lab/"
+          cp lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py "$root/lab/"
           cd "$root"
-          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py
