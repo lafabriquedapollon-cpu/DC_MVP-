@@ -8,6 +8,9 @@ import threading
 from backend.services.backup_orchestration_lab import OperationQuiescence
 
 FLAG="DC_R33_BOUNDARY_LAB"
+HTTP_FLAG="DC_R33_HTTP_SCOPE_LAB"
+_http_runtime=None
+_http_active=0
 _media_lock=threading.RLock()
 _media_runtime=None
 _media_active=0
@@ -88,6 +91,37 @@ def media_writer(*,lease=None):
                     _media_active-=1
 
 
+@contextmanager
+def native_http_session():
+    """CI-only get_db scope; hold the admitted pool handle across all commits.
+    No implicit startup, cross-process coverage or cabinet authorization.
+    """
+    global _http_active
+    from fastapi import HTTPException
+    from backend import database
+    from contextlib import ExitStack
+    with _media_lock:
+        runtime=_http_runtime
+        if os.environ.get(HTTP_FLAG)!="1" or runtime is None or _media_runtime is not runtime:
+            raise HTTPException(503,"R33_HTTP_BOUNDARY_REQUIRED")
+        runtime.require()
+        _http_active+=1
+    try:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(runtime.writer("db"))
+                conn=stack.enter_context(database.engine.connect())
+            except RuntimeError as exc:
+                if str(exc)=="R31_WRITER_BLOCKED":
+                    raise HTTPException(503,"R33_HTTP_CAPTURE_BUSY") from exc
+                raise
+            with database.SessionLocal(bind=conn) as session:
+                yield session
+    finally:
+        with _media_lock:
+            _http_active-=1
+
+
 class RehearsalRuntimeBoundary:
     def __init__(self):
         self._gate=OperationQuiescence()
@@ -155,6 +189,26 @@ class RehearsalRuntimeBoundary:
                 with self.writer("media",lease=lease) as token:
                     from backend.services.acte_attachment_storage import append_upload
                     return append_upload(session,user,aid,data,_lease=token)
+
+    @contextmanager
+    def protect_http_sessions(self):
+        """Explicit isolated enrollment; use the same pool/media capture gate."""
+        global _http_runtime
+        self.require()
+        if os.environ.get(HTTP_FLAG)!="1":
+            raise ValueError("R33_HTTP_SCOPE_FLAG_REQUIRED")
+        with self.protect_engine_checkouts(),self.protect_media_writers():
+            with _media_lock:
+                if _http_runtime is not None or _http_active:
+                    raise RuntimeError("R33_HTTP_BOUNDARY_BUSY")
+                _http_runtime=self
+            try:
+                yield
+            finally:
+                with _media_lock:
+                    if _http_runtime is not self or _http_active:
+                        raise RuntimeError("R33_HTTP_UNDRAINED")
+                    _http_runtime=None
 
     @contextmanager
     def capture_phase(self):
