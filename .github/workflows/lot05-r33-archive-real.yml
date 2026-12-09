@@ -35,12 +35,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "68089acd7abc8a0ce4c84a10f3d9486009fe5c54"
+          test "$(git rev-parse HEAD^)" = "76641196c3aac94cc7a7db93bbbe2b95c38677de"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-archive-real.yml"
           cat > lab/r33_archive_real_ci.py <<'PY'
           import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
           from pathlib import Path
-          from contextlib import closing
+          from contextlib import closing,ExitStack
           from concurrent.futures import ThreadPoolExecutor
           def need(ok,label):
               if not ok: raise AssertionError("R33_ARCHIVE_"+label)
@@ -57,6 +57,7 @@ jobs:
               from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
               from backend.services.daily_scheduler import create_rehearsal_backup_boundary
               import fitz
+              from sqlalchemy import event
               source=root/"fresh-rehearsal.db"
               media=root/"rehearsal-media"
               need(ARCHIVE_BASE_DIR==media/"archives","ROOT")
@@ -86,19 +87,30 @@ jobs:
                       doc.new_page().insert_text((72,72),"SYNTHETIC "+name)
                       payload=doc.tobytes()
                   ready=threading.Event();release=threading.Event()
+                  committed=threading.Event();finish=threading.Event()
                   def writer():
                       with (rt.writer("db") if guarded else nullcontext()) as lease:
                           with ThreadPoolExecutor(max_workers=1) as child:
                               def operation():
                                   with (rt.writer("media",lease=lease) if guarded else nullcontext()):
-                                      with database.SessionLocal() as db:
+                                      with ExitStack() as stack:
+                                          # Retain the admitted pool checkout through commit and ORM refresh.
+                                          conn=stack.enter_context(database.engine.connect()) if guarded else None
+                                          db=stack.enter_context(database.SessionLocal(bind=conn) if guarded else database.SessionLocal())
+                                          def pause(session):
+                                              session.flush()
+                                              ready.set()
+                                              need(release.wait(30),"RELEASE")
+                                          event.listen(db,"before_commit",pause,once=True)
                                           service=ArchiveService(db)
-                                          record,_=service.archive_document(patient_id=pid,file_content=payload,filename=name,doc_type=models.DocumentType.DOCUMENT_LIBRE,uploaded_by_id=uid,commit=False)
-                                          # Real service wrote PDF and flushed actual SQLCipher row.
-                                          ready.set()
-                                          need(release.wait(30),"RELEASE")
-                                          db.commit()
-                                          return record.id
+                                          record,_=service.archive_document(patient_id=pid,file_content=payload,filename=name,doc_type=models.DocumentType.DOCUMENT_LIBRE,uploaded_by_id=uid)
+                                          rid=record.id
+                                          need(rid is not None,"ROW_ID")
+                                          if guarded:
+                                              need(db.connection() is conn and database.engine.pool.checkedout()==1,"RETAINED_HANDLE")
+                                              committed.set()
+                                              need(finish.wait(30),"POSTCOMMIT_RELEASE")
+                                          return rid
                               return child.submit(operation).result(timeout=60)
                   def probe():
                       need(coherent()==guarded,"CAPTURE_COHERENCE")
@@ -131,12 +143,16 @@ jobs:
                                   need(gate._cv.wait_for(lambda:gate._capture,timeout=10),"DRAIN")
                                   need(bool(gate._leases) and not cap.done(),"WAIT")
                               release.set()
+                              need(committed.wait(15),"POSTCOMMIT_READY")
+                              need(not cap.done() and coherent(),"POSTCOMMIT_DRAIN")
+                              finish.set()
                               w.result(timeout=30)
                               need(cap.result(timeout=30)=="KEEP_HOLD","CAPTURE")
                           else:
                               need(gate.capture(probe,timeout=0)=="KEEP_HOLD","NEGATIVE")
                       finally:
                           release.set()
+                          finish.set()
                       w.result(timeout=30)
                   need(coherent(),"FINAL")
               # Negative deliberately excludes engine enrollment, as in ordinary product.
@@ -147,6 +163,7 @@ jobs:
                   exercise(True)
               need(len(rows())==2 and coherent() and not attempts,"FINAL_STATE")
               database.engine.dispose()
+              print("R33_ARCHIVE_POSTCOMMIT_RETAINED_PASS",flush=True)
               print("R33_ARCHIVE_REAL_GUARDED_PASS",flush=True)
               print("R33_ARCHIVE_NO_NETWORK_KEEP_HOLD",flush=True)
           def launch():
@@ -165,7 +182,7 @@ jobs:
                   need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
                   print(marker,flush=True)
                   p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-                  expected=["R33_ARCHIVE_REAL_NEGATIVE_PASS","R33_ARCHIVE_REAL_GUARDED_PASS","R33_ARCHIVE_NO_NETWORK_KEEP_HOLD"]
+                  expected=["R33_ARCHIVE_REAL_NEGATIVE_PASS","R33_ARCHIVE_POSTCOMMIT_RETAINED_PASS","R33_ARCHIVE_REAL_GUARDED_PASS","R33_ARCHIVE_NO_NETWORK_KEEP_HOLD"]
                   observed=[x for x in p.stdout.splitlines() if x in expected]
                   for x in observed: print(x,flush=True)
                   for x in p.stderr.splitlines():
