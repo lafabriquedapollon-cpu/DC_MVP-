@@ -35,18 +35,50 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "dd39baa1f1e1d4c9fca6746cb6b9d09aa75fc67b"
+          test "$(git rev-parse HEAD^)" = "2eb542cdb24b5b28ef1c5d6f806a0318caf2812e"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-archive-http.yml"
           cat > lab/r33_archive_http_ci.py <<'PY'
           import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
           from pathlib import Path
-          from contextlib import closing,ExitStack
+          from contextlib import closing,ExitStack,contextmanager
+          import asyncio
           from concurrent.futures import ThreadPoolExecutor
           def need(ok,label):
               if not ok: raise AssertionError("R33_ARCHIVE_"+label)
+          @contextmanager
+          def local_asgi_loop():
+              # CPython on Windows creates an internal loopback socketpair when
+              # constructing the event loop. Establish only that infrastructure
+              # before installing the unchanged network audit hook and importing app.
+              loop=asyncio.new_event_loop()
+              ready=threading.Event()
+              def run():
+                  asyncio.set_event_loop(loop)
+                  try:
+                      loop.call_soon(ready.set)
+                      loop.run_forever()
+                  finally:
+                      loop.run_until_complete(loop.shutdown_asyncgens())
+                      loop.run_until_complete(loop.shutdown_default_executor())
+                      loop.close()
+                      asyncio.set_event_loop(None)
+              thread=threading.Thread(target=run,name="r33-asgi-loop",daemon=True)
+              thread.start()
+              try:
+                  need(ready.wait(10),"LOOP_READY")
+                  yield loop
+              finally:
+                  loop.call_soon_threadsafe(loop.stop)
+                  thread.join(30)
+                  need(not thread.is_alive() and loop.is_closed(),"LOOP_CLEANUP")
           def worker():
-              from lab.lot05_r22_iam import guard,network_guard
+              from lab.lot05_r22_iam import guard
               root=guard()
+              with local_asgi_loop() as loop:
+                  exercise_http(root,loop)
+              print("R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS",flush=True)
+          def exercise_http(root,loop):
+              from lab.lot05_r22_iam import network_guard
               attempts=network_guard()
               from backend.main import app
               from backend import database,models
@@ -58,7 +90,7 @@ jobs:
               from backend.services.daily_scheduler import create_rehearsal_backup_boundary
               from backend.security import create_access_token
               from fastapi import HTTPException
-              from fastapi.testclient import TestClient
+              import httpx
               from datetime import datetime,timedelta
               from sqlalchemy import event
               import fitz
@@ -125,7 +157,10 @@ jobs:
               def request(patient,auth=True):
                   with_payload={"file":("synthetic-http.pdf",payload,"application/pdf")}
                   headers={"Authorization":"Bearer "+token} if auth else {}
-                  return TestClient(app).post("/api/documents/archive",params={"patient_id":patient,"doc_type":models.DocumentType.DOCUMENT_LIBRE.value},headers=headers,files=with_payload)
+                  async def invoke():
+                      async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver",trust_env=False) as client:
+                          return await client.post("/api/documents/archive",params={"patient_id":patient,"doc_type":models.DocumentType.DOCUMENT_LIBRE.value},headers=headers,files=with_payload)
+                  return asyncio.run_coroutine_threadsafe(invoke(),loop).result(timeout=100)
               try:
                   with rt.protect_engine_checkouts(),rt.protect_media_writers():
                       need(request(pid,False).status_code==401,"UNAUTH")
@@ -189,7 +224,7 @@ jobs:
                   need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
                   print(marker,flush=True)
                   p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-                  expected=["R33_ARCHIVE_HTTP_AUTH_TENANT_PASS","R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS","R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD"]
+                  expected=["R33_ARCHIVE_HTTP_AUTH_TENANT_PASS","R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS","R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
                   observed=[x for x in p.stdout.splitlines() if x in expected]
                   for x in observed: print(x,flush=True)
                   for x in p.stderr.splitlines():
