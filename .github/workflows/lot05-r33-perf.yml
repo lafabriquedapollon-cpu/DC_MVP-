@@ -1,0 +1,88 @@
+name: LOT05 R33-PERF Windows ACL cost probe LAB
+on:
+  push:
+    branches: [review/lot05-r33-perf-20261209]
+permissions:
+  contents: read
+jobs:
+  acl-cost:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify frozen R33-A and probe-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only 8c559096fee8a68483201a897417f070647d0ac7 HEAD)" = ".github/workflows/lot05-r33-perf.yml"
+          test "$(git rev-parse HEAD:backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
+          echo R33_PERF_FROZEN_INPUT_PASS
+      - name: Measure exact ACL helper without application dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          import importlib.util, os, shutil, statistics, tempfile, time
+          from pathlib import Path
+
+          assert os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
+          assert os.environ.get("ENVIRONMENT") == "e2e_install_rehearsal"
+          spec = importlib.util.spec_from_file_location("acl_probe", "backend/services/windows_pair_acl_lab.py")
+          acl = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(acl)
+          base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          root = Path(tempfile.mkdtemp(prefix="dc-j41-win-perf-", dir=base)).resolve(strict=True)
+          assert root.parent == base and root.name.startswith("dc-j41-win-perf-")
+          def measure(label, entries, fn, repeats=3):
+              times = []
+              for _ in range(repeats):
+                  start = time.perf_counter_ns()
+                  fn()
+                  times.append((time.perf_counter_ns()-start)//1000000)
+              print(f"R33_PERF phase={label} entries={entries} n={repeats} min_ms={min(times)} median_ms={int(statistics.median(times))} max_ms={max(times)} sum_ms={sum(times)}", flush=True)
+          try:
+              acl.protect_new_root(root)
+              measure("powershell_noop", 1, lambda: acl._powershell("Write-Output OK", [root]))
+              measure("acl_tree", 1, lambda: acl.assert_private_tree(root))
+              for i in range(150):
+                  (root / f"fixture-{i:03d}.txt").write_bytes(b"synthetic")
+                  if i in (29,149):
+                      measure("acl_tree", i+2, lambda: acl.assert_private_tree(root))
+              def create_child():
+                  child = acl.mkdir_private_child(root, "exclusive-child")
+                  child.rmdir()
+              measure("mkdir_double_attestation", 151, create_child)
+              alias = root / "hardlink-negative.txt"
+              os.link(root / "fixture-000.txt", alias)
+              try:
+                  try:
+                      acl.assert_private_tree(root)
+                  except ValueError as exc:
+                      assert str(exc) == "WINPAIR_HARDLINK"
+                  else:
+                      raise AssertionError("R33_PERF_HARDLINK_ALLOWED")
+              finally:
+                  alias.unlink()
+              acl.assert_private_tree(root)
+              print("R33_PERF_HARDLINK_REFUSED_PASS", flush=True)
+              assert len(list(root.iterdir())) == 150
+              print("R33_PERF_COMPLETE_KEEP_HOLD", flush=True)
+          finally:
+              assert root.parent == base and root.name.startswith("dc-j41-win-perf-")
+              shutil.rmtree(root)
+              assert not root.exists()
+              print("R33_PERF_CLEANUP_PASS", flush=True)
+          PY
+          git diff --exit-code
