@@ -12,6 +12,55 @@ _media_lock=threading.RLock()
 _media_runtime=None
 _media_active=0
 
+_capture_runtime=None
+_capture_owner=None
+_audit_installed=False
+
+def require_capture_owner():
+    """Only the guarded scheduler/manual callback may enter the real LAB engine."""
+    with _media_lock:
+        if os.environ.get(FLAG)=="1":
+            if _capture_runtime is None or _capture_owner!=threading.get_ident():
+                raise RuntimeError("R33_CAPTURE_BOUNDARY_REQUIRED")
+            _capture_runtime.require()
+
+def refuse_legacy_scheduler():
+    if os.environ.get(FLAG)=="1":
+        raise RuntimeError("R33_LEGACY_SCHEDULER_REFUSED")
+
+def _source_write_audit(event,args):
+    # The audit hook is defense in depth for Python path-based mutations only.
+    # It is not a sandbox for arbitrary native code, inherited handles or
+    # processes under the same OS account. Activate only in the capture phase.
+    runtime=_capture_runtime
+    if runtime is None:
+        return
+    positions=()
+    if event=="open":
+        mode=args[1] if len(args)>1 else None
+        flags=args[2] if len(args)>2 else 0
+        writable=(isinstance(mode,str) and any(x in mode for x in "wax+")) or (
+            isinstance(flags,int) and bool(flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND)))
+        if writable:
+            positions=(0,)
+    elif event in ("os.remove","os.rmdir","os.mkdir","os.chmod","os.chown","os.utime","os.truncate"):
+        positions=(0,)
+    elif event in ("os.rename","os.link","os.symlink"):
+        positions=(0,1)
+    for i in positions:
+        value=args[i]
+        if isinstance(value,int):
+            # fd-only operations are not attributable to a path by this hook.
+            continue
+        try:
+            candidate=Path(os.fsdecode(value)).absolute()
+            root=runtime._root/"rehearsal-media"
+            if candidate==root or root in candidate.parents or root in candidate.resolve(strict=False).parents:
+                raise RuntimeError("R33_SOURCE_MEDIA_WRITE_REFUSED")
+        except (TypeError,ValueError,OSError) as exc:
+            raise RuntimeError("R33_SOURCE_PATH_UNVERIFIED") from exc
+
+
 
 @contextmanager
 def media_writer(*,lease=None):
@@ -106,6 +155,29 @@ class RehearsalRuntimeBoundary:
                 with self.writer("media",lease=lease) as token:
                     from backend.services.acte_attachment_storage import append_upload
                     return append_upload(session,user,aid,data,_lease=token)
+
+    @contextmanager
+    def capture_phase(self):
+        """Enter only after the shared gate has closed and all leases drained."""
+        global _capture_runtime,_capture_owner,_audit_installed
+        self.require()
+        with self._gate._cv:
+            if not self._gate._capture or self._gate._leases:
+                raise RuntimeError("R33_CAPTURE_NOT_DRAINED")
+        with _media_lock:
+            if _media_runtime is not self or _capture_runtime is not None:
+                raise RuntimeError("R33_CAPTURE_BOUNDARY_REQUIRED")
+            if not _audit_installed:
+                sys.addaudithook(_source_write_audit)
+                _audit_installed=True
+            _capture_runtime=self
+            _capture_owner=threading.get_ident()
+        try:
+            yield
+        finally:
+            with _media_lock:
+                _capture_owner=None
+                _capture_runtime=None
 
     @contextmanager
     def protect_media_writers(self):
