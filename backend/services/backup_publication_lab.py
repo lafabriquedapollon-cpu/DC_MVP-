@@ -129,7 +129,10 @@ def reconcile(root):
         except Exception:
             unknown.append(point)
     # Read-only; authenticated publication is not a fresh restore validation.
-    return {"committed":committed,"unknown":sorted(unknown),"cabinet_backup_verified":False}
+    residue=sorted(name for name in ("cabinet.db","media")
+                   if os.path.lexists(dest.parent/name))
+    return {"committed":committed,"unknown":sorted(unknown),"staging_residue":residue,
+            "capture_blocked":bool(residue),"cabinet_backup_verified":False}
 
 def commit(root,*,cabinet,pair_id,pair_hash,envelope_path=None):
     from backend.services.backup_runtime_boundary_lab import require_capture_owner
