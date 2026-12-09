@@ -1,5 +1,5 @@
 """CB04 J3 integrated MainLayout -> real HTTP -> disposable dual DB; reuses J2-C fixtures and oracle."""
-import os, json, secrets, socket, subprocess, threading, hashlib
+import os, json, secrets, socket, subprocess, threading, hashlib, faulthandler
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -226,8 +226,17 @@ flags=("CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED","CROWN_BOT_GUIDED_NLU_ENABLED
        "CROWN_BOT_CB03_PREPARATION_ENABLED","CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED","CROWN_BOT_CB03_CONFIRMATION_ENABLED")
 assert all(getattr(settings,n) is False for n in flags)
 report={"harnessHead":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"database":kind,"version":version,"schemaHead":CURRENT_ALEMBIC_HEAD,"checks":[]}
+def checkpoint():
+    temp=root/"report.next.json"
+    temp.write_text(json.dumps(report,indent=2)+"\n")
+    temp.replace(root/"report.json")
+def stage(label):
+    report["stage"]=label
+    checkpoint()
+    print("CB04_FUE_STAGE",kind,label,flush=True)
 def need(ok,label):
     report["checks"].append({"label":label,"pass":bool(ok)})
+    checkpoint()
     if not ok:raise AssertionError(label)
     print("CB04_REAL_PASS",kind,label,flush=True)
 def connect(client,label):
@@ -359,8 +368,13 @@ def open_browser(browser,base,clients,label):
     ws_client=clients["foreign" if label=="foreign" else "owner"]
     cookie=next(c for c in ws_client.cookies.jar if c.name=="dc_workstation")
     assert cookie.value and cookie.has_nonstandard_attr("HttpOnly")
+    stage(label+"_CONTEXT_START")
     ctx=browser.new_context(viewport={"width":1280,"height":900},service_workers="block",reduced_motion="reduce")
+    ctx.set_default_timeout(20000)
+    ctx.set_default_navigation_timeout(45000)
+    stage(label+"_CONTEXT_READY")
     try:
+        stage(label+"_COOKIE_START")
         ctx.add_cookies([{"name":"dc_workstation","value":cookie.value,"url":base,"httpOnly":True,"secure":cookie.secure}])
         assert len([c for c in ctx.cookies(base) if c["name"]=="dc_workstation" and c["httpOnly"]])==1
         ctx.add_init_script("localStorage.setItem('token',"+json.dumps(token)+");")
@@ -371,8 +385,10 @@ def open_browser(browser,base,clients,label):
             if req.method not in ("GET","HEAD","OPTIONS"):
                 writes.append((req.method,u.path));return route.abort()
             return route.continue_()
+        stage(label+"_ROUTE_GUARD")
         ctx.route("**/*",guard)
         ctx.route_web_socket("**/*",lambda ws:ws.close())
+        stage(label+"_NEW_PAGE")
         page=ctx.new_page()
         page.on("pageerror",lambda e:errors.append(type(e).__name__))
         def observe(req):
@@ -383,27 +399,35 @@ def open_browser(browser,base,clients,label):
             u=urlsplit(res.url)
             if u.path in titles and res.request.method!="OPTIONS":responses.append(res)
         page.on("request",observe);page.on("response",response)
+        stage(label+"_NAVIGATE")
         with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/me" and r.request.method=="GET",timeout=45000) as profile:
             page.goto(front+"/cb04-j3-real-http-lab.html?actor="+label,wait_until="load",timeout=60000)
         res=profile.value
+        stage(label+"_PROFILE_RESPONSE")
         profile_json=res.json()
         need(res.status==200 and profile_json["id"]==actor and (profile_json.get("employer_id") or actor)==tenant and profile_json["role"]==role,"BROWSER_"+label+"_REAL_PROFILE")
         expect(page.locator("[data-cb04-real-workspace]")).to_have_attribute("data-actor",label,timeout=30000)
+        stage(label+"_OPEN_CROWN_BOT")
         page.get_by_role("button",name="Ouvrir CrownBot",exact=True).click()
         panel=page.get_by_role("region",name="Briefing du jour",exact=True)
         expect(panel.get_by_role("button",name="Charger le briefing")).to_be_visible(timeout=30000)
         need(not calls and not responses,"BROWSER_"+label+"_NO_IMPLICIT_BRIEFING")
         return ctx,page,panel,calls,responses,writes,errors
     except BaseException:
+        report["browser"]["failedStage"]=report.get("stage")
+        stage(label+"_ERROR_CONTEXT_CLOSE")
         ctx.close();raise
 
 def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,first=False):
+    stage(label+"_ORACLE_BEFORE")
     calls.clear();responses.clear()
     before=snapshot()
     entry={"name":label,"expectedStatuses":statuses,"status":"RED"}
     report["browser"]["scenarios"].append(entry)
     button=panel.get_by_role("button",name="Charger le briefing" if first else "Actualiser",exact=True)
+    stage(label+"_CLICK")
     button.click()
+    stage(label+"_WAIT_RESULT")
     if all(code==423 for code in statuses.values()):
         expect(panel.get_by_role("alert")).to_have_text("Session ou poste verrouillé. Aucune donnée affichée.",timeout=30000)
     else:
@@ -411,6 +435,7 @@ def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,fi
     expect(panel.get_by_role("region",name="Résultats du briefing")).to_have_attribute("aria-busy","false")
     need(sorted(calls)==sorted([("GET",p,"",base) for p in titles]),label+"_EXACT_GETS")
     need(len(responses)==3 and {urlsplit(r.url).path:r.status for r in responses}==statuses,label+"_REAL_HTTP")
+    stage(label+"_COMPARE_RESPONSES")
     ready=0
     for res in responses:
         p=urlsplit(res.url).path
@@ -445,10 +470,12 @@ def phase(page,panel,calls,responses,writes,errors,base,label,statuses,values,fi
     need(panel.locator("dl").count()==ready and panel.locator("time").count()==ready,label+"_UI_PROJECTION")
     need("SYNTHETIC_PRIVATE" not in panel.inner_text() and "CB04-" not in panel.inner_text(),label+"_NO_PRIVATE_DETAIL")
     need(not [x for x in writes if x[1] in titles],label+"_NO_BRIEFING_WRITE")
+    stage(label+"_ORACLE_AFTER")
     need(snapshot()==before,label+"_DB_UNCHANGED")
     need(not errors,label+"_NO_PAGEERROR")
     shot(page,label)
     entry["status"]="GREEN"
+    stage(label+"_COMPLETE")
 def close_panel(page,panel,calls,label):
     before=list(calls)
     panel.get_by_role("button",name="Fermer le briefing",exact=True).click()
@@ -456,6 +483,9 @@ def close_panel(page,panel,calls,label):
     need(panel.locator("dl").count()==0 and panel.locator("time").count()==0 and calls==before,label+"_CLOSED_CLEARED")
     shot(page,label+"_closed")
 
+faulthandler.enable()
+faulthandler.dump_traceback_later(90,repeat=True)
+stage("SERVER_START")
 try:
     with server() as (primary,service), ExitStack() as stack:
         base=str(primary.base_url).rstrip("/")
@@ -470,6 +500,7 @@ try:
             VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED="true",VITE_CROWN_BOT_GUIDED_NLU_ENABLED="true",
             VITE_CROWN_BOT_CB03_G3_ENABLED="true",VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",
             VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED="false",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false")
+        stage("VITE_START")
         vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         try:
             with httpx.Client(trust_env=False,timeout=2) as readiness:
@@ -480,8 +511,11 @@ try:
                     assert vite.poll() is None,"Vite exited"
                     time.sleep(.3)
                 else:raise AssertionError("Vite not ready")
+            stage("VITE_READY_PLAYWRIGHT_START")
             with sync_playwright() as pw:
-                browser=pw.chromium.launch(executable_path=os.environ["DC_CHROME"],headless=True,args=["--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+                stage("CHROMIUM_LAUNCH")
+                browser=pw.chromium.launch(executable_path=os.environ["DC_CHROME"],headless=True,timeout=30000,args=["--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+                stage("CHROMIUM_READY")
                 try:
                     all_ok={p:200 for p in titles}
                     for label,statuses,values in (
@@ -518,8 +552,12 @@ try:
                                         db.get(models.User,secretary_id).permissions=original;db.commit()
                                 phase(page,panel,calls,responses,writes,errors,base,"secretary_revoked",{PATH:200,DEBTS:403,LAB:403},owner_values)
                             close_panel(page,panel,calls,label)
-                        finally:ctx.close()
-                finally:browser.close()
+                        finally:
+                            stage(label+"_CONTEXT_CLOSE")
+                            ctx.close()
+                finally:
+                    stage("BROWSER_CLOSE")
+                    browser.close()
             need(len(report["browser"]["scenarios"])==10 and all(s["status"]=="GREEN" for s in report["browser"]["scenarios"]),"BROWSER_ALL_TEN_SCENARIOS")
         finally:
             vite.terminate()
@@ -529,7 +567,9 @@ try:
     need(report.get("apiStopped") is True and report.get("viteStopped") is True,"API_AND_VITE_STOPPED")
     assert len({c["label"] for c in report["checks"]})==len(report["checks"])
     report["verdict"]="GREEN"
+    stage("COMPLETE")
 finally:
+    faulthandler.cancel_dump_traceback_later()
     engine.dispose()
     report["flagsRestored"]=all(getattr(settings,n) is False for n in flags) and all(n not in os.environ for n in ("CROWN_BOT_CB04_READONLY_ENABLED","CROWN_BOT_CB04_DEBTS_READONLY_ENABLED","CROWN_BOT_CB04_LAB_READONLY_ENABLED"))
-    (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+    checkpoint()

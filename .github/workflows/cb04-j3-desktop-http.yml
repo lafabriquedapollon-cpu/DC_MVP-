@@ -90,7 +90,9 @@ jobs:
           fi
           export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
-          "$DC_PYTHON" -B -m lab.cb04_j3_desktop_http
+          # Bound the isolated process group, independently of the CI job deadline.
+          # Preserve incremental report even when a browser/driver call hangs.
+          timeout --signal=TERM --kill-after=15s 600s "$DC_PYTHON" -B -m lab.cb04_j3_desktop_http
           LAB
           if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb04-read-report.json"; fi
           if test -d "$lab/browser-evidence"; then mkdir -p "$RUNNER_TEMP/cb04-j3-browser-evidence"; find "$lab/browser-evidence" -maxdepth 1 -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/cb04-j3-browser-evidence/" \; ; fi
