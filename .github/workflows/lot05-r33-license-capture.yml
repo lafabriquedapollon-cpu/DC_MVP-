@@ -35,8 +35,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "b5686eb734e7d293a3a5048f63776ddf1673b5c4"
-          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-license-capture.yml"
+          test "$(git rev-parse HEAD^)" = "c450bdb7af9b58b26098c7bcacd3d52d59262ed4"
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/lot05-r33-license-capture.yml backend/main.py)"
           cat > lab/r33_license_capture_ci.py <<'PY'
           import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
           from pathlib import Path
@@ -80,7 +80,7 @@ jobs:
           def exercise_http(root,loop):
               from lab.lot05_r22_iam import network_guard
               attempts=network_guard()
-              from backend.main import app,_license_cache
+              from backend.main import app,_license_cache,get_user_license_status,get_mobile_user_license_status
               from backend import database,models
               from backend.services.archive_service import ARCHIVE_BASE_DIR
               from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG,HTTP_FLAG
@@ -195,7 +195,10 @@ jobs:
                           need(warm.status_code==503 and warm.json()["detail"]=="R33_HTTP_CAPTURE_BUSY","WARM_REFUSAL")
                           cold=request(qid,alternate=True)
                           need(cold.status_code==403 and cold.json()["detail"]=="LICENSE_STATUS_UNAVAILABLE","COLD_REFUSAL")
-                          need(_license_cache.get(email_b,(None,None))[:2]==(False,"LICENSE_STATUS_UNAVAILABLE"),"CACHE_POISON_WITNESS")
+                          need(email_b not in _license_cache,"TRANSIENT_NOT_CACHED")
+                          mobile_key=f"mobile-user:{bid}"
+                          mobile=asyncio.run_coroutine_threadsafe(get_mobile_user_license_status(bid),loop).result(timeout=20)
+                          need(mobile==(False,"LICENSE_STATUS_UNAVAILABLE") and mobile_key not in _license_cache,"MOBILE_TRANSIENT_NOT_CACHED")
                           need(len(rows())==1 and coherent(),"REFUSED_MUTATION")
                           print("R33_ARCHIVE_AUTH_CAPTURE_REFUSALS_PASS",flush=True)
                           return "KEEP_HOLD"
@@ -221,17 +224,19 @@ jobs:
                           w.result(timeout=30)
                       need(len(commits)==2,"COMMIT_COUNT")
                       arm.clear()
-                      # Expected limitation, not an acceptance of the product behavior.
-                      # After capture, a valid tenant remains falsely denied until cache eviction.
-                      stale=request(qid,alternate=True)
-                      need(stale.status_code==403 and stale.json()["detail"]=="LICENSE_STATUS_UNAVAILABLE","POST_CAPTURE_STALE")
-                      need(len(rows())==1 and coherent(),"POST_CAPTURE_NO_MUTATION")
-                      print("R33_ARCHIVE_LICENSE_STALE_REPRODUCED_PASS",flush=True)
-                      _license_cache.pop(email_b)
+                      # No manual eviction: the first post-capture request must reach RBAC.
+                      need(email_b not in _license_cache,"POST_CAPTURE_NOT_POISONED")
                       recovered=request(pid,alternate=True)
                       need(recovered.status_code==403 and recovered.json()["detail"]=="Accès refusé","RECOVERY_RBAC")
                       need(_license_cache.get(email_b,(None,))[0] is True,"RECOVERY_LICENSE")
                       need((bid,bid,"ACCESS_DENIED",str(pid)) in audits(),"RECOVERY_AUDIT")
+                      need(len(rows())==1 and coherent(),"POST_CAPTURE_NO_MUTATION")
+                      mobile=asyncio.run_coroutine_threadsafe(get_mobile_user_license_status(bid),loop).result(timeout=20)
+                      need(mobile[0] is True and _license_cache.get(f"mobile-user:{bid}",(None,))[0] is True,"MOBILE_RECOVERY")
+                      unknown="r33-cache-unknown@example.invalid"
+                      denied=asyncio.run_coroutine_threadsafe(get_user_license_status(unknown),loop).result(timeout=20)
+                      need(denied==(False,"USER_NOT_FOUND") and _license_cache.get(unknown,(None,None))[:2]==denied,"STABLE_DENIAL_CACHED")
+                      print("R33_ARCHIVE_LICENSE_NO_STALE_PASS",flush=True)
                       print("R33_ARCHIVE_LICENSE_RECOVERY_PASS",flush=True)
                       print("R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS",flush=True)
                       need(coherent() and len(rows())==1 and len(commits)==2 and not attempts,"FINAL")
@@ -265,7 +270,7 @@ jobs:
                   need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
                   print(marker,flush=True)
                   p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-                  expected=["R33_ARCHIVE_HTTP_UNENROLLED_REFUSED_PASS","R33_ARCHIVE_HTTP_AUTH_TENANT_PASS","R33_ARCHIVE_AUTH_CAPTURE_REFUSALS_PASS","R33_ARCHIVE_LICENSE_STALE_REPRODUCED_PASS","R33_ARCHIVE_LICENSE_RECOVERY_PASS","R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS","R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD","R33_ARCHIVE_HTTP_NATIVE_ORDINARY_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  expected=["R33_ARCHIVE_HTTP_UNENROLLED_REFUSED_PASS","R33_ARCHIVE_HTTP_AUTH_TENANT_PASS","R33_ARCHIVE_AUTH_CAPTURE_REFUSALS_PASS","R33_ARCHIVE_LICENSE_NO_STALE_PASS","R33_ARCHIVE_LICENSE_RECOVERY_PASS","R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS","R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD","R33_ARCHIVE_HTTP_NATIVE_ORDINARY_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
                   observed=[x for x in p.stdout.splitlines() if x in expected]
                   for x in observed: print(x,flush=True)
                   for x in p.stderr.splitlines():
@@ -289,7 +294,7 @@ jobs:
                   if re.fullmatch(r"R33_ARCHIVE_[A-Z_]+",str(e)): print("R33_ARCHIVE_SAFE_REASON "+str(e),file=sys.stderr,flush=True)
                   sys.exit(1)
           PY
-          python -m py_compile lab/r33_license_capture_ci.py
+          python -m py_compile lab/r33_license_capture_ci.py backend/main.py
           echo R33_ARCHIVE_EXACT_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'

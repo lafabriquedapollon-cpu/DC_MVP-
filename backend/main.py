@@ -134,7 +134,9 @@ async def get_user_license_status(email: str) -> tuple[bool, str]:
         # transformer une licence inconnue en licence valide.
         result = (False, "LICENSE_STATUS_UNAVAILABLE")
 
-    _license_cache[email] = (*result, now)
+    # An unavailable authority is a transient fail-closed result, not a license decision.
+    if result[1] != "LICENSE_STATUS_UNAVAILABLE":
+        _license_cache[email] = (*result, now)
     return result
 
 
@@ -156,7 +158,8 @@ async def get_mobile_user_license_status(user_id: int) -> tuple[bool, str]:
     except Exception as e:
         logger.error("Erreur vérification licence mobile user_id=%s: %s", user_id, e)
         result = (False, "LICENSE_STATUS_UNAVAILABLE")
-    _license_cache[cache_key] = (*result, now)
+    if result[1] != "LICENSE_STATUS_UNAVAILABLE":
+        _license_cache[cache_key] = (*result, now)
     return result
 
 def validate_environment_invariants(cfg) -> list[str]:
