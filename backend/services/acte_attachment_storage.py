@@ -112,7 +112,13 @@ def read_attachment(binding,name):
         raise HTTPException(409,"Intégrité de pièce jointe non démontrée") from None
 
 
-def stage_attachment(binding,data):
+def stage_attachment(binding,data,*,_lease=None):
+    from backend.services.backup_runtime_boundary_lab import media_writer
+    with media_writer(lease=_lease):
+        return _stage_attachment(binding,data)
+
+
+def _stage_attachment(binding,data):
     suffix,_=_image(data)
     name=f"acte_{binding[2]}_{int(time.time())}_dc6_{uuid4().hex}.{suffix}"
     path,aad=_location(binding,name,create=True)
@@ -154,7 +160,13 @@ def _refs(raw,aid):
     return values
 
 
-def append_upload(db,user,aid,data):
+def append_upload(db,user,aid,data,*,_lease=None):
+    from backend.services.backup_runtime_boundary_lab import media_writer
+    with media_writer(lease=_lease) as token:
+        return _append_upload(db,user,aid,data,lease=token)
+
+
+def _append_upload(db,user,aid,data,*,lease):
     from backend.routers.auth import has_permission
     if not has_permission(user,"clinical"):
         raise HTTPException(403,"Accès refusé")
@@ -169,7 +181,7 @@ def append_upload(db,user,aid,data):
     if tenant is None or tenant!=user.get_employer_id() or (employer or practitioner)!=tenant:
         raise HTTPException(403,"Accès refusé")
     values=_refs(raw,aid)
-    url=stage_attachment((tenant,pid,aid),data)
+    url=stage_attachment((tenant,pid,aid),data,_lease=lease)
     new=values+[url]
     # SQLCipher/SQLite is the local-first target. CAS protects concurrent append
     # and changes to the act binding. A failed CAS leaves an inert encrypted orphan.
