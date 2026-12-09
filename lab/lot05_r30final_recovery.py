@@ -128,7 +128,7 @@ def target_case(transfer,receipt,code):
         assert_private_tree(root)
 
 
-def convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,name,plain,old,legacy):
+def convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,name,plain,old,legacy,*,backup_callback=None):
     from backend.services import backup_pair_lab as pair
     from backend.services.backup_service import BackupService
     transfer=transfer_root()
@@ -137,7 +137,8 @@ def convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,bi
         code=secrets.token_hex(32)
         os.environ.update(DC_R30C_RECOVERY_LAB="1",DC_R29_ENVELOPE_LAB="1",
                           DC_R29_TRANSFER=str(transfer),DC_R29_RECOVERY_CODE=code)
-        result=BackupService.backup_active_database()
+        capture=backup_callback if backup_callback is not None else BackupService.backup_active_database
+        result=capture()
         need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["lab_envelope_verified"] is True
              and result["references_scope"]=="A_PLUS_BC_DOCUMENT_CONTEXT_BOUNDED"
              and result["blockers"]==blockers and result["table_counts"]=={n:len(v) for n,v in rows.items()}
