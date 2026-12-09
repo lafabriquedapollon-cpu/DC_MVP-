@@ -58,7 +58,7 @@ DISPOSITIONS = {
     "doctor_prescription_preferences.preference_type": "DB_PRESCRIPTION_METADATA_BOUNDED",
     "doctor_prescription_preferences.indication": "DB_PRESCRIPTION_METADATA_BOUNDED",
     "doctor_prescription_preferences.drugs_json": "DB_PRESCRIPTION_METADATA_BOUNDED",
-    "doctor_trigger_habits.context_key": "OPEN_NAMED_CONSUMER",
+    "doctor_trigger_habits.context_key": "DB_OPAQUE_INERT_BOUNDED",
     "document_archives.filename": "LABEL_MODEL_ONLY",
     "document_archives.original_filename": "LABEL_MODEL_ONLY",
     "document_archives.file_hash": "DOCUMENT_INTEGRITY",
@@ -145,7 +145,7 @@ DISPOSITIONS = {
     "partner_suppliers.description": "DB_PARTNER_METADATA",
     "partner_suppliers.promise": "DB_PARTNER_METADATA",
     "partner_suppliers.api_base_url": "DB_PARTNER_METADATA",
-    "partner_suppliers.meta_json": "OPEN_STRUCTURED_CONSUMER",
+    "partner_suppliers.meta_json": "DB_OPAQUE_INERT_BOUNDED",
     "pathologies.description": "DB_CATALOG_TYPED",
     "patient_clinical_contexts.medication_allergies": "DB_CLINICAL_TYPED",
     "patient_clinical_contexts.renal_context_note": "DB_CLINICAL_TYPED",
@@ -425,12 +425,15 @@ REVIEW_EVIDENCE = (
     ("DB_ALERT_HISTORY_BOUNDED", "backend/routers/intelligence.py", "623f71b51bff75f901bb44e6971ae1aa5e5e3835",
      "Tenant-scoped alert query L223-238 serializes message separately from action L240-255; preserve inert, no scheduler, push or replay.",
      ("proactive_alerts.message",)),
+    ("DB_OPAQUE_INERT_BOUNDED", "lab/lot05_r30final_recovery.py", "b66872802d3a6c7605b788d55bacdaa532dabf47",
+     "Run 48261472435 Linux/Windows OPAQUE_SOURCE and OPAQUE_INDEPENDENT_READBACK. Exact source audit at 5d7cddf24433b42490ae08e162c8709e12b6e90d found model declarations and LAB references, no explicit field consumer for these two in scanned extensions. Two disabled synthetic owners and raw JSON digest restored independently. Preserve as opaque DB history under HOLD only; no exhaustive semantics, absence of dynamic consumers, arbitrary JSON admission, activation or replay claim.",
+     ("doctor_trigger_habits.context_key", "partner_suppliers.meta_json",)),
 )
 KNOWN = frozenset(k for k,v in DISPOSITIONS.items() if not v.startswith("OPEN_"))
 EXPECTED = 195
 EXPECTED_STRUCTURED = 47
 # Consumer evidence, bounded to the exact base blobs. These paths do not
-# establish all uses of a field; unresolved JSON/text are intentionally open.
+# establish all uses of a field; opaque bounded dispositions do not resolve semantics.
 CONSUMERS = {
     "backend/services/offline_backup_runtime_lab.py": "5c03921609ad48c88d757fda9f656c078976f677",
     "backend/services/archive_service.py": "a46c87ea31afea76d200f662b2232f94e1c6e2e0",
@@ -460,9 +463,9 @@ def check(db,key):
                 or not reason or any(k in reviewed or DISPOSITIONS.get(k)!=kind for k in keys)):
             raise ValueError("R30FINAL_REVIEW_EVIDENCE")
         reviewed.update(keys)
-    if len(reviewed)!=157:
+    if len(reviewed)!=159:
         raise ValueError("R30FINAL_REVIEW_COUNT")
-    if set(DISPOSITIONS)-KNOWN != {"doctor_trigger_habits.context_key", "partner_suppliers.meta_json"}:
+    if len(KNOWN)!=EXPECTED or set(DISPOSITIONS)-KNOWN:
         raise ValueError("R30FINAL_OPEN_REGISTER")
     return dict(sorted(Counter(DISPOSITIONS.values()).items()))
 
