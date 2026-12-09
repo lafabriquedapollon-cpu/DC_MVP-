@@ -22,7 +22,7 @@ def refused(fn,reason):
         need(str(exc)==reason,"REASON")
     else:
         raise AssertionError("R30FINAL_NEGATIVE_ALLOWED")
-def worker():
+def worker(runtime=None):
     root=guard()
     need("r28-r30-c-final-" in root.name,"ROOT")
     attempts=network_guard()
@@ -46,7 +46,7 @@ def worker():
     stats=check(source,key)
     need(sum(stats.values())==195,"REGISTER_COUNT")
     mark("REGISTER")
-    with database.SessionLocal() as db:
+    with (runtime.db_session() if runtime is not None else database.SessionLocal()) as db:
         a,b,_=prepare_global(db)
     database.engine.dispose()
     seed_clinical(media,a)
@@ -54,7 +54,7 @@ def worker():
     seed_extra(a)
     database.engine.dispose()
     from backend import models
-    with database.SessionLocal() as db:
+    with (runtime.db_session() if runtime is not None else database.SessionLocal()) as db:
         need(db.query(models.DoctorTriggerHabit).count()==0 and
              db.query(models.PartnerSupplier).count()==0,"OPAQUE_EMPTY")
         for i,owner in enumerate((a,b)):
@@ -78,7 +78,7 @@ def worker():
     png=buf.getvalue()
     if os.name=="nt":
         mkdir(media/"acte-attachments")
-    url=storage.stage_attachment(binding,png)
+    url=(runtime.stage_attachment(binding,png) if runtime is not None else storage.stage_attachment(binding,png))
     n1="acte_902_1893456000_fixture.pdf"
     n2="acte_902_1893456000_fixture.png"
     oldroot=root/"legacy-actes-fixture"
