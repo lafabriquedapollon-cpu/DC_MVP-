@@ -44,10 +44,10 @@ jobs:
           cd "$CB04_CHECKOUT"
           export HOME="$CB04_LAB/home"
           export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
-          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$CB04_LAB/media"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$CB04_LAB/rehearsal-media"
           touch "$CB04_LAB/empty.env"
           export DIGITALCROWN_ENV_FILE="$CB04_LAB/empty.env"
-          export ENVIRONMENT=cb04_api_rehearsal DATABASE_URL="sqlite:///:memory:" MEDIA_ROOT="$CB04_LAB/media"
+          export ENVIRONMENT=cb04_api_rehearsal DATABASE_URL="sqlite:///:memory:" MEDIA_ROOT="$CB04_LAB/rehearsal-media"
           export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
           export SECRET_KEY="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
           export CABINET_MASTER_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
@@ -56,5 +56,6 @@ jobs:
           export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
           export CB04_SYNTHETIC_HTTP_LAB=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
           test "$(ip -o link show | wc -l)" -eq 1
+          "$CB04_PYTHON" -c 'import os; from backend.core.media_paths import get_media_root; from backend.core.runtime_safety import is_explicitly_isolated; assert str(get_media_root()) == os.environ["MEDIA_ROOT"]; assert is_explicitly_isolated(os.environ["DATABASE_URL"]); print("CB04_ISOLATION_PREFLIGHT_PASS")'
           "$CB04_PYTHON" -m pytest -vv lab/test_cb04_j2a_http.py
           LAB
