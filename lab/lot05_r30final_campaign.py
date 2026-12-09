@@ -260,7 +260,7 @@ def worker(runtime=None,backup_callback=None):
         mark("HOLD")
     from lab.lot05_r30final_recovery import convergence
     old={p.name:sha(p) for p in (data/"backups").iterdir() if p.is_file()}
-    convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,url[len(storage.PREFIX):],png,old,originals)
+    convergence(root,source,media,key,cabinet,blockers,schema,rows,refs,files,binding,url[len(storage.PREFIX):],png,old,originals,backup_callback=backup_callback)
     need(sha(source)==original and offline.inventory(source,key,check_scope=False)==(schema,rows)
          and references(source,media,key)==(refs,files) and inventory(root,media,oldroot,bindings)==originals,"UNCHANGED")
     mark("SOURCE_UNCHANGED")
