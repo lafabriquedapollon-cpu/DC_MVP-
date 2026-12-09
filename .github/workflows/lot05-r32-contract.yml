@@ -1,0 +1,32 @@
+name: LOT05 R32 backup policy contract LAB
+on:
+  push:
+    branches: [review/lot05-r32-backup-policy-20261208]
+permissions:
+  contents: read
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact delta and policy inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD | sort)" = "$(printf '%s\n' 'backend/services/backup_policy_lab.py' 'lab/lot05_r32_contract.py' '.github/workflows/lot05-r32-contract.yml' | sort)"
+          git grep -l -I -E 'disk_usage|backup\.key|_cleanup_old_backups|verify_pair|open_envelope|last_backup_status|run_daily_backup' "$GITHUB_SHA" -- 'backend/*.py'
+          python -B -m unittest -v lab.lot05_r32_contract
+          git diff --exit-code
