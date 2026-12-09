@@ -75,3 +75,65 @@ class RehearsalRuntimeBoundary:
                 with self.writer("media",lease=lease):
                     from backend.services.acte_attachment_storage import append_upload
                     return append_upload(session,user,aid,data)
+
+
+    @contextmanager
+    def protect_engine_checkouts(self):
+        """Conservative, isolated pool boundary: any borrowed handle is a writer.
+
+        Protect the exact application's engine, including direct connect(),
+        raw_connection() and SessionLocal. Acquire before new DBAPI connection
+        creation (which may run mutating connection PRAGMAs), or before reuse.
+        Detached handles or failed initialization without checkin fail closed
+        via a retained lease; direct sqlite3/SQLCipher and other engines are
+        not covered. Never register this adapter at product startup.
+        """
+        from sqlalchemy import event
+        import threading
+        from backend import database
+        self.require()
+        engine=database.engine
+        if (engine.dialect.name!="sqlite" or engine.dialect.driver!="pysqlcipher"
+                or Path(engine.url.database).resolve(strict=True)!=self._root/"fresh-rehearsal.db"):
+            raise ValueError("R33_BOUNDARY_ENGINE")
+        lock=threading.RLock()
+        leases={}
+        def acquire(record):
+            self.require()
+            with lock:
+                if record in leases:
+                    return
+                lease=self._gate.writer("db")
+                lease.__enter__()
+                leases[record]=lease
+        def release(record):
+            with lock:
+                lease=leases.pop(record,None)
+                if lease is not None:
+                    lease.__exit__(None,None,None)
+        def do_connect(dialect,record,cargs,cparams):
+            acquire(record)
+            try:
+                return dialect.connect(*cargs,**cparams)
+            except BaseException:
+                release(record)
+                raise
+        def checkout(connection,record,proxy):
+            acquire(record)
+        def checkin(connection,record):
+            release(record)
+        registered=[]
+        try:
+            for name,listener,kwargs in (("do_connect",do_connect,{}),
+                                         ("checkout",checkout,{"insert":True}),
+                                         ("checkin",checkin,{})):
+                event.listen(engine,name,listener,**kwargs)
+                registered.append((name,listener))
+            yield
+        finally:
+            for name,listener in reversed(registered):
+                event.remove(engine,name,listener)
+            with lock:
+                # A detached or unreturned handle cannot be certified drained.
+                if leases:
+                    raise RuntimeError("R33_POOL_UNRETURNED_HANDLE")
