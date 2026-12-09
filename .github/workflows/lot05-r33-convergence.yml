@@ -1,4 +1,4 @@
-name: LOT05 R33-I residual staging and restart LAB
+name: LOT05 R33-J integrated Linux and Windows qualification LAB
 on:
   push:
     branches: [review/lot05-r33-convergence-20261209]
@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       ENVIRONMENT: e2e_install_rehearsal
       PYTHONDONTWRITEBYTECODE: '1'
@@ -36,10 +36,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 6e38b77235aa10fc2897ca19b4d38371bdb10c16 HEAD
-          test "$(git diff --name-only 38e5b1c839b2d5ed2e3d13c4af1fce1eddd15d02 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'backend/services/backup_publication_lab.py' 'lab/lot05_r33_publication.py' 'lab/lot05_r33_convergence.py' | sort)"
+          test "$(git diff --name-only a179fe05d61a4da60f8934629ea5bedc229c69e6 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/lot05-r33-convergence.yml' 'lab/lot05_r33_publication.py' 'lab/lot05_r33_convergence.py' | sort)"
           python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
           python -m py_compile backend/services/backup_publication_lab.py lab/lot05_r33_publication.py backend/services/backup_base_archive_lab.py backend/services/offline_backup_runtime_lab.py backend/services/archive_service.py lab/lot05_r33_external.py lab/lot05_r30final_recovery.py backend/services/backup_entry_pair_lab.py backend/services/backup_service.py backend/services/clinical_asset_storage.py backend/services/acte_attachment_storage.py backend/services/backup_runtime_boundary_lab.py backend/services/daily_scheduler.py lab/lot05_r30final_campaign.py lab/lot05_r33_convergence.py
-          echo R33I_EXACT_HEAD_DELTA_PASS
+          echo R33J_EXACT_HEAD_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
         shell: bash
@@ -57,7 +57,31 @@ jobs:
           sudo ip netns exec "$ns" ip link set lo up
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_convergence
           git diff --exit-code
-      - name: Windows scope notice
+      - name: Windows isolated runtime
         if: runner.os == 'Windows'
-        shell: bash
-        run: echo R33D_WINDOWS_REAL_RUNTIME_PENDING
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r33_convergence
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
