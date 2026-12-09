@@ -24,6 +24,7 @@ else:
     assert target=="sqlite:///"+str(root/"race.db") and not (root/"race.db").exists()
 assert Path(os.environ["MEDIA_ROOT"]).resolve()==root/"rehearsal-media"
 import httpx
+from fastapi import HTTPException
 import sqlalchemy as sa
 from backend import database,models
 from backend.config import settings
@@ -119,6 +120,12 @@ with engine.begin() as c:
 assert_database_at_current_head(engine)
 if kind=="sqlcipher":assert (root/"race.db").read_bytes()[:16]!=b"SQLite format 3\x00"
 print("CB04_DB_READY",kind,CURRENT_ALEMBIC_HEAD,flush=True)
+# Preserve a non-secret RED checkpoint if synthetic fixture preparation fails.
+(root/"report.json").write_text(json.dumps({
+    "harnessHead":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+    "database":kind,"version":version,"schemaHead":CURRENT_ALEMBIC_HEAD,
+    "checks":[],"verdict":"RED","stage":"fixture_preparation"
+},indent=2)+"\n")
 
 password=secrets.token_urlsafe(28)
 # Reserved documentation domain accepted by EmailStr. Namespace has loopback only;
@@ -187,7 +194,9 @@ with database.SessionLocal() as db:
     plan=models.InstallmentPlan(patient_id=pa,acte_id=aa,title="SYNTHETIC_PRIVATE",total_amount=25)
     db.add(plan);db.flush()
     installment=models.Installment(plan_id=plan.id,label="SYNTHETIC_PRIVATE",amount=25,due_date=start)
-    db.add(installment);db.flush();pay(pa,25,aa,installment=installment.id)
+    db.add(installment);db.flush();installment_id=installment.id
+    # Canonical new-payment binding: an installment alone, not both targets.
+    pay(pa,25,installment=installment_id)
     for owner in (owner_id,foreign_id):
         db.add(models.CabinetConfig(owner_id=owner,nom_cabinet="Synthetic CB04",nom_praticien="Synthetic owner",is_initialized=True))
     db.commit()
@@ -322,10 +331,31 @@ try:
         need(sec.post(DEBTS,json={}).status_code==405,"DEBT_POST_405")
         need(snapshot()==before,"DEBT_PERMISSION_PHASE_NO_MUTATION")
 
-        # Deliberate FK-valid cross-patient corruption confined to the disposable DB.
+        # The real ORM guard must reject newly created invalid bindings.
+        before=snapshot()
+        for binding,code,label in [
+            ({"acte_id":aa,"installment_id":installment_id},422,"DEBT_WRITE_DUAL_BINDING_REJECTED"),
+            ({"acte_id":ab},409,"DEBT_WRITE_FOREIGN_ACT_REJECTED"),
+        ]:
+            actual=None
+            with oracle_session() as db:
+                try:
+                    db.add(models.Payment(patient_id=pa,amount=25,**binding))
+                    db.commit()
+                except HTTPException as exc:
+                    actual=exc.status_code
+                finally:
+                    db.rollback()
+            need(actual==code and snapshot()==before,label)
+
+        # Explicit historical corruption fixture only in the attested disposable DB.
+        # Core INSERT simulates a legacy FK-valid row; no guard is disabled.
+        # If a database-level constraint rejects this fixture, fail rather than weaken it.
         with oracle_session() as db:
-            row=models.Payment(patient_id=pa,acte_id=ab,amount=25)
-            db.add(row);db.flush();bad_payment_id=row.id;db.commit()
+            result=db.execute(models.Payment.__table__.insert().values(
+                patient_id=pa,acte_id=ab,amount=25))
+            bad_payment_id=result.inserted_primary_key[0]
+            db.commit()
         try:
             corrupted=snapshot()
             r=sec.get(DEBTS)
@@ -383,7 +413,7 @@ try:
         with oracle_session() as db:
             need(db.get(models.User,secretary_id).permissions==initial_permissions,"DEBT_PERMISSIONS_RESTORED")
     need(report.get("apiStopped") is True,"API_STOPPED")
-    assert len(report["checks"])==75 and len({c["label"] for c in report["checks"]})==75, "Unexpected proof count"
+    assert len(report["checks"])==77 and len({c["label"] for c in report["checks"]})==77, "Unexpected proof count"
     report["verdict"]="GREEN"
 finally:
     engine.dispose()
