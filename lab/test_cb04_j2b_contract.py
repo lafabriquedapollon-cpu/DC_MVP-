@@ -144,3 +144,82 @@ def test_database_failure_not_zero(db):
             candidate(db)
     finally:
         event.remove(conn,"before_cursor_execute",unavailable)
+
+
+@pytest.mark.parametrize("status", list(m.AppointmentStatus))
+def test_appointment_status_scope(db, status):
+    # Preserve the existing non-cancelled briefing contract, not a new queue state machine.
+    db.execute(m.Appointment.__table__.update().where(m.Appointment.id==5).values(status=status))
+    db.commit()
+    if status == m.AppointmentStatus.ANNULE:
+        expect(candidate(db),3,1,1,700.0)
+    else:
+        expect(candidate(db),4,2,1,1600.0)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_practitioner_cabinet(db, foreign):
+    insert(db,m.User,id=4,employer_id=2 if foreign else 1,
+           email="synthetic-employee@example.invalid",hashed_password="fixture-not-credential")
+    db.execute(m.Acte.__table__.update().where(m.Acte.id==1).values(praticien_id=4))
+    db.commit()
+    if foreign:
+        with pytest.raises(ValueError):
+            candidate(db)
+    else:
+        expect(candidate(db),3,1,1,700.0)
+
+
+@pytest.mark.parametrize("patient", [11,12,21])
+def test_document_relation(db, patient):
+    insert(db,m.DocumentArchive,id=101,patient_id=patient,document_type=m.DocumentType.NOTE_HONORAIRES,
+           filename="synthetic.pdf",original_filename="synthetic.pdf",document_group_id="synthetic-101",
+           file_hash="0"*64,file_size=0,file_path="synthetic/absent.pdf")
+    db.execute(m.Acte.__table__.update().where(m.Acte.id==1).values(document_archive_id=101))
+    db.commit()
+    if patient==11:
+        expect(candidate(db),3,1,1,700.0)
+    else:
+        with pytest.raises(ValueError):
+            candidate(db)
+
+
+@pytest.mark.parametrize("plan_patient,plan_act,direct,valid", [
+    (11,1,None,True),(11,1,1,True),(11,2,1,False),(21,8,None,False),(12,3,None,False),
+])
+def test_installment_relation(db, plan_patient, plan_act, direct, valid):
+    insert(db,m.InstallmentPlan,id=100,patient_id=plan_patient,acte_id=plan_act,
+           title="SYNTHETIC_PRIVATE",total_amount=25)
+    insert(db,m.Installment,id=100,plan_id=100,label="SYNTHETIC_PRIVATE",amount=25,due_date=DAY)
+    insert(db,m.Payment,id=100,patient_id=11,acte_id=direct,installment_id=100,amount=25)
+    db.commit()
+    if valid:
+        expect(candidate(db),3,1,1,675.0)
+    else:
+        with pytest.raises(ValueError):
+            candidate(db)
+
+
+@pytest.mark.parametrize("value", [float("inf"),float("-inf")])
+def test_nonfinite_amount_refused(db,value):
+    db.execute(m.Acte.__table__.update().where(m.Acte.id==1).values(montant=value))
+    db.commit()
+    with pytest.raises(ValueError):
+        candidate(db)
+
+
+def test_one_statement_and_no_implicit_flush(db):
+    statements=[]
+    conn=db.connection()
+    def observe(_c,_cursor,sql,*_):
+        statements.append(sql)
+    event.listen(conn,"before_cursor_execute",observe)
+    pending=m.Payment(patient_id=11,amount=100)
+    db.add(pending)
+    try:
+        expect(candidate(db),3,1,1,700.0)
+        assert len(statements)==1 and statements[0].lstrip().upper().startswith(("WITH","SELECT"))
+        assert pending in db.new
+    finally:
+        event.remove(conn,"before_cursor_execute",observe)
+        db.expunge(pending)
