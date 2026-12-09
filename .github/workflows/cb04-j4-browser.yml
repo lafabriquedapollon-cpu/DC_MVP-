@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor 18a8f81090b381869611b3ed30d4f7bcedf1104b HEAD
-          diff -u <(printf '%s\n' 'frontend/scripts/cb04-j4-browser.mjs' '.github/workflows/cb04-j4-browser.yml' '.github/workflows/cb04-j4-contract.yml' | sort) <(git diff --name-only 18a8f81090b381869611b3ed30d4f7bcedf1104b HEAD | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j4-browser.yml' 'frontend/scripts/cb04-j4-browser.mjs' | sort) <(git diff --name-only 18a8f81090b381869611b3ed30d4f7bcedf1104b HEAD | sort)
           cd frontend
           npm ci --ignore-scripts --no-audit --no-fund
           node --check scripts/cb04-j4-browser.mjs

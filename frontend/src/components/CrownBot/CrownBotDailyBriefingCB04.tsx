@@ -161,10 +161,10 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
           <div className="flex flex-wrap gap-2">
             <button type="button" aria-label={'Marquer vu : '+NOTICE_LABELS[notice.kind]} aria-pressed={notice.marker==='seen'}
               onClick={()=>setNotifications(notificationEngine.mark(notice.kind,'seen'))}
-              className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Vu</button>
+              className="min-h-11 min-w-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Vu</button>
             <button type="button" aria-label={'Masquer : '+NOTICE_LABELS[notice.kind]}
               onClick={()=>{setNotifications(notificationEngine.mark(notice.kind,'hidden'));notificationToggle.current?.focus();}}
-              className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Masquer</button>
+              className="min-h-11 min-w-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Masquer</button>
           </div>
         </div>)}
       </section>}

@@ -137,7 +137,10 @@ try{
      const hide=debts.getByRole('button',{name:'Masquer : Patients avec impayé',exact:true});
      const last=lab.getByRole('button',{name:'Masquer : Travaux sans laboratoire affecté',exact:true});
      item.geometry=await region.evaluate(e=>{const r=e.getBoundingClientRect(),p=e.closest('[aria-busy]'),b=p.getBoundingClientRect();return {width:r.width,height:r.height,readingHeight:p.clientHeight,scrollMax:p.scrollHeight-p.clientHeight,regionTop:b.top,regionBottom:b.bottom,groups:[...e.querySelectorAll('[role=group]')].map(x=>({name:x.getAttribute('aria-label'),height:x.getBoundingClientRect().height})),controls:[...e.querySelectorAll('button')].map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height}))};});
-     check('notice_buttons_44_height',item.geometry.controls.every(r=>r.height>=44&&r.width>=44));
+     const targetsFit=item.geometry.controls.every(r=>r.height>=44&&r.width>=44);
+     console.log('CB04_J4_TARGETS '+name+' '+JSON.stringify(item.geometry.controls));
+     if(!targetsFit)await shot(page,name+'-target-failure');
+     check('notice_buttons_44_height',targetsFit);
      await reach(page,seen);check('first_notice_reachable',await hit(seen));
      await shot(page,name+'-notifications');
      await page.keyboard.press('Enter');check('seen_marked',await seen.getAttribute('aria-pressed')==='true');

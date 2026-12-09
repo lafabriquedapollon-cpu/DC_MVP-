@@ -19,7 +19,7 @@ exact_delta(BASE,R3,{"lab/cb04_j3_desktop_http.py",".github/workflows/cb04-j3-de
 R5="2d4a6ecb839481f7d48d047d00be0aa52010297a"
 assert subprocess.run(["git","merge-base","--is-ancestor",R5,"HEAD"],check=False).returncode==0
 exact_delta(R3,R5,{"frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j3-browser.mjs",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/CrownBotChat.tsx","frontend/scripts/cb04-j3-native.mjs"})
-exact_delta(R5,"HEAD",{"frontend/src/components/CrownBot/cb04Notifications.ts","frontend/scripts/cb04-j4.test.ts","frontend/scripts/cb04-j4-vitest.config.ts",".github/workflows/cb04-j4-contract.yml","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j4-ui.test.tsx",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/cb04BriefingProjection.ts"})
+exact_delta(R5,"HEAD",{"frontend/src/components/CrownBot/cb04Notifications.ts","frontend/scripts/cb04-j4.test.ts","frontend/scripts/cb04-j4-vitest.config.ts",".github/workflows/cb04-j4-contract.yml","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j4-ui.test.tsx",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py","frontend/src/components/CrownBot/cb04BriefingProjection.ts","frontend/scripts/cb04-j4-browser.mjs",".github/workflows/cb04-j4-browser.yml"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
