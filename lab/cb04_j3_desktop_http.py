@@ -387,7 +387,9 @@ def open_browser(browser,base,clients,label):
             return route.continue_()
         stage(label+"_ROUTE_GUARD")
         ctx.route("**/*",guard)
-        ctx.route_web_socket("**/*",lambda ws:ws.close())
+        # R2 stack traces proved a deadlock in synchronous WebSocketRoute.close.
+        # LAB-only browser CSP denies ws/wss before network access, no Python WS callback.
+        # Ordinary HTTP stays real and protected by the origin guard and loopback netns.
         stage(label+"_NEW_PAGE")
         page=ctx.new_page()
         page.on("pageerror",lambda e:errors.append(type(e).__name__))
@@ -407,6 +409,27 @@ def open_browser(browser,base,clients,label):
         profile_json=res.json()
         need(res.status==200 and profile_json["id"]==actor and (profile_json.get("employer_id") or actor)==tenant and profile_json["role"]==role,"BROWSER_"+label+"_REAL_PROFILE")
         expect(page.locator("[data-cb04-real-workspace]")).to_have_attribute("data-actor",label,timeout=30000)
+        stage(label+"_CSP_WEBSOCKET_PROOF")
+        # Explicit negative control: require an actual CSP violation, not just
+        # a failed connection. No token, payload or private URI is recorded.
+        proof=page.evaluate("""() => new Promise(resolve => {
+          const target='ws://127.0.0.1:5173/__cb04_csp_probe__';
+          let blocked=false, errored=false, opened=false, finished=false;
+          let socket;
+          const done=()=>{if(finished)return;finished=true;clearTimeout(timer);
+            document.removeEventListener('securitypolicyviolation',violation);
+            if(socket && socket.readyState===1)socket.close();
+            resolve({blocked,errored,opened});};
+          const check=()=>{if(opened||(blocked&&errored))done();};
+          const violation=e=>{if(e.effectiveDirective==='connect-src' &&
+             e.disposition==='enforce' && e.blockedURI===target){blocked=true;check();}};
+          document.addEventListener('securitypolicyviolation',violation);
+          const timer=setTimeout(done,3000);
+          try{socket=new WebSocket(target);socket.onerror=()=>{errored=true;check();};
+            socket.onopen=()=>{opened=true;check();};}
+          catch{errored=true;check();}
+        })""")
+        need(proof=={"blocked":True,"errored":True,"opened":False},"BROWSER_"+label+"_CSP_WEBSOCKET_DENIED")
         stage(label+"_OPEN_CROWN_BOT")
         page.get_by_role("button",name="Ouvrir CrownBot",exact=True).click()
         panel=page.get_by_role("region",name="Briefing du jour",exact=True)
