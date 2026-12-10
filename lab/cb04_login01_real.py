@@ -24,7 +24,8 @@ exact_delta("606b88f94ba02e7a01cb313154e661f1f39e2307","e5fd6338f546678bc41d039e
 exact_delta("e5fd6338f546678bc41d039edc4e3068ce9e97a3","f6b23f67ff40e8d7204d48ea51b76ccb186668d1",{"frontend/src/components/CrownBot/cb04BriefingProjection.ts","frontend/src/components/CrownBot/cb04Notifications.ts","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/scripts/cb04-j4.test.ts","frontend/scripts/cb04-j4-ui.test.tsx","frontend/scripts/cb04-j4-browser.mjs",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j4-browser.yml",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j3-desktop-http.yml","lab/cb04_j3_desktop_http.py"})
 exact_delta("f6b23f67ff40e8d7204d48ea51b76ccb186668d1","5520cff064f64e1cb7b46eb777eb1b44c2de8c14",{"lab/cb04_j5_real_http.py",".github/workflows/cb04-j5-real-http.yml"})
 exact_delta("5520cff064f64e1cb7b46eb777eb1b44c2de8c14","8c943c0502b497df56348387bf455e6a96fb118f",{"lab/cb04_schema_versioned.py","lab/cb04_schema_versions/cb04_deadline_v1_lab.py",".github/workflows/cb04-schema-versioned.yml"})
-exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
+exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","6a7c0ff41597ab05e01e41d7acc81af0260f6705",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
+exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -426,12 +427,12 @@ def submit(page,label,secret):
     with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/login" and r.request.method=="POST",timeout=60000) as event:
         page.locator('form button[type="submit"]').click()
     return event.value
-def verify_profile(page,label,base):
+def verify_profile(page,label,base,tag="PROFILE"):
     # Browser session, not a separate HTTP client: same origin cookies set by
     # actual login; read-only independent profile oracle, no token extraction.
     p=page.evaluate("""async base=>{const r=await fetch(base+'/api/auth/me',{credentials:'include',cache:'no-store'});const p=await r.json();return {status:r.status,id:p.id,tenant:p.employer_id??p.id,role:p.role}}""",base)
     aid,tenant,role=actors[label]
-    need(p=={"status":200,"id":aid,"tenant":tenant,"role":role},"LOGIN_"+label+"_PROFILE")
+    need(p=={"status":200,"id":aid,"tenant":tenant,"role":role},"LOGIN_"+label+"_"+tag)
 def workstation_count(tenant):
     with oracle_session() as db:
         return db.query(models.WorkstationMode).filter_by(employer_id=tenant,revoked_at=None).count()
@@ -516,9 +517,33 @@ def briefing(page,label,tag,base,calls,responses,blocked,errors):
 
 def logout(ctx,page,label,base,calls):
     stage("LOGIN_"+label+"_LOGOUT")
-    page.locator('button[title="Déconnexion"]').click()
+    trigger=page.locator('button[title="Déconnexion"]')
+    expect(page.get_by_role("region",name="Briefing du jour",exact=True)).to_be_visible()
+    trigger.click()
+    dialog=page.get_by_role("dialog",name="Déconnexion",exact=True)
+    expect(dialog).to_be_visible()
+    confirm=dialog.get_by_role("button",name="Confirmer",exact=True)
+    need(dialog.evaluate("e=>e.matches(':modal')"),"LOGIN_"+label+"_LOGOUT_NATIVE_TOP_LAYER")
+    # Prove real pointer hit-testing; never use forced/synthetic clicks.
+    confirm.click(trial=True)
+    need(confirm.evaluate("e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}"),"LOGIN_"+label+"_LOGOUT_HIT_TEST")
+    if label=="owner":
+        shot(page,"LOGIN_owner_logout_modal_desktop")
+        expect(dialog.get_by_role("button",name="Annuler",exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(trigger).to_be_focused()
+        need(bool(auth_cookies(ctx,base).get("access_token")),"LOGIN_OWNER_LOGOUT_ESCAPE_PRESERVES_SESSION")
+        trigger.click()
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button",name="Annuler",exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(trigger).to_be_focused()
+        need(bool(auth_cookies(ctx,base).get("access_token")),"LOGIN_OWNER_LOGOUT_CANCEL_PRESERVES_SESSION")
+        trigger.click()
+        expect(dialog).to_be_visible()
     with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/logout" and r.request.method=="POST",timeout=60000) as event:
-        page.get_by_role("button",name="Confirmer",exact=True).click()
+        confirm.click()
     need(event.value.status==204,"LOGIN_"+label+"_LOGOUT_HTTP")
     wait_login(page)
     cookies=auth_cookies(ctx,base)
@@ -573,7 +598,7 @@ try:
                                     calls.clear();responses.clear()
                                     page.reload(wait_until="domcontentloaded")
                                     expect(page.get_by_role("button",name="Ouvrir CrownBot",exact=True)).to_be_visible(timeout=90000)
-                                    verify_profile(page,label,base)
+                                    verify_profile(page,label,base,"RELOAD_PROFILE")
                                     need(not calls,"LOGIN_OWNER_RELOAD_NO_IMPLICIT_BRIEFING")
                                     briefing(page,label,"reload",base,calls,responses,blocked,errors)
                                 logout(ctx,page,label,base,calls)
