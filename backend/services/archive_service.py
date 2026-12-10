@@ -90,10 +90,25 @@ def lock_archive_mutation(db: Session, doc: models.DocumentArchive) -> None:
         raise ArchiveMutationConflict('Archive occupée ou modifiée : recommencez après synchronisation') from exc
 
 
-def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
+def _require_unsigned_replacement(doc: models.DocumentArchive, db: Session) -> None:
     # Partial signature metadata is also fail-closed; never repair it by overwrite.
     if getattr(doc, 'signed_by_practitioner_id', None) is not None or getattr(doc, 'signed_at', None) is not None:
         raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
+    # A patient signature is distinct from practitioner provenance. Preserve
+    # both the signed derivative and the exact source it references.
+    if doc.document_type == DocumentType.DEVIS:
+        data = doc.clinical_data or {}
+        if isinstance(data, dict) and (data.get("signed") or "patient_signature_v1" in data):
+            raise SignedArchiveReplacementDenied("Devis signé immuable.")
+        group = db.query(models.DocumentArchive).filter(
+            models.DocumentArchive.document_group_id == doc.document_group_id,
+            models.DocumentArchive.patient_id == doc.patient_id,
+        ).all()
+        for member in group:
+            payload = member.clinical_data or {}
+            evidence = payload.get("patient_signature_v1") if isinstance(payload, dict) else None
+            if isinstance(evidence, dict) and evidence.get("source_archive_id") == doc.id:
+                raise SignedArchiveReplacementDenied("Original de devis signé immuable.")
 
 
 def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes, *, receipt: Optional[list] = None, journal=None) -> Path:
@@ -292,7 +307,7 @@ class ArchiveService:
         lock_archive_mutation(self.db, doc)
         if doc.status != DocumentStatus.ACTIF:
             raise ArchiveMutationConflict('Archive non active')
-        _require_unsigned_replacement(doc)
+        _require_unsigned_replacement(doc, self.db)
         storage_path = self._resolve_archive_storage_path(doc)
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         with open(storage_path, "wb") as f:
@@ -472,7 +487,7 @@ class ArchiveService:
                     lock_archive_mutation(self.db, old_doc)
                     if old_doc.status != DocumentStatus.ACTIF:
                         raise ArchiveMutationConflict('Archive non active')
-                    _require_unsigned_replacement(old_doc)
+                    _require_unsigned_replacement(old_doc, self.db)
                     if old_doc.file_path.startswith("static/archives/"):
                         storage_path = MEDIA_DIR / old_doc.file_path.replace("static/", "", 1)
                     else:

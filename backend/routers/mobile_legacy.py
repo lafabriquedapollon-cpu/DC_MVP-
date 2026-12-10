@@ -10,7 +10,7 @@ import os
 import re
 from typing import Optional
 from datetime import datetime, date, timedelta, time as dt_time, timezone
-from fastapi import APIRouter, Depends, HTTPException, Header, Body, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, Header, Body, Request
 from sqlalchemy import func, extract
 from sqlalchemy.orm import Session, joinedload
 from pydantic import BaseModel, Field
@@ -849,7 +849,8 @@ def get_mobile_patient_documents(
     docs = db.query(models.DocumentArchive).filter(
         models.DocumentArchive.patient_id == patient_id,
         models.DocumentArchive.status == models.DocumentStatus.ACTIF,
-        models.DocumentArchive.document_type == models.DocumentType.DEVIS
+        models.DocumentArchive.document_type == models.DocumentType.DEVIS,
+        models.DocumentArchive.is_latest_version.is_(True),
     ).order_by(models.DocumentArchive.created_at.desc()).all()
 
     res = []
@@ -888,43 +889,10 @@ def _validated_mobile_signature_png(signature_base64: str) -> bytes:
         min_ink_pixels=_MOBILE_SIGNATURE_MIN_INK_PIXELS,
     )
 
-def background_regenerate_pdf(document_id: int, pt_id: int, cdata: dict, employer_id: int, old_file_path: str):
-    from backend.database import SessionLocal
-    db_bg = SessionLocal()
-    try:
-        from backend.models import DocumentArchive, Patient
-        from backend.services.document_factory import doc_factory
-        from backend.schemas import DevisData
-        import os
-        
-        doc = db_bg.query(DocumentArchive).filter(DocumentArchive.id == document_id).first()
-        pt = db_bg.query(Patient).filter(Patient.id == pt_id).first()
-        if not doc or not pt:
-            return
-            
-        devis_data = DevisData(**cdata)
-        new_file_path = doc_factory.create_devis(pt, devis_data, db=db_bg, user_id=employer_id)
-        
-        if old_file_path and os.path.exists(old_file_path) and old_file_path != new_file_path:
-            try:
-                os.remove(old_file_path)
-            except Exception:
-                pass
-                
-        doc.file_path = new_file_path
-        db_bg.commit()
-    except Exception as e:
-        import logging
-        logger = logging.getLogger("uvicorn")
-        logger.error(f"Erreur background_regenerate_pdf : {e}")
-    finally:
-        db_bg.close()
-
 @router.post('/documents/{document_id}/sign', summary='Signer un document électroniquement')
 def sign_mobile_document(
     document_id: int,
     body: SignatureSubmit,
-    background_tasks: BackgroundTasks,
     employer_id: int = Depends(get_mobile_employer_id),
     _mobile_user: models.User = Depends(require_mobile_permission("patients")),
     db: Session = Depends(database.get_db),
@@ -947,38 +915,10 @@ def sign_mobile_document(
     if not pt:
         raise HTTPException(status_code=403, detail="Non autorisé")
 
-    cdata = dict(doc.clinical_data or {})
-    if cdata.get("signed", False):
-        raise HTTPException(status_code=409, detail="Document déjà signé")
+    from backend.services.mobile_patient_signature import record_patient_signature
 
     sig_bytes = _validated_mobile_signature_png(body.signature_base64)
-
-    sig_dir = "static/uploads/signatures"
-    os.makedirs(sig_dir, exist_ok=True)
-    sig_filename = f"sig_{uuid.uuid4().hex}.png"
-    sig_path = os.path.join(sig_dir, sig_filename)
-
-    with open(sig_path, "wb") as f:
-        f.write(sig_bytes)
-
-    cdata["signed"] = True
-    cdata["signature_path"] = sig_path.replace("\\", "/")
-    cdata["signature_date"] = datetime.utcnow().isoformat()
-    doc.clinical_data = cdata
-    
-    old_file_path = doc.file_path
-
-    if doc.document_type == models.DocumentType.DEVIS:
-        background_tasks.add_task(
-            background_regenerate_pdf,
-            document_id=doc.id,
-            pt_id=pt.id,
-            cdata=cdata,
-            employer_id=employer_id,
-            old_file_path=old_file_path
-        )
-
-    db.commit()
-    return {"status": "success", "signed": True}
+    signed_id = record_patient_signature(db, doc, pt, _mobile_user, sig_bytes)
+    return {"status": "success", "signed": True, "document_id": signed_id}
 
 
