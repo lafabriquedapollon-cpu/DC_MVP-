@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "48e7854ab08637b7c14ac2f06e948bc285686462"
+          test "$(git rev-parse HEAD^)" = "79a29ffe5db333db26c81c41173043f7a4f9a0c6"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-acl-native-bench.yml"
           test "$(git hash-object backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
           test ! -e lab/r33_acl_native_bench.py
@@ -41,7 +41,13 @@ jobs:
           from ctypes import wintypes as W
           import os,stat,sys,time,statistics,subprocess,tempfile,shutil
           from pathlib import Path
-          from backend.services import windows_pair_acl_lab as acl
+          import importlib.util
+          source=Path(__file__).resolve().parents[1]/"backend"/"services"/"windows_pair_acl_lab.py"
+          spec=importlib.util.spec_from_file_location("r33_acl_pinned_probe",source)
+          if spec is None or spec.loader is None:
+              raise RuntimeError("R33_ACL_MODULE_SPEC")
+          acl=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(acl)
           
           P=C.c_void_p
           D=W.DWORD
