@@ -221,9 +221,9 @@ try:
     with engine.begin() as conn:
         if kind=="postgresql":
             conn.exec_driver_sql("""CREATE FUNCTION cb04_d3_invalidate_deadline() RETURNS trigger
-                LANGUAGE plpgsql AS $ BEGIN
+                LANGUAGE plpgsql AS $cb04$ BEGIN
                 IF NEW.deadline IS DISTINCT FROM OLD.deadline THEN NEW.deadline_utc_v1 := NULL; END IF;
-                RETURN NEW; END; $""")
+                RETURN NEW; END; $cb04$""")
             conn.exec_driver_sql("""CREATE TRIGGER cb04_d3_invalidate_deadline
                 BEFORE UPDATE OF deadline ON lab_jobs FOR EACH ROW
                 EXECUTE FUNCTION cb04_d3_invalidate_deadline()""")
