@@ -17,13 +17,13 @@ from pathlib import Path
 import re
 
 from .legacy_migration_csv_envelope_lab_v15 import (
-    SyntheticExportEnvelopeRefused, inspect_synthetic_csv_envelope,
+    SyntheticExportEnvelopeRefused, _inspect_snapshot,
 )
 from .legacy_migration_csv_mapping_lab_v15 import (
-    SyntheticCsvMappingRefused, draft_synthetic_patient_mapping,
-    simulate_synthetic_patient_csv,
+    SyntheticCsvMappingRefused, _draft_snapshot, _simulate_snapshot,
 )
-from .legacy_sql_inspector_v15 import UnsafeSource, _copy_path, _hash
+from .legacy_sql_inspector_v15 import UnsafeSource
+from .legacy_migration_csv_snapshot_lab_v15 import _capture_csv_snapshot
 from .legacy_sql_mapping_v15 import ColumnDecision
 
 
@@ -92,23 +92,13 @@ def assess_synthetic_open_dental_patient_projection(
     if not isinstance(source_path, Path) or not isinstance(staging_root, Path):
         raise DocumentedDentalProjectionRefused("STAGED_PATH_REQUIRED")
 
+    if source_path.suffix.lower() != ".csv":
+        raise DocumentedDentalProjectionRefused("EXPORT_EXTENSION_MISMATCH")
     try:
-        envelope = inspect_synthetic_csv_envelope(
-            source_path,
-            staging_root,
-            syntax_profile="csv-comma-utf8",
-            lab_only_synthetic_fixture=True,
-            attested_offline_copy=True,
-        )
-        path, _ = _copy_path(source_path, staging_root, True)
-        before_stat = path.stat()
-        before = (before_stat.st_dev, before_stat.st_ino,
-                  before_stat.st_size, before_stat.st_mtime_ns)
-        if _hash(path) != envelope.source_sha256:
-            raise DocumentedDentalProjectionRefused("SOURCE_CHANGED_SINCE_ENVELOPE")
-
+        snapshot = _capture_csv_snapshot(source_path, staging_root)
+        envelope = _inspect_snapshot(snapshot, "csv-comma-utf8")
         seen: set[str] = set()
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        with snapshot.stream() as stream:
             reader = csv.reader(stream, dialect="excel", strict=True)
             header = next(reader, None)
             if (not header or len(header) != len(_FIELD_MAP)
@@ -134,38 +124,28 @@ def assess_synthetic_open_dental_patient_projection(
                     raise DocumentedDentalProjectionRefused(
                         "NON_FAKE_PATIENT_VALUES_FORBIDDEN"
                     )
-        after_stat = path.stat()
-        after = (after_stat.st_dev, after_stat.st_ino,
-                 after_stat.st_size, after_stat.st_mtime_ns)
-        if (before != after or _hash(path) != envelope.source_sha256
-                or len(seen) != envelope.row_count):
+        if len(seen) != envelope.row_count:
             raise DocumentedDentalProjectionRefused("SOURCE_CHANGED_DURING_ASSESSMENT")
 
         # Existing 05.2 MappingDraft and 05.7C-C dry-run are reused, rather
         # than creating an alternate mapping approval or simulation engine.
         choices = tuple(ColumnDecision(h, _FIELD_MAP[h]) for h in header)
-        draft = draft_synthetic_patient_mapping(
-            path, staging_root,
+        draft = _draft_snapshot(
+            snapshot,
             decisions=choices,
             source_software="DOCUMENTED_OPENDENTAL_PATIENTS_RAW_LAB_NOT_VERIFIED",
             source_version="PUBLIC_MANUAL_UNVERSIONED_PROJECTION_1",
-            lab_only_synthetic_fixture=True,
-            attested_offline_copy=True,
         )
-        report = simulate_synthetic_patient_csv(
-            path, staging_root, draft,
-            lab_only_synthetic_fixture=True,
-            attested_offline_copy=True,
-        )
+        report = _simulate_snapshot(snapshot, draft)
         if (report.critical_count != 0
                 or report.accepted_candidate_rows != envelope.row_count
                 or report.input_sha256 != envelope.source_sha256
                 or report.mapping_approved is not False
                 or report.import_permitted is not False
                 or report.target_rows_written != 0
-                or report.collisions is not None
-                or _hash(path) != envelope.source_sha256):
+                or report.collisions is not None):
             raise DocumentedDentalProjectionRefused("SYNTHETIC_RECONCILIATION_FAILED")
+        snapshot.verify()
         return DocumentedDentalProjectionLab(
             source_sha256=envelope.source_sha256,
             header_schema_sha256=envelope.header_schema_sha256,

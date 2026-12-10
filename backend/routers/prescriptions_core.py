@@ -231,6 +231,8 @@ def create_acte(
     if patient_id is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="patient_id requis")
     assert_patient_access(patient_id, current_user, db)
+    if acte_data.get("attachments") not in (None, []):
+        raise HTTPException(422, "Utiliser la route de dépôt de pièce jointe")
     try:
         type_acte_str = acte_data.get("type_acte", "SOIN").upper()
         type_acte = getattr(models.ActeType, type_acte_str, models.ActeType.SOIN)
@@ -245,7 +247,7 @@ def create_acte(
             date_debut=datetime.now(),
             statut_paiement=models.PaiementStatut.EN_ATTENTE,
             notes_cliniques=acte_data.get("notes_cliniques"),
-            attachments=acte_data.get("attachments", [])
+            attachments=[]
         )
         
         db.add(new_act)
@@ -316,8 +318,8 @@ def update_acte(
             act.statut_paiement = getattr(models.PaiementStatut, acte_data["statut_paiement"].upper(), act.statut_paiement)
         if "notes_cliniques" in acte_data:
             act.notes_cliniques = acte_data["notes_cliniques"]
-        if "attachments" in acte_data:
-            act.attachments = acte_data["attachments"]
+        if "attachments" in acte_data and acte_data["attachments"] != act.attachments:
+            raise HTTPException(422, "Modification directe des pièces jointes interdite")
 
         db.commit()
         db.refresh(act)
@@ -345,48 +347,22 @@ async def upload_acte_attachment(
     acte_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(require_permission(["clinical", "agenda"]))
+    current_user: models.User = Depends(require_permission("clinical"))
 ):
+    from backend.services.acte_attachment_storage import MAX_BYTES, append_upload
     try:
-        act = db.query(models.Acte).filter(models.Acte.id == acte_id).first()
-        if not act:
-            raise HTTPException(status_code=404, detail="Acte introuvable")
-
-        assert_patient_access(act.patient_id, current_user, db)
-
-        # Build path — sous-dossier actes/ pour la route authentifiée dédiée
-        from backend.main import UPLOAD_DIR
-        import pathlib
-        actes_dir = pathlib.Path(UPLOAD_DIR) / "actes"
-        actes_dir.mkdir(parents=True, exist_ok=True)
-        safe_filename = f"acte_{acte_id}_{int(datetime.now().timestamp())}_{file.filename.replace(' ', '_')}"
-        file_path = str(actes_dir / safe_filename)
-
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        # Update DB — URL pointe vers la route protégée /api/static/uploads/actes/
-        current_attachments = act.attachments or []
-        file_url = f"/api/static/uploads/actes/{safe_filename}"
-        
-        # Acte attachments should be a list of strings
-        if not isinstance(current_attachments, list):
-            current_attachments = []
-            
-        current_attachments.append(file_url)
-        act.attachments = current_attachments
-        db.commit()
-        db.refresh(act)
-
-        return {"status": "success", "file_url": file_url, "attachments": act.attachments}
+        content = await file.read(MAX_BYTES + 1)
+        url, attachments = append_upload(db, current_user, acte_id, content)
+        return {"status": "success", "file_url": url, "attachments": attachments}
     except HTTPException:
-        raise
-    except Exception as e:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Erreur upload: {str(e)}"
-        )
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(503, "Stockage de pièce jointe indisponible") from None
+    finally:
+        await file.close()
+
 
 @actes_router.get("/patient/{patient_id}")
 def get_patient_actes(

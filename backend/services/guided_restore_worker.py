@@ -95,6 +95,17 @@ class GuidedRestoreWorker:
             if temp.exists():
                 temp.unlink()
 
+    @classmethod
+    def apply_database_quarantined(cls, source_enc: Path, target: Path, driver: str) -> None:
+        """Offline candidate primitive; caller owns rescue and exclusive lease.
+
+        No boot, licence rebind or unlock. Not yet wired into run(), whose
+        automatic restart/rollback protocol needs separate qualification.
+        """
+        from backend.core.restore_provenance import arm_active_restore
+        arm_active_restore(target)
+        cls._apply_database(source_enc, target, driver)
+
     @staticmethod
     def _apply_media(
         source_enc: Path,
@@ -190,123 +201,159 @@ class GuidedRestoreWorker:
 
     @classmethod
     def run(cls, restore_id: str, parent_pid: int, executable: str | None = None) -> int:
-        executable = executable or sys.executable
-        job = GuidedRestoreService.get_job(restore_id)
-        job_dir = GuidedRestoreService.job_dir(restore_id)
-        rescue_dir = job_dir / "rescue"
-        rescue_db = rescue_dir / "db"
-        rescue_media = rescue_dir / "media-live"
-        rescue_vault = rescue_dir / "license_vault.bin"
-        target_db = cls._db_target(job)
-        media_root = get_media_root()
-        vault_path = AppPaths.get_user_data_dir() / "license_vault.bin"
-        portable_bundle = False
-        vault_existed_before_restore = False
-        relaunched = None
+        """R20 offline candidate. Real cabinet Apply remains on HOLD.
 
-        def update(state: str, result: str = "ok", **extra: Any) -> None:
-            job["status"] = state
-            job["updated_at"] = _utc_now()
-            job.setdefault("steps", []).append({"at": job["updated_at"], "state": state, "result": result})
-            job.update(extra)
-            GuidedRestoreService._write_job(job)
-
+        No release, runtime restart, license rebind or network call. The LAB
+        boundary is deliberately narrower than a future packaged recovery flow.
+        """
+        from backend.core.runtime_safety import is_explicitly_isolated
+        from backend.core.runtime_supervisor import RuntimeSupervisor
+        from backend.core.restore_provenance import (
+            active_lock_paths, arm_active_restore, assert_not_restore_staging, entry_exists,
+        )
+        from backend.services.guided_restore_archive import _sha256
+        from backend.services.portability_license_rebind import is_portable_restore_archive
+        if (os.environ.get("GITHUB_ACTIONS") != "true"
+                or os.environ.get("ENVIRONMENT") != "e2e_install_rehearsal"
+                or getattr(sys,"frozen",False)):
+            return 3
         try:
-            cls._wait_parent_exit(parent_pid)
-            GuidedRestoreService._verify_staged_job(job)
-            from backend.services.portability_license_rebind import (
-                is_portable_restore_archive,
-                rebind_portable_restore,
-            )
-            portable_bundle = is_portable_restore_archive(job_dir / "source.upload")
-            update("applying")
-
-            rescued = cls._rescue_database(target_db, rescue_db)
-            driver = str(job.get("active_driver") or "pysqlite")
-            cls._verify_database_rescue(rescue_db, driver)
-            if portable_bundle:
-                vault_existed_before_restore = cls._rescue_license_vault(vault_path, rescue_vault)
-            update(
-                "applying",
-                rescue_created_at=_utc_now(),
-                rescue_database_files=rescued,
-                rescue_database_verified=True,
-                rescue_media_atomic=bool(job.get("restore_media") and media_root.exists()),
-                portability_bundle=portable_bundle,
-                rescue_license_vault=(
-                    "present" if portable_bundle and vault_existed_before_restore else "absent"
-                ),
-            )
-
-            cls._apply_database(job_dir / "database.enc", target_db, driver)
-            if job.get("restore_media"):
-                cls._apply_media(
-                    job_dir / "media.enc",
-                    media_root,
-                    rescue_media,
-                    job.get("prepared_media_digest"),
-                )
-
-            if portable_bundle:
-                vault_path.unlink(missing_ok=True)
-                rebind_result = rebind_portable_restore()
-                update("applying", portability_rebind=rebind_result)
-
-            update("restarting")
-            relaunched = cls._launch_app(executable)
-            if not cls._smoke_check():
-                raise RuntimeError("Smoke check post-restauration en échec")
-
-            if rescue_media.exists():
-                shutil.rmtree(rescue_media, ignore_errors=True)
-            if portable_bundle:
-                rescue_vault.unlink(missing_ok=True)
-            update(
-                "success",
-                smoke_check="passed",
-                rollback="not_needed",
-                message="Restauration appliquée et redémarrage vérifié.",
-            )
-            return 0
-        except Exception as exc:
-            try:
-                if relaunched is not None and relaunched.poll() is None:
-                    relaunched.terminate()
-                    try:
-                        relaunched.wait(timeout=10)
-                    except Exception:
-                        relaunched.kill()
-                update("rolling_back", result="warning", message=str(exc))
-                if rescue_db.exists():
-                    cls._restore_database_from_rescue(target_db, rescue_db)
-                if job.get("restore_media"):
-                    cls._rollback_media(media_root, rescue_media)
-                if portable_bundle:
-                    cls._restore_license_vault(vault_path, rescue_vault, vault_existed_before_restore)
-                rollback_process = cls._launch_app(executable)
-                rollback_ok = cls._smoke_check()
-                update(
-                    "rolled_back" if rollback_ok else "rollback_failed",
-                    result="warning" if rollback_ok else "error",
-                    smoke_check="failed",
-                    rollback="passed" if rollback_ok else "failed",
-                    message=(
-                        "Restauration annulée automatiquement : état précédent restauré."
-                        if rollback_ok else "Restauration et rollback en échec : intervention locale requise."
-                    ),
-                )
-                if not rollback_ok and rollback_process.poll() is None:
-                    rollback_process.terminate()
-                return 2 if rollback_ok else 3
-            except Exception as rollback_exc:
-                update(
-                    "rollback_failed",
-                    result="error",
-                    smoke_check="failed",
-                    rollback="failed",
-                    message=f"Échec restauration puis rollback ({type(rollback_exc).__name__}).",
-                )
+            root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+            if root.parent!=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True):
                 return 3
+            data=Path(os.environ["DIGITALCROWN_USER_DATA_DIR"])
+            case=data.parent
+            target=data/"clinical_vault.db"
+            runtime=case/"runtime"
+            media=case/"rehearsal-media"
+            if (root not in case.resolve(strict=True).parents
+                    or case.name not in {"r20-success","r20-rollback","r20-crash","r20-busy","r20-tamper","r20-portable"}
+                    or data!=case/"data"
+                    or any(p.resolve(strict=True)!=p or p.is_symlink() for p in (case,data,runtime,media,target))
+                    or os.environ.get("DIGITALCROWN_RUNTIME_DIR")!=str(runtime)
+                    or os.environ.get("MEDIA_ROOT")!=str(media)
+                    or os.environ.get("DATABASE_URL")!=f"sqlite:///{target}"
+                    or not is_explicitly_isolated(os.environ["DATABASE_URL"])
+                    or os.environ.get("PATIENT_COMPANION_RELAY_URL")
+                    or os.environ.get("PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET")):
+                return 3
+            if os.name=="nt":
+                from backend.services.windows_pair_acl_lab import assert_private_tree
+                assert_private_tree(root)
+            else:
+                import stat
+                if any(stat.S_IMODE(p.stat().st_mode)!=0o700 for p in (root,case,data,runtime,media)):
+                    return 3
+            cls._wait_parent_exit(parent_pid)
+            supervisor=RuntimeSupervisor(8765,runtime_dir=runtime)
+            if supervisor.lock_path.is_symlink():
+                return 3
+            lease=supervisor.try_acquire_instance()
+            if lease is None:
+                return 3
+        except Exception:
+            return 3
+
+        with lease:
+            job=None
+            armed=False
+            try:
+                if AppPaths.get_user_data_dir()!=data or AppPaths.get_runtime_dir()!=runtime or get_media_root()!=media:
+                    return 3
+                job=GuidedRestoreService.get_job(restore_id)
+                directory=GuidedRestoreService.job_dir(restore_id)
+                if (job.get("restore_id")!=restore_id or job.get("status")!="scheduled"
+                        or job.get("compatible") is not True
+                        or job.get("active_driver")!="pysqlcipher"
+                        or job.get("target_db_path")!=str(target)
+                        or job.get("restore_media") is not True
+                        or directory.resolve(strict=True)!=directory):
+                    return 3
+                rescue=directory/"rescue"
+                db_rescue=rescue/"db"
+                media_before=rescue/"media-before"
+                media_live=rescue/"media-live"
+                vault=data/"license_vault.bin"
+                vault_rescue=rescue/"license_vault.bin"
+
+                def update(state,**extra):
+                    job.update(status=state,updated_at=_utc_now(),**extra)
+                    job.setdefault("steps",[]).append({"at":job["updated_at"],"state":state,"result":"hold"})
+                    GuidedRestoreService._write_job(job)
+
+                assert_not_restore_staging(os.environ["DATABASE_URL"])
+                GuidedRestoreService._verify_staged_job(job)
+                if is_portable_restore_archive(directory/"source.upload"):
+                    update("blocked",message="Portable restore rebind not qualified")
+                    return 3
+                if any(entry_exists(p) for p in (db_rescue,media_before,media_live,vault_rescue)):
+                    return 3
+                if any(entry_exists(Path(str(target)+s)) for s in ("-wal","-shm","-journal")):
+                    return 3
+                old_hash=_sha256(target)
+                old_media=_directory_digest(media)
+                if old_media!=job.get("prepared_media_digest"):
+                    return 3
+                if cls._rescue_database(target,db_rescue)!=["clinical_vault.db"]:
+                    return 3
+                cls._verify_database_rescue(db_rescue,"pysqlcipher")
+                if _sha256(db_rescue/"clinical_vault.db")!=old_hash:
+                    return 3
+                shutil.copytree(media,media_before)
+                if _directory_digest(media_before)!=old_media:
+                    return 3
+                vault_present=cls._rescue_license_vault(vault,vault_rescue)
+                vault_hash=_sha256(vault) if vault_present else None
+                if vault_present and _sha256(vault_rescue)!=vault_hash:
+                    return 3
+                GuidedRestoreService._verify_staged_job(job)
+                update("rescue_verified",rescue_db_sha256=old_hash,rescue_media_digest=old_media,
+                       rescue_vault_sha256=vault_hash,smoke_check="not_run",rollback="not_needed")
+                if os.name=="nt" and root.name.startswith("dc-j41-win-r21-"):
+                    arm_active_restore(target,private_r21_lab_root=root)
+                else:
+                    arm_active_restore(target)
+                armed=True
+                # R21 candidate binds the verified rescues before any active swap.
+                # The original R20 campaign remains unchanged outside the R21 LAB.
+                if root.name.startswith(("dc-r21-", "dc-j41-win-r21-")):
+                    from backend.services.offline_restore_human_lab import bind_recovery
+                    bind_recovery(root, target, media, directory, job)
+                update("applying_quarantined")
+                cls._apply_database(directory/"database.enc",target,"pysqlcipher")
+                update("database_swapped")
+                cls._apply_media(directory/"media.enc",media,media_live,old_media)
+                if (_directory_digest(media_before)!=old_media
+                        or _directory_digest(media_live)!=old_media
+                        or (_sha256(vault) if vault.exists() else None)!=vault_hash
+                        or _sha256(db_rescue/"clinical_vault.db")!=old_hash
+                        or (vault_present and _sha256(vault_rescue)!=vault_hash)):
+                    raise RuntimeError("RESTORE_RESCUE_OR_VAULT_CHANGED")
+                update("recovery_required",message="Restore quarantined; human recovery required")
+                return 4
+            except Exception:
+                if not armed:
+                    # Partial arm, if any, remains deny-only; no destructive retry.
+                    return 3
+                try:
+                    update("rolling_back_quarantined")
+                    cls._restore_database_from_rescue(target,db_rescue)
+                    cls._rollback_media(media,media_live)
+                    # Vault was never mutated; do not overwrite it.
+                    if (_sha256(target)!=old_hash or _directory_digest(media)!=old_media
+                            or _directory_digest(media_before)!=old_media
+                            or (_sha256(vault) if vault.exists() else None)!=vault_hash
+                            or not all(entry_exists(p) for p in active_lock_paths(target))):
+                        raise RuntimeError("RESTORE_ROLLBACK_NOT_EXACT")
+                    update("rollback_recovery_required",rollback="passed",
+                           message="Rollback verified; quarantine retained")
+                    return 2
+                except Exception:
+                    try:
+                        update("recovery_failed",rollback="failed",message="Offline recovery required")
+                    except Exception:
+                        pass
+                    return 3
 
 
 guided_restore_service = GuidedRestoreService()

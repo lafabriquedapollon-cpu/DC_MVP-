@@ -1,0 +1,173 @@
+name: LOT05 R33 Windows preservation-crash R2 targeted LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-preservation-crash-r2.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-preservation-crash-r2
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "1efddc121542d5b846058389989e2e1df64b4b9f"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-preservation-crash-r2.yml"
+          python -m py_compile backend/services/backup_publication_lab.py lab/lot05_r33_publication.py backend/services/backup_base_archive_lab.py backend/services/offline_backup_runtime_lab.py backend/services/archive_service.py lab/lot05_r33_external.py lab/lot05_r30final_recovery.py backend/services/backup_entry_pair_lab.py backend/services/backup_service.py backend/services/clinical_asset_storage.py backend/services/acte_attachment_storage.py backend/services/backup_runtime_boundary_lab.py backend/services/daily_scheduler.py lab/lot05_r30final_campaign.py lab/lot05_r33_convergence.py
+          echo R33J_EXACT_HEAD_DELTA_PASS
+          python - <<'PY'
+          from pathlib import Path
+          import ast
+          def replace_once(s,a,b):
+              assert s.count(a)==1, "HARNESS_SOURCE_DRIFT"
+              return s.replace(a,b,1)
+          def save(name,s):
+              p=Path("lab")/(name+".py")
+              assert not p.exists()
+              ast.parse(s)
+              p.write_text(s,encoding="utf-8")
+          campaign=Path("lab/lot05_r30final_campaign.py").read_text(encoding="utf-8")
+          campaign=replace_once(campaign,"    seed_bc(source,media,key,a)\n",'''    seed_bc(source,media,key,a)
+              # Only the ephemeral synthetic uploading fixture, before any capture or
+              # source oracle. Exercise the real expiry rule at its original deadline.
+              from datetime import datetime,timedelta
+              from lab.lot05_j44a3_r3_photos import photos
+              ttl_files=pair._inventory(media)
+              with closing(pair._open_db(source,key)) as c:
+                  row=c.execute("SELECT expires_at FROM patient_companion_emergency_photo_uploads WHERE id=901 AND status='UPLOADING' AND employer_id=? AND patient_id=?",(a["tenant"],a["patient"])).fetchone()
+                  need(row is not None,"TTL_FIXTURE")
+                  deadline=datetime.fromisoformat(row[0])
+                  need(datetime.utcnow()<deadline,"TTL_ALREADY_EXPIRED")
+                  try:
+                      photos(c,deadline,ttl_files,media)
+                  except ValueError as exc:
+                      need(str(exc)=="A3_PHOTO_EXPIRED","TTL_WRONG_REFUSAL")
+                  else:
+                      raise AssertionError("R33_EXPIRED_FIXTURE_ADMITTED")
+                  print("R33_FIXTURE_EXPIRY_NEGATIVE_PASS",flush=True)
+                  extended=(deadline+timedelta(hours=5)).isoformat(" ")
+                  c.execute("BEGIN IMMEDIATE")
+                  need(c.execute("UPDATE patient_companion_emergency_photo_uploads SET expires_at=? WHERE id=901 AND status='UPLOADING' AND employer_id=? AND patient_id=? AND expires_at=?",(extended,a["tenant"],a["patient"],row[0])).rowcount==1,"TTL_EXACT_ROW")
+                  c.commit()
+                  need(photos(c,datetime.utcnow(),ttl_files,media)=={"photo_partial":0,"photo_assembled":1,"photo_received":1},"TTL_POSITIVE")
+              offline._sidecars(source)
+              print("R33_FIXTURE_EXPIRY_WINDOW_PASS",flush=True)
+          ''')
+          save("r33_crash_r2_campaign",campaign)
+          publication=Path("lab/lot05_r33_publication.py").read_text(encoding="utf-8")
+          publication=publication.replace('"lab.lot05_r33_publication"','"lab.r33_crash_r2_publication"')
+          publication=replace_once(publication,"    runtime=RehearsalRuntimeBoundary()\n",'''    from lab import lot05_r30_reference_contract as reference_contract
+              real_references=reference_contract.references
+              def observed_references(*args,**kwargs):
+                  try:
+                      return real_references(*args,**kwargs)
+                  except ValueError as exc:
+                      labels={"A3_PHOTO_EXPIRED":"FIXTURE_PHOTO_EXPIRED",
+                              "A3_PHOTO_TIME":"FIXTURE_PHOTO_TIME",
+                              "A3_PHOTO_REVOKED":"FIXTURE_PHOTO_REVOKED",
+                              "R30_GUARD":"REFERENCE_GUARD","R30_PATH":"REFERENCE_PATH",
+                              "R30_LEGACY_UNCAPTURED":"LEGACY_UNCAPTURED",
+                              "OFFLINE_LEGACY_REFERENCE":"LEGACY_REFERENCE",
+                              "OFFLINE_MISSING_REFERENCE":"MISSING_REFERENCE",
+                              "OFFLINE_DOCUMENT_HASH":"DOCUMENT_HASH",
+                              "R33_BASE_ARCHIVE_GUARD":"BASE_ARCHIVE_GUARD",
+                              "R30FINAL_ROOT":"LEGACY_ROOT"}
+                      print("R33_SAFE_REASON R33_"+labels.get(str(exc),"REFERENCE_OTHER"),file=sys.stderr,flush=True)
+                      for frame in traceback.extract_tb(exc.__traceback__):
+                          name=Path(frame.filename).name
+                          if name in {"lot05_r30_reference_contract.py","lot05_j44a3_r3_photos.py","lot05_r30final_legacy.py","windows_pair_acl_lab.py","backup_pair_lab.py","offline_backup_runtime_lab.py"}:
+                              print(f"R33_SAFE_FRAME {name} {frame.lineno}",file=sys.stderr,flush=True)
+                      raise
+              reference_contract.references=observed_references
+              runtime=RehearsalRuntimeBoundary()
+          ''')
+          save("r33_crash_r2_publication",publication)
+          convergence=Path("lab/lot05_r33_convergence.py").read_text(encoding="utf-8")
+          convergence=replace_once(convergence,"from lab.lot05_r30final_campaign import worker as replay","from lab.r33_crash_r2_campaign import worker as replay")
+          convergence=replace_once(convergence,"from lab.lot05_r33_publication import prove","from lab.r33_crash_r2_publication import prove")
+          convergence=replace_once(convergence,'"lab.lot05_r33_convergence","worker"','"lab.r33_crash_r2_convergence","worker"')
+          convergence=replace_once(convergence,'        expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")','''        expected[expected.index("R30FINAL_REGISTER_PASS")+1:expected.index("R30FINAL_REGISTER_PASS")+1]=["R33_FIXTURE_EXPIRY_NEGATIVE_PASS","R33_FIXTURE_EXPIRY_WINDOW_PASS"]
+                  expected.insert(expected.index("R30FINAL_OPAQUE_SOURCE_PASS")+1,"R33_COMBINED_APPEND_PASS")''')
+          # Stream only exact safe progress markers; retain stdout/stderr for original
+          # final oracle. Do not stream exception text, raw subprocess output or paths.
+          convergence=replace_once(convergence,"def launch():",'''def live_worker(command,env,timeout):
+              from subprocess import Popen,PIPE,CompletedProcess
+              p=Popen(command,env=env,stdout=PIPE,stderr=PIPE,text=True,encoding="utf-8",errors="replace")
+              buffers=[[],[]]
+              def collect(stream,buf):
+                  for line in stream:
+                      buf.append(line)
+                      v=line.strip()
+                      if re.fullmatch(r"(?:R33|R30FINAL)_[A-Z0-9_]+_PASS|R33_CALLBACK_TIMING elapsed_ms=[0-9]{1,10} drained=[01]|WINPAIR_ACL_TIMING entries=[0-9]{1,5} elapsed_ms=[0-9]{1,10}",v):
+                          print("R33_LIVE "+v,flush=True)
+              threads=[threading.Thread(target=collect,args=(stream,buf)) for stream,buf in zip((p.stdout,p.stderr),buffers)]
+              for t in threads: t.start()
+              try:
+                  p.wait(timeout=timeout)
+              finally:
+                  if p.poll() is None:
+                      p.kill()
+                      p.wait()
+                  for t in threads: t.join()
+              return CompletedProcess(command,p.returncode,"".join(buffers[0]),"".join(buffers[1]))
+          
+          def launch():''')
+          convergence=replace_once(convergence,'p=subprocess.run([sys.executable,"-B","-m","lab.r33_crash_r2_convergence","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=13200 if os.name=="nt" else 3600)','p=live_worker([sys.executable,"-B","-m","lab.r33_crash_r2_convergence","worker"],env=env,timeout=13200 if os.name=="nt" else 3600)')
+          save("r33_crash_r2_convergence",convergence)
+          print("R33_TARGETED_HARNESS_SYNTAX_PASS")
+          PY
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.r33_crash_r2_convergence
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            foreach ($file in @('lab/r33_crash_r2_campaign.py','lab/r33_crash_r2_publication.py','lab/r33_crash_r2_convergence.py')) {
+              if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+            }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }

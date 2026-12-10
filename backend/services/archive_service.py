@@ -13,6 +13,7 @@ from sqlalchemy import and_, or_, desc, func, select, text
 from sqlalchemy.exc import OperationalError, InvalidRequestError
 from sqlalchemy.orm.exc import ObjectDeletedError
 import shutil
+import stat
 
 from backend import models
 from backend.models import DocumentType, DocumentStatus
@@ -89,10 +90,96 @@ def lock_archive_mutation(db: Session, doc: models.DocumentArchive) -> None:
         raise ArchiveMutationConflict('Archive occupée ou modifiée : recommencez après synchronisation') from exc
 
 
-def _require_unsigned_replacement(doc: models.DocumentArchive) -> None:
+def _require_unsigned_replacement(doc: models.DocumentArchive, db: Session) -> None:
     # Partial signature metadata is also fail-closed; never repair it by overwrite.
     if getattr(doc, 'signed_by_practitioner_id', None) is not None or getattr(doc, 'signed_at', None) is not None:
         raise SignedArchiveReplacementDenied("Archive signée immuable : créer une nouvelle version.")
+    # A patient signature is distinct from practitioner provenance. Preserve
+    # both the signed derivative and the exact source it references.
+    if doc.document_type == DocumentType.DEVIS:
+        data = doc.clinical_data or {}
+        if isinstance(data, dict) and (data.get("signed") or "patient_signature_v1" in data):
+            raise SignedArchiveReplacementDenied("Devis signé immuable.")
+        group = db.query(models.DocumentArchive).filter(
+            models.DocumentArchive.document_group_id == doc.document_group_id,
+            models.DocumentArchive.patient_id == doc.patient_id,
+        ).all()
+        for member in group:
+            payload = member.clinical_data or {}
+            evidence = payload.get("patient_signature_v1") if isinstance(payload, dict) else None
+            if isinstance(evidence, dict) and evidence.get("source_archive_id") == doc.id:
+                raise SignedArchiveReplacementDenied("Original de devis signé immuable.")
+
+
+def _write_new_archive_pair(storage_path: Path, legacy_dir: Path, content: bytes, *, receipt: Optional[list] = None, journal=None) -> Path:
+    """Create both copies exclusively; keep the same basename in both roots.
+
+    A historical mirror can predate its canonical archive, so checking only
+    the canonical path is insufficient. Never open an existing destination
+    for writing. A collision retries with a new name, not an overwrite.
+    """
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    original = storage_path
+    for attempt in range(16):
+        if attempt:
+            storage_path = original.with_name(
+                f"{original.stem[:180]}_{uuid.uuid4().hex}{original.suffix}"
+            )
+        _validate_archive_filename(storage_path.name)
+        legacy_path = legacy_dir / storage_path.name
+        created = []
+        identities = []
+        record = None
+        if journal is not None:
+            try:
+                record = journal.begin(str(uuid.uuid4()), storage_path, legacy_path, content)
+            except FileExistsError:
+                continue
+        try:
+            for path in (storage_path, legacy_path):
+                with path.open("xb") as out:
+                    created.append(path)
+                    out.write(content)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    st = os.fstat(out.fileno())
+                    identities.append((path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            if journal is not None:
+                journal.seal(record, identities)
+            if receipt is not None:
+                receipt.extend(identities)
+            return storage_path
+        except BaseException as exc:
+            if journal is not None:
+                # Partial or failed sealed attempt stays HOLD for inspection.
+                # Do not unlink or retry after an uncertain creation.
+                raise
+            # Only files exclusively created by this attempt may be removed.
+            for path in reversed(created):
+                path.unlink()
+            if isinstance(exc, FileExistsError):
+                continue
+            raise
+    raise ArchiveMutationConflict("Impossible de réserver un nom d'archive unique")
+
+
+def _discard_uncommitted_archive_pair(receipt: list, digest: str) -> None:
+    """Only after a successful SQL rollback BEFORE any commit attempt.
+
+    Check both exclusively created objects before unlinking either. A changed
+    or missing object is not evidence of ownership; retain the pair and raise.
+    This in-process guard is not a durable crash-recovery journal.
+    """
+    if len(receipt) != 2:
+        raise ArchiveMutationConflict("Paire d'archives non vérifiable")
+    for path, dev, ino, size, mtime in receipt:
+        st = path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (dev, ino, size, mtime)
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise ArchiveMutationConflict("Paire d'archives modifiée : intervention requise")
+    for path, *_ in reversed(receipt):
+        path.unlink()
 
 
 class ArchiveService:
@@ -104,8 +191,9 @@ class ArchiveService:
     - Génération de miniatures
     """
     
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, pair_journal=None):
         self.db = db
+        self.pair_journal = pair_journal
         ARCHIVE_BASE_DIR.mkdir(parents=True, exist_ok=True)
     
     def _calculate_file_hash(self, file_content: bytes) -> str:
@@ -177,6 +265,9 @@ class ArchiveService:
     def _resolve_archive_storage_path(self, doc: models.DocumentArchive) -> Path:
         if doc.file_path.startswith("static/archives/") or doc.file_path.startswith("static/documents/"):
             return MEDIA_DIR / doc.file_path.replace("static/", "", 1)
+        if os.environ.get("DC_R33_BASE_ARCHIVE_LAB")=="1":
+            from backend.services.backup_base_archive_lab import resolve_document
+            return resolve_document(doc,get_media_root())
         return BASE_DIR / doc.file_path
 
     def _replace_document_in_place(
@@ -216,7 +307,7 @@ class ArchiveService:
         lock_archive_mutation(self.db, doc)
         if doc.status != DocumentStatus.ACTIF:
             raise ArchiveMutationConflict('Archive non active')
-        _require_unsigned_replacement(doc)
+        _require_unsigned_replacement(doc, self.db)
         storage_path = self._resolve_archive_storage_path(doc)
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         with open(storage_path, "wb") as f:
@@ -396,7 +487,7 @@ class ArchiveService:
                     lock_archive_mutation(self.db, old_doc)
                     if old_doc.status != DocumentStatus.ACTIF:
                         raise ArchiveMutationConflict('Archive non active')
-                    _require_unsigned_replacement(old_doc)
+                    _require_unsigned_replacement(old_doc, self.db)
                     if old_doc.file_path.startswith("static/archives/"):
                         storage_path = MEDIA_DIR / old_doc.file_path.replace("static/", "", 1)
                     else:
@@ -464,11 +555,13 @@ class ArchiveService:
                 f"{storage_path.stem}_{uuid.uuid4().hex}{storage_path.suffix}"
             )
 
-        # Only official cephalometric reports are enrolled in crash recovery.
+        # Official cephalometric recovery remains separate. Generic pairs may
+        # opt into the bounded journal candidate via explicit service injection.
         # The caller must hold the selected-study SQL writer lock throughout
         # this operation; a journal without matching identity never authorizes
         # reusing arbitrary files.
         pending_cephalo = None
+        pair_receipt = []
         if doc_type == DocumentType.RAPPORT_CEPHALO:
             from backend.services.cephalo_archive_recovery import prepare_official_pdf
 
@@ -490,20 +583,28 @@ class ArchiveService:
             file_content = pending_cephalo.content
             file_hash = self._calculate_file_hash(file_content)
             file_size = len(file_content)
+        elif doc_type in [DocumentType.NOTE_HONORAIRES, DocumentType.DEVIS, DocumentType.ORDONNANCE, DocumentType.CERTIFICAT]:
+            # Preserve the historical year/month layout and matching basename,
+            # without replacing a mirror belonging to another patient/version.
+            today = datetime.now()
+            legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
+            try:
+                if self.pair_journal is None:
+                    storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content, receipt=pair_receipt)
+                else:
+                    from backend.services.archive_pair_journal import PairJournal
+                    if not isinstance(self.pair_journal, PairJournal):
+                        raise ArchiveMutationConflict("Journal de paire non qualifié")
+                    self.pair_journal.assert_session(self.db, MEDIA_DIR)
+                    storage_path = _write_new_archive_pair(storage_path, legacy_dir, file_content,
+                                                           receipt=pair_receipt, journal=self.pair_journal)
+            except Exception:
+                self.db.rollback()
+                raise
         else:
             # Existing generic archives still use exclusive create.
             with open(storage_path, 'xb') as f:
                 f.write(file_content)
-        
-        # --- DOUBLE EXPORT : RESTAURATION DOSSIERS HISTORIQUES (static/documents/YYYY/MM) ---
-        if doc_type in [DocumentType.NOTE_HONORAIRES, DocumentType.DEVIS, DocumentType.ORDONNANCE, DocumentType.CERTIFICAT]:
-            today = datetime.now()
-            legacy_dir = LEGACY_DOCS_DIR / str(today.year) / f"{today.month:02d}"
-            legacy_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Consiste à utiliser le même nommage que l'ancien générateur
-            legacy_path = legacy_dir / storage_path.name
-            shutil.copy2(storage_path, legacy_path)
 
         # Créer l'entrée en base
         doc = models.DocumentArchive(
@@ -530,6 +631,16 @@ class ArchiveService:
         )
         
         self.db.add(doc)
+        if pair_receipt:
+            # A failed explicit flush is known to precede our commit attempt.
+            # Never clean up files on a commit exception: the commit may have
+            # succeeded despite a lost acknowledgement.
+            try:
+                self.db.flush()
+            except Exception:
+                self.db.rollback()
+                _discard_uncommitted_archive_pair(pair_receipt, file_hash)
+                raise
         if commit:
             try:
                 self.db.commit()
@@ -557,7 +668,7 @@ class ArchiveService:
                     # The leftover journal can be reconciled, not treated as
                     # proof that the SQL transaction failed.
                     pass
-        else:
+        elif not pair_receipt:
             self.db.flush()
         
         return doc, version_number > 1

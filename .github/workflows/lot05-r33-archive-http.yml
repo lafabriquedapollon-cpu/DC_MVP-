@@ -1,0 +1,297 @@
+name: LOT05 R33 authenticated HTTP archive SQLCipher LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-archive-http.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-archive-http
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "2eb542cdb24b5b28ef1c5d6f806a0318caf2812e"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-archive-http.yml"
+          cat > lab/r33_archive_http_ci.py <<'PY'
+          import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
+          from pathlib import Path
+          from contextlib import closing,ExitStack,contextmanager
+          import asyncio
+          from concurrent.futures import ThreadPoolExecutor
+          def need(ok,label):
+              if not ok: raise AssertionError("R33_ARCHIVE_"+label)
+          @contextmanager
+          def local_asgi_loop():
+              # CPython on Windows creates an internal loopback socketpair when
+              # constructing the event loop. Establish only that infrastructure
+              # before installing the unchanged network audit hook and importing app.
+              loop=asyncio.new_event_loop()
+              ready=threading.Event()
+              def run():
+                  asyncio.set_event_loop(loop)
+                  try:
+                      loop.call_soon(ready.set)
+                      loop.run_forever()
+                  finally:
+                      loop.run_until_complete(loop.shutdown_asyncgens())
+                      loop.run_until_complete(loop.shutdown_default_executor())
+                      loop.close()
+                      asyncio.set_event_loop(None)
+              thread=threading.Thread(target=run,name="r33-asgi-loop",daemon=True)
+              thread.start()
+              try:
+                  need(ready.wait(10),"LOOP_READY")
+                  yield loop
+              finally:
+                  loop.call_soon_threadsafe(loop.stop)
+                  thread.join(30)
+                  need(not thread.is_alive() and loop.is_closed(),"LOOP_CLEANUP")
+          def worker():
+              from lab.lot05_r22_iam import guard
+              root=guard()
+              with local_asgi_loop() as loop:
+                  exercise_http(root,loop)
+              print("R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS",flush=True)
+          def exercise_http(root,loop):
+              from lab.lot05_r22_iam import network_guard
+              attempts=network_guard()
+              from backend.main import app
+              from backend import database,models
+              from backend.services.archive_service import ARCHIVE_BASE_DIR
+              from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG
+              from backend.services.backup_pair_lab import _open_db
+              from backend.core.key_material import sqlcipher_passphrase
+              from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
+              from backend.services.daily_scheduler import create_rehearsal_backup_boundary
+              from backend.security import create_access_token
+              from fastapi import HTTPException
+              import httpx
+              from datetime import datetime,timedelta
+              from sqlalchemy import event
+              import fitz
+              source=root/"fresh-rehearsal.db";media=root/"rehearsal-media"
+              need(ARCHIVE_BASE_DIR==media/"archives","ROOT")
+              with database.SessionLocal() as db:
+                  a=_make_user(db,"r33-http-a@example.invalid")
+                  b=_make_user(db,"r33-http-b@example.invalid")
+                  a.license_expires_at=b.license_expires_at=datetime.utcnow()+timedelta(days=30)
+                  p=_make_patient(db,a.id,"HTTPA");q=_make_patient(db,b.id,"HTTPB")
+                  aid,pid,bid,qid=a.id,p.id,b.id,q.id
+                  token=create_access_token({"sub":a.email})
+                  db.commit()
+              database.engine.dispose()
+              os.environ[FLAG]="1"
+              rt=RehearsalRuntimeBoundary();gate=rt.gate;key=sqlcipher_passphrase()
+              ready=threading.Event();release=threading.Event()
+              audited=threading.Event();finish=threading.Event()
+              arm=threading.Event()
+              with fitz.open() as doc:
+                  doc.new_page().insert_text((72,72),"SYNTHETIC HTTP")
+                  payload=doc.tobytes()
+              digest=hashlib.sha256(payload).hexdigest()
+              def rows():
+                  with closing(_open_db(source,key)) as c:
+                      return c.execute("SELECT id,patient_id,file_path,file_hash,file_size FROM document_archives").fetchall()
+              def audits():
+                  with closing(_open_db(source,key)) as c:
+                      return c.execute("SELECT user_id,employer_id,action,resource_id FROM "+models.AuditLog.__tablename__+" WHERE action IN ('DOCUMENT_UPLOADED','ACCESS_DENIED')").fetchall()
+              def files():
+                  return {p.relative_to(media).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in ARCHIVE_BASE_DIR.rglob("*.pdf")}
+              def coherent():
+                  rr=rows()
+                  return {p.removeprefix("static/"):h for _,_,p,h,n in rr}==files() and all((media/p.removeprefix("static/")).stat().st_size==n for _,_,p,h,n in rr)
+              # Only the DB dependency is adapted; real middleware, JWT, RBAC, handler,
+              # audit service and response validation remain in use. No lifespan or live startup.
+              async def scoped_db():
+                  with ExitStack() as stack:
+                      try:
+                          stack.enter_context(rt.writer("db"))
+                      except RuntimeError as e:
+                          need(str(e)=="R31_WRITER_BLOCKED","ADMISSION_REASON")
+                          raise HTTPException(503,"LAB_CAPTURE_BUSY") from e
+                      conn=stack.enter_context(database.engine.connect())
+                      db=stack.enter_context(database.SessionLocal(bind=conn))
+                      commits=[]
+                      if arm.is_set():
+                          def before(session):
+                              session.flush()
+                              if not commits:
+                                  ready.set()
+                                  need(release.wait(30),"RELEASE")
+                          def after(session):
+                              commits.append(1)
+                          event.listen(db,"before_commit",before)
+                          event.listen(db,"after_commit",after)
+                      yield db
+                      if arm.is_set() and commits:
+                          need(len(commits)==2,"COMMIT_COUNT")
+                          need(db.connection() is conn,"RETAINED")
+                          audited.set()
+                          need(finish.wait(30),"FINISH")
+              app.dependency_overrides[database.get_db]=scoped_db
+              def request(patient,auth=True):
+                  with_payload={"file":("synthetic-http.pdf",payload,"application/pdf")}
+                  headers={"Authorization":"Bearer "+token} if auth else {}
+                  async def invoke():
+                      async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver",trust_env=False) as client:
+                          return await client.post("/api/documents/archive",params={"patient_id":patient,"doc_type":models.DocumentType.DOCUMENT_LIBRE.value},headers=headers,files=with_payload)
+                  return asyncio.run_coroutine_threadsafe(invoke(),loop).result(timeout=100)
+              try:
+                  with rt.protect_engine_checkouts(),rt.protect_media_writers():
+                      need(request(pid,False).status_code==401,"UNAUTH")
+                      need(request(qid).status_code==403,"TENANT")
+                      need(not rows() and not files(),"DENIED_MUTATION")
+                      need((aid,aid,"ACCESS_DENIED",str(qid)) in audits(),"DENIED_AUDIT")
+                      print("R33_ARCHIVE_HTTP_AUTH_TENANT_PASS",flush=True)
+                      arm.set()
+                      def probe():
+                          need(coherent(),"CAPTURE_COHERENCE")
+                          rr=rows()
+                          need(len(rr)==1 and rr[0][1]==pid and rr[0][3]==digest,"ROW")
+                          need((aid,aid,"DOCUMENT_UPLOADED",str(rr[0][0])) in audits(),"PERSISTED_AUDIT")
+                          for acquire in (database.engine.connect,database.engine.raw_connection):
+                              try: h=acquire()
+                              except RuntimeError as e: need(str(e)=="R31_WRITER_BLOCKED","ENGINE_REFUSAL")
+                              else:
+                                  h.close()
+                                  raise AssertionError("R33_ARCHIVE_ENGINE_ADMITTED")
+                          return "KEEP_HOLD"
+                      with ThreadPoolExecutor(max_workers=2) as pool:
+                          w=pool.submit(request,pid)
+                          try:
+                              need(ready.wait(30),"READY")
+                              need(not coherent(),"INTERMEDIATE")
+                              boundary=create_rehearsal_backup_boundary(rt,probe,drain_timeout=60)
+                              cap=pool.submit(boundary.run_once)
+                              with gate._cv:
+                                  need(gate._cv.wait_for(lambda:gate._capture,timeout=10),"DRAIN")
+                                  need(bool(gate._leases) and not cap.done(),"WAIT")
+                              release.set()
+                              need(audited.wait(20),"AUDIT_READY")
+                              need(not cap.done() and coherent(),"AUDIT_DRAIN")
+                              finish.set()
+                              response=w.result(timeout=30)
+                              need(response.status_code==200 and response.json()["success"] is True,"HTTP_RESPONSE")
+                              need(cap.result(timeout=30)=="KEEP_HOLD","CAPTURE")
+                          finally:
+                              release.set();finish.set()
+                          w.result(timeout=30)
+                      print("R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS",flush=True)
+                      need(coherent() and len(rows())==1 and not attempts,"FINAL")
+                      print("R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD",flush=True)
+              finally:
+                  app.dependency_overrides.pop(database.get_db,None)
+                  database.engine.dispose()
+          
+          def launch():
+              from lab.lot05_j44full_windows_envelope import environment
+              need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+              root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))).resolve(strict=True)
+              try:
+                  if os.name=="nt":
+                      from backend.services.windows_pair_acl_lab import protect_new_root
+                      protect_new_root(root)
+                  env=environment(root,True)
+                  if os.name!="nt":
+                      for name in ("data","rehearsal-media","runtime","home"): (root/name).chmod(0o700)
+                  p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  marker="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
+                  need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
+                  print(marker,flush=True)
+                  p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  expected=["R33_ARCHIVE_HTTP_AUTH_TENANT_PASS","R33_ARCHIVE_HTTP_AUDIT_DRAIN_PASS","R33_ARCHIVE_HTTP_NO_NETWORK_KEEP_HOLD","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  observed=[x for x in p.stdout.splitlines() if x in expected]
+                  for x in observed: print(x,flush=True)
+                  for x in p.stderr.splitlines():
+                      if re.fullmatch(r"R33_ARCHIVE_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_ARCHIVE_[A-Z_]+)",x): print(x,flush=True)
+                  need(p.returncode==0 and observed==expected,"WORKER")
+              finally:
+                  shutil.rmtree(root)
+                  need(not root.exists(),"CLEANUP")
+                  print("R33_ARCHIVE_CLEANUP_PASS",flush=True)
+          if __name__=="__main__":
+              try:
+                  if sys.argv[1:]==["worker"]: worker()
+                  elif len(sys.argv)==1: launch()
+                  else: raise AssertionError("R33_ARCHIVE_ARGS")
+              except BaseException as e:
+                  import traceback
+                  for f in traceback.extract_tb(e.__traceback__):
+                      n=Path(f.filename).name
+                      if re.fullmatch(r"[a-z_0-9]+\.py",n): print("R33_ARCHIVE_SAFE_FRAME "+n+" "+str(f.lineno),file=sys.stderr,flush=True)
+                  print("R33_ARCHIVE_SAFE_ERROR "+type(e).__name__,file=sys.stderr,flush=True)
+                  if re.fullmatch(r"R33_ARCHIVE_[A-Z_]+",str(e)): print("R33_ARCHIVE_SAFE_REASON "+str(e),file=sys.stderr,flush=True)
+                  sys.exit(1)
+          PY
+          python -m py_compile lab/r33_archive_http_ci.py
+          echo R33_ARCHIVE_EXACT_DELTA_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.r33_archive_http_ci
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.r33_archive_http_ci
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }

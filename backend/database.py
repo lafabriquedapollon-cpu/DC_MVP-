@@ -430,6 +430,12 @@ def migrate_zka_pairing_token_columns():
         logger.warning("Migration warning (zka_pairing_tokens): %s", exc)
 
 def get_db():
+    # Explicit CI-only candidate. Ordinary sessions remain unchanged.
+    if os.environ.get("DC_R33_HTTP_SCOPE_LAB") == "1":
+        from backend.services.backup_runtime_boundary_lab import native_http_session
+        with native_http_session() as db:
+            yield db
+        return
     db = SessionLocal()
     try:
         yield db

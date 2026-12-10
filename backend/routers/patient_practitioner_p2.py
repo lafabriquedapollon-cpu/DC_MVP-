@@ -66,10 +66,14 @@ def get_patient_practitioner(
     if not assignment or assignment.practitioner_id is None:
         return {"patient_id": patient_id, "practitioner": None}
     practitioner = db.query(models.User).filter(models.User.id == assignment.practitioner_id).first()
-    return {
-        "patient_id": patient_id,
-        "practitioner": practitioner_payload(practitioner) if practitioner else None,
-    }
+    # A persisted assignment is not proof of current eligibility. A restored,
+    # stale or inconsistent FK may point outside the cabinet or to a revoked
+    # practitioner. Fail closed without rewriting the historical assignment.
+    if practitioner is None or not is_assignable_practitioner(
+        practitioner, current_user.get_employer_id()
+    ):
+        return {"patient_id": patient_id, "practitioner": None}
+    return {"patient_id": patient_id, "practitioner": practitioner_payload(practitioner)}
 
 
 @router.put("/{patient_id}/practitioner")

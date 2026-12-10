@@ -366,13 +366,13 @@ class GuidedRestoreService:
     def cancel(cls, restore_id: str, *, owner_employer_id: int | None = None) -> None:
         job = cls.get_job(restore_id)
         cls._assert_owner(job, owner_employer_id)
-        if job.get("status") in {"scheduled", "applying", "restarting", "rolling_back"}:
+        if job.get("status") not in {"preflight_ready", "blocked", "prepared"}:
             raise RuntimeError("Restauration déjà engagée : annulation impossible")
         shutil.rmtree(cls.job_dir(restore_id), ignore_errors=True)
 
     @staticmethod
     def runtime_apply_supported() -> bool:
-        return bool(getattr(sys, "frozen", False)) and os.environ.get("ENVIRONMENT", "").strip().lower() == "cabinet"
+        return False  # R20: cabinet Apply HOLD until recovery/release qualification
 
     @classmethod
     def request_apply(
@@ -390,7 +390,7 @@ class GuidedRestoreService:
             raise ValueError("Préparation sécurisée requise avant restauration")
         cls._verify_staged_job(job)
         if not cls.runtime_apply_supported():
-            raise RuntimeError("Apply hors-processus disponible uniquement dans l'exécutable cabinet")
+            raise RuntimeError("Apply cabinet suspendu : qualification de récupération et autorisation de release requises")
 
         job["status"] = "scheduled"
         job["updated_at"] = _utc_now()

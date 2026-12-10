@@ -1,0 +1,153 @@
+name: LOT05 R33 writer inventory (static source only)
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths: ['.github/workflows/lot05-r33-writer-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify immutable product baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "4dbeb4ee20b0ec99fbaae0fb380f58ef11bfe735"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-writer-inventory.yml"
+          echo R33_WRITER_BASELINE_PASS
+      - name: AST inventory of tracked source without importing application
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          import ast, collections, hashlib, json, pathlib, re, subprocess
+          BASE = "4dbeb4ee20b0ec99fbaae0fb380f58ef11bfe735"
+          OUT = pathlib.Path("r33-writer-inventory.json")
+          MUT_DB = {"add","add_all","bulk_save_objects","bulk_insert_mappings","bulk_update_mappings","merge","delete","update","insert","flush","commit","rollback","execute","executemany","executescript","exec_driver_sql","create_all","drop_all","begin","begin_nested"}
+          DB_ENTRY = {"connect","raw_connection","SessionLocal","get_db","create_engine","sessionmaker","Connection","Session","driver_connection","dbapi_connection"}
+          FS = {"write","writelines","write_bytes","write_text","touch","mkdir","makedirs","unlink","remove","rmdir","removedirs","rmtree","rename","replace","link","symlink","truncate","ftruncate","chmod","chown","utime","copy","copy2","copyfile","copytree","copyfileobj","move","save","savefig","extract","extractall","dump","to_csv","to_excel","to_parquet","imwrite","fsync","fdatasync"}
+          PROC = {"Popen","run","call","check_call","check_output","system","spawn","spawnv","start","create_task","Timer","Thread","add_task","start_listening","add_job","schedule"}
+          SQL = re.compile(r"\b(?:insert\s+(?:or\s+\w+\s+)?into|update\s+\w+\s+set|delete\s+from|replace\s+into|alter\s+table|create\s+(?:table|index|trigger)|drop\s+(?:table|index|trigger)|attach\s+database|detach\s+database|pragma\s+\w+\s*=|vacuum|reindex)\b", re.I)
+          def name(node):
+              if isinstance(node, ast.Name): return node.id
+              if isinstance(node, ast.Attribute):
+                  parent = name(node.value)
+                  return (parent + "." if parent else "") + node.attr
+              return ""
+          class Scan(ast.NodeVisitor):
+              def __init__(self, path):
+                  self.path = path
+                  self.scope = []
+                  self.records = set()
+              def mark(self,n,kind,label):
+                  self.records.add((self.path,n.lineno,".".join(self.scope) or "<module>",kind,label))
+              def visit_FunctionDef(self,n):
+                  self.scope.append(n.name)
+                  for d in n.decorator_list:
+                      target = name(d.func) if isinstance(d, ast.Call) else name(d)
+                      if target.rsplit(".",1)[-1] in {"post","put","patch","delete","api_route","websocket"}:
+                          self.mark(d,"route_candidate",target.rsplit(".",1)[-1])
+                  self.generic_visit(n)
+                  self.scope.pop()
+              visit_AsyncFunctionDef = visit_FunctionDef
+              def visit_ClassDef(self,n):
+                  self.scope.append(n.name)
+                  self.generic_visit(n)
+                  self.scope.pop()
+              def visit_Call(self,n):
+                  target = name(n.func)
+                  leaf = target.rsplit(".",1)[-1]
+                  if leaf in MUT_DB: self.mark(n,"db_operation_candidate",leaf)
+                  if leaf in DB_ENTRY: self.mark(n,"db_entry_candidate",leaf)
+                  if leaf in FS: self.mark(n,"filesystem_candidate",leaf)
+                  if leaf in PROC: self.mark(n,"process_or_background_candidate",leaf)
+                  if leaf in {"getattr","setattr","eval","exec","__import__","import_module"}:
+                      self.mark(n,"dynamic_dispatch_candidate",leaf)
+                  if leaf in {"open","fdopen"}:
+                      mode = next((k.value for k in n.keywords if k.arg=="mode"),None)
+                      if mode is None and len(n.args)>1: mode=n.args[1]
+                      if isinstance(mode,ast.Constant) and isinstance(mode.value,str):
+                          if any(c in mode.value for c in "wax+"): self.mark(n,"file_open_write_candidate",leaf)
+                      else: self.mark(n,"file_open_review",leaf)
+                  self.generic_visit(n)
+              def visit_Attribute(self,n):
+                  if n.attr in {"driver_connection","dbapi_connection","raw_connection"}:
+                      self.mark(n,"db_handle_candidate",n.attr)
+                  self.generic_visit(n)
+              def visit_Constant(self,n):
+                  if isinstance(n.value,str) and SQL.search(n.value):
+                      self.mark(n,"sql_mutation_literal_candidate","sql")
+              def visit_JoinedStr(self,n):
+                  # SQL interpolation can split tokens; scan fixed literal pieces only.
+                  self.generic_visit(n)
+          def scan(path, source):
+              tree=ast.parse(source,filename=path)
+              v=Scan(path); v.visit(tree)
+              return v.records
+          def test():
+              sample = """
+          import sqlite3
+          from pathlib import Path
+          @router.post('/x')
+          async def f(db):
+              db.add(obj)
+              db.commit()
+              sqlite3.connect('dummy')
+              db.execute('UPDATE t SET x=1')
+              Path('x').write_bytes(b'x')
+              with open('x','wb') as out: out.write(b'x')
+              os.open('x',os.O_WRONLY)
+              asyncio.create_task(f())
+              getattr(obj,'write')()
+          """
+              records=scan("synthetic.py",sample)
+              kinds={x[3] for x in records}
+              assert {"route_candidate","db_operation_candidate","db_entry_candidate","sql_mutation_literal_candidate","filesystem_candidate","file_open_write_candidate","file_open_review","process_or_background_candidate","dynamic_dispatch_candidate"} <= kinds
+              assert not scan("empty.py","x = 1\n")
+              print("R33_WRITER_SCANNER_SELFTEST_PASS")
+          test()
+          tracked = subprocess.check_output(["git","ls-tree","-r","--name-only","-z",BASE]).decode("utf-8").split("\0")
+          paths=sorted(p for p in tracked if p.endswith(".py"))
+          assert paths and len([p for p in paths if p.startswith("backend/")])==580
+          records=set(); manifest=[]; failures=[]
+          for p in paths:
+              raw=subprocess.check_output(["git","show",BASE+":"+p])
+              manifest.append({"path":p,"sha256":hashlib.sha256(raw).hexdigest()})
+              try: records.update(scan(p,raw.decode("utf-8-sig")))
+              except (SyntaxError,UnicodeError) as e: failures.append({"path":p,"type":type(e).__name__})
+          def group(p):
+              if p.startswith("backend/"): return "/".join(p.split("/")[:2]) if p.count("/")>1 else "backend/root"
+              return p.split("/")[0] if "/" in p else "root"
+          counts=collections.Counter(x[3] for x in records)
+          groups=collections.Counter(group(x[0]) for x in records)
+          native=sorted(p for p in tracked if pathlib.PurePosixPath(p).suffix.lower() in {".ps1",".bat",".cmd",".sh",".rs",".cs",".cpp",".c",".h",".sql",".ts",".js",".tsx",".jsx"})
+          result={"source_sha":BASE,"scanner_sha":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"status":"CANDIDATE_INVENTORY_ONLY","python_files":len(paths),"backend_python_files":580,"parse_failures":failures,"counts":dict(counts),"groups":dict(groups),"manifest":manifest,"records":[dict(zip(("path","line","scope","kind","operation"),x)) for x in sorted(records)],"non_python_review_paths":native,"limitations":["syntactic candidates not verified writers","no semantic alias resolution or call graph","no proof of root identity, dynamic dispatch, native or external process coverage","no runtime or patient data accessed"]}
+          OUT.write_text(json.dumps(result,sort_keys=True,indent=2),encoding="utf-8")
+          print("R33_WRITER_INVENTORY_SUMMARY "+json.dumps({k:result[k] for k in ("source_sha","scanner_sha","status","python_files","backend_python_files","parse_failures","counts","groups")},sort_keys=True))
+          print("R33_WRITER_NONPYTHON_REVIEW count="+str(len(native)))
+          print("R33_WRITER_REPORT_SHA256 "+hashlib.sha256(OUT.read_bytes()).hexdigest())
+          # No string literals, SQL text, data, environment, credentials or source bodies in logs.
+          for p in sorted({x[0] for x in records if x[0].startswith("backend/")}):
+              by=collections.Counter(x[3] for x in records if x[0]==p)
+              print("R33_WRITER_FILE "+json.dumps({"path":p,"counts":dict(by)},sort_keys=True))
+          if failures: raise SystemExit("R33_WRITER_PARSE_BLOCKED")
+          print("R33_WRITER_INVENTORY_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r33-writer-inventory
+          path: r33-writer-inventory.json
+          if-no-files-found: error
+          retention-days: 7

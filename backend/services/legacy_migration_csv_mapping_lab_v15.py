@@ -13,8 +13,9 @@ from pathlib import Path
 
 from .legacy_migration_csv_preview_v15 import _ID, _ISO_DATE, _MAX_ROWS, _safe_cell
 from .legacy_sql_inspector_v15 import (
-    ColumnInventory, InspectionReport, TableInventory, UnsafeSource, _copy_path, _hash,
+    ColumnInventory, InspectionReport, TableInventory, UnsafeSource,
 )
+from .legacy_migration_csv_snapshot_lab_v15 import _CsvSnapshot, _capture_csv_snapshot
 from .legacy_sql_mapping_v15 import (
     ColumnDecision, MappingDraft, MappingRejected, TableDecision,
     TargetSnapshot, TargetTable, _is_secret, build_mapping_draft,
@@ -66,13 +67,13 @@ class SyntheticCsvDryRun:
         return asdict(self)
 
 
-def _source_schema(
+def _capture_source(
     source_path: Path,
     staging_root: Path,
     *,
     lab_only_synthetic_fixture: bool,
     attested_offline_copy: bool,
-) -> tuple[Path, InspectionReport, tuple[str, ...]]:
+) -> _CsvSnapshot:
     if lab_only_synthetic_fixture is not True:
         raise SyntheticCsvMappingRefused("LAB_SYNTHETIC_ONLY")
     if attested_offline_copy is not True:
@@ -82,11 +83,14 @@ def _source_schema(
     if source_path.suffix.lower() != ".csv":
         raise SyntheticCsvMappingRefused("CSV_EXTENSION_REQUIRED")
     try:
-        path, size = _copy_path(source_path, staging_root, True)
-        start = path.stat()
-        before = (start.st_dev, start.st_ino, start.st_size, start.st_mtime_ns)
-        digest = _hash(path)
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        return _capture_csv_snapshot(source_path, staging_root)
+    except UnsafeSource as exc:
+        raise SyntheticCsvMappingRefused(str(exc)) from None
+
+
+def _source_schema(snapshot: _CsvSnapshot) -> tuple[InspectionReport, tuple[str, ...]]:
+    try:
+        with snapshot.stream() as stream:
             reader = csv.reader(stream, dialect="excel", strict=True)
             columns = next(reader, None)
         if not columns or len(columns) > _MAX_HEADERS:
@@ -95,21 +99,17 @@ def _source_schema(
             raise SyntheticCsvMappingRefused("UNSAFE_CSV_HEADER")
         if len({h.casefold() for h in columns}) != len(columns):
             raise SyntheticCsvMappingRefused("DUPLICATE_CSV_HEADER")
-        end = path.stat()
-        after = (end.st_dev, end.st_ino, end.st_size, end.st_mtime_ns)
-        if before != after or size != end.st_size or digest != _hash(path):
-            raise SyntheticCsvMappingRefused("SOURCE_CHANGED_DURING_INSPECTION")
         report = InspectionReport(
             dialect_declared="synthetic-csv",
             source_format="synthetic-csv-patient-admin-v1",
-            sha256=digest,
-            file_size_bytes=size,
+            sha256=snapshot.sha256,
+            file_size_bytes=len(snapshot.data),
             tables=(TableInventory("csv_patients", tuple(
                 ColumnInventory(column, "TEXT") for column in columns
             )),),
             warnings=("LAB_FAKE_ONLY", "SCHEMA_NOT_VENDOR_VERIFIED"),
         )
-        return path, report, tuple(columns)
+        return report, tuple(columns)
     except SyntheticCsvMappingRefused:
         raise
     except UnsafeSource as exc:
@@ -132,10 +132,26 @@ def draft_synthetic_patient_mapping(
 
     The return is a 05.2 unapproved MappingDraft, not a human approval record.
     """
-    _, source, _ = _source_schema(
+    snapshot = _capture_source(
         source_path, staging_root, lab_only_synthetic_fixture=lab_only_synthetic_fixture,
         attested_offline_copy=attested_offline_copy,
     )
+    draft = _draft_snapshot(snapshot, decisions=decisions,
+                            source_software=source_software, source_version=source_version)
+    _verify_snapshot(snapshot)
+    return draft
+
+
+def _verify_snapshot(snapshot: _CsvSnapshot):
+    try:
+        snapshot.verify()
+    except UnsafeSource as exc:
+        raise SyntheticCsvMappingRefused(str(exc)) from None
+
+
+def _draft_snapshot(snapshot: _CsvSnapshot, *, decisions: tuple[ColumnDecision, ...],
+                    source_software: str, source_version: str) -> MappingDraft:
+    source, _ = _source_schema(snapshot)
     if not isinstance(decisions, tuple):
         raise SyntheticCsvMappingRefused("MAPPING_DECISIONS_REQUIRED")
     try:
@@ -164,10 +180,17 @@ def simulate_synthetic_patient_csv(
     attested_offline_copy: bool = False,
 ) -> SyntheticCsvDryRun:
     """Zero-write, non-PHI aggregate simulation; NEVER promotes an approval."""
-    path, source, headers = _source_schema(
+    snapshot = _capture_source(
         source_path, staging_root, lab_only_synthetic_fixture=lab_only_synthetic_fixture,
         attested_offline_copy=attested_offline_copy,
     )
+    report = _simulate_snapshot(snapshot, draft)
+    _verify_snapshot(snapshot)
+    return report
+
+
+def _simulate_snapshot(snapshot: _CsvSnapshot, draft: MappingDraft) -> SyntheticCsvDryRun:
+    source, headers = _source_schema(snapshot)
     if not isinstance(draft, MappingDraft):
         raise SyntheticCsvMappingRefused("MAPPING_DRAFT_REQUIRED")
     try:
@@ -176,7 +199,8 @@ def simulate_synthetic_patient_csv(
         raise SyntheticCsvMappingRefused("MAPPING_DRAFT_INVALID") from None
     if not result.exact_source_and_target:
         raise SyntheticCsvMappingRefused("MAPPING_SOURCE_OR_TARGET_CHANGED")
-    if len(draft.decisions) != 1 or draft.decisions[0].source_table != "csv_patients":
+    if (len(draft.decisions) != 1 or draft.decisions[0].source_table != "csv_patients"
+            or draft.decisions[0].target_table != "patients"):
         raise SyntheticCsvMappingRefused("INVALID_CSV_MAPPING_TABLE")
     choices = draft.decisions[0].columns
     source_to_target = {d.source_column: d.target_column for d in choices}
@@ -184,11 +208,6 @@ def simulate_synthetic_patient_csv(
     if not _REQUIRED.issubset(targets) or set(source_to_target) != set(headers):
         raise SyntheticCsvMappingRefused("MAPPING_COVERAGE_INCOMPLETE")
 
-    original_stat = path.stat()
-    original_id = (
-        original_stat.st_dev, original_stat.st_ino, original_stat.st_size,
-        original_stat.st_mtime_ns,
-    )
     row_count = 0
     duplicates = 0
     invalid_ids = 0
@@ -197,7 +216,7 @@ def simulate_synthetic_patient_csv(
     critical_rows = 0
     seen_ids: set[str] = set()
     try:
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        with snapshot.stream() as stream:
             reader = csv.reader(stream, dialect="excel", strict=True)
             observed = next(reader, None)
             if tuple(observed or ()) != headers:
@@ -240,13 +259,6 @@ def simulate_synthetic_patient_csv(
                 critical_rows += int(bad_id or bad_name or duplicate or bad_date)
         if row_count == 0:
             raise SyntheticCsvMappingRefused("EMPTY_PATIENT_CSV")
-        final_stat = path.stat()
-        final_id = (
-            final_stat.st_dev, final_stat.st_ino, final_stat.st_size,
-            final_stat.st_mtime_ns,
-        )
-        if original_id != final_id or _hash(path) != draft.source_file_sha256:
-            raise SyntheticCsvMappingRefused("SOURCE_CHANGED_DURING_SIMULATION")
     except SyntheticCsvMappingRefused:
         raise
     except (OSError, UnicodeError, csv.Error):

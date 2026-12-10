@@ -17,7 +17,7 @@ from sqlalchemy import MetaData
 
 # Frozen from backend/core/schema_runtime.py; a source-only unit test must
 # reject drift. Never import backend.*: backend/__init__.py bootstraps services.
-DECLARED_EXPECTED_ALEMBIC_HEAD = "neoREDACTED_PHONE"
+DECLARED_EXPECTED_ALEMBIC_HEAD = "neo000000033"
 
 
 class TargetManifestRefused(ValueError):
