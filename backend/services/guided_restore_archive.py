@@ -143,7 +143,7 @@ def _validate_database_file(path: Path, driver: str, *, require_referential_inte
 
 
 def _decrypt_backup_key(source: Path, target: Path) -> None:
-    cipher = BackupService._get_or_create_key()
+    cipher = BackupService._load_existing_key()
     try:
         decrypted = cipher.decrypt(source.read_bytes())
     except InvalidToken as exc:

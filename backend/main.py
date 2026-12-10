@@ -134,7 +134,9 @@ async def get_user_license_status(email: str) -> tuple[bool, str]:
         # transformer une licence inconnue en licence valide.
         result = (False, "LICENSE_STATUS_UNAVAILABLE")
 
-    _license_cache[email] = (*result, now)
+    # An unavailable authority is a transient fail-closed result, not a license decision.
+    if result[1] != "LICENSE_STATUS_UNAVAILABLE":
+        _license_cache[email] = (*result, now)
     return result
 
 
@@ -156,7 +158,8 @@ async def get_mobile_user_license_status(user_id: int) -> tuple[bool, str]:
     except Exception as e:
         logger.error("Erreur vérification licence mobile user_id=%s: %s", user_id, e)
         result = (False, "LICENSE_STATUS_UNAVAILABLE")
-    _license_cache[cache_key] = (*result, now)
+    if result[1] != "LICENSE_STATUS_UNAVAILABLE":
+        _license_cache[cache_key] = (*result, now)
     return result
 
 def validate_environment_invariants(cfg) -> list[str]:
@@ -1064,34 +1067,26 @@ async def serve_documents(
     db.close()
     return response
 
-# Pièces jointes d'actes — AUTH + tenant requis (stockées dans uploads/actes/).
+# Pièces jointes d'actes — AUTH, permission clinique et référence exacte.
 @app.get("/api/static/uploads/actes/{filename}", include_in_schema=False)
 async def serve_acte_attachment(
     filename: str,
     current_user=Depends(get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    # Path traversal guard
-    safe = os.path.basename(filename)
-    if safe != filename or ".." in filename:
-        raise HTTPException(status_code=403, detail="Chemin non autorisé")
+    from backend.services.acte_attachment_access import authorize_attachment, legacy_attachment_path
 
-    # Retrouver le(s) patient(s) propriétaire(s) via la table Acte.
-    # Aucun fallback disque n'est autorisé si l'ownership DB est absente/ambiguë.
-    from sqlalchemy import cast, String
-    actes = (
-        db.query(models.Acte)
-        .filter(cast(models.Acte.attachments, String).like(f"%{safe}%"))
-        .join(models.Patient, models.Acte.patient_id == models.Patient.id)
-        .all()
-    )
-    if not actes:
-        raise HTTPException(status_code=404, detail="Fichier non référencé")
-    owner_ids = {acte.patient.employer_id for acte in actes}
-    if owner_ids != {current_user.get_employer_id()}:
-        raise HTTPException(status_code=403, detail="Accès refusé")
-
-    return _serve_protected_file(os.path.join(UPLOAD_DIR, "actes"), safe)
+    binding = authorize_attachment(db, current_user, filename)
+    from backend.services.acte_attachment_storage import is_canonical, read_attachment
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
+    if is_canonical(filename):
+        content, mime = read_attachment(binding, filename)
+        response = Response(content=content, media_type=mime, headers=headers)
+    else:
+        path = legacy_attachment_path(UPLOAD_DIR, filename)
+        response = FileResponse(str(path), headers=headers)
+    db.close()
+    return response
 
 # Branding cabinet (logos, en-têtes) — AUTH requise, pas de contrôle patient.
 @app.get("/api/static/uploads/clinics/{rel_path:path}", include_in_schema=False)

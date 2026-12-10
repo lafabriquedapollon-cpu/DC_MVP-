@@ -1,0 +1,40 @@
+name: LOT05 J3.1 diagnostic reproduction only
+on:
+  push:
+    branches: [review/lot05-j31-diagnostic-20261205]
+    paths: ['lab/lot05_j31_diagnostic.py','.github/workflows/lot05-j31-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  observed-defects:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact J2 source unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = f021aed5a8b29d0d4ed7a93352b715feebce5032
+          test "$(git diff --name-only f021aed5a8b29d0d4ed7a93352b715feebce5032 HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_j31_diagnostic.py' '.github/workflows/lot05-j31-diagnostic.yml' | sort)"
+          git rev-parse HEAD
+      - name: Install declared SQLAlchemy version
+        run: |
+          python -m pip install --no-cache-dir 'SQLAlchemy==2.0.28'
+          python -m pip check
+      - name: Reproduce three defects on unchanged source
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/j31.XXXXXX")
+          trap 'rm -f "$log"' EXIT
+          python -m unittest -v lab.lot05_j31_diagnostic 2>&1 | tee "$log"
+          test "$(grep -c 'J31_OBSERVED_' "$log")" -eq 3
+          echo J31_DIAGNOSTIC_ONLY_NOT_SECURITY_GREEN

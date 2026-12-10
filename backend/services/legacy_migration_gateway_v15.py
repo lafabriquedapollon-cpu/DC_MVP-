@@ -14,7 +14,9 @@ from sqlalchemy import MetaData, create_engine, event, inspect, select, func, te
 from sqlalchemy.exc import SQLAlchemyError
 
 _TABLES = ("users", "patients", "agenda_resources", "appointments")
-_EXPECTED = "neoREDACTED_PHONE"
+from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD
+
+_EXPECTED = CURRENT_ALEMBIC_HEAD
 _PREVIEW = ("patients", "appointments")
 _DENIED_COLUMNS = {
     "id", "employer_id", "deleted_by", "deleted_at",
@@ -186,7 +188,7 @@ def run_fixed_synthetic_rehearsal(metadata):
                 patients = subset.tables["patients"]
                 appointments = subset.tables["appointments"]
                 db.execute(users.insert().values(
-                    id=777, email="REDACTED_EMAIL",
+                    id=777, email="synthetic-owner@example.invalid",
                     hashed_password="FAKE_NO_LOGIN", role="DENTISTE",
                     is_active=True, is_licensed=False,
                 ))
@@ -198,7 +200,7 @@ def run_fixed_synthetic_rehearsal(metadata):
                         prenom="SYNTHETIC_ONLY_FIRST_%03d" % i,
                         date_naissance=datetime(2000,3,1+i%28),
                         sexe="F" if i%2 else "M",
-                        email="REDACTED_EMAIL" % i,
+                        email="synthetic-patient-%03d@example.invalid" % i,
                     )).inserted_primary_key[0]
                     ids.append(dest)
                 for j in range(200):

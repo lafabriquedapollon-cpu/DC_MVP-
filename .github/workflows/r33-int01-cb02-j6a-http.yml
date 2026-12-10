@@ -1,0 +1,88 @@
+name: R33-INT-01 / cb02-j6a-http
+on:
+  push:
+    branches: [qualification/lot05-r33-int01-r2-20261210]
+    paths:
+      - .github/workflows/r33-int01-cb02-j6a-http.yml
+permissions:
+  contents: read
+jobs:
+  real-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify isolated integration tree and exact qualification delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "51e5c93f1ac098b7d2062c395d8427f6cf3ca889"
+          test "$(git rev-parse 51e5c93f1ac098b7d2062c395d8427f6cf3ca889^{tree})" = "6d67cde204ecde7337aa9bb02275cdc41a67bdc2"
+          test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^{tree})" = "b4fdbf833e0132da01227f8db297b20f44965750"
+          test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^1)" = "7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^2)" = "553d741a3d1184fd29d5a90931b1b647b6f1e246"
+          test "$(git diff --name-only 51e5c93f1ac098b7d2062c395d8427f6cf3ca889 HEAD | LC_ALL=C sort | tr '\n' ' ')" = ".github/workflows/r33-int01-cb02-j6a-http.yml .github/workflows/r33-int01-cb02-j6b-browser.yml .github/workflows/r33-int01-cb03-audit-01.yml .github/workflows/r33-int01-cb03-g5-01-http.yml .github/workflows/r33-int01-cb03-g5-01.yml .github/workflows/r33-int01-lot05-r33-fue-g.yml lab/cb03_audit_01_http.py lab/cb03_g5_01_http.py "
+          test "$(git diff --diff-filter=M --name-only 51e5c93f1ac098b7d2062c395d8427f6cf3ca889 HEAD | wc -l)" -eq 8
+          echo R33_INT01_EXACT_TREE_AND_DELTA_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact checkout and pure non-regression
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CB02_J6A_EXACT_SHA=$GITHUB_SHA"
+          python -I -B lab/cb02_j4_contract.py
+          python -m py_compile lab/cb02_j6a_http.py
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned repository dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Fresh encrypted LAB and real HTTP isolated from external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-cb02-j6a.XXXXXXXX")
+          ns="dc-cb02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false
+          export CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -B -m lab.cb02_j6a_http
+          git diff --exit-code
+          LAB

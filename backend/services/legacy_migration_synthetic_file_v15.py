@@ -56,7 +56,7 @@ def _fake_patient(i: int):
         "SYNTHETIC_ONLY_LAST_%03d" % i,
         "2000-03-%02d" % (1 + i % 28),
         "F" if i % 2 else "M",
-        "REDACTED_EMAIL" % i,
+        "synthetic-patient-%03d@example.invalid" % i,
     )
 
 
@@ -176,7 +176,7 @@ def rehearse_uploaded_synthetic_sqlite(payload: bytes, declared_metadata):
                 patients = subset.tables["patients"]
                 appointments = subset.tables["appointments"]
                 db.execute(users.insert().values(
-                    id=777,email="REDACTED_EMAIL",
+                    id=777,email="synthetic-owner@example.invalid",
                     hashed_password="FAKE_ONLY",role="DENTISTE",
                     is_active=True,is_licensed=False
                 ))

@@ -9,8 +9,23 @@ BASE="7fabccad0eb5c75313664a1b912374055e66a833"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
-assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","backend/routers/bot_cb03_confirm_g2.py"}
+evid_doc=os.getenv("DC_R33_EVID_DOC01")=="1"
+if evid_doc:
+    parent="4e3620401f5865ca75d31dbe54b094ded792b7c2"
+    assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()==parent
+    assert subprocess.check_output(["git","rev-parse",parent+"^{tree}"],text=True).strip()=="1d727098b6d466a121b800a5d54908a37f99efb4"
+    assert set(subprocess.check_output(["git","diff","--name-only",parent,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/r33-evid-doc01.yml"}
+    print("EVID_DOC01_EXACT_DELTA_PASS",flush=True)
+elif os.getenv("DC_R33_INT01_GUARD")=="1":
+    parent="51e5c93f1ac098b7d2062c395d8427f6cf3ca889"
+    assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()==parent
+    assert subprocess.check_output(["git","rev-parse",parent+"^{tree}"],text=True).strip()=="6d67cde204ecde7337aa9bb02275cdc41a67bdc2"
+    assert set(subprocess.check_output(["git","diff","--name-only",parent,"HEAD"],text=True).splitlines())=={".github/workflows/r33-int01-cb02-j6a-http.yml",".github/workflows/r33-int01-cb02-j6b-browser.yml",".github/workflows/r33-int01-cb03-audit-01.yml",".github/workflows/r33-int01-cb03-g5-01-http.yml",".github/workflows/r33-int01-cb03-g5-01.yml",".github/workflows/r33-int01-lot05-r33-fue-g.yml","lab/cb03_audit_01_http.py","lab/cb03_g5_01_http.py"}
+    assert len(subprocess.check_output(["git","diff","--diff-filter=M","--name-only",parent,"HEAD"],text=True).splitlines())==8
+    print("R33_INT01_INTERNAL_SCOPE_PASS",flush=True)
+else:
+    assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
+    assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","backend/routers/bot_cb03_confirm_g2.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -345,6 +360,31 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             expect(consent).not_to_be_checked()
                             need(document_oracle()==initial,"DOC_R10_PREVIEW_NO_MUTATION_"+doc)
                             shot("doc-prepared-"+doc)
+                            # EVID-DOC-01: observe actual requests before the explicit handoff.
+                            doc_responses=[]
+                            doc_pending=set()
+                            doc_failed=[]
+                            doc_error_start=len(page_errors)
+                            def doc_request(req):
+                                u=urlsplit(req.url)
+                                if f"{u.scheme}://{u.netloc}"==base:
+                                    doc_pending.add(req)
+                            def doc_response(res):
+                                u=urlsplit(res.url)
+                                if f"{u.scheme}://{u.netloc}"==base:
+                                    doc_responses.append((res.request.method,u.path,res.status))
+                            def doc_finished(req):
+                                doc_pending.discard(req)
+                            def doc_failure(req):
+                                u=urlsplit(req.url)
+                                if f"{u.scheme}://{u.netloc}"==base:
+                                    doc_failed.append((req.method,u.path))
+                                doc_pending.discard(req)
+                            if evid_doc:
+                                page.on("request",doc_request)
+                                page.on("response",doc_response)
+                                page.on("requestfinished",doc_finished)
+                                page.on("requestfailed",doc_failure)
                             consent.check()
                             with page.expect_response(lambda r:urlsplit(r.url).path==endpoint and r.request.method=="POST") as confirmed:
                                 open_button.click()
@@ -352,7 +392,55 @@ def browser_fue(primary, day, owner_client, competitor, service):
                             need(receipt.status==200 and receipt.json()["status"]=="authorized" and receipt.json()["patient"]==response.json()["patient"],"DOC_R10_CONFIRM_"+doc)
                             tab=page.locator('[aria-label="Types de documents"]').get_by_role("button",name="Devis" if doc=="devis" else "Ordonnance",exact=True)
                             expect(tab).to_have_attribute("aria-pressed","true",timeout=60000)
-                            shot("doc-opened-"+doc)
+                            if evid_doc:
+                                patient_id=receipt.json()["patient"]["id"]
+                                required={"/api/patients/"+str(patient_id),"/api/patients/_clinic/practitioners","/api/patients/"+str(patient_id)+"/practitioner"}
+                                if doc=="ordonnance":
+                                    required.add("/api/patients/"+str(patient_id)+"/clinical-context")
+                                ready={"document":doc,"requiredGetPaths":sorted(required),"responses":doc_responses,"failedRequests":doc_failed,"status":"FAIL"}
+                                report["browser"].setdefault("editorReadiness",[]).append(ready)
+                                try:
+                                    content=page.locator('[data-tour="document-hub-content"]')
+                                    expect(content).to_be_visible(timeout=60000)
+                                    expect(page.get_by_text("BENALI SYNTHETIC",exact=True).first).to_be_visible(timeout=30000)
+                                    author=page.get_by_role("combobox",name="Auteur clinique du document")
+                                    expect(author).to_be_enabled(timeout=30000)
+                                    expect(author).to_have_value(str(owner_id),timeout=30000)
+                                    if doc=="devis":
+                                        expect(content.locator('[aria-label="Parcours du document"]')).to_be_visible(timeout=30000)
+                                    else:
+                                        expect(content.locator('[data-clinical-context-summary="compact"]')).to_be_visible(timeout=30000)
+                                        expect(content.locator('[data-prescription-intelligence-studio="v1"]')).to_be_visible(timeout=30000)
+                                        expect(content.get_by_role("button",name="Ajouter une ligne",exact=True)).to_be_enabled(timeout=30000)
+                                    deadline=time.monotonic()+30
+                                    quiet_since=None
+                                    while time.monotonic()<deadline:
+                                        good={path for method,path,status in doc_responses if method=="GET" and 200<=status<300}
+                                        if required<=good and not doc_pending:
+                                            if quiet_since is None:quiet_since=time.monotonic()
+                                            if time.monotonic()-quiet_since>=1:break
+                                        else:quiet_since=None
+                                        page.wait_for_timeout(100)
+                                    else:raise AssertionError("EVID_DOC01 required GET/quiet window not attained")
+                                    need(required<=good,"EVID_DOC01_REQUIRED_GET_"+doc)
+                                    need(not doc_failed and all(200<=status<400 for _,_,status in doc_responses),"EVID_DOC01_NO_HTTP_ERROR_"+doc)
+                                    need(len(page_errors)==doc_error_start,"EVID_DOC01_NO_JS_ERROR_"+doc)
+                                    expect(page.get_by_text("Erreur Serveur (500)",exact=True)).to_have_count(0)
+                                    expect(page.get_by_text("Serveur injoignable",exact=True)).to_have_count(0)
+                                    expect(page.get_by_text("Dossier patient introuvable ou accès non autorisé.",exact=True)).to_have_count(0)
+                                    if doc=="ordonnance":
+                                        expect(content.get_by_text("Contexte non chargé. Aucune valeur n’est supposée.",exact=False)).to_have_count(0)
+                                    ready["status"]="PASS"
+                                    shot("evid-doc01-ready-"+doc)
+                                    print("EVID_DOC01_EDITOR_READY",kind,doc,flush=True)
+                                finally:
+                                    for event,callback in (("request",doc_request),("response",doc_response),("requestfinished",doc_finished),("requestfailed",doc_failure)):
+                                        page.remove_listener(event,callback)
+                                    if ready["status"]!="PASS":
+                                        shot("evid-doc01-failed-"+doc)
+                                        print("EVID_DOC01_EDITOR_DIAGNOSTIC",json.dumps(ready),flush=True)
+                            else:
+                                shot("doc-opened-"+doc)
                             final=document_oracle()
                             # Read audits can be appended by actual patient GET.
                             need({k:v for k,v in final.items() if "audit" not in k}=={k:v for k,v in initial.items() if "audit" not in k},"DOC_R10_EDITOR_NO_MUTATION_"+doc)

@@ -305,16 +305,21 @@ def revalidate_mapping_draft(draft: MappingDraft, source: Any, target: TargetSna
     if not isinstance(draft, MappingDraft):
         raise MappingRejected("MAPPING_DRAFT_REQUIRED")
     # An offline draft cannot become an authorization by flipping flags.
-    if draft.admin_approved or draft.import_permitted or draft.dry_run_completed:
+    if any(flag is not False for flag in (draft.admin_approved, draft.import_permitted, draft.dry_run_completed)):
         raise MappingRejected("DRAFT_CANNOT_AUTHORIZE")
     src, file_sha, src_sha, dst, revision, dst_sha = _metadata(source, target)
-    payload = _payload(profile_version=draft.profile_version,
+    try:
+        payload = _payload(profile_version=draft.profile_version,
                        source_software=draft.source_software, source_version=draft.source_version,
                        file_sha=draft.source_file_sha256, source_sha=draft.source_schema_sha256,
                        target_sha=draft.target_schema_sha256, target_revision=draft.target_schema_revision,
                        decisions=draft.decisions)
-    if _digest(payload) != draft.profile_sha256:
-        raise MappingRejected("DRAFT_TAMPERED")
+        if _digest(payload) != draft.profile_sha256:
+            raise MappingRejected("DRAFT_TAMPERED")
+    except (TypeError, AttributeError, ValueError) as exc:
+        if isinstance(exc, MappingRejected):
+            raise
+        raise MappingRejected("INVALID_DRAFT_STRUCTURE") from None
     mismatches = []
     if file_sha != draft.source_file_sha256:
         mismatches.append("SOURCE_DUMP_CHANGED")
@@ -322,4 +327,20 @@ def revalidate_mapping_draft(draft: MappingDraft, source: Any, target: TargetSna
         mismatches.append("SOURCE_SCHEMA_CHANGED")
     if dst_sha != draft.target_schema_sha256 or revision != draft.target_schema_revision:
         mismatches.append("TARGET_SCHEMA_CHANGED")
-    return Revalidation(not mismatches, tuple(mismatches))
+    if mismatches:
+        return Revalidation(False, tuple(mismatches))
+    # A self-computed digest proves neither valid decisions nor human approval.
+    # Rebuild with the same canonical constraints used at creation, then compare.
+    try:
+        canonical = build_mapping_draft(
+            source, target, draft.decisions,
+            source_software=draft.source_software, source_version=draft.source_version,
+            profile_version=draft.profile_version,
+        )
+    except (TypeError, AttributeError, ValueError) as exc:
+        if isinstance(exc, MappingRejected):
+            raise
+        raise MappingRejected("INVALID_DRAFT_STRUCTURE") from None
+    if canonical != draft:
+        raise MappingRejected("DRAFT_NOT_CANONICAL")
+    return Revalidation(True, ())

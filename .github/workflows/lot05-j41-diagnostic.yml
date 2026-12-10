@@ -1,0 +1,46 @@
+name: LOT05 J4.1 backup diagnostic synthetic only
+on:
+  push:
+    branches: [review/lot05-j41-diagnostic-20261205]
+    paths: ['lab/lot05_j41_diagnostic.py','.github/workflows/lot05-j41-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  native-backup-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact J3 product unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 3d9b588b6502a02a6081a6c979f9dc394163a677
+          test "$(git diff --name-only 3d9b588b6502a02a6081a6c979f9dc394163a677 HEAD | sort)" = "$(printf '%s\n' 'lab/lot05_j41_diagnostic.py' '.github/workflows/lot05-j41-diagnostic.yml' | sort)"
+          git rev-parse HEAD
+      - name: Install exact declared native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev
+          python -m pip install --no-cache-dir 'cryptography==49.0.0' 'sqlcipher3==0.6.2'
+          python -m pip check
+      - name: Native synthetic diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/j41.XXXXXXXX")
+          ns="dc-j41-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -f "$log"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_ACTIONS=true PYTHONPATH="$GITHUB_WORKSPACE" "$(command -v python)" -B -m unittest -v lab.lot05_j41_diagnostic 2>&1 | tee "$log"
+          test "$(grep -c 'J41_CONTROL_' "$log")" -eq 2
+          test "$(grep -c 'J41_OBSERVED_' "$log")" -eq 6
+          echo J41_DIAGNOSTIC_ONLY_NOT_SECURITY_GREEN
