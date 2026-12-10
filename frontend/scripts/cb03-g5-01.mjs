@@ -190,6 +190,10 @@ public static class CB03NativeInput {
 
   const patient={id:101,nom:'SYNTHETIQUE',prenom:'LAB',numero_dossier:'LAB-101'};
   let role, mode, scenario, id, calls=[], counter=0;
+  const blocked=[], fixtureReads=[];
+  report.documentScope='Windows NVDA/SendInput/zoom 200%: consent and exact router handoff only; no editor/backend. Real editor evidence: 1682e104d6c44aece52b16d9e87ef67419dc1f31, run 48629007754.';
+  report.blockedApi=blocked;
+  report.fixtureReads=fixtureReads;
   const summary=()=> mode==='appointment'
     ?{patient,praticien_id:9,resource_id:null,datetime_start:'2026-12-09T10:00:00',duration_minutes:30,motif:'CONTROLE'}
     :{patient,appointment_id:501,datetime_start:'2026-12-09T10:00:00',expected_status:'PREVU',expected_revision:0,new_status:'EN_SALLE_ATTENTE',new_status_label:'En salle d’attente'};
@@ -199,6 +203,20 @@ public static class CB03NativeInput {
     const req=r.request(), u=new URL(req.url()), method=req.method();
     if(u.origin!==origin)return r.abort();
     if(!u.pathname.startsWith('/api/'))return ['GET','HEAD'].includes(method)?r.continue():r.abort();
+    // Explicit, read-only shell fixtures from actual consuming component contracts.
+    // No generic catch-all success and no editor, document creation or clinical response.
+    const shellReads={
+      '/api/clinics/me':{nom_cabinet:'Cabinet LAB',nom_praticien:'Praticien synthétique',header_lines_fr:['Praticien synthétique']},
+      '/api/admin/cabinet/me':{nom_cabinet:'Cabinet LAB'},
+      '/api/intelligence/connect-hub':{total:0,requires_attention:0,items:[],delivery_semantics:'source_state_only'},
+      '/api/intelligence/alerts/today':[],
+      '/api/appointments/multi-practitioner':{dentists:[{dentist_id:9,dentist_name:'Praticien synthétique',appointments:[]}]},
+      ['/api/intelligence/patient/'+patient.id]:{insights:[]}
+    };
+    if(method==='GET'&&Object.hasOwn(shellReads,u.pathname)){
+      fixtureReads.push({stage,method,path:u.pathname});
+      return r.fulfill({json:shellReads[u.pathname]});
+    }
     if(u.pathname==='/api/bot/sessions'&&method==='GET')return r.fulfill({json:[]});
     if(u.pathname==='/api/bot/guided/practitioners'&&method==='GET')return r.fulfill({json:[{id:9,name:'Praticien synthétique',role:'DENTISTE'}]});
     if(u.pathname.startsWith('/api/bot/guided/')){
@@ -223,6 +241,7 @@ public static class CB03NativeInput {
       if(method==='GET'&&u.pathname==='/api/bot/guided/actions/'+id)return r.fulfill({json:{preparation_id:id,action_type:mode==='appointment'?'CREATE_APPOINTMENT':'CHANGE_STATUS',status:scenario==='conflict'?'prepared':'executed',result:scenario==='conflict'?null:outcome(),safe_to_retry_automatically:false,manual_reconciliation_required:false}});
     }
     // All unrelated API requests blocked; no backend exists in this job.
+    blocked.push({stage,method,path:u.pathname});
     return r.fulfill({status:503,json:{detail:'isolated browser lab: unrelated request blocked'}});
   });
   const active=l=>l.evaluate(e=>document.activeElement===e);
@@ -445,8 +464,21 @@ public static class CB03NativeInput {
       await nativeShot(name+'-confirm',2);
       await send('+{TAB}');check('reverse_tab',await waitActive(consent));
       await send('{TAB}');assert(await waitActive(open));
+      const blockedBefore=blocked.length, fixtureBefore=fixtureReads.length;
       await send('{ENTER}');
       await page.getByRole('button',{name:'Ouvrir CrownBot',exact:true}).waitFor({state:'visible',timeout:12000});
+      const witness=page.getByRole('region',{name:'Destination du transfert synthétique'});
+      await witness.waitFor({state:'visible',timeout:12000});
+      check('exact_router_patient',await witness.getAttribute('data-native-handoff-patient')===String(patient.id));
+      check('exact_router_document',await witness.getAttribute('data-native-handoff-tab')==='admin'&&await witness.getAttribute('data-native-handoff-document')===doc);
+      check('explicit_handoff_only',await page.getByText('Éditeur non monté dans ce banc natif. Qualification réelle séparée.',{exact:true}).isVisible()&&await page.locator('[data-tour="document-hub-content"]').count()===0);
+      // Wait for the shell patient-intelligence GET caused by the actual route.
+      for(let i=0;i<40&&!fixtureReads.slice(fixtureBefore).some(x=>x.path==='/api/intelligence/patient/'+patient.id);i++)await sleep(100);
+      check('route_shell_read_fixture',fixtureReads.slice(fixtureBefore).some(x=>x.path==='/api/intelligence/patient/'+patient.id));
+      check('no_unmodeled_handoff_api',blocked.length===blockedBefore);
+      check('no_server_error_toast',await page.getByText('Erreur Serveur (500)',{exact:true}).count()===0);
+      entry.destination={patientId:patient.id,tab:'admin',document:doc,scope:'handoff-only'};
+
       check('exact_read_only_handoff',calls.length===2&&calls.every(c=>c.path==='/api/bot/guided/document-handoff')&&calls[1].body.confirm===true&&calls[1].body.chosen_patient_id===patient.id);
       const dim=await measure();check('no_horizontal_overflow',dim.scrollWidth<=dim.clientWidth+1);
       check('native_zoom_readback',await zoom(null)===2);

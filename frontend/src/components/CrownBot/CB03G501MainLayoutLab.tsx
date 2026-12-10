@@ -2,7 +2,7 @@
 // Synthetic browser role context only; API intercepted in this qualification stage.
 import { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter, Routes, Route, useNavigate, createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useNavigate, useLocation, createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { PatientDraftRouteGuard } from '../../features/patients/PatientDraftRouteGuard';
 const PatientDetails = lazy(() => import('../../features/patients/PatientDetails').then(m=>({default:m.PatientDetails})));
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -49,12 +49,28 @@ function ReturnToLab() {
   const navigate=useNavigate();
   return <button type="button" onClick={()=>navigate('/dashboard')}>Retour au laboratoire</button>;
 }
+// Native accessibility fixture: observe the actual router destination, never mount
+// or simulate the clinical editor. Real editor readiness is qualified separately.
+function NativeHandoffWitness() {
+  const location = useLocation();
+  const match = /^\/patients\/(\d+)$/.exec(location.pathname);
+  if (!match) return null;
+  const params = new URLSearchParams(location.search);
+  return <section role="region" aria-label="Destination du transfert synthétique"
+    data-native-handoff-patient={match[1]} data-native-handoff-tab={params.get('tab') ?? ''}
+    data-native-handoff-document={params.get('documentTab') ?? ''}
+    className="rounded-xl border border-border-main bg-card p-4 mt-3">
+    <h2>Transfert synthétique — destination observée</h2>
+    <p>Patient fictif #{match[1]} · {params.get('documentTab')}</p>
+    <p>Éditeur non monté dans ce banc natif. Qualification réelle séparée.</p>
+  </section>;
+}
 const shell = realHttp
   ? <PatientDraftRouteGuard><MainLayout><Suspense fallback={<p>Chargement du dossier…</p>}><Routes>
       <Route path="/dashboard" element={workspace}/>
       <Route path="/patients/:id" element={<><ReturnToLab/><PatientDetails/></>}/>
     </Routes></Suspense></MainLayout></PatientDraftRouteGuard>
-  : <MainLayout>{workspace}</MainLayout>;
+  : <MainLayout>{workspace}<NativeHandoffWitness/></MainLayout>;
 createRoot(root).render(<QueryClientProvider client={new QueryClient()}>
   {realHttp ? <RouterProvider router={createMemoryRouter([{path:'*',element:shell}],{initialEntries:['/dashboard']})}/>
     : <MemoryRouter initialEntries={['/dashboard']}>{shell}</MemoryRouter>}
