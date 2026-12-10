@@ -610,19 +610,33 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
     set_browser_network_state(cdp,page,False)
     expect(viewer).to_have_count(0)
     verify_profile(page,"owner",base,"UX_R5_BEFORE_CUT")
-    # Seed the real queue via its public storage contract in this disposable
-    # browser only. Invalid, non-authenticating Pocket fixture; desktop
-    # session remains the actual authenticated cookie session. No mobile
-    # write is allowed by observe_context. Do not claim pairing or replay.
+    # Only the non-authenticating Pocket fixture scope is seeded directly in
+    # the existing IndexedDB store. MobileStorage.saveCredentials and
+    # clearCredentials also erase desktop localStorage tokens: never call
+    # them in this desktop session. Enqueue/read/remove use real MobileStorage.
+    # No mobile write is permitted by observe_context. No pairing or replay.
+    auth_present=page.evaluate("()=>Boolean(localStorage.getItem('refresh_token'))")
+    need(auth_present,"UX_R5_DESKTOP_REFRESH_PRESENT_BEFORE_FIXTURE")
     seed=page.evaluate("""async base=>{
       const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');
       if(await s.getCredentials() || (await s.getActionQueue()).length)
         throw new Error('R5 fixture storage not empty');
-      await s.saveCredentials({
-        publicId:'0123456789abcdef',
-        masterKey:Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join(''),
-        access_token:'CB04-LAB-INVALID',refresh_token:'CB04-LAB-INVALID',
-        device_id:crypto.randomUUID(),api_base_url:base});
+      const db=await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('digital-crown-zka');
+        request.onupgradeneeded=()=>request.transaction.abort();
+        request.onerror=()=>reject(new Error('R5 fixture store missing'));
+        request.onsuccess=()=>resolve(request.result);
+      });
+      try {
+        await new Promise((resolve,reject)=>{
+          const tx=db.transaction('secure_keys','readwrite');
+          tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error('R5 fixture seed failed'));
+          tx.objectStore('secure_keys').add({
+            publicId:'0123456789abcdef',masterKey:'',
+            access_token:'CB04-LAB-INVALID',refresh_token:'CB04-LAB-INVALID',
+            device_id:crypto.randomUUID(),api_base_url:base},'zka_credentials');
+        });
+      } finally {db.close();}
       const id=await s.enqueueAction(base+'/api/mobile/appointments/999999999/status','PATCH',{status:'CONFIRMED'});
       const queue=await s.getActionQueue();
       if(queue.length!==1 || queue[0].id!==id) throw new Error('R5 seed mismatch');
@@ -631,6 +645,7 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
     def read_queue():
         return page.evaluate("""async()=>{const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');return await s.getActionQueue()}""")
     need(len(seed["queue"])==1 and read_queue()==seed["queue"],"UX_R5_REAL_STORAGE_ONE_PENDING")
+    need(page.evaluate("()=>Boolean(localStorage.getItem('refresh_token'))"),"UX_R5_DESKTOP_REFRESH_PRESERVED_AFTER_SEED")
     # Stop the isolated API listener rather than abort/mock a browser route.
     # Vite and the disposable DB stay running. The browser's read-only GET
     # must now actually fail; a live socket and an authenticated GET bracket it.
@@ -664,11 +679,17 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
         expect(collapsed).to_contain_text("Hors ligne · 1 action")
         need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_DURING_CUT")
         shot(page,"UX01_R5_cut_pending")
-        collapsed.click()
+        collapsed.focus()
+        expect(collapsed).to_be_focused()
+        page.keyboard.press("Enter")
+        reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
+        expect(reduce).to_be_focused()
         expect(viewer.get_by_text("PATCH",exact=True)).to_be_visible()
         expect(viewer.get_by_text("status",exact=True)).to_be_visible()
         shot(page,"UX01_R5_cut_expanded")
-        viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True).click()
+        page.keyboard.press("Enter")
+        expect(collapsed).to_be_focused()
+        need(read_queue()==seed["queue"],"UX_R5_KEYBOARD_EXPAND_COLLAPSE_QUEUE_UNCHANGED")
     finally:
         if service.process is None:
             service.start(deadlines_on=True)
@@ -683,15 +704,30 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
     page.evaluate("""async id=>{const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');
       await s.removeActionFromQueue(id);
       if((await s.getActionQueue()).length) throw new Error('R5 cleanup mismatch');
-      await s.clearCredentials();
+      await s.clearActionQueue();
+      const db=await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('digital-crown-zka');
+        request.onupgradeneeded=()=>request.transaction.abort();
+        request.onerror=()=>reject(new Error('R5 fixture store missing'));
+        request.onsuccess=()=>resolve(request.result);
+      });
+      try {
+        await new Promise((resolve,reject)=>{
+          const tx=db.transaction('secure_keys','readwrite');
+          tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error('R5 fixture cleanup failed'));
+          tx.objectStore('secure_keys').delete('zka_credentials');
+        });
+      } finally {db.close();}
+      if(await s.getCredentials()) throw new Error('R5 fixture scope survived');
     }""",seed["id"])
     need(not read_queue(),"UX_R5_FIXTURE_QUEUE_CLEANED")
+    need(page.evaluate("()=>Boolean(localStorage.getItem('refresh_token'))"),"UX_R5_DESKTOP_REFRESH_PRESERVED_AFTER_CLEANUP")
     set_browser_network_state(cdp,page,True)
     set_browser_network_state(cdp,page,False)
     expect(viewer).to_have_count(0,timeout=15000)
     verify_profile(page,"owner",base,"UX_R5_DESKTOP_SESSION_AFTER_FIXTURE_CLEANUP")
     need(snapshot()==baseline,"UX_R5_FINAL_DB_UNCHANGED")
-    report["uxR5Scope"]="Real isolated API stop/restart; real browser GET failure and recovery; synthetic non-authenticating Pocket queue fixture via MobileStorage; pending entry preserved, not replayed; no Pocket pairing or mutation proof."
+    report["uxR5Scope"]="Real isolated API stop/restart; real browser GET failure and recovery; synthetic non-authenticating IndexedDB scope fixture, real MobileStorage queue methods; desktop refresh presence checked before/after; pending entry preserved, not replayed; no Pocket pairing or mutation proof."
     checkpoint()
 
 
