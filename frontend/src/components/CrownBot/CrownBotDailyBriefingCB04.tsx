@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { OfflineQueueBriefingSlot } from '../mobile/OfflineQueueViewer';
 import { api, DESKTOP_SESSION_EXIT_EVENT } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { parseBriefingCB04, type Snapshot, type Source } from './cb04BriefingProjection';
@@ -125,6 +126,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
   };
   return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 ${open ? "py-1" : "py-2"}`}>
+    <OfflineQueueBriefingSlot />
     <div data-cb04-briefing-header className={`flex shrink-0 flex-wrap items-center justify-between ${open ? "gap-1" : "gap-2"}`}>
       <div className={open ? "min-w-0 flex-[1_1_9rem]" : "min-w-0"}><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
         <p className="text-xs text-slate-600 dark:text-slate-300">Lecture seule · données du cabinet</p></div>

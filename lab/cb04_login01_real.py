@@ -25,7 +25,8 @@ exact_delta("e5fd6338f546678bc41d039edc4e3068ce9e97a3","f6b23f67ff40e8d7204d48ea
 exact_delta("f6b23f67ff40e8d7204d48ea51b76ccb186668d1","5520cff064f64e1cb7b46eb777eb1b44c2de8c14",{"lab/cb04_j5_real_http.py",".github/workflows/cb04-j5-real-http.yml"})
 exact_delta("5520cff064f64e1cb7b46eb777eb1b44c2de8c14","8c943c0502b497df56348387bf455e6a96fb118f",{"lab/cb04_schema_versioned.py","lab/cb04_schema_versions/cb04_deadline_v1_lab.py",".github/workflows/cb04-schema-versioned.yml"})
 exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","6a7c0ff41597ab05e01e41d7acc81af0260f6705",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
-exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
+exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","8bdf514c149d6a66c3fedfd0167fdf1176ce40f3",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
+exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","HEAD",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -532,6 +533,57 @@ def briefing(page,label,tag,base,calls,responses,blocked,errors):
     report["browser"]["scenarios"].append(name)
     return panel
 
+def ux_connectivity(ctx,page,base,calls,blocked):
+    stage("UX01_CONNECTIVITY")
+    panel=page.get_by_role("region",name="Briefing du jour",exact=True)
+    viewer=page.locator("[data-offline-queue-viewer]")
+    slot=panel.locator("[data-offline-queue-briefing-slot]")
+    baseline=snapshot()
+    calls.clear()
+    block_start=len(blocked)
+    # Browser-level connectivity emulation changes navigator.onLine and network
+    # availability; no injected JS state, events, API mocks or external route.
+    ctx.set_offline(True)
+    page.wait_for_function("()=>navigator.onLine === false")
+    for width,height in ((1280,900),(1600,900),(640,450)):
+        name="UX01_"+str(width)+"x"+str(height)
+        page.set_viewport_size({"width":width,"height":height})
+        expect(viewer).to_have_count(1)
+        expect(slot.locator("[data-offline-queue-viewer]")).to_be_visible()
+        expect(viewer).to_have_attribute("data-offline-queue-inline","true")
+        collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
+        expect(collapsed).to_be_visible()
+        expect(collapsed).to_contain_text("Hors ligne")
+        need(viewer.evaluate("e=>getComputedStyle(e).position !== 'fixed'"),name+"_INLINE")
+        # The entire results scrolling surface must not intersect the notice.
+        results=panel.get_by_role("region",name="Résultats du briefing")
+        def disjoint():
+            return page.evaluate("""()=>{const v=document.querySelector('[data-offline-queue-viewer]');const r=document.querySelector('[aria-label="Résultats du briefing"]');if(!v||!r)return false;const a=v.getBoundingClientRect(),b=r.getBoundingClientRect();return b.height>0&&(a.bottom<=b.top+.5||a.top>=b.bottom-.5||a.right<=b.left+.5||a.left>=b.right-.5)}""")
+        need(disjoint(),name+"_NO_RESULTS_OVERLAP")
+        for target in (panel.get_by_role("button",name="Actualiser",exact=True),panel.get_by_role("button",name="Fermer le briefing",exact=True),panel.get_by_role("checkbox",name="Notifications de cette consultation")):
+            target.scroll_into_view_if_needed()
+            target.click(trial=True,timeout=10000)
+        need(True,name+"_REAL_CONTROL_HIT_TESTS")
+        shot(page,name+"_offline")
+        # Keyboard expand/collapse and restore focus, retaining notice and count.
+        collapsed.focus();page.keyboard.press("Enter")
+        reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
+        expect(reduce).to_be_focused()
+        expect(viewer.get_by_text("Mode Hors-ligne",exact=True)).to_be_visible()
+        need(disjoint(),name+"_EXPANDED_NO_OVERLAP")
+        shot(page,name+"_expanded")
+        page.keyboard.press("Enter")
+        expect(collapsed).to_be_focused()
+        need(disjoint(),name+"_COLLAPSE_FOCUS")
+    page.set_viewport_size({"width":1280,"height":900})
+    ctx.set_offline(False)
+    page.wait_for_function("()=>navigator.onLine === true",timeout=10000)
+    expect(viewer).to_have_count(0,timeout=10000)
+    need(not calls,"UX01_NO_IMPLICIT_BRIEFING_AFTER_RECONNECT")
+    need(not [x for x in blocked[block_start:] if x[1] in PATHS] and snapshot()==baseline,"UX01_NO_BRIEFING_MUTATION")
+    shot(page,"UX01_online")
+    need(True,"UX01_ONLINE_EMPTY_QUEUE_HIDDEN")
+
 def logout(ctx,page,label,base,calls):
     stage("LOGIN_"+label+"_LOGOUT")
     trigger=page.locator('button[title="Déconnexion"]')
@@ -618,6 +670,7 @@ try:
                                     verify_profile(page,label,base,"RELOAD_PROFILE")
                                     need(not calls,"LOGIN_OWNER_RELOAD_NO_IMPLICIT_BRIEFING")
                                     briefing(page,label,"reload",base,calls,responses,blocked,errors)
+                                    ux_connectivity(ctx,page,base,calls,blocked)
                                 logout(ctx,page,label,base,calls)
                             report["browser"].setdefault("lifecycle",[]).extend(lifecycle)
                             report["browser"].setdefault("blockedUnrelatedWrites",[]).extend(sorted(set(blocked)))

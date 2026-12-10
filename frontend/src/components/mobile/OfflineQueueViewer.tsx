@@ -6,12 +6,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 
 // The review slot belongs to the current route tree, never to persisted state.
-const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void; documentTarget: HTMLDivElement | null; setDocumentTarget: (target: HTMLDivElement | null) => void; clinicalTarget: HTMLDivElement | null; setClinicalTarget: (target: HTMLDivElement | null) => void } | null>(null);
+const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void; documentTarget: HTMLDivElement | null; setDocumentTarget: (target: HTMLDivElement | null) => void; clinicalTarget: HTMLDivElement | null; setClinicalTarget: (target: HTMLDivElement | null) => void; dashboardTarget: HTMLDivElement | null; setDashboardTarget: (target: HTMLDivElement | null) => void; briefingTarget: HTMLDivElement | null; setBriefingTarget: (target: HTMLDivElement | null) => void } | null>(null);
 export const OfflineQueueReviewProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const [documentTarget, setDocumentTarget] = useState<HTMLDivElement | null>(null);
   const [clinicalTarget, setClinicalTarget] = useState<HTMLDivElement | null>(null);
-  return <ReviewQueueContext.Provider value={{ target, setTarget, documentTarget, setDocumentTarget, clinicalTarget, setClinicalTarget }}>{children}</ReviewQueueContext.Provider>;
+  const [dashboardTarget, setDashboardTarget] = useState<HTMLDivElement | null>(null);
+  const [briefingTarget, setBriefingTarget] = useState<HTMLDivElement | null>(null);
+  return <ReviewQueueContext.Provider value={{ target, setTarget, documentTarget, setDocumentTarget, clinicalTarget, setClinicalTarget, dashboardTarget, setDashboardTarget, briefingTarget, setBriefingTarget }}>{children}</ReviewQueueContext.Provider>;
 };
 export const OfflineQueueReviewSlot: React.FC = () => {
   const placement = useContext(ReviewQueueContext);
@@ -27,6 +29,17 @@ export const OfflineQueueDocumentSlot: React.FC = () => {
 export const OfflineQueueClinicalSlot: React.FC = () => {
   const placement = useContext(ReviewQueueContext);
   return <div ref={placement?.setClinicalTarget} data-offline-queue-clinical-slot className="min-w-0 shrink-0 max-h-[35dvh] overflow-y-auto px-3 sm:px-4 lg:px-8 pb-2 empty:hidden" />;
+};
+
+// CB04 reserves normal-flow space rather than stacking a viewport-wide banner
+// over the read-only briefing. Only one viewer is mounted; the briefing wins.
+export const OfflineQueueDashboardSlot: React.FC = () => {
+  const placement = useContext(ReviewQueueContext);
+  return <div ref={placement?.setDashboardTarget} data-offline-queue-dashboard-slot className="min-w-0 shrink-0 max-h-[25dvh] overflow-y-auto px-3 sm:px-4 lg:px-8 empty:hidden" />;
+};
+export const OfflineQueueBriefingSlot: React.FC = () => {
+  const placement = useContext(ReviewQueueContext);
+  return <div ref={placement?.setBriefingTarget} data-offline-queue-briefing-slot className="min-w-0 shrink-0 max-h-[22dvh] overflow-y-auto empty:hidden" />;
 };
 
 const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean; clinical?: boolean }> = ({ compactable = false, inline = false, clinical = false }) => {
@@ -142,6 +155,11 @@ export const OfflineQueueViewer: React.FC = () => {
   if (publicPaths.has(pathname)) return <PublicConnectionNotice />;
   if (pathname === '/hub' || pathname === '/control-center'
     || pathname === '/station' || pathname.startsWith('/station/')) return null;
+  if (pathname === '/dashboard' && import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true') {
+    const target = placement?.briefingTarget?.isConnected ? placement.briefingTarget
+      : placement?.dashboardTarget?.isConnected ? placement.dashboardTarget : null;
+    return target ? createPortal(<OfflineQueueViewerContent key="cb04-inline" compactable inline clinical />, target) : null;
+  }
   const patientRoute = /^\/patients\/\d+$/.test(pathname);
   const tab = new URLSearchParams(location.search).get('tab');
   const clinicalRoute = patientRoute && tab === 'clinical';
