@@ -29,7 +29,8 @@ exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","6a7c0ff41597ab05e01e41d7
 exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","8bdf514c149d6a66c3fedfd0167fdf1176ce40f3",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
 exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","28b8c5e50b837b2a7381e99000fcb02ec07b3cd7",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
 exact_delta("28b8c5e50b837b2a7381e99000fcb02ec07b3cd7","6eb69407cbf7e24e92264db726fb93df63cc197d",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml","lab/cb04_j3_desktop_http.py"})
-exact_delta("6eb69407cbf7e24e92264db726fb93df63cc197d","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","lab/cb04_ux_network_probe.py"})
+exact_delta("6eb69407cbf7e24e92264db726fb93df63cc197d","fa7ef2d0d0082f426117c5243dca3a29cb8c5faf",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","lab/cb04_ux_network_probe.py"})
+exact_delta("fa7ef2d0d0082f426117c5243dca3a29cb8c5faf","HEAD",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","lab/cb04_login01_real.py","lab/cb04_j3_desktop_http.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -999,7 +1000,17 @@ def ux_native_zoom(ctx,page,base,calls,blocked):
             reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
             expect(reduce).to_be_focused()
             need(viewer.evaluate("""e=>{const r=e.getBoundingClientRect(),p=document.querySelector('[aria-label="Résultats du briefing"]').getBoundingClientRect();return r.bottom<=p.top+1||r.top>=p.bottom-1}"""),tag+"_NO_OVERLAP")
+            # UX-01 compact acceptance: preserve a usable results viewport
+            # and the complete empty notice, without relaxing native zoom.
+            geometry=page.evaluate("""()=>{const r=document.querySelector('[aria-label="Résultats du briefing"]');
+              const slot=document.querySelector('[data-offline-queue-briefing-slot]');
+              const viewer=slot.querySelector('[data-offline-queue-viewer]');
+              return {resultsHeight:r.clientHeight,slotHeight:slot.clientHeight,slotScrollHeight:slot.scrollHeight,viewerHeight:viewer.getBoundingClientRect().height}}""")
+            report.setdefault("uxR8CompactGeometry",[]).append({"theme":current,**geometry})
+            checkpoint()
             shot(page,tag+"_200_expanded")
+            need(geometry["resultsHeight"]>=80,tag+"_R8_MIN_RESULTS_HEIGHT")
+            need(geometry["slotScrollHeight"]<=geometry["slotHeight"]+1,tag+"_R8_EMPTY_NOTICE_UNCLIPPED")
             page.keyboard.press("Enter")
             expect(collapsed).to_be_focused()
             set_browser_network_state(cdp,page,False)

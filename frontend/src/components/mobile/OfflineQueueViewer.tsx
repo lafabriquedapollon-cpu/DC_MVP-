@@ -42,7 +42,7 @@ export const OfflineQueueBriefingSlot: React.FC = () => {
   return <div ref={placement?.setBriefingTarget} data-offline-queue-briefing-slot className="min-w-0 shrink-0 max-h-[22dvh] overflow-y-auto empty:hidden" />;
 };
 
-const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean; clinical?: boolean }> = ({ compactable = false, inline = false, clinical = false }) => {
+const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean; clinical?: boolean; briefing?: boolean }> = ({ compactable = false, inline = false, clinical = false, briefing = false }) => {
   const { queue, isOffline } = useOfflineQueue();
   const [collapsed, setCollapsed] = useState(inline);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -73,8 +73,8 @@ const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: bool
         data-offline-queue-inline={inline || undefined}
         className={inline ? "w-full min-w-0" : "fixed bottom-20 left-4 right-4 z-50 pointer-events-none"}
       >
-        <div className="bg-slate-900 text-white rounded-2xl p-4 shadow-xl pointer-events-auto border border-slate-800">
-          <div className={inline ? "flex flex-wrap items-center justify-between gap-2 mb-3" : "flex items-center justify-between mb-3"}>
+        <div className={`bg-slate-900 text-white rounded-2xl p-4 shadow-xl pointer-events-auto border border-slate-800 ${briefing ? "[@media(max-height:500px)]:p-2" : ""}`}>
+          <div className={inline ? `flex flex-wrap items-center justify-between gap-2 mb-3 ${briefing ? "[@media(max-height:500px)]:mb-1 [@media(max-height:500px)]:gap-1" : ""}` : "flex items-center justify-between mb-3"}>
             <div className="flex items-center gap-2">
               {isOffline ? (
                 <CloudOff className="w-5 h-5 text-amber-400" />
@@ -158,7 +158,7 @@ export const OfflineQueueViewer: React.FC = () => {
   if (pathname === '/dashboard' && import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true') {
     const target = placement?.briefingTarget?.isConnected ? placement.briefingTarget
       : placement?.dashboardTarget?.isConnected ? placement.dashboardTarget : null;
-    return target ? createPortal(<OfflineQueueViewerContent key="cb04-inline" compactable inline clinical />, target) : null;
+    return target ? createPortal(<OfflineQueueViewerContent key="cb04-inline" compactable inline clinical briefing={target === placement?.briefingTarget} />, target) : null;
   }
   const patientRoute = /^\/patients\/\d+$/.test(pathname);
   const tab = new URLSearchParams(location.search).get('tab');
