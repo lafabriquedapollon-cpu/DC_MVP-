@@ -572,6 +572,89 @@ def close_panel(page,panel,calls,label):
     need(panel.locator("dl").count()==0 and panel.locator("time").count()==0 and notification_region(panel).count()==0 and calls==before,label+"_CLOSED_CLEARED")
     shot(page,label+"_closed")
 
+def characterize_lab_deadlines(owner, foreign):
+    """Characterization only: real legacy create/list/status routes, synthetic DB.
+    GREEN means the observations were obtained, never that legacy dates are safe.
+    Run after the existing read-only browser scenarios, with no product change.
+    """
+    stage("LAB_DEADLINE_CHARACTERIZATION")
+    endpoint="/api/lab-jobs/"
+    inputs={
+        "utc":"2035-01-15T12:00:00Z",
+        "same_instant_offset":"2035-01-15T13:00:00+01:00",
+        "naive":"2035-01-15T12:00:00",
+        "same_wall_different_instant":"2035-01-15T12:00:00+01:00",
+        "past":"2000-01-15T12:00:00Z",
+    }
+    probe={"classification":"HOLD_LEGACY_ORIGIN_UNPROVEN","inputs":inputs,
+           "processTimezone":list(time.tzname),"cases":{}}
+    report["deadlineProbe"]=probe
+    checkpoint()
+    with oracle_session() as db:
+        connection=db.connection()
+        column=next(x for x in sa.inspect(connection).get_columns("lab_jobs") if x["name"]=="deadline")
+        probe["columnType"]=str(column["type"])
+        probe["columnTimezone"]=getattr(column["type"],"timezone",None)
+        if kind=="postgresql":
+            probe["databaseSessionTimezone"]=connection.exec_driver_sql("SHOW TIMEZONE").scalar()
+    need(probe["columnTimezone"] is False,"DEADLINE_PROBE_COLUMN_NAIVE")
+    ids={}
+    for label,deadline in inputs.items():
+        response=owner.post(endpoint,json={"patient_id":pa,"act_id":aa,"lab_id":la,
+            "type":"SYNTHETIC_PRIVATE","material":"SYNTHETIC_PRIVATE","deadline":deadline})
+        need(response.status_code==201,"DEADLINE_PROBE_CREATE_"+label)
+        body=response.json()
+        need(type(body.get("id")) is int and body.get("status")=="PRESCRIPTION",
+             "DEADLINE_PROBE_CREATE_CONTRACT_"+label)
+        ids[label]=body["id"]
+        with oracle_session() as db:
+            row=db.get(models.LabJob,ids[label])
+            need(row is not None and isinstance(row.deadline,datetime),
+                 "DEADLINE_PROBE_DB_READ_"+label)
+            probe["cases"][label]={"stored":row.deadline.isoformat(),
+                "storedAware":row.deadline.tzinfo is not None and row.deadline.utcoffset() is not None}
+        checkpoint()
+    need(len(set(ids.values()))==len(inputs),"DEADLINE_PROBE_DISTINCT_ROWS")
+    before=snapshot()
+    response=owner.get(endpoint)
+    need(response.status_code==200,"DEADLINE_PROBE_LIST_HTTP")
+    rows={x["id"]:x for x in response.json()}
+    for label,identifier in ids.items():
+        item=rows.get(identifier,{})
+        result=probe["cases"][label]
+        result["apiDeadline"]=item.get("deadline")
+        result["apiLate"]=item.get("is_late")
+        need(result["apiDeadline"]==result["stored"] and type(result["apiLate"]) is bool,
+             "DEADLINE_PROBE_API_DB_MATCH_"+label)
+    need(probe["cases"]["past"]["apiLate"] is True and
+         all(probe["cases"][x]["apiLate"] is False for x in inputs if x!="past"),
+         "DEADLINE_PROBE_OBVIOUS_PAST_FUTURE")
+    response=foreign.get(endpoint)
+    need(response.status_code==200 and not set(ids.values()).intersection(x["id"] for x in response.json()),
+         "DEADLINE_PROBE_FOREIGN_ISOLATION")
+    need(snapshot()==before,"DEADLINE_PROBE_READS_NO_MUTATION")
+    for status in ("READY","DELIVERED"):
+        response=owner.patch(endpoint+str(ids["past"]),json={"status":status})
+        need(response.status_code==200 and response.json().get("status")==status,
+             "DEADLINE_PROBE_STATUS_"+status)
+        before=snapshot()
+        response=owner.get(endpoint)
+        need(response.status_code==200,"DEADLINE_PROBE_STATUS_LIST_"+status)
+        past=next((x for x in response.json() if x["id"]==ids["past"]),{})
+        need(past.get("status")==status and past.get("is_late") is False,
+             "DEADLINE_PROBE_NOT_LATE_"+status)
+        need(snapshot()==before,"DEADLINE_PROBE_STATUS_READ_NO_MUTATION_"+status)
+    stored={label:case["stored"] for label,case in probe["cases"].items()}
+    probe["observations"]={
+        "sameInstantSameStored":stored["utc"]==stored["same_instant_offset"],
+        "utcAndNaiveIndistinguishable":stored["utc"]==stored["naive"],
+        "differentInstantsSameStored":stored["utc"]==stored["same_wall_different_instant"],
+        "allOffsetsLost":all(not case["storedAware"] for case in probe["cases"].values()),
+    }
+    checkpoint()
+    print("CB04_DEADLINE_OBSERVATION "+json.dumps(probe,sort_keys=True),flush=True)
+
+
 faulthandler.enable()
 faulthandler.dump_traceback_later(90,repeat=True)
 stage("SERVER_START")
@@ -666,6 +749,9 @@ try:
             try:vite.wait(timeout=10)
             except subprocess.TimeoutExpired:vite.kill();vite.wait(timeout=10)
             report["viteStopped"]=vite.poll() is not None
+        assert len(report["checks"])==204,"Historical browser proof count changed before deadline probe"
+        report["preDeadlineProbeChecks"]=len(report["checks"])
+        characterize_lab_deadlines(clients["owner"],clients["foreign"])
     need(report.get("apiStopped") is True and report.get("viteStopped") is True,"API_AND_VITE_STOPPED")
     from collections import Counter
     duplicate_labels={label:n for label,n in Counter(c["label"] for c in report["checks"]).items() if n>1}
