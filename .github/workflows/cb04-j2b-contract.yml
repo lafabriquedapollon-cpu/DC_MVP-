@@ -10,6 +10,8 @@ on:
       - "backend/routers/intelligence_cb04.py"
       - "backend/services/bot/daily_lab_cb04.py"
       - "lab/test_cb04_j2c_contract.py"
+      - "backend/services/bot/lab_deadline_contract_cb04.py"
+      - "lab/test_cb04_lab_deadline_contract.py"
       - ".github/workflows/cb04-j2b-contract.yml"
 permissions:
   contents: read
@@ -54,9 +56,9 @@ jobs:
           root="$RUNNER_TEMP/cb04-j2b-model-only"
           mkdir -p "$root/backend/services/bot" "$root/backend/utils" "$root/lab"
           cp backend/models.py backend/models_base.py backend/models_bot_settings.py backend/models_operations.py backend/models_ortho_journey.py backend/models_platform.py "$root/backend/"
-          cp backend/services/bot/daily_debts_cb04.py backend/services/bot/daily_lab_cb04.py "$root/backend/services/bot/"
+          cp backend/services/bot/daily_debts_cb04.py backend/services/bot/daily_lab_cb04.py backend/services/bot/lab_deadline_contract_cb04.py "$root/backend/services/bot/"
           cp backend/services/accounting_service.py "$root/backend/services/"
           cp backend/utils/accounting_utils.py "$root/backend/utils/"
-          cp lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py "$root/lab/"
+          cp lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py lab/test_cb04_lab_deadline_contract.py "$root/lab/"
           cd "$root"
-          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py lab/test_cb04_lab_deadline_contract.py
