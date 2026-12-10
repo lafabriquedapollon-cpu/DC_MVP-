@@ -157,3 +157,58 @@ def get_daily_lab_cb04(
         raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+# J2-C deadline candidate: new strict endpoint, legacy J2-C contract unchanged.
+from backend.services.bot import daily_lab_deadlines_cb04 as deadlines
+
+
+class DailyLabDeadlinesCB04Response(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    date: str
+    as_of: str
+    source: Literal["lab_deadlines_verified_v1"]
+    total_open_jobs: int = Field(ge=0)
+    deadline_counts: dict[Literal["unverified", "not_applicable", "overdue", "due_today", "upcoming"], int]
+
+    @model_validator(mode="after")
+    def check_counts(self):
+        if set(self.deadline_counts) != set(deadlines.STATES):
+            raise ValueError("Incomplete deadline counts")
+        if any(n < 0 for n in self.deadline_counts.values()):
+            raise ValueError("Invalid deadline count")
+        if sum(self.deadline_counts.values()) != self.total_open_jobs:
+            raise ValueError("Inconsistent deadline counts")
+        return self
+
+
+@router.get("/briefing-cb04-lab-deadlines",
+            response_model=DailyLabDeadlinesCB04Response,
+            dependencies=[Depends(require_permission("patients"))])
+def get_daily_lab_deadlines_cb04(
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(require_permission("agenda")),
+    db: Session = Depends(database.get_db),
+):
+    if (os.environ.get("CROWN_BOT_CB04_READONLY_ENABLED") != "1"
+            or os.environ.get("CROWN_BOT_CB04_LAB_READONLY_ENABLED") != "1"
+            or not deadlines.enabled()):
+        raise HTTPException(status_code=404, detail="Not found")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Aucun paramètre accepté.")
+    owner = current_user.get_employer_id()
+    if type(owner) is not int or owner <= 0:
+        raise HTTPException(status_code=403, detail="Accès refusé.")
+    try:
+        now = cabinet_now()
+        result = DailyLabDeadlinesCB04Response.model_validate(
+            deadlines.build_deadline_snapshot(db, employer_id=owner, now=now,
+                cabinet_zone=ZoneInfo(settings.CROWN_BOT_CABINET_TIMEZONE)))
+        if result.date != now.date().isoformat() or result.as_of != now.isoformat():
+            raise ValueError("Inconsistent snapshot clock")
+    except (SQLAlchemyError, ValueError, TypeError, ZoneInfoNotFoundError, ValidationError):
+        raise HTTPException(status_code=503, detail="Briefing indisponible.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
