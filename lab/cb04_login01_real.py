@@ -421,9 +421,17 @@ def observe_context(browser,base):
 def wait_login(page):
     expect(page).to_have_url(re.compile(r"^http://127[.]0[.]0[.]1:5173/login(?:[?].*)?$"),timeout=90000)
     expect(page.locator('form input[type="email"]')).to_be_visible(timeout=90000)
+def fill_password(field,secret):
+    # Playwright's failure call log can echo a synthetic ephemeral password.
+    # Keep exception type and stage, not input values, in CI diagnostics.
+    try:
+        field.fill(secret)
+    except Exception as exc:
+        raise AssertionError("PASSWORD_FILL_FAILED_"+type(exc).__name__) from None
+
 def submit(page,label,secret):
     page.locator('form input[type="email"]').fill("cb04-"+label+"@example.com")
-    page.locator('form input[type="password"]').fill(secret)
+    fill_password(page.locator('form input[type="password"]'),secret)
     with page.expect_response(lambda r:urlsplit(r.url).path=="/api/auth/login" and r.request.method=="POST",timeout=60000) as event:
         page.locator('form button[type="submit"]').click()
     return event.value
@@ -455,7 +463,16 @@ def login(ctx,page,label,base,calls,enroll=False):
         expect(section).to_be_visible(timeout=90000)
         expect(page.get_by_role("button",name="Ouvrir CrownBot",exact=True)).to_have_count(0)
         need(not calls,"LOGIN_"+label+"_UNENROLLED_NO_BRIEFING")
-        section.locator('input[type="password"]').fill(password)
+        recovery=section.locator("details").filter(has=page.get_by_text("Récupération propriétaire sans code",exact=True))
+        expect(recovery).to_have_count(1)
+        summary=recovery.locator("summary")
+        expect(summary).to_be_visible()
+        need(not recovery.evaluate("e=>e.open"),"LOGIN_"+label+"_RECOVERY_INITIALLY_CLOSED")
+        summary.click()
+        need(recovery.evaluate("e=>e.open"),"LOGIN_"+label+"_RECOVERY_OPENED_BY_USER")
+        field=recovery.get_by_label("Mot de passe du compte propriétaire",exact=True)
+        expect(field).to_be_visible()
+        fill_password(field,password)
         with page.expect_response(lambda r:urlsplit(r.url).path=="/api/workstation/enroll" and r.request.method=="POST",timeout=60000) as event:
             section.get_by_role("button",name="Réenregistrer le poste",exact=True).click()
         need(event.value.status==200,"LOGIN_"+label+"_ENROLL_HTTP")
