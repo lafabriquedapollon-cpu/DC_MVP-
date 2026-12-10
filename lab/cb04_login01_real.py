@@ -596,7 +596,7 @@ def ux_connectivity(ctx,page,base,calls,blocked):
     need(True,"UX01_ONLINE_EMPTY_QUEUE_HIDDEN")
 
 
-def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
+def ux_transport_nonempty(ctx,page,base,calls,responses,blocked,errors,service):
     """CB04 desktop queue visibility, not Pocket pairing/replay qualification."""
     stage("UX01_R5_REAL_TRANSPORT_NONEMPTY")
     baseline=snapshot()
@@ -646,9 +646,35 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
         return page.evaluate("""async()=>{const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');return await s.getActionQueue()}""")
     need(len(seed["queue"])==1 and read_queue()==seed["queue"],"UX_R5_REAL_STORAGE_ONE_PENDING")
     need(page.evaluate("()=>Boolean(localStorage.getItem('refresh_token'))"),"UX_R5_DESKTOP_REFRESH_PRESERVED_AFTER_SEED")
-    # Stop the isolated API listener rather than abort/mock a browser route.
-    # Vite and the disposable DB stay running. The browser's read-only GET
-    # must now actually fail; a live socket and an authenticated GET bracket it.
+    # Phase A: the advisory network signal with real local authority intact.
+    # Complete the UX interaction before the full outage; the clinical gate
+    # must not be forced to retain protected content after authority is lost.
+    set_browser_network_state(cdp,page,True)
+    expect(slot.locator("[data-offline-queue-viewer]")).to_be_visible(timeout=15000)
+    collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
+    expect(collapsed).to_contain_text("Hors ligne · 1 action")
+    verify_profile(page,"owner",base,"UX_R5_LOCAL_AUTHORITY_WITH_OFFLINE_SIGNAL")
+    need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_DURING_SIGNAL")
+    shot(page,"UX01_R5_signal_pending")
+    collapsed.focus()
+    expect(collapsed).to_be_focused()
+    page.keyboard.press("Enter")
+    reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
+    expect(reduce).to_be_focused()
+    expect(viewer.get_by_text("PATCH",exact=True)).to_be_visible()
+    expect(viewer.get_by_text("status",exact=True)).to_be_visible()
+    shot(page,"UX01_R5_signal_expanded")
+    page.keyboard.press("Enter")
+    expect(collapsed).to_be_focused()
+    need(read_queue()==seed["queue"],"UX_R5_KEYBOARD_EXPAND_COLLAPSE_QUEUE_UNCHANGED")
+    # Phase B: stop the entire isolated API and require the actual fail-closed
+    # workstation gate to remove the clinical surface, not merely allow
+    # either result. No mocked authority, timer freezing or route overrides.
+    authority_failures=[]
+    def observe_authority_failure(req):
+        if urlsplit(req.url).path=="/api/workstation/state":
+            authority_failures.append(req.failure or "unknown")
+    page.on("requestfailed",observe_authority_failure)
     try:
         stopped=service.stop()
         need(stopped is not None and service.process is None,"UX_R5_API_PROCESS_STOPPED")
@@ -668,36 +694,54 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
               catch(e){return {failed:true,kind:e.name};}
             }""",base)
             need(result.get("failed") is True and result.get("kind")=="TypeError","UX_R5_BROWSER_HTTP_TRANSPORT_FAILED")
-            # Flush browser events without any response injection.
             page.wait_for_timeout(100)
             need(len(failed)==1 and isinstance(failed[0],str) and "ERR_CONNECTION_REFUSED" in failed[0],"UX_R5_BROWSER_CONNECTION_REFUSED")
         finally:
             page.remove_listener("requestfailed",observe_failure)
-        set_browser_network_state(cdp,page,True)
-        expect(slot.locator("[data-offline-queue-viewer]")).to_be_visible(timeout=15000)
-        collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
-        expect(collapsed).to_contain_text("Hors ligne · 1 action")
-        need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_DURING_CUT")
-        shot(page,"UX01_R5_cut_pending")
-        collapsed.focus()
-        expect(collapsed).to_be_focused()
-        page.keyboard.press("Enter")
-        reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
-        expect(reduce).to_be_focused()
-        expect(viewer.get_by_text("PATCH",exact=True)).to_be_visible()
-        expect(viewer.get_by_text("status",exact=True)).to_be_visible()
-        shot(page,"UX01_R5_cut_expanded")
-        page.keyboard.press("Enter")
-        expect(collapsed).to_be_focused()
-        need(read_queue()==seed["queue"],"UX_R5_KEYBOARD_EXPAND_COLLAPSE_QUEUE_UNCHANGED")
+        try:
+            expect(page).to_have_url(re.compile(r"^http://127[.]0[.]0[.]1:5173/hub[?]mode-check=failed$"),timeout=25000)
+            expect(panel).to_have_count(0)
+            expect(viewer).to_have_count(0)
+            expect(page.get_by_role("button",name="Ouvrir CrownBot",exact=True)).to_have_count(0)
+            need(any("ERR_CONNECTION_REFUSED" in x for x in authority_failures),"UX_R5_WORKSTATION_AUTHORITY_REFUSED")
+            need(True,"UX_R5_FAIL_CLOSED_HUB_NO_CLINICAL_SURFACE")
+            need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_DURING_CUT")
+            shot(page,"UX01_R5_cut_fail_closed_hub")
+        except Exception:
+            report["uxR5GateDiagnostic"]=page.evaluate("""()=>({path:location.pathname,
+              modeCheckFailed:new URLSearchParams(location.search).get('mode-check')==='failed',
+              online:navigator.onLine,
+              briefing:document.querySelectorAll('[aria-label="Briefing du jour"]').length,
+              slot:document.querySelectorAll('[data-offline-queue-briefing-slot]').length,
+              viewer:document.querySelectorAll('[data-offline-queue-viewer]').length,
+              refreshPresent:Boolean(localStorage.getItem('refresh_token'))})""")
+            report["uxR5AuthorityFailureCount"]=len(authority_failures)
+            checkpoint()
+            shot(page,"UX01_R5_gate_diagnostic")
+            raise
+        need(not calls and not [x for x in blocked[block_start:] if x[1] in PATHS or x[1].startswith("/api/mobile/")],"UX_R5_NO_BRIEFING_OR_POCKET_WRITE_DURING_CUT")
     finally:
+        page.remove_listener("requestfailed",observe_authority_failure)
         if service.process is None:
             service.start(deadlines_on=True)
+    # Re-enter through the actual protected route, which must revalidate
+    # workstation authority. No cookie, token or route-state injection.
     set_browser_network_state(cdp,page,False)
     verify_profile(page,"owner",base,"UX_R5_AFTER_REAL_RESTART")
-    expect(viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)).to_contain_text("Synchronisation · 1 action",timeout=15000)
     need(read_queue()==seed["queue"],"UX_R5_RECONNECT_PENDING_UNCHANGED_NO_DUPLICATION")
-    need(not calls and not [x for x in blocked[block_start:] if x[1] in PATHS or x[1].startswith("/api/mobile/")],"UX_R5_NO_BRIEFING_OR_POCKET_WRITE")
+    page.goto(front+"/dashboard",wait_until="domcontentloaded")
+    expect(page).to_have_url(re.compile(r"^http://127[.]0[.]0[.]1:5173/dashboard$"),timeout=90000)
+    expect(page.get_by_role("button",name="Ouvrir CrownBot",exact=True)).to_be_visible(timeout=90000)
+    verify_profile(page,"owner",base,"UX_R5_RECOVERY_PROFILE")
+    need(not calls,"UX_R5_RECOVERY_NO_IMPLICIT_BRIEFING")
+    # Actual authorized four-read briefing after the full outage, including
+    # the existing independent DB/HTTP oracle.
+    briefing(page,"owner","r5_recovery",base,calls,responses,blocked,errors)
+    calls.clear();responses.clear()
+    expect(slot.locator("[data-offline-queue-viewer]")).to_be_visible(timeout=15000)
+    expect(viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)).to_contain_text("Synchronisation · 1 action",timeout=15000)
+    need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_AFTER_REENTRY")
+    need(not [x for x in blocked[block_start:] if x[1] in PATHS or x[1].startswith("/api/mobile/")],"UX_R5_NO_BRIEFING_OR_POCKET_WRITE")
     need(snapshot()==baseline,"UX_R5_DB_UNCHANGED")
     shot(page,"UX01_R5_reconnected_pending")
     # Explicit fixture cleanup, never mistaken for successful synchronization.
@@ -727,7 +771,7 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
     expect(viewer).to_have_count(0,timeout=15000)
     verify_profile(page,"owner",base,"UX_R5_DESKTOP_SESSION_AFTER_FIXTURE_CLEANUP")
     need(snapshot()==baseline,"UX_R5_FINAL_DB_UNCHANGED")
-    report["uxR5Scope"]="Real isolated API stop/restart; real browser GET failure and recovery; synthetic non-authenticating IndexedDB scope fixture, real MobileStorage queue methods; desktop refresh presence checked before/after; pending entry preserved, not replayed; no Pocket pairing or mutation proof."
+    report["uxR5Scope"]="Separate advisory offline signal with reachable authority, then real API outage with mandatory workstation fail-closed Hub, actual authenticated protected route reentry and four GET briefing; synthetic IndexedDB fixture retained, not replayed; no Pocket pairing or mutation proof."
     checkpoint()
 
 
@@ -943,7 +987,7 @@ try:
                                     need(not calls,"LOGIN_OWNER_RELOAD_NO_IMPLICIT_BRIEFING")
                                     briefing(page,label,"reload",base,calls,responses,blocked,errors)
                                     ux_connectivity(ctx,page,base,calls,blocked)
-                                    ux_transport_nonempty(ctx,page,base,calls,blocked,service)
+                                    ux_transport_nonempty(ctx,page,base,calls,responses,blocked,errors,service)
                                     ux_a11y_themes(ctx,page,base,calls,blocked)
                                 logout(ctx,page,label,base,calls)
                             report["browser"].setdefault("lifecycle",[]).extend(lifecycle)
@@ -954,7 +998,7 @@ try:
                             ctx.close()
                 finally:
                     browser.close()
-            need(len(report["browser"]["scenarios"])==5,"LOGIN_ALL_FIVE_BRIEFINGS")
+            need(len(report["browser"]["scenarios"])==6,"LOGIN_ALL_SIX_BRIEFINGS_INCLUDING_RECOVERY")
         finally:
             vite.terminate()
             try:vite.wait(timeout=10)
