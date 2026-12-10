@@ -237,6 +237,14 @@ with database.SessionLocal() as db:
     job(pb,ab,lb,S.READY)
     for owner in (owner_id,foreign_id):
         db.add(models.CabinetConfig(owner_id=owner,nom_cabinet="Synthetic CB04",nom_praticien="Synthetic owner",is_initialized=True))
+    # Two distinct legitimate product branches: a new cabinet may register its
+    # very first workstation automatically; an existing cabinet requires
+    # explicit enrollment. Seed only a synthetic historical foreign station
+    # row; no credential for this row is retained or injected into a browser.
+    db.add(models.WorkstationMode(
+        employer_id=foreign_id,token_hash=hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
+        default_experience=None,mode_revision=0,last_seen_at=datetime.utcnow(),
+        updated_by_user_id=foreign_id))
     db.commit()
 
 flags=("CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED","CROWN_BOT_GUIDED_NLU_ENABLED",
@@ -339,7 +347,7 @@ def check_lab(r,counts,unassigned,remakes,label):
 from contextlib import ExitStack
 from playwright.sync_api import sync_playwright, expect
 report["verdict"]="RED"
-report["browser"]={"scope":"Actual main.tsx/App.tsx, LoginPage, ProtectedRoute, WorkstationModeGate, Hub and Header; real HTTP; no cookie/token/storage injection; no response mocks; headless lab, lifespan off; deadline DDL lab only","scenarios":[],"screenshots":[]}
+report["browser"]={"scope":"Actual main.tsx/App.tsx, LoginPage, ProtectedRoute, WorkstationModeGate, Hub and Header; first station auto-registration and existing-cabinet re-enrollment; real HTTP; no cookie/token/storage injection; no response mocks; headless lab, lifespan off; deadline DDL lab only","scenarios":[],"screenshots":[]}
 evidence=root/"browser-evidence"
 evidence.mkdir()
 front="http://127.0.0.1:5173"
@@ -424,11 +432,20 @@ def verify_profile(page,label,base):
     p=page.evaluate("""async base=>{const r=await fetch(base+'/api/auth/me',{credentials:'include',cache:'no-store'});const p=await r.json();return {status:r.status,id:p.id,tenant:p.employer_id??p.id,role:p.role}}""",base)
     aid,tenant,role=actors[label]
     need(p=={"status":200,"id":aid,"tenant":tenant,"role":role},"LOGIN_"+label+"_PROFILE")
+def workstation_count(tenant):
+    with oracle_session() as db:
+        return db.query(models.WorkstationMode).filter_by(employer_id=tenant,revoked_at=None).count()
+
 def login(ctx,page,label,base,calls,enroll=False):
     stage("LOGIN_"+label+"_FORM")
     wait_login(page)
     need(page.evaluate("()=>!localStorage.getItem('token')&&!localStorage.getItem('refresh_token')"),"LOGIN_"+label+"_NO_PRESEEDED_TOKEN")
     need(not calls,"LOGIN_"+label+"_NO_PREAUTH_BRIEFING")
+    tenant=actors[label][1]
+    prior=workstation_count(tenant)
+    need(prior==(0 if label=="owner" else 1),"LOGIN_"+label+"_EXPECTED_STATION_HISTORY")
+    if label in ("owner","foreign"):
+        need("dc_workstation" not in auth_cookies(ctx,base),"LOGIN_"+label+"_FRESH_BROWSER")
     response=submit(page,label,password)
     need(response.status==200,"LOGIN_"+label+"_HTTP_200")
     if enroll:
@@ -448,6 +465,9 @@ def login(ctx,page,label,base,calls,enroll=False):
     cookies=auth_cookies(ctx,base)
     need(all(cookies.get(n,{}).get("httpOnly") for n in ("access_token","refresh_token","dc_workstation")),"LOGIN_"+label+"_SERVER_COOKIES")
     verify_profile(page,label,base)
+    need(workstation_count(tenant)==prior+(1 if label in ("owner","foreign") else 0),"LOGIN_"+label+"_SERVER_STATION_REGISTRATION")
+    if label=="owner":
+        need(not enroll,"LOGIN_FIRST_WORKSTATION_AUTO_REGISTERED")
     need(not calls,"LOGIN_"+label+"_NO_IMPLICIT_BRIEFING")
 
 def briefing(page,label,tag,base,calls,responses,blocked,errors):
@@ -547,7 +567,7 @@ try:
                                 expect(page.get_by_text("Email ou mot de passe incorrect",exact=True)).to_be_visible()
                                 need(not auth_cookies(ctx,base).get("access_token") and not calls,"LOGIN_WRONG_PASSWORD_NO_SESSION")
                             for n,label in enumerate(group):
-                                login(ctx,page,label,base,calls,enroll=n==0)
+                                login(ctx,page,label,base,calls,enroll=label=="foreign")
                                 briefing(page,label,"initial",base,calls,responses,blocked,errors)
                                 if label=="owner":
                                     calls.clear();responses.clear()
