@@ -1,0 +1,312 @@
+name: LOT05 R33 Windows native ACL equivalence microbenchmark
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-acl-native-bench.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-acl-native-bench
+  cancel-in-progress: false
+jobs:
+  native-acl-probe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exact HEAD and pinned existing ACL implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "48e7854ab08637b7c14ac2f06e948bc285686462"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-acl-native-bench.yml"
+          test "$(git hash-object backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
+          test ! -e lab/r33_acl_native_bench.py
+          cat > lab/r33_acl_native_bench.py <<'PY'
+          """Native ACL equivalence probe, synthetic GitHub Windows LAB only."""
+          import ctypes as C
+          from ctypes import wintypes as W
+          import os,stat,sys,time,statistics,subprocess,tempfile,shutil
+          from pathlib import Path
+          from backend.services import windows_pair_acl_lab as acl
+          
+          P=C.c_void_p
+          D=W.DWORD
+          B=W.BOOL
+          K=C.WinDLL("kernel32",use_last_error=True)
+          A=C.WinDLL("advapi32",use_last_error=True)
+          def bind(dll,name,result,*args):
+              f=getattr(dll,name); f.restype=result; f.argtypes=args
+              return f
+          current=bind(K,"GetCurrentProcess",W.HANDLE)
+          close=bind(K,"CloseHandle",B,W.HANDLE)
+          free=bind(K,"LocalFree",P,P)
+          drive_type=bind(K,"GetDriveTypeW",W.UINT,W.LPCWSTR)
+          volume=bind(K,"GetVolumeInformationW",B,W.LPCWSTR,W.LPWSTR,D,C.POINTER(D),C.POINTER(D),C.POINTER(D),W.LPWSTR,D)
+          attrs=bind(K,"GetFileAttributesW",D,W.LPCWSTR)
+          open_token=bind(A,"OpenProcessToken",B,W.HANDLE,D,C.POINTER(W.HANDLE))
+          token_info=bind(A,"GetTokenInformation",B,W.HANDLE,D,P,D,C.POINTER(D))
+          named=bind(A,"GetNamedSecurityInfoW",D,W.LPWSTR,D,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
+          valid_sd=bind(A,"IsValidSecurityDescriptor",B,P)
+          control=bind(A,"GetSecurityDescriptorControl",B,P,C.POINTER(W.WORD),C.POINTER(D))
+          valid_acl=bind(A,"IsValidAcl",B,P)
+          acl_info=bind(A,"GetAclInformation",B,P,P,D,D)
+          get_ace=bind(A,"GetAce",B,P,D,C.POINTER(P))
+          valid_sid=bind(A,"IsValidSid",B,P)
+          sid_len=bind(A,"GetLengthSid",D,P)
+          equal=bind(A,"EqualSid",B,P,P)
+          sid_from_string=bind(A,"ConvertStringSidToSidW",B,W.LPCWSTR,C.POINTER(P))
+          class AclSize(C.Structure):
+              _fields_=[("count",D),("used",D),("free",D)]
+          class AceHeader(C.Structure):
+              _fields_=[("kind",C.c_ubyte),("flags",C.c_ubyte),("size",W.WORD)]
+          def need(value,label):
+              if not value: raise ValueError("NATIVE_"+label)
+          def read_identity():
+              handle=W.HANDLE()
+              need(open_token(current(),8,C.byref(handle)),"TOKEN")
+              try:
+                  size=D()
+                  token_info(handle,1,None,0,C.byref(size))
+                  need(C.get_last_error()==122 and 0<size.value<=65536,"TOKEN_SIZE")
+                  buf=C.create_string_buffer(size.value)
+                  need(token_info(handle,1,C.cast(buf,P),size.value,C.byref(size)),"TOKEN_USER")
+                  sid=P.from_buffer(buf).value
+                  need(sid and valid_sid(sid),"TOKEN_SID")
+                  n=sid_len(sid)
+                  need(8<=n<=68,"TOKEN_SID_SIZE")
+                  copied=C.create_string_buffer(C.string_at(sid,n))
+                  return copied
+              finally:
+                  need(close(handle),"TOKEN_CLOSE")
+          def sid_literal(value):
+              p=P()
+              need(sid_from_string(value,C.byref(p)),"SID_LITERAL")
+              return p
+          def owner_allowed(owner,user,admins):
+              return bool(owner and valid_sid(owner) and (equal(owner,user) or equal(owner,admins)))
+          def native_paths(code,paths):
+              # The exact existing Python tree traversal and root guard are reused.
+              # Only this one static PowerShell ACL inspection is replaced in the probe.
+              need(all(x in code for x in ("CHECK_FILESYSTEM","CHECK_ROOT_INHERITANCE","CHECK_RULES","CHECK_OWNER")),"STATIC_CONTRACT")
+              need(1<=len(paths)<=acl.MAX_ENTRIES,"COUNT")
+              root=acl._root(paths[0])
+              disk=root.anchor
+              fs=C.create_unicode_buffer(32)
+              need(drive_type(disk)==3 and volume(disk,None,0,None,None,None,fs,len(fs)) and fs.value=="NTFS","FILESYSTEM")
+              user_buf=read_identity()
+              user=C.cast(user_buf,P)
+              admins=sid_literal("S-1-5-32-544")
+              try:
+                  for idx,path in enumerate(paths):
+                      p=str(path)
+                      flags=attrs(p)
+                      need(flags!=0xffffffff and not flags&0x400,"ATTRIBUTES")
+                      owner=P(); dacl=P(); sd=P()
+                      rc=named(p,1,0x5,C.byref(owner),None,C.byref(dacl),None,C.byref(sd))
+                      try:
+                          need(rc==0 and sd.value and valid_sd(sd),"READ_SD")
+                          flags2=W.WORD(); revision=D()
+                          need(control(sd,C.byref(flags2),C.byref(revision)),"SD_CONTROL")
+                          need(idx!=0 or flags2.value&0x1000,"ROOT_INHERITANCE")
+                          need(flags2.value&0x4 and dacl.value and valid_acl(dacl),"DACL")
+                          info=AclSize()
+                          need(acl_info(dacl,C.byref(info),C.sizeof(info),2),"ACL_INFO")
+                          need(0<info.count<=65535 and 8<=info.used<=65535,"EMPTY_OR_INVALID_DACL")
+                          for i in range(info.count):
+                              ace=P()
+                              need(get_ace(dacl,i,C.byref(ace)) and ace.value,"ACE")
+                              need(dacl.value+8<=ace.value<=dacl.value+info.used-8,"ACE_BOUNDS")
+                              header=AceHeader.from_address(ace.value)
+                              # Fail closed for any non-simple-allow ACE, including object,
+                              # callback, deny and unrecognized types. No ACL interpretation cache.
+                              need(header.kind==0 and 16<=header.size<=info.used-(ace.value-dacl.value),"ACE_TYPE_SIZE")
+                              sid=ace.value+8
+                              subcount=C.c_ubyte.from_address(sid+1).value
+                              need(subcount<=15 and 8+4*subcount<=header.size-8 and valid_sid(sid),"ACE_SID")
+                              need(sid_len(sid)==8+4*subcount and equal(sid,user),"FOREIGN_ACE")
+                          need(owner_allowed(owner,user,admins),"OWNER")
+                      finally:
+                          if sd.value: need(not free(sd),"SD_FREE")
+              finally:
+                  need(not free(admins),"SID_FREE")
+          def candidate(root):
+              original=acl._powershell
+              try:
+                  acl._powershell=native_paths
+                  acl.assert_private_tree(root)
+              finally:
+                  acl._powershell=original
+          def elapsed(fn):
+              t=time.perf_counter_ns(); fn(); return (time.perf_counter_ns()-t)//1000
+          def bench(label,fn,n):
+              xs=[elapsed(fn) for _ in range(n)]
+              median=int(statistics.median(xs))
+              print(f"R33_ACL_BENCH case={label} n={n} median_us={median} min_us={min(xs)} max_us={max(xs)}",flush=True)
+              return median
+          def refused(fn):
+              try: fn()
+              except (ValueError,OSError,subprocess.SubprocessError): return
+              raise AssertionError("R33_ACL_UNEXPECTED_ALLOW")
+          def parity(root,label):
+              refused(lambda:acl.assert_private_tree(root))
+              refused(lambda:candidate(root))
+              print("R33_ACL_NEGATIVE_PASS "+label,flush=True)
+          def ps(code,path):
+              acl._powershell(code,[path])
+          CREATE_FILE_ACL=r"""
+          $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+          $stage='FIXTURE'
+          $a=New-Object Security.AccessControl.FileSecurity
+          $a.SetOwner($sid)
+          $a.SetAccessRuleProtection($true,$false)
+          $r=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow')
+          $a.AddAccessRule($r)
+          """
+          APPLY_FILE=r"""
+          [System.IO.File]::SetAccessControl([string]$paths[0],$a)
+          Write-Output OK
+          """
+          def restore_file(p):
+              ps(CREATE_FILE_ACL+APPLY_FILE,p)
+          def check_mutation(root,p,label,extra):
+              try:
+                  ps(CREATE_FILE_ACL+extra+APPLY_FILE,p)
+                  parity(root,label)
+              finally:
+                  restore_file(p)
+              candidate(root)
+          def worker(root):
+              need(os.environ.get("GITHUB_ACTIONS")=="true" and os.name=="nt","LAB")
+              acl._root(root)
+              base=bench("powershell_noop",lambda:acl._powershell("Write-Output OK",[root]),2)
+              results=[]
+              for total in (1,31,151):
+                  for i in range(len(list(root.iterdir())),total-1):
+                      (root/f"fixture-{i:03d}.txt").write_bytes(b"synthetic")
+                  old=bench(f"legacy_{total}",lambda:acl.assert_private_tree(root),2)
+                  new=bench(f"native_{total}",lambda:candidate(root),5)
+                  results.append((old,new))
+              p=root/"fixture-000.txt"
+              # Positive protected file, inherited children, and normal root.
+              restore_file(p)
+              acl.assert_private_tree(root);candidate(root)
+              print("R33_ACL_POSITIVE_PARITY_PASS",flush=True)
+              link=root/"hardlink.txt"
+              os.link(p,link)
+              try: parity(root,"HARDLINK")
+              finally: link.unlink()
+              target=root/"target";target.mkdir()
+              junction=root/"junction"
+              try:
+                  r=subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(target)],
+                      capture_output=True,text=True,timeout=30)
+                  need(r.returncode==0 and junction.lstat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT,"JUNCTION_FIXTURE")
+                  parity(root,"REPARSE")
+              finally:
+                  if os.path.lexists(junction): os.rmdir(junction)
+                  target.rmdir()
+              check_mutation(root,p,"FOREIGN_ALLOW",r"""
+          $foreign=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+          $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($foreign,'ReadAttributes','Allow')))
+          """)
+              check_mutation(root,p,"SELF_DENY",r"""
+          $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'ReadData','Deny')))
+          """)
+              check_mutation(root,p,"EMPTY_DACL",r"""
+          $a.RemoveAccessRuleSpecific($r)
+          """)
+              # Actual root inheritance negative on an otherwise empty synthetic root.
+              for child in root.iterdir(): child.unlink()
+              try:
+                  ps(r"""
+          $stage='FIXTURE'
+          $a=[System.IO.Directory]::GetAccessControl([string]$paths[0])
+          $a.SetAccessRuleProtection($false,$false)
+          [System.IO.Directory]::SetAccessControl([string]$paths[0],$a)
+          Write-Output OK
+          """,root)
+                  parity(root,"ROOT_INHERITANCE")
+              finally:
+                  acl.protect_new_root(root)
+              # Owner rule is tested independently with actual Windows SID comparison.
+              # Changing the live owner to an arbitrary SID is not attempted.
+              user_buf=read_identity();user=C.cast(user_buf,P)
+              admins=sid_literal("S-1-5-32-544");foreign=sid_literal("S-1-5-32-545")
+              try:
+                  need(owner_allowed(user,user,admins) and owner_allowed(admins,user,admins)
+                       and not owner_allowed(foreign,user,admins) and not owner_allowed(None,user,admins),"OWNER_POLICY")
+              finally:
+                  need(not free(admins) and not free(foreign),"OWNER_FREE")
+              print("R33_ACL_OWNER_POLICY_PASS",flush=True)
+              refused(lambda:candidate(root/"missing"))
+              candidate(root)
+              print("R33_ACL_ROOT_GUARD_AND_READBACK_PASS",flush=True)
+              # Probe goal: at least 5x median improvement in all three synthetic sizes,
+              # after parity checks; not a product SLO or full runtime qualification.
+              need(all(old>=5*max(new,1) for old,new in results),"SPEEDUP")
+              print("R33_ACL_NATIVE_BENCH_GATE_PASS",flush=True)
+          def launch():
+              need(os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true","LAB")
+              base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+              roots=[]
+              try:
+                  for prefix in ("dc-j41-win-acl-bench-","dc-j41-win-acl-home-"):
+                      p=Path(tempfile.mkdtemp(prefix=prefix,dir=base)).resolve(strict=True)
+                      roots.append(p);acl.protect_new_root(p)
+                  root,home=roots
+                  keep=("SystemRoot","WINDIR","SystemDrive","PATH","PATHEXT","COMSPEC")
+                  env={k:os.environ[k] for k in keep if k in os.environ}
+                  env.update({k:str(home) for k in ("HOME","USERPROFILE","APPDATA","LOCALAPPDATA","TEMP","TMP","DIGITALCROWN_CONFIG_DIR","DIGITALCROWN_LOG_DIR")})
+                  env.update(GITHUB_ACTIONS="true",RUNNER_TEMP=str(base),ENVIRONMENT="e2e_install_rehearsal",
+                             PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",PYTHONPATH=str(Path.cwd()))
+                  p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker",str(root)],env=env,timeout=1800)
+                  need(p.returncode==0,"WORKER")
+              finally:
+                  for p in roots:
+                      acl._root(p)
+                      shutil.rmtree(p)
+                      need(not p.exists(),"CLEANUP")
+                  print("R33_ACL_BENCH_CLEANUP_PASS",flush=True)
+          if __name__=="__main__":
+              try:
+                  if len(sys.argv)==3 and sys.argv[1]=="worker": worker(Path(sys.argv[2]))
+                  else: launch()
+              except BaseException as exc:
+                  import traceback,re
+                  print("R33_ACL_SAFE_ERROR "+type(exc).__name__,flush=True)
+                  for f in traceback.extract_tb(exc.__traceback__):
+                      if Path(f.filename).name in ("r33_acl_native_bench.py","windows_pair_acl_lab.py"):
+                          print(f"R33_ACL_SAFE_FRAME {Path(f.filename).name} {f.lineno}",flush=True)
+                  if re.fullmatch(r"(?:NATIVE|R33_ACL|WINPAIR)_[A-Z_]+",str(exc)):
+                      print("R33_ACL_SAFE_REASON "+str(exc),flush=True)
+                  sys.exit(1)
+          PY
+          python -B -c "import ast,pathlib; ast.parse(pathlib.Path('lab/r33_acl_native_bench.py').read_text(encoding='utf-8'))"
+          echo R33_ACL_EXACT_DELTA_AND_SYNTAX_PASS
+      - name: Native Windows benchmark and negative controls
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PYTHONPATH = (Get-Location).Path
+          try {
+            python -B lab/r33_acl_native_bench.py
+            if ($LASTEXITCODE -ne 0) { throw 'ACL_BENCH_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if (Test-Path -LiteralPath 'lab/r33_acl_native_bench.py') { Remove-Item -LiteralPath 'lab/r33_acl_native_bench.py' -Force }
+          }
