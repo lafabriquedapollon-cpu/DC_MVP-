@@ -595,6 +595,106 @@ def ux_connectivity(ctx,page,base,calls,blocked):
     shot(page,"UX01_online")
     need(True,"UX01_ONLINE_EMPTY_QUEUE_HIDDEN")
 
+
+def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
+    """CB04 desktop queue visibility, not Pocket pairing/replay qualification."""
+    stage("UX01_R5_REAL_TRANSPORT_NONEMPTY")
+    baseline=snapshot()
+    calls.clear()
+    block_start=len(blocked)
+    viewer=page.locator("[data-offline-queue-viewer]")
+    panel=page.get_by_role("region",name="Briefing du jour",exact=True)
+    slot=panel.locator("[data-offline-queue-briefing-slot]")
+    cdp=ctx.new_cdp_session(page)
+    cdp.send("Network.enable")
+    set_browser_network_state(cdp,page,False)
+    expect(viewer).to_have_count(0)
+    verify_profile(page,"owner",base,"UX_R5_BEFORE_CUT")
+    # Seed the real queue via its public storage contract in this disposable
+    # browser only. Invalid, non-authenticating Pocket fixture; desktop
+    # session remains the actual authenticated cookie session. No mobile
+    # write is allowed by observe_context. Do not claim pairing or replay.
+    seed=page.evaluate("""async base=>{
+      const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');
+      if(await s.getCredentials() || (await s.getActionQueue()).length)
+        throw new Error('R5 fixture storage not empty');
+      await s.saveCredentials({
+        publicId:'0123456789abcdef',
+        masterKey:Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join(''),
+        access_token:'CB04-LAB-INVALID',refresh_token:'CB04-LAB-INVALID',
+        device_id:crypto.randomUUID(),api_base_url:base});
+      const id=await s.enqueueAction(base+'/api/mobile/appointments/999999999/status','PATCH',{status:'CONFIRMED'});
+      const queue=await s.getActionQueue();
+      if(queue.length!==1 || queue[0].id!==id) throw new Error('R5 seed mismatch');
+      return {id,queue};
+    }""",base)
+    def read_queue():
+        return page.evaluate("""async()=>{const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');return await s.getActionQueue()}""")
+    need(len(seed["queue"])==1 and read_queue()==seed["queue"],"UX_R5_REAL_STORAGE_ONE_PENDING")
+    # Stop the isolated API listener rather than abort/mock a browser route.
+    # Vite and the disposable DB stay running. The browser's read-only GET
+    # must now actually fail; a live socket and an authenticated GET bracket it.
+    try:
+        stopped=service.stop()
+        need(stopped is not None and service.process is None,"UX_R5_API_PROCESS_STOPPED")
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            need(probe.connect_ex(("127.0.0.1",service.port))!=0,"UX_R5_TCP_LISTENER_CLOSED")
+        failed=[]
+        def observe_failure(req):
+            if req.url==base+"/api/auth/me?cb04_ux_r5=1":
+                failed.append(req.failure)
+        page.on("requestfailed",observe_failure)
+        try:
+            result=page.evaluate("""async base=>{
+              try {const r=await fetch(base+'/api/auth/me?cb04_ux_r5=1',
+                {credentials:'include',cache:'no-store',signal:AbortSignal.timeout(8000)});
+                return {failed:false,status:r.status};}
+              catch(e){return {failed:true,kind:e.name};}
+            }""",base)
+            need(result.get("failed") is True and result.get("kind")=="TypeError","UX_R5_BROWSER_HTTP_TRANSPORT_FAILED")
+            # Flush browser events without any response injection.
+            page.wait_for_timeout(100)
+            need(len(failed)==1 and isinstance(failed[0],str) and "ERR_CONNECTION_REFUSED" in failed[0],"UX_R5_BROWSER_CONNECTION_REFUSED")
+        finally:
+            page.remove_listener("requestfailed",observe_failure)
+        set_browser_network_state(cdp,page,True)
+        expect(slot.locator("[data-offline-queue-viewer]")).to_be_visible(timeout=15000)
+        collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
+        expect(collapsed).to_contain_text("Hors ligne · 1 action")
+        need(read_queue()==seed["queue"],"UX_R5_QUEUE_PRESERVED_DURING_CUT")
+        shot(page,"UX01_R5_cut_pending")
+        collapsed.click()
+        expect(viewer.get_by_text("PATCH",exact=True)).to_be_visible()
+        expect(viewer.get_by_text("status",exact=True)).to_be_visible()
+        shot(page,"UX01_R5_cut_expanded")
+        viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True).click()
+    finally:
+        if service.process is None:
+            service.start(deadlines_on=True)
+    set_browser_network_state(cdp,page,False)
+    verify_profile(page,"owner",base,"UX_R5_AFTER_REAL_RESTART")
+    expect(viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)).to_contain_text("Synchronisation · 1 action",timeout=15000)
+    need(read_queue()==seed["queue"],"UX_R5_RECONNECT_PENDING_UNCHANGED_NO_DUPLICATION")
+    need(not calls and not [x for x in blocked[block_start:] if x[1] in PATHS or x[1].startswith("/api/mobile/")],"UX_R5_NO_BRIEFING_OR_POCKET_WRITE")
+    need(snapshot()==baseline,"UX_R5_DB_UNCHANGED")
+    shot(page,"UX01_R5_reconnected_pending")
+    # Explicit fixture cleanup, never mistaken for successful synchronization.
+    page.evaluate("""async id=>{const {MobileStorage:s}=await import('/src/services/zka/MobileStorage.ts');
+      await s.removeActionFromQueue(id);
+      if((await s.getActionQueue()).length) throw new Error('R5 cleanup mismatch');
+      await s.clearCredentials();
+    }""",seed["id"])
+    need(not read_queue(),"UX_R5_FIXTURE_QUEUE_CLEANED")
+    set_browser_network_state(cdp,page,True)
+    set_browser_network_state(cdp,page,False)
+    expect(viewer).to_have_count(0,timeout=15000)
+    verify_profile(page,"owner",base,"UX_R5_DESKTOP_SESSION_AFTER_FIXTURE_CLEANUP")
+    need(snapshot()==baseline,"UX_R5_FINAL_DB_UNCHANGED")
+    report["uxR5Scope"]="Real isolated API stop/restart; real browser GET failure and recovery; synthetic non-authenticating Pocket queue fixture via MobileStorage; pending entry preserved, not replayed; no Pocket pairing or mutation proof."
+    checkpoint()
+
+
 def logout(ctx,page,label,base,calls):
     stage("LOGIN_"+label+"_LOGOUT")
     trigger=page.locator('button[title="Déconnexion"]')
@@ -682,6 +782,7 @@ try:
                                     need(not calls,"LOGIN_OWNER_RELOAD_NO_IMPLICIT_BRIEFING")
                                     briefing(page,label,"reload",base,calls,responses,blocked,errors)
                                     ux_connectivity(ctx,page,base,calls,blocked)
+                                    ux_transport_nonempty(ctx,page,base,calls,blocked,service)
                                 logout(ctx,page,label,base,calls)
                             report["browser"].setdefault("lifecycle",[]).extend(lifecycle)
                             report["browser"].setdefault("blockedUnrelatedWrites",[]).extend(sorted(set(blocked)))
