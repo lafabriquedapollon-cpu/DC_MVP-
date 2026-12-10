@@ -18,6 +18,15 @@ export const Header = ({ isCrownBotOpen=false, crownBotUnreadCount=0, onToggleCr
   const [connectHub,setConnectHub]=useState<ConnectHubPayload>({total:0,requires_attention:0,items:[],delivery_semantics:'source_state_only'});
   const [showNotifs,setShowNotifs]=useState(false); const [showLogoutConfirm,setShowLogoutConfirm]=useState(false); const {user}=useAuthStore(); const notifRef=useRef<HTMLDivElement>(null);
   const logoutDialogRef=useRef<HTMLDialogElement>(null);
+  const logoutTriggerRef=useRef<HTMLButtonElement>(null);
+  const logoutCancelRef=useRef<HTMLButtonElement>(null);
+  const dismissLogoutConfirm=()=>{
+    // Close while still attached to the DOM, releasing native modal inertness
+    // before restoring focus explicitly to the invoking control.
+    logoutDialogRef.current?.close();
+    logoutTriggerRef.current?.focus({preventScroll:true});
+    setShowLogoutConfirm(false);
+  };
   useEffect(()=>{
     if(!showLogoutConfirm)return;
     const dialog=logoutDialogRef.current;
@@ -25,6 +34,7 @@ export const Header = ({ isCrownBotOpen=false, crownBotUnreadCount=0, onToggleCr
     // Native modal top layer escapes the workspace/header stacking contexts
     // and prevents the Crown Bot dock from intercepting confirmation clicks.
     dialog.showModal();
+    logoutCancelRef.current?.focus({preventScroll:true});
     return()=>{if(dialog.open)dialog.close();};
   },[showLogoutConfirm]);
   useEffect(()=>{const handleClickOutside=(event:MouseEvent)=>{if(notifRef.current&&!notifRef.current.contains(event.target as Node))setShowNotifs(false)};document.addEventListener('mousedown',handleClickOutside);return()=>document.removeEventListener('mousedown',handleClickOutside)},[]);
@@ -101,7 +111,7 @@ export const Header = ({ isCrownBotOpen=false, crownBotUnreadCount=0, onToggleCr
         <div className="mt-3 pt-3 border-t border-border-main flex items-end justify-between gap-3 px-1"><span className="text-[10px] font-semibold leading-relaxed text-text-muted max-w-[15rem]">Ces alertes sont affichées dans l’application ; aucun message externe n’est confirmé.</span>{hasAccess(user, "accounting")&&<Link to="/accounting?tab=treasury" onClick={()=>setShowNotifs(false)} className="shrink-0 text-[9px] font-black text-primary hover:opacity-80">Trésorerie</Link>}</div>
       </div>}</div>
     </div><div className="hidden lg:block w-px h-6 bg-border-main mx-2"/><div className="hidden lg:flex items-center gap-4"><div className="text-right hidden lg:block"><p data-testid="shared-header-cabinet-name" className="text-sm font-black text-primary leading-none tracking-tight font-outfit">{cabinetName}</p><p className="text-[10px] font-bold text-text-muted mt-1 uppercase tracking-tighter">{user?.nom_complet||(user?.role==='SECRETAIRE'?'Assistante':'Praticien')}</p></div><div className="w-11 h-11 rounded-elite-sm bg-card-bg border border-border-main flex items-center justify-center text-primary shadow-elite transition-elite hover:scale-105"><UserCircle size={24}/></div></div>
-    <button onClick={()=>setShowLogoutConfirm(true)} className="ml-0 lg:ml-2 p-2.5 text-text-muted hover:text-red-600 hover:bg-red-500/10 rounded-elite-sm transition-elite group" title="Déconnexion"><LogOut size={20} className="group-hover:scale-110 transition-elite"/></button>
-    {showLogoutConfirm&&<dialog ref={logoutDialogRef} aria-labelledby="logout-confirm-title" aria-describedby="logout-confirm-description" onCancel={event=>{event.preventDefault();setShowLogoutConfirm(false);}} className="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[calc(100dvh_-_2rem)] overflow-y-auto bg-card-bg text-main border border-border-main rounded-3xl p-6 shadow-elite backdrop:bg-black/60 backdrop:backdrop-blur-sm animate-in zoom-in-95 duration-200"><div className="flex flex-col items-center text-center"><div className="w-16 h-16 rounded-full bg-red-500/10 flex items-center justify-center text-red-500 mb-4"><LogOut size={32}/></div><h3 id="logout-confirm-title" className="text-xl font-black text-main mb-2">Déconnexion</h3><p id="logout-confirm-description" className="text-sm font-bold text-text-muted mb-6">Êtes-vous sûr de vouloir vous déconnecter de votre session ? Les modifications non enregistrées seront perdues.</p><div className="flex w-full gap-3"><button autoFocus onClick={()=>setShowLogoutConfirm(false)} className="flex-1 py-3 rounded-xl border border-border-main font-bold text-text-muted hover:text-main hover:bg-main/5 transition-elite">Annuler</button><button onClick={()=>{setShowLogoutConfirm(false);handleLogout()}} className="flex-1 py-3 rounded-xl bg-red-500 text-white font-black shadow-lg shadow-red-500/20 hover:bg-red-600 transition-elite">Confirmer</button></div></div></dialog>}
+    <button ref={logoutTriggerRef} onClick={()=>setShowLogoutConfirm(true)} className="ml-0 lg:ml-2 p-2.5 text-text-muted hover:text-red-600 hover:bg-red-500/10 rounded-elite-sm transition-elite group" title="Déconnexion"><LogOut size={20} className="group-hover:scale-110 transition-elite"/></button>
+    {showLogoutConfirm&&<dialog ref={logoutDialogRef} aria-labelledby="logout-confirm-title" aria-describedby="logout-confirm-description" onCancel={event=>{event.preventDefault();dismissLogoutConfirm();}} className="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-sm max-h-[calc(100dvh_-_2rem)] overflow-y-auto bg-card-bg text-main border border-border-main rounded-3xl p-6 shadow-elite backdrop:bg-black/60 backdrop:backdrop-blur-sm animate-in zoom-in-95 duration-200"><div className="flex flex-col items-center text-center"><div className="w-16 h-16 rounded-full bg-red-500/10 flex items-center justify-center text-red-500 mb-4"><LogOut size={32}/></div><h3 id="logout-confirm-title" className="text-xl font-black text-main mb-2">Déconnexion</h3><p id="logout-confirm-description" className="text-sm font-bold text-text-muted mb-6">Êtes-vous sûr de vouloir vous déconnecter de votre session ? Les modifications non enregistrées seront perdues.</p><div className="flex w-full gap-3"><button ref={logoutCancelRef} onClick={dismissLogoutConfirm} className="flex-1 py-3 rounded-xl border border-border-main font-bold text-text-muted hover:text-main hover:bg-main/5 transition-elite focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Annuler</button><button onClick={()=>{setShowLogoutConfirm(false);handleLogout()}} className="flex-1 py-3 rounded-xl bg-red-500 text-white font-black shadow-lg shadow-red-500/20 hover:bg-red-600 transition-elite focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Confirmer</button></div></div></dialog>}
   </header>;
 };
