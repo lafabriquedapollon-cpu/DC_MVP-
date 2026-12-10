@@ -1,0 +1,374 @@
+name: LOT05 R33 in-flight mobile signature and native WAL capture LAB
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-mobile-concurrent.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-mobile-concurrent
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "ba69089d0822d45e1efef5412b24860a5bf16bb5"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-mobile-concurrent.yml"
+          cat > lab/r33_mobile_concurrent_ci.py <<'PY'
+          import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
+          from pathlib import Path
+          from contextlib import closing,ExitStack,contextmanager
+          import asyncio
+          from concurrent.futures import ThreadPoolExecutor
+          def need(ok,label):
+              if not ok: raise AssertionError("R33_ARCHIVE_"+label)
+          @contextmanager
+          def local_asgi_loop():
+              # CPython on Windows creates an internal loopback socketpair when
+              # constructing the event loop. Establish only that infrastructure
+              # before installing the unchanged network audit hook and importing app.
+              loop=asyncio.new_event_loop()
+              ready=threading.Event()
+              def run():
+                  asyncio.set_event_loop(loop)
+                  try:
+                      loop.call_soon(ready.set)
+                      loop.run_forever()
+                  finally:
+                      loop.run_until_complete(loop.shutdown_asyncgens())
+                      loop.run_until_complete(loop.shutdown_default_executor())
+                      loop.close()
+                      asyncio.set_event_loop(None)
+              thread=threading.Thread(target=run,name="r33-asgi-loop",daemon=True)
+              thread.start()
+              try:
+                  need(ready.wait(10),"LOOP_READY")
+                  yield loop
+              finally:
+                  loop.call_soon_threadsafe(loop.stop)
+                  thread.join(30)
+                  need(not thread.is_alive() and loop.is_closed(),"LOOP_CLEANUP")
+          def worker():
+              from lab.lot05_r22_iam import guard
+              root=guard()
+              with local_asgi_loop() as loop:
+                  exercise_http(root,loop)
+              print("R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS",flush=True)
+          def exercise_http(root,loop):
+              import base64,io,uuid,json
+              from datetime import datetime,timedelta
+              from PIL import Image,ImageDraw
+              from lab.lot05_r22_iam import network_guard
+              attempts=network_guard()
+              from backend.main import app,_license_cache
+              from backend import database,models
+              from backend.routers import mobile
+              from backend.services.backup_runtime_boundary_lab import RehearsalRuntimeBoundary,FLAG,HTTP_FLAG
+              from backend.services.backup_pair_lab import _open_db
+              from backend.core.key_material import sqlcipher_passphrase
+              from backend.scripts.ci_v15_lot04_j4a_receipts import _make_user,_make_patient
+              from backend.services.daily_scheduler import create_rehearsal_backup_boundary
+              import httpx,fitz
+              # Legacy signature path is relative. All writes must stay inside disposable root.
+              os.chdir(root)
+              source=root/"fresh-rehearsal.db"
+              media=root/"rehearsal-media"
+              key=sqlcipher_passphrase()
+              orig=media/"archives"/"r33-mobile"
+              orig.mkdir(parents=True,exist_ok=False)
+              img=Image.new("RGBA",(96,64),(255,255,255,0))
+              ImageDraw.Draw(img).line([(8,40),(25,10),(45,50),(80,20)],fill=(0,0,0,255),width=4)
+              buf=io.BytesIO()
+              img.save(buf,format="PNG")
+              signature="data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode("ascii")
+              with fitz.open() as pdf:
+                  pdf.new_page().insert_text((72,72),"SYNTHETIC UNSIGNED")
+                  unsigned=pdf.tobytes()
+              digest=hashlib.sha256(unsigned).hexdigest()
+              files=[]
+              with database.SessionLocal() as db:
+                  a=_make_user(db,"r33-mobile-a@example.invalid")
+                  a.license_expires_at=datetime.utcnow()+timedelta(days=30)
+                  ids=[]
+                  tokens=[]
+                  for owner,label in ((a,"A"),):
+                      p=_make_patient(db,owner.id,"MOBILE"+label)
+                      db.add(models.CabinetConfig(owner_id=owner.id,nom_cabinet="SYNTHETIC"))
+                      d=uuid.uuid4().hex
+                      db.add(models.MobilePairedDevice(device_id=d,user_id=owner.id,employer_id=owner.id,
+                          client_public_key_hex="04"+"0"*128,refresh_jti=uuid.uuid4().hex))
+                      tokens.append(mobile._create_mobile_jwt(owner.id,"DENTISTE",owner.id,d))
+                      fp=orig/(label+".pdf")
+                      fp.write_bytes(unsigned)
+                      files.append(fp)
+                      record=models.DocumentArchive(patient_id=p.id,uploaded_by_id=owner.id,
+                          document_type=models.DocumentType.DEVIS,filename=fp.name,original_filename=fp.name,
+                          document_group_id=uuid.uuid4().hex,file_path="static/"+fp.relative_to(media).as_posix(),file_hash=digest,
+                          file_size=len(unsigned),clinical_data={"items":[{"acte":"SYNTHETIC","dent":"11","prix_unitaire":100.0}]})
+                      db.add(record);db.flush()
+                      ids.append((owner.id,record.id))
+                  db.commit()
+              database.engine.dispose()
+              (aid,adoc),=ids
+              def rows():
+                  with closing(_open_db(source,key)) as c:
+                      return c.execute("SELECT id,file_path,file_hash,file_size,clinical_data,is_latest_version,document_group_id FROM document_archives ORDER BY id").fetchall()
+              def signatures():
+                  return sorted((root/"static"/"uploads"/"signatures").glob("*.png"))
+              before=rows()
+              need(len(before)==1 and all(p.read_bytes()==unsigned for p in files),"BASELINE_DOCS")
+              def unchanged():
+                  return rows()==before and not signatures() and all(p.is_file() and p.read_bytes()==unsigned for p in files)
+              def req(doc,token=None,body=None):
+                  headers={"Authorization":"Bearer "+token} if token else {}
+                  async def invoke():
+                      async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://testserver",trust_env=False) as client:
+                          return await client.post(f"/api/mobile/documents/{doc}/sign",headers=headers,json={"signature_base64":signature if body is None else body})
+                  return asyncio.run_coroutine_threadsafe(invoke(),loop).result(timeout=90)
+              need(not app.dependency_overrides,"NO_OVERRIDES")
+              os.environ[FLAG]="1"
+              os.environ[HTTP_FLAG]="1"
+              rt=RehearsalRuntimeBoundary()
+              try:
+                  with rt.protect_http_sessions():
+                      from backend.services import backup_service,backup_pair_lab as pair,offline_backup_runtime_lab as offline
+                      from lab.lot05_r30_reference_contract import references
+                      from lab.lot05_r29_convergence import new_root,transfer_root
+                      from lab.lot05_j44full_windows_envelope import environment,digest as oracle_digest
+                      import secrets
+                      from sqlalchemy import event
+                      from concurrent.futures import ThreadPoolExecutor
+                      need(req(adoc,tokens[0],"not-a-png").status_code==422 and unchanged(),"WARM_UP")
+                      with closing(_open_db(source,key)) as conn:
+                          cabinet,=conn.execute("SELECT id FROM cabinet_configs").fetchone()
+                          need(conn.execute("PRAGMA journal_mode").fetchone()==("wal",),"NATIVE_WAL")
+                      os.environ.update(DC_R28_PRESERVATION_LAB="1",DC_R30_REFERENCES_LAB="1",DC_R30B_DOCUMENT_CONTEXT_LAB="1",DC_R33_MOBILE_RESTORE_LAB="1")
+                      refs0,files0=references(source,media,key)
+                      need(refs0["b.mobile_devis"]==1 and refs0["b.mobile_signed"]==0,"UNSIGNED_ORACLE")
+                      transfer=transfer_root()
+                      target_root=None
+                      try:
+                          code=secrets.token_hex(32)
+                          os.environ.update(DC_R30C_RECOVERY_LAB="1",DC_R29_ENVELOPE_LAB="1",
+                                            DC_R29_TRANSFER=str(transfer),DC_R29_RECOVERY_CODE=code,
+                                            DC_R33_WAL_CAPTURE_LAB="1",DC_R33_EXTERNAL_PROOF="1",DC_R33_PUBLICATION_LAB="1")
+                          ready,release,committed,finish,entered=(threading.Event() for _ in range(5))
+                          observed={}
+                          sessions=[]
+                          def before_commit(session):
+                              # Real product flush and commit, no dependency override or mocked writes.
+                              session.flush()
+                              signed=[d for d in session.identity_map.values()
+                                      if isinstance(d,models.DocumentArchive) and (d.clinical_data or {}).get("patient_signature_v1")]
+                              if not signed:
+                                  return
+                              need(not sessions and len(signed)==1 and session.get_bind() is not database.engine,"SIGN_SESSION")
+                              sessions.append(session)
+                              ready.set()
+                              need(release.wait(60),"SIGN_RELEASE")
+                          def after_commit(session):
+                              if sessions and session is sessions[0]:
+                                  committed.set()
+                                  need(finish.wait(60),"COMMIT_RELEASE")
+                          def capture():
+                              entered.set()
+                              need(committed.is_set() and finish.is_set(),"CAPTURE_AFTER_COMMIT")
+                              need(req(adoc,tokens[0]).status_code==503,"CAPTURE_REJECT")
+                              schema,rows_before=offline.inventory(source,key,check_scope=False)
+                              refs,files_before=references(source,media,key)
+                              need(refs["b.mobile_devis"]==2 and refs["b.mobile_signed"]==1,"CAPTURE_SIGNED")
+                              with closing(_open_db(source,key)) as conn:
+                                  need(conn.execute("SELECT count(*) FROM audit_logs WHERE action='MOBILE_PATIENT_SIGNATURE_RECORDED' AND resource_id=?",(str(adoc),)).fetchone()==(1,),"CAPTURE_AUDIT")
+                              observed.update(schema=schema,rows=rows_before,refs=refs,files=files_before,
+                                              source_hash=pair.archive._sha256(source))
+                              return backup_service.BackupService.backup_active_database()
+                          boundary=create_rehearsal_backup_boundary(rt,capture,drain_timeout=90)
+                          event.listen(database.SessionLocal,"before_commit",before_commit)
+                          event.listen(database.SessionLocal,"after_commit",after_commit)
+                          try:
+                              with ThreadPoolExecutor(max_workers=2) as pool:
+                                  writer=pool.submit(req,adoc,tokens[0])
+                                  backup=None
+                                  try:
+                                      need(ready.wait(60),"SIGN_READY")
+                                      # SQL not committed, files already staged by the real archive writer.
+                                      need(rows()==before and len(pair._inventory(media))==len(files0)+2,"PRECOMMIT_STATE")
+                                      backup=pool.submit(boundary.run_once)
+                                      with rt.gate._cv:
+                                          need(rt.gate._cv.wait_for(lambda:rt.gate._capture,timeout=15),"CAPTURE_DRAIN")
+                                          need(bool(rt.gate._leases) and not entered.is_set(),"CAPTURE_WAIT")
+                                      denied=req(adoc,tokens[0])
+                                      need(denied.status_code==503 and denied.json()["detail"]=="R33_HTTP_CAPTURE_BUSY","SECOND_SIGN_DRAIN")
+                                      need(rows()==before and not entered.is_set() and not any(transfer.iterdir()),"NO_EARLY_CAPTURE")
+                                      print("R33_ARCHIVE_MOBILE_PRECOMMIT_DRAIN_PASS",flush=True)
+                                      release.set()
+                                      need(committed.wait(45),"SIGN_COMMIT")
+                                      need(len(rows())==2 and not entered.is_set(),"POSTCOMMIT_DRAIN")
+                                      with closing(_open_db(source,key)) as conn:
+                                          need(conn.execute("SELECT count(*) FROM audit_logs WHERE action='MOBILE_PATIENT_SIGNATURE_RECORDED' AND resource_id=?",(str(adoc),)).fetchone()==(1,),"AUDIT_AT_COMMIT")
+                                      print("R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS",flush=True)
+                                      finish.set()
+                                      response=writer.result(timeout=90)
+                                      need(response.status_code==200 and response.json().get("signed") is True,"SIGN_RESPONSE")
+                                      result=backup.result(timeout=1200)
+                                  finally:
+                                      release.set()
+                                      finish.set()
+                          finally:
+                              event.remove(database.SessionLocal,"before_commit",before_commit)
+                              event.remove(database.SessionLocal,"after_commit",after_commit)
+                          need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["lab_envelope_verified"] is True
+                               and all(result.get(k) is False for k in ("cabinet_backup_verified","apply_permitted","boot_permitted","identity_activation")),"REAL_CAPTURE")
+                          schema,rows_before,refs,files_before=(observed[k] for k in ("schema","rows","refs","files"))
+                          with closing(_open_db(source,key)) as conn:
+                              need(conn.execute("PRAGMA journal_mode").fetchone()==("wal",),"WAL_MODE_PRESERVED")
+                          offline._sidecars(source)
+                          need(pair.archive._sha256(source)==observed["source_hash"],"WAL_BYTES_PRESERVED")
+                          print("R33_ARCHIVE_MOBILE_CONCURRENT_WAL_CAPTURE_PASS",flush=True)
+                          target_root=new_root("dc-j41-win-r22-r28-r30-c-final-target-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-target-")
+                          env=environment(target_root,False)
+                          if os.name!="nt":
+                              for n in ("data","rehearsal-media","runtime","home"): (target_root/n).chmod(0o700)
+                          receipt={"cabinet_id":cabinet,"pair_id":result["pair"],"pair_sha256":result["checksum"],
+                                   "oracle":oracle_digest([schema,rows_before,refs,files_before])}
+                          p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r33_mobile_restore",str(transfer)],env=env,
+                                           input=json.dumps({"receipt":receipt,"code":code}),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                          marker="R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS"
+                          for line in p.stderr.splitlines():
+                              if re.fullmatch(r"R33_ARCHIVE_SAFE_(?:ERROR [A-Za-z_][A-Za-z_0-9]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_MOBILE_[A-Z_]+)",line): print(line,file=sys.stderr,flush=True)
+                          need(p.returncode==0 and p.stdout.splitlines().count(marker)==1,"INDEPENDENT")
+                          print(marker,flush=True)
+                          snapshot=rows()
+                          need(req(adoc,tokens[0]).status_code==409 and req(response.json()["document_id"],tokens[0]).status_code==409
+                               and rows()==snapshot,"REPLAY")
+                          database.engine.dispose()
+                          print("R33_ARCHIVE_MOBILE_POSTCAPTURE_REPLAY_REFUSED_PASS",flush=True)
+                      finally:
+                          for n in ("DC_R30C_RECOVERY_LAB","DC_R29_ENVELOPE_LAB","DC_R29_TRANSFER","DC_R29_RECOVERY_CODE","DC_R33_WAL_CAPTURE_LAB","DC_R33_EXTERNAL_PROOF","DC_R33_PUBLICATION_LAB"):
+                              os.environ.pop(n,None)
+                          for directory in (target_root,transfer):
+                              if directory is not None:
+                                  shutil.rmtree(directory)
+                                  need(not directory.exists(),"SECONDARY_CLEANUP")
+                      need(offline.inventory(source,key,check_scope=False)==(schema,rows_before)
+                           and references(source,media,key)==(refs,files_before) and not attempts,"SOURCE_UNCHANGED")
+                      print("R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS",flush=True)
+              finally:
+                  os.environ.pop(HTTP_FLAG,None)
+                  os.environ.pop(FLAG,None)
+                  database.engine.dispose()
+
+          def launch():
+              from lab.lot05_j44full_windows_envelope import environment
+              need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
+              root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))).resolve(strict=True)
+              try:
+                  if os.name=="nt":
+                      from backend.services.windows_pair_acl_lab import protect_new_root
+                      protect_new_root(root)
+                  env=environment(root,True)
+                  if os.name!="nt":
+                      for name in ("data","rehearsal-media","runtime","home"): (root/name).chmod(0o700)
+                  p=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                  marker="FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0"
+                  need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
+                  print(marker,flush=True)
+                  p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
+                  expected=["R33_ARCHIVE_MOBILE_PRECOMMIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_CONCURRENT_WAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_POSTCAPTURE_REPLAY_REFUSED_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  observed=[x for x in p.stdout.splitlines() if x in expected]
+                  for x in observed: print(x,flush=True)
+                  witness="R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS"
+                  for x in p.stdout.splitlines():
+                      if x==witness: print(x,flush=True)
+                  if p.returncode==0: need(p.stdout.splitlines().count(witness)==1,"EXTERNAL_WITNESS")
+                  for x in p.stderr.splitlines():
+                      if re.fullmatch(r"(?:R33_ARCHIVE|R27)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_(?:ARCHIVE|MOBILE)_[A-Z_]+)",x): print(x,flush=True)
+                  need(p.returncode==0 and observed==expected,"WORKER")
+              finally:
+                  shutil.rmtree(root)
+                  need(not root.exists(),"CLEANUP")
+                  print("R33_ARCHIVE_CLEANUP_PASS",flush=True)
+          if __name__=="__main__":
+              try:
+                  if sys.argv[1:]==["worker"]: worker()
+                  elif len(sys.argv)==1: launch()
+                  else: raise AssertionError("R33_ARCHIVE_ARGS")
+              except BaseException as e:
+                  import traceback
+                  for f in traceback.extract_tb(e.__traceback__):
+                      n=Path(f.filename).name
+                      if re.fullmatch(r"[a-z_0-9]+\.py",n): print("R33_ARCHIVE_SAFE_FRAME "+n+" "+str(f.lineno),file=sys.stderr,flush=True)
+                  print("R33_ARCHIVE_SAFE_ERROR "+type(e).__name__,file=sys.stderr,flush=True)
+                  if re.fullmatch(r"R33_ARCHIVE_[A-Z_]+",str(e)): print("R33_ARCHIVE_SAFE_REASON "+str(e),file=sys.stderr,flush=True)
+                  sys.exit(1)
+          PY
+          python -m py_compile lab/r33_mobile_concurrent_ci.py lab/lot05_r30_reference_contract.py lab/lot05_r33_mobile_restore.py backend/services/backup_entry_pair_lab.py
+          echo R33_ARCHIVE_EXACT_DELTA_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.r33_mobile_concurrent_ci
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.r33_mobile_concurrent_ci
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
