@@ -68,9 +68,24 @@ def test_bad_storage_fails_closed():
 
 
 def test_cabinet_day_boundary_not_utc_calendar_day():
+    # Fixed IANA offset: the oracle must not assume a future political timezone rule.
+    zone = ZoneInfo("Etc/GMT-1")
     now = datetime(2026, 12, 10, 22, 30, tzinfo=timezone.utc)
-    assert classify(datetime(2026, 12, 10, 22, 59), now=now) == "due_today"
-    assert classify(datetime(2026, 12, 10, 23, 0), now=now) == "upcoming"
+    assert zone.utcoffset(now) == timedelta(hours=1)
+    assert classify(datetime(2026, 12, 10, 22, 59, 59, 999999), now=now, zone=zone) == "due_today"
+    assert classify(datetime(2026, 12, 10, 23, 0), now=now, zone=zone) == "upcoming"
+
+
+def test_casablanca_local_midnight_from_iana_rules():
+    # The actual cabinet's civil midnight is defined in the configured IANA zone.
+    midnight = datetime(2026, 12, 11, 0, 0, tzinfo=ZONE)
+    boundary = midnight.astimezone(timezone.utc)
+    now = boundary - timedelta(minutes=30)
+    before = (boundary - timedelta(microseconds=1)).replace(tzinfo=None)
+    after = boundary.replace(tzinfo=None)
+    assert now.astimezone(ZONE).date().isoformat() == "2026-12-10"
+    assert classify(before, now=now) == "due_today"
+    assert classify(after, now=now) == "upcoming"
 
 
 def test_clock_representation_does_not_change_result():
