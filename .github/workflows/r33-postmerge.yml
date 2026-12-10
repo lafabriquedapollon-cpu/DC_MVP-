@@ -1,0 +1,91 @@
+name: R33-INT-01 postmerge G5 and G6 exact main (LAB only)
+on:
+  push:
+    branches: [qualification/lot05-r33-postmerge-20261210]
+    paths:
+      - .github/workflows/r33-postmerge.yml
+permissions:
+  contents: read
+jobs:
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 181d50a84e4cca28b03e919a99c6489828a7daa6
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exact merged checkout and qualification-only workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "181d50a84e4cca28b03e919a99c6489828a7daa6"
+          test "$(git rev-parse HEAD^{tree})" = "2ed72de3c9e45d50bb99bddfc926e761ee64ab7e"
+          test "$(git rev-parse HEAD^1)" = "7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          test "$(git rev-parse HEAD^2)" = "f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34"
+          test "$(git rev-parse "$GITHUB_SHA^")" = "181d50a84e4cca28b03e919a99c6489828a7daa6"
+          test "$(git diff --name-only HEAD "$GITHUB_SHA")" = ".github/workflows/r33-postmerge.yml"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          python -m py_compile lab/lot05_r33_int01_g5.py lab/lot05_r33_int01_g6.py
+          echo R33_POSTMERGE_EXACT_MAIN_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-g5-venv-XXXXXXXX")"
+          ns="dc-g5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g5
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g6
+          git diff --exit-code
+          echo R33_POSTMERGE_LINUX_PASS
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-g5-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g5
+            if ($LASTEXITCODE -ne 0) { throw 'G5_WINDOWS_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g6
+            if ($LASTEXITCODE -ne 0) { throw 'G6_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+            Write-Host 'R33_POSTMERGE_WINDOWS_PASS'
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+          }
