@@ -1,4 +1,4 @@
-name: LOT05 R33 Windows native ACL equivalence microbenchmark
+name: LOT05 R33 Windows native ACL R3 remaining controls
 on:
   push:
     branches: [review/lot05-r33-convergence-20261209]
@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "79a29ffe5db333db26c81c41173043f7a4f9a0c6"
+          test "$(git rev-parse HEAD^)" = "02d5fb6366a16aec387fad38e73ec1cb70557cc8"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-acl-native-bench.yml"
           test "$(git hash-object backend/services/windows_pair_acl_lab.py)" = "fe7155762331280a5d02d63ecf38c4d5d1b9524f"
           test ! -e lab/r33_acl_native_bench.py
@@ -197,59 +197,47 @@ jobs:
               candidate(root)
           def worker(root):
               need(os.environ.get("GITHUB_ACTIONS")=="true" and os.name=="nt","LAB")
-              acl._root(root)
-              base=bench("powershell_noop",lambda:acl._powershell("Write-Output OK",[root]),2)
-              results=[]
-              for total in (1,31,151):
-                  for i in range(len(list(root.iterdir())),total-1):
-                      (root/f"fixture-{i:03d}.txt").write_bytes(b"synthetic")
-                  old=bench(f"legacy_{total}",lambda:acl.assert_private_tree(root),2)
-                  new=bench(f"native_{total}",lambda:candidate(root),5)
-                  results.append((old,new))
-              p=root/"fixture-000.txt"
-              # Positive protected file, inherited children, and normal root.
-              restore_file(p)
-              acl.assert_private_tree(root);candidate(root)
-              print("R33_ACL_POSITIVE_PARITY_PASS",flush=True)
-              link=root/"hardlink.txt"
-              os.link(p,link)
-              try: parity(root,"HARDLINK")
-              finally: link.unlink()
-              target=root/"target";target.mkdir()
-              junction=root/"junction"
+              root=acl._root(root)
+              need(not any(root.iterdir()),"TARGET_EMPTY")
+              # Reuse R2 positive and five negative proofs at the unchanged native
+              # implementation. Only finish the refused-fixture cleanup and remaining
+              # root/owner/guard checks; no repeat of the successful timing campaign.
+              p=root/"disposable-empty-dacl.txt"
+              p.write_bytes(b"synthetic")
               try:
-                  r=subprocess.run([os.environ["COMSPEC"],"/d","/c","mklink","/J",str(junction),str(target)],
-                      capture_output=True,text=True,timeout=30)
-                  need(r.returncode==0 and junction.lstat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT,"JUNCTION_FIXTURE")
-                  parity(root,"REPARSE")
+                  ps(CREATE_FILE_ACL+"$a.RemoveAccessRuleSpecific($r)\n"+APPLY_FILE,p)
+                  parity(root,"EMPTY_DACL")
               finally:
-                  if os.path.lexists(junction): os.rmdir(junction)
-                  target.rmdir()
-              check_mutation(root,p,"FOREIGN_ALLOW",r"""
-          $foreign=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
-          $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($foreign,'ReadAttributes','Allow')))
-          """)
-              check_mutation(root,p,"SELF_DENY",r"""
-          $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'ReadData','Deny')))
-          """)
-              check_mutation(root,p,"EMPTY_DACL",r"""
-          $a.RemoveAccessRuleSpecific($r)
-          """)
-              # Actual root inheritance negative on an otherwise empty synthetic root.
-              for child in root.iterdir(): child.unlink()
+                  # The intentionally empty DACL denies ordinary access, including
+                  # the .NET restoration path. Delete only this ephemeral fixture
+                  # using the attested parent's DELETE_CHILD right, never repair
+                  # arbitrary ACLs or touch any real data.
+                  need(p.parent==root and p.name=="disposable-empty-dacl.txt","CLEANUP_SCOPE")
+                  p.unlink()
+                  need(not os.path.lexists(p),"EMPTY_DACL_CLEANUP")
+              acl.assert_private_tree(root);candidate(root)
+              print("R33_ACL_EMPTY_DACL_CLEANUP_PASS",flush=True)
+              # No files remain. Verify the actual root inheritance refusal, not just
+              # any generic failure. Keep the original root protection routine.
+              need(not any(root.iterdir()),"ROOT_FIXTURE_EMPTY")
               try:
                   ps(r"""
           $stage='FIXTURE'
           $a=[System.IO.Directory]::GetAccessControl([string]$paths[0])
           $a.SetAccessRuleProtection($false,$false)
           [System.IO.Directory]::SetAccessControl([string]$paths[0],$a)
+          $observed=[System.IO.Directory]::GetAccessControl([string]$paths[0])
+          if ($observed.AreAccessRulesProtected) { throw 'FIXTURE_NOT_UNPROTECTED' }
           Write-Output OK
           """,root)
-                  parity(root,"ROOT_INHERITANCE")
+                  refused(lambda:acl.assert_private_tree(root))
+                  try: candidate(root)
+                  except ValueError as exc:
+                      need(str(exc)=="NATIVE_ROOT_INHERITANCE","ROOT_REFUSAL_REASON")
+                  else: raise AssertionError("R33_ACL_ROOT_INHERITANCE_ALLOWED")
+                  print("R33_ACL_NEGATIVE_PASS ROOT_INHERITANCE",flush=True)
               finally:
                   acl.protect_new_root(root)
-              # Owner rule is tested independently with actual Windows SID comparison.
-              # Changing the live owner to an arbitrary SID is not attempted.
               user_buf=read_identity();user=C.cast(user_buf,P)
               admins=sid_literal("S-1-5-32-544");foreign=sid_literal("S-1-5-32-545")
               try:
@@ -259,12 +247,15 @@ jobs:
                   need(not free(admins) and not free(foreign),"OWNER_FREE")
               print("R33_ACL_OWNER_POLICY_PASS",flush=True)
               refused(lambda:candidate(root/"missing"))
+              child=acl.mkdir_private_child(root,"child-proof")
+              try:
+                  p=child/"fixture.txt";p.write_bytes(b"synthetic")
+                  acl.assert_private_tree(root);candidate(root)
+              finally:
+                  shutil.rmtree(child)
               candidate(root)
               print("R33_ACL_ROOT_GUARD_AND_READBACK_PASS",flush=True)
-              # Probe goal: at least 5x median improvement in all three synthetic sizes,
-              # after parity checks; not a product SLO or full runtime qualification.
-              need(all(old>=5*max(new,1) for old,new in results),"SPEEDUP")
-              print("R33_ACL_NATIVE_BENCH_GATE_PASS",flush=True)
+              print("R33_ACL_REMAINING_CONTROLS_PASS",flush=True)
           def launch():
               need(os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true","LAB")
               base=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -297,7 +288,7 @@ jobs:
                   for f in traceback.extract_tb(exc.__traceback__):
                       if Path(f.filename).name in ("r33_acl_native_bench.py","windows_pair_acl_lab.py"):
                           print(f"R33_ACL_SAFE_FRAME {Path(f.filename).name} {f.lineno}",flush=True)
-                  if re.fullmatch(r"(?:NATIVE|R33_ACL|WINPAIR)_[A-Z_]+",str(exc)):
+                  if re.fullmatch(r"(?:NATIVE|R33_ACL|WINPAIR)_[A-Z_]+|WINPAIR_ACL_REFUSED rc=-?\d+ WINPAIR_DIAG (?:unavailable|stage=[A-Z_]{1,32} type=[A-Za-z0-9_]{1,80} category=[A-Za-z0-9_]{1,48} hresult=-?\d{1,10})",str(exc)):
                       print("R33_ACL_SAFE_REASON "+str(exc),flush=True)
                   sys.exit(1)
           PY
