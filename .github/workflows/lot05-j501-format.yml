@@ -1,7 +1,7 @@
-name: LOT05 J5-01D final empty and populated pair rollback
+name: LOT05 J5-01 postmerge exact main
 on:
   push:
-    branches: [qualification/lot05-j5-01-format-20261210]
+    branches: [qualification/lot05-j501-postmerge-20261210]
     paths:
       - .github/workflows/lot05-j501-format.yml
       - lab/lot05_j501_format.py
@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 25bd0aec27309227724b48dc8ceca1fc6ba33997
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-python@v5
@@ -37,7 +37,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          echo "J501_POSTMERGE_SOURCE=25bd0aec27309227724b48dc8ceca1fc6ba33997"
           base=181d50a84e4cca28b03e919a99c6489828a7daa6
           git merge-base --is-ancestor "$base" HEAD
           test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py backend/services/guided_restore_worker.py backend/services/offline_restore_human_lab.py lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py)"
