@@ -350,7 +350,10 @@ public static class CB03NativeInput {
       item.j4Geometry=await notices.evaluate(e=>{const p=e.closest('[aria-busy]');return {height:e.getBoundingClientRect().height,readingHeight:p.clientHeight,scrollMax:p.scrollHeight-p.clientHeight};});
       check('j4_compact_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
       check('j4_compact_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
-      if(factor===2)check('j4_zoom_200_inline_cards',item.compactCards.length===3&&item.compactCards.every(c=>c.inline));
+      if(factor===2){
+        check('j4_zoom_200_inline_cards',item.compactCards.length===3&&item.compactCards.every(c=>c.inline));
+        check('j4_zoom_200_r5_no_scroll_regression',item.j4Geometry.scrollMax<=622&&item.j4Geometry.readingHeight>=180);
+      }
       console.log('CB04_NATIVE_J4_COMPACT '+stage+' '+JSON.stringify({cards:item.compactCards,geometry:item.j4Geometry}));
       const seen=waiting.getByRole('button',{name:'Marquer vu : Rendez-vous en salle d’attente',exact:true});
       const hide=debts.getByRole('button',{name:'Masquer : Patients avec impayé',exact:true});

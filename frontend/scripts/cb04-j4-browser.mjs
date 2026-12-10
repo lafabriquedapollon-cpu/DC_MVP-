@@ -150,6 +150,13 @@ try{
      item.compactCards=await groups.evaluateAll(es=>es.map(e=>{const copy=e.querySelector('[data-cb04-notice-copy]'),actions=e.querySelector('[data-cb04-notice-actions]');if(!copy||!actions)throw Error('Missing notification layout');const r=e.getBoundingClientRect(),c=copy.getBoundingClientRect(),a=actions.getBoundingClientRect(),s=getComputedStyle(e),available=e.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight);return {name:e.getAttribute('aria-label'),width:r.width,height:r.height,available,copyHeight:c.height,actionHeight:a.height,inline:a.left>=c.right-1&&a.top<c.bottom&&a.bottom>c.top,overlap:Math.min(c.right,a.right)-Math.max(c.left,a.left)>1&&Math.min(c.bottom,a.bottom)-Math.max(c.top,a.top)>1,overflow:e.scrollWidth>e.clientWidth+1||copy.scrollWidth>copy.clientWidth+1||actions.scrollWidth>actions.clientWidth+1};}));
      check('notification_copy_and_actions_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
      check('notification_actions_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
+     // R5 exact-HEAD measured scroll: 825 at 640x450; 343 at 390x844; 131 at 1280x900.
+     if(m.w===640){
+       check('short_viewport_inline_cards',item.compactCards.every(c=>c.inline));
+       check('short_viewport_scroll_gain_48',825-item.geometry.scrollMax>=48);
+     }
+     if(m.w===390)check('narrow_viewport_no_scroll_regression',item.geometry.scrollMax<=343);
+     if(m.w===1280)check('wide_r5_no_scroll_regression',item.geometry.scrollMax<=131);
      console.log('CB04_J4_COMPACT '+name+' '+JSON.stringify(item.compactCards));
      if(m.w===1280){
        // R3.1 measured notification region 412 CSS px and scrollMax 363 at both themes.

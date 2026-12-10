@@ -157,7 +157,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
         {notificationOptIn&&!busy&&notifications.length===0&&<p className="text-xs">Aucune notification affichée. Actualisez pour consulter les données autorisées.</p>}
         {notificationOptIn&&!busy&&notifications.length>0&&<div data-cb04-notice-grid className="grid items-start gap-2" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))'}}>
         {notifications.map(notice=><div key={notice.kind} role="group" aria-label={NOTICE_LABELS[notice.kind]} className="min-w-0 rounded-md border border-border-main p-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <div data-cb04-notice-copy className="min-w-0 flex-[1_1_12rem] space-y-1">
+          <div data-cb04-notice-copy className="min-w-0 flex-[1_1_10rem] space-y-1">
           <p className="text-sm font-semibold break-words">{NOTICE_LABELS[notice.kind]} : {notice.count}</p>
           <p className="text-xs text-slate-600 dark:text-slate-300 break-words">Source : {TITLES[NOTICE_SOURCES[notice.kind]]} · <time dateTime={notice.asOf}>{notice.asOf}</time> · {notice.marker==='seen'?'Vu':'Nouveau'}</p>
           </div>
