@@ -1,0 +1,224 @@
+name: LOT05 R33 FUE-G candidate paired TCP browser independent recovery
+on:
+  push:
+    branches: [review/lot05-r33-convergence-20261209]
+    paths:
+      - .github/workflows/lot05-r33-fue-g.yml
+permissions:
+  contents: read
+concurrency:
+  group: lot05-r33-fue-g
+  cancel-in-progress: false
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        suite: [mobile-p3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+      R33_SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify exact candidate delta and syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "d0a283c7a27d05d7bf0c76defe3ae8ee91e83b87"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-fue-g.yml"
+          test "$(git rev-parse HEAD^^)" = "1c2edc7bf4b08df4211ec6dc0f736ac539d5f63e"
+          test "$(git diff --name-only HEAD^^ HEAD^)" = "lab/lot05_r33_fue_g.py"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "be1827a30972ac7a692edfc9c9311a906b9763b3"
+
+          python -m py_compile lab/lot05_r33_fue_g.py lab/lot05_r30_reference_contract.py lab/lot05_r33_mobile_restore.py backend/services/backup_entry_pair_lab.py
+          python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
+          python -m py_compile lab/lot05_r33_convergence.py lab/lot05_r33_publication.py
+          echo R33_ARCHIVE_EXACT_DELTA_PASS
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '24'
+      - name: Build isolated browser fixture
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in frontend/scripts/r33-fue-fixture.tsx frontend/scripts/r33-fue-fixture.html frontend/r33-fue.config.ts frontend/scripts/r33-fue-driver.mjs; do test ! -e "$f"; done
+          cat > frontend/scripts/r33-fue-fixture.tsx <<'TS'
+          import React,{useEffect,useState} from 'react';
+          import {createRoot} from 'react-dom/client';
+          import {SignatureModal} from '../src/features/mobile/Dashboard/components/SignatureModal';
+          import {MobileStorage,type ZKACredentials} from '../src/services/zka/MobileStorage';
+          import {mobileFetch} from '../src/services/zka/mobileFetch';
+          import {CryptoService} from '../src/services/zka/CryptoService';
+          type Fixture={patient:number;document:number;creds:ZKACredentials};
+          const w=window as Window & {__R33_FUE?:Fixture};
+          const f=w.__R33_FUE;delete w.__R33_FUE;
+          if(location.hostname!=='127.0.0.1'||!f||f.creds.api_base_url!==location.origin) throw Error('LAB_GUARD');
+          const fixture=f;
+          function App(){
+           const [docs,setDocs]=useState<any[]>([]),[selected,setSelected]=useState<number|null>(null);
+           const [loading,setLoading]=useState(true),[signing,setSigning]=useState(false),[status,setStatus]=useState('loading');
+           useEffect(()=>{void (async()=>{try{
+            await MobileStorage.saveCredentials(fixture.creds);
+            const r=await mobileFetch(location.origin+'/api/mobile/patients/'+fixture.patient+'/documents');
+            if(!r.ok)throw Error('LIST');
+            const raw=await r.json();const data=raw.payload?await CryptoService.decryptPayload(raw.payload,fixture.creds.masterKey):raw;
+            const list=data.data||data;
+            if(!Array.isArray(list)||list.length!==1||list[0].id!==fixture.document||list[0].signed)throw Error('DOC');
+            setDocs(list);setSelected(list[0].id);setStatus('ready');
+           }catch{setStatus('error')}finally{setLoading(false)}})()},[]);
+           const save=async(dataUrl:string)=>{if(selected!==fixture.document){setStatus('error');return}setSigning(true);
+            try{const r=await mobileFetch(location.origin+'/api/mobile/documents/'+selected+'/sign',{
+             method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({signature_base64:dataUrl})});
+             const body=await r.json();if(!r.ok||body.signed!==true)throw Error('SIGN');
+             setStatus('signed');setDocs([]);
+            }catch{setStatus('error')}finally{setSigning(false)}};
+           return <main data-r33-fue-state={status}><p role="status">{status==='signed'?'Document signe':status==='error'?'Operation refusee':'Devis synthetique'}</p>
+           {status!=='signed'&&<SignatureModal sigPatientName="Patient synthetique" isLoadingDocs={loading} sigDocs={docs} selectedDocId={selected}
+           setSelectedDocId={setSelected} isSigning={signing} onSaveSignature={save} onCancel={()=>setStatus('cancelled')}/>}</main>;
+          }
+          createRoot(document.getElementById('root')!).render(<App/>);
+          TS
+          cat > frontend/scripts/r33-fue-fixture.html <<'HTML'
+          <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>R33 LAB</title><style>body{font:16px system-ui;margin:20px}main{max-width:360px;margin:auto}canvas{display:block;width:320px;height:210px;background:#fff;border:1px solid #777;touch-action:none}button,select{min-height:44px;margin:6px}p{margin:8px}</style></head><body><div id="root"></div><script type="module" src="./r33-fue-fixture.tsx"></script></body></html>
+          HTML
+          cat > frontend/r33-fue.config.ts <<'TS'
+          import {defineConfig} from 'vite';
+          import react from '@vitejs/plugin-react';
+          import {resolve} from 'node:path';
+          export default defineConfig({plugins:[react()],base:'./',publicDir:false,build:{outDir:process.env.DC_FUE_BUILD,emptyOutDir:false,rollupOptions:{input:resolve('scripts/r33-fue-fixture.html')}}});
+          TS
+          cat > frontend/scripts/r33-fue-driver.mjs <<'JS'
+          import {createRequire} from 'node:module';
+          const require=createRequire(import.meta.url);
+          const {chromium}=require(process.env.PLAYWRIGHT_PATH);
+          let input='';for await(const c of process.stdin)input+=c;
+          const f=JSON.parse(input);input='';
+          let browser;let stage='LAUNCH';
+          try{
+           if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(f.origin)||f.creds.api_base_url!==f.origin)throw Error('scope');
+           browser=await chromium.launch({executablePath:process.env.CHROME,headless:true,args:['--no-sandbox','--disable-background-networking','--disable-sync','--no-first-run','--disable-component-update']});
+           const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1,serviceWorkers:'block'});
+           const refused=[];
+           await context.route('**/*',async r=>{const u=new URL(r.request().url());if(u.origin===f.origin)await r.continue();else{refused.push('EXTERNAL');await r.abort()}});
+           await context.addInitScript(v=>{window.__R33_FUE=v},{patient:f.patient,document:f.document,creds:f.creds});
+           const page=await context.newPage();
+           stage='OPEN';await page.goto(f.origin+'/_r33_fue/',{waitUntil:'domcontentloaded',timeout:30000});
+           stage='LIST';await page.locator('[data-r33-fue-state="ready"]').waitFor({timeout:30000});
+           const save=page.getByRole('button',{name:'Enregistrer',exact:true});
+           if(await save.isEnabled())throw Error('empty ink enabled');
+           const canvas=page.getByLabel('Zone de signature du patient');
+           await canvas.scrollIntoViewIfNeeded();
+           const p=await canvas.boundingBox();if(!p||p.width<200||p.height<100)throw Error('canvas');
+           stage='DRAW';await page.mouse.move(p.x+30,p.y+80);await page.mouse.down();
+           await page.mouse.move(p.x+65,p.y+30,{steps:8});await page.mouse.move(p.x+115,p.y+95,{steps:8});
+           await page.mouse.move(p.x+190,p.y+45,{steps:12});await page.mouse.up();
+           if(!await save.isEnabled())throw Error('ink disabled');
+           const result=page.waitForResponse(r=>r.url()===f.origin+'/api/mobile/documents/'+f.document+'/sign'&&r.request().method()==='POST',{timeout:90000});
+           stage='SIGN';await save.click();const response=await result;const body=await response.json();
+           await page.locator('[data-r33-fue-state="signed"]').waitFor({timeout:15000});
+           if(response.status()!==200||body.signed!==true||refused.length)throw Error('result');
+           await context.close();
+           console.log(JSON.stringify({marker:'R33_FUE_BROWSER_SIGNED',status:response.status(),body:{signed:body.signed,document_id:body.document_id}}));
+          }catch{console.error('R33_FUE_BROWSER_'+stage+'_FAILED');process.exitCode=1}
+          finally{if(browser)await browser.close()}
+          JS
+          export DC_FUE_BUILD="$RUNNER_TEMP/dc-r33-fue-build"
+          test ! -e "$DC_FUE_BUILD"
+          npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/dc-r33-fue-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          (cd frontend && ./node_modules/.bin/vite build --config r33-fue.config.ts)
+          test -f "$DC_FUE_BUILD/scripts/r33-fue-fixture.html"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          b=Path(os.environ["DC_FUE_BUILD"])
+          html=(b/"scripts/r33-fue-fixture.html").read_text(encoding="utf-8")
+          assert "../assets/" in html
+          (b/"index.html").write_text(html.replace("../assets/","./assets/"),encoding="utf-8")
+          PY
+          node --check frontend/scripts/r33-fue-driver.mjs
+          echo R33_FUE_BROWSER_BUILD_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-r33-venv-XXXXXXXX")"
+          ns="dc-r33-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          case "$R33_SUITE" in
+            mobile-p3) module=lab.lot05_r33_fue_g ;;
+            preservation-crash) module=lab.lot05_r33_convergence ;;
+            *) exit 2 ;;
+          esac
+          chrome="$(command -v google-chrome || command -v chromium || true)"
+          test -n "$chrome"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal DC_FUE_BUILD="$RUNNER_TEMP/dc-r33-fue-build" DC_FUE_NODE="$(command -v node)" DC_FUE_DRIVER="$PWD/frontend/scripts/r33-fue-driver.mjs" DC_FUE_PLAYWRIGHT="$RUNNER_TEMP/dc-r33-fue-tools/node_modules/playwright-core" DC_FUE_CHROME="$chrome" "$venv/bin/python" -B -m "$module"
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-r33-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -I -c "import sys,importlib.util; assert sys.prefix != sys.base_prefix; assert importlib.util.find_spec('pipx') is None"
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_ISOLATION_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            if ($env:R33_SUITE -eq "mobile-p3") { $module="lab.lot05_r33_fue_g" }
+            elseif ($env:R33_SUITE -eq "preservation-crash") { $module="lab.lot05_r33_convergence" }
+            else { throw "INVALID_SUITE" }
+            & $py -B -m $module
+            if ($LASTEXITCODE -ne 0) { throw 'R33_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-r33-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Host 'R33_VENV_CLEANUP_PASS'
+          }
+
+
+      - name: Remove temporary fixture sources and browser build
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in frontend/scripts/r33-fue-fixture.tsx frontend/scripts/r33-fue-fixture.html frontend/r33-fue.config.ts frontend/scripts/r33-fue-driver.mjs; do
+            if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then echo FUE_CLEANUP_TRACKED_REFUSED; exit 1; fi
+            rm -f -- "$f"
+          done
+          test -n "$RUNNER_TEMP"
+          rm -rf -- "$RUNNER_TEMP/dc-r33-fue-build" "$RUNNER_TEMP/dc-r33-fue-tools"
+          git diff --exit-code
