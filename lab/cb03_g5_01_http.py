@@ -9,8 +9,16 @@ BASE="7fabccad0eb5c75313664a1b912374055e66a833"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
-assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","backend/routers/bot_cb03_confirm_g2.py"}
+if os.getenv("DC_R33_INT01_GUARD")=="1":
+    parent="51e5c93f1ac098b7d2062c395d8427f6cf3ca889"
+    assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()==parent
+    assert subprocess.check_output(["git","rev-parse",parent+"^{tree}"],text=True).strip()=="6d67cde204ecde7337aa9bb02275cdc41a67bdc2"
+    assert set(subprocess.check_output(["git","diff","--name-only",parent,"HEAD"],text=True).splitlines())=={".github/workflows/r33-int01-cb02-j6a-http.yml",".github/workflows/r33-int01-cb02-j6b-browser.yml",".github/workflows/r33-int01-cb03-audit-01.yml",".github/workflows/r33-int01-cb03-g5-01-http.yml",".github/workflows/r33-int01-cb03-g5-01.yml",".github/workflows/r33-int01-lot05-r33-fue-g.yml","lab/cb03_audit_01_http.py","lab/cb03_g5_01_http.py"}
+    assert len(subprocess.check_output(["git","diff","--diff-filter=M","--name-only",parent,"HEAD"],text=True).splitlines())==8
+    print("R33_INT01_INTERNAL_SCOPE_PASS",flush=True)
+else:
+    assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
+    assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={"lab/cb03_g5_01_http.py",".github/workflows/cb03-g5-01-http.yml",".github/workflows/cb03-g5-01.yml","frontend/cb03-g5-01-mainlayout-lab.html","frontend/scripts/cb03-g5-01.mjs","frontend/src/components/CrownBot/CB03G501MainLayoutLab.tsx","frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","backend/routers/bot_cb03_safe_actions.py","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","backend/routers/bot_cb03_confirm_g2.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]

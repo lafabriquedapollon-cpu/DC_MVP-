@@ -1,7 +1,7 @@
 name: R33-INT-01 / cb02-j6b-browser
 on:
   push:
-    branches: [qualification/lot05-r33-int01-20261210]
+    branches: [qualification/lot05-r33-int01-r2-20261210]
     paths:
       - .github/workflows/r33-int01-cb02-j6b-browser.yml
 permissions:
@@ -21,12 +21,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "462d68876474d8f0072cd77d5c4e85f183defe12"
+          test "$(git rev-parse HEAD^)" = "51e5c93f1ac098b7d2062c395d8427f6cf3ca889"
+          test "$(git rev-parse 51e5c93f1ac098b7d2062c395d8427f6cf3ca889^{tree})" = "6d67cde204ecde7337aa9bb02275cdc41a67bdc2"
           test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^{tree})" = "b4fdbf833e0132da01227f8db297b20f44965750"
-          test "$(git rev-parse HEAD^^)" = "7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^1)" = "7913e67d0f2f8f303965111e26682eaa4df5ab33"
           test "$(git rev-parse 462d68876474d8f0072cd77d5c4e85f183defe12^2)" = "553d741a3d1184fd29d5a90931b1b647b6f1e246"
-          test "$(git diff --name-only 462d68876474d8f0072cd77d5c4e85f183defe12 HEAD | LC_ALL=C sort | tr '\n' ' ')" = ".github/workflows/r33-int01-cb02-j6a-http.yml .github/workflows/r33-int01-cb02-j6b-browser.yml .github/workflows/r33-int01-cb03-audit-01.yml .github/workflows/r33-int01-cb03-g5-01-http.yml .github/workflows/r33-int01-cb03-g5-01.yml .github/workflows/r33-int01-lot05-r33-fue-g.yml "
-          test "$(git diff --diff-filter=ACMRTUXB --name-only 462d68876474d8f0072cd77d5c4e85f183defe12 HEAD | wc -l)" -eq 6
+          test "$(git diff --name-only 51e5c93f1ac098b7d2062c395d8427f6cf3ca889 HEAD | LC_ALL=C sort | tr '\n' ' ')" = ".github/workflows/r33-int01-cb02-j6a-http.yml .github/workflows/r33-int01-cb02-j6b-browser.yml .github/workflows/r33-int01-cb03-audit-01.yml .github/workflows/r33-int01-cb03-g5-01-http.yml .github/workflows/r33-int01-cb03-g5-01.yml .github/workflows/r33-int01-lot05-r33-fue-g.yml lab/cb03_audit_01_http.py lab/cb03_g5_01_http.py "
+          test "$(git diff --diff-filter=M --name-only 51e5c93f1ac098b7d2062c395d8427f6cf3ca889 HEAD | wc -l)" -eq 8
           echo R33_INT01_EXACT_TREE_AND_DELTA_PASS
       - uses: actions/setup-python@v5
         with:
