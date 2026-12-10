@@ -122,12 +122,12 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
     setBusy(false);setResults({});setMessage('');setOpen(false);onExpandedChange?.(false);loadButton.current?.focus();
   };
   return <section aria-label="Briefing du jour" className={`${open ? "flex min-h-0 flex-1 flex-col" : "shrink-0"} min-w-0 border-b border-border-main bg-card px-3 ${open ? "py-1" : "py-2"}`}>
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-      <div className="min-w-0"><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
+    <div data-cb04-briefing-header className={`flex shrink-0 flex-wrap items-center justify-between ${open ? "gap-1" : "gap-2"}`}>
+      <div className={open ? "min-w-0 flex-[1_1_9rem]" : "min-w-0"}><h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">Briefing du jour</h4>
         <p className="text-xs text-slate-600 dark:text-slate-300">Lecture seule · données du cabinet</p></div>
-      <div className="flex flex-wrap gap-2">
+      <div className={open ? "flex max-w-full shrink-0 flex-wrap gap-1" : "flex flex-wrap gap-2"}>
         <button type="button" ref={loadButton} disabled={sessionEnded} aria-disabled={busy||sessionEnded} onClick={()=>void load()} className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60 aria-disabled:opacity-60">{open?'Actualiser':'Charger le briefing'}</button>
-        {open&&<button type="button" onClick={close} className="min-h-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Fermer le briefing</button>}
+        {open&&<button type="button" aria-label="Fermer le briefing" onClick={close} className="min-h-11 min-w-11 rounded-lg border border-border-main px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">Fermer</button>}
       </div>
     </div>
     <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>

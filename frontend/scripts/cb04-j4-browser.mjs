@@ -151,12 +151,18 @@ try{
      check('notification_copy_and_actions_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
      check('notification_actions_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
      // R5 exact-HEAD measured scroll: 825 at 640x450; 343 at 390x844; 131 at 1280x900.
+     item.briefingHeader=await briefing.locator('[data-cb04-briefing-header]').evaluate(e=>{const r=e.getBoundingClientRect(),copy=e.firstElementChild.getBoundingClientRect(),buttons=[...e.querySelectorAll('button')].map(b=>{const v=b.getBoundingClientRect();return {label:b.getAttribute('aria-label')||b.textContent,width:v.width,height:v.height,top:v.top,bottom:v.bottom,left:v.left,right:v.right};});return {height:r.height,inline:buttons.every(b=>b.left>=copy.right-1&&b.top<copy.bottom&&b.bottom>copy.top),noOverflow:e.scrollWidth<=e.clientWidth+1,targets:buttons.every(b=>b.width>=44&&b.height>=44),buttons};});
+     check('briefing_header_targets_and_no_overflow',item.briefingHeader.noOverflow&&item.briefingHeader.targets);
      if(m.w===640){
+       check('short_viewport_header_inline',item.briefingHeader.inline);
+       check('short_viewport_reading_gain_32',item.geometry.readingHeight>=153);
+       check('short_viewport_r6_scroll_gain_32',item.geometry.scrollMax<=725);
        check('short_viewport_inline_cards',item.compactCards.every(c=>c.inline));
        check('short_viewport_scroll_gain_48',825-item.geometry.scrollMax>=48);
      }
      if(m.w===390)check('narrow_viewport_no_scroll_regression',item.geometry.scrollMax<=343);
      if(m.w===1280)check('wide_r5_no_scroll_regression',item.geometry.scrollMax<=131);
+     console.log('CB04_J4_HEADER '+name+' '+JSON.stringify({header:item.briefingHeader,geometry:item.geometry}));
      console.log('CB04_J4_COMPACT '+name+' '+JSON.stringify(item.compactCards));
      if(m.w===1280){
        // R3.1 measured notification region 412 CSS px and scrollMax 363 at both themes.

@@ -350,6 +350,9 @@ public static class CB03NativeInput {
       item.j4Geometry=await notices.evaluate(e=>{const p=e.closest('[aria-busy]');return {height:e.getBoundingClientRect().height,readingHeight:p.clientHeight,scrollMax:p.scrollHeight-p.clientHeight};});
       check('j4_compact_no_overlap',item.compactCards.every(c=>!c.overlap&&!c.overflow));
       check('j4_compact_inline_when_space',item.compactCards.every(c=>c.available<352||c.inline));
+      item.briefingHeader=await briefing.locator('[data-cb04-briefing-header]').evaluate(e=>{const r=e.getBoundingClientRect(),copy=e.firstElementChild.getBoundingClientRect(),buttons=[...e.querySelectorAll('button')].map(b=>{const v=b.getBoundingClientRect();return {label:b.getAttribute('aria-label')||b.textContent,width:v.width,height:v.height,top:v.top,bottom:v.bottom,left:v.left,right:v.right};});return {height:r.height,inline:buttons.every(b=>b.left>=copy.right-1&&b.top<copy.bottom&&b.bottom>copy.top),noOverflow:e.scrollWidth<=e.clientWidth+1,targets:buttons.every(b=>b.width>=44&&b.height>=44),buttons};});
+      check('j4_header_targets_and_no_overflow',item.briefingHeader.noOverflow&&item.briefingHeader.targets);
+      console.log('CB04_NATIVE_J4_HEADER '+stage+' '+JSON.stringify(item.briefingHeader));
       if(factor===2){
         check('j4_zoom_200_inline_cards',item.compactCards.length===3&&item.compactCards.every(c=>c.inline));
         check('j4_zoom_200_r5_no_scroll_regression',item.j4Geometry.scrollMax<=622&&item.j4Geometry.readingHeight>=180);
