@@ -242,7 +242,7 @@ def collision(bind, install):
     with bind.begin() as conn:
         if kind=="postgresql":
             if install:
-                conn.exec_driver_sql("CREATE FUNCTION cb04_d3_invalidate_deadline() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RETURN NEW; END; $")
+                conn.exec_driver_sql("CREATE FUNCTION cb04_d3_invalidate_deadline() RETURNS trigger LANGUAGE plpgsql AS $cb04$ BEGIN RETURN NEW; END; $cb04$")
             else:
                 conn.exec_driver_sql("DROP FUNCTION cb04_d3_invalidate_deadline()")
         else:
