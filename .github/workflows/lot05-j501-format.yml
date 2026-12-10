@@ -1,10 +1,12 @@
-name: LOT05 J5-01A genuine R33 format gap and R21 rollback
+name: LOT05 J5-01B authenticated R33 staging and R21 rollback
 on:
   push:
     branches: [qualification/lot05-j5-01-format-20261210]
     paths:
       - .github/workflows/lot05-j501-format.yml
       - lab/lot05_j501_format.py
+      - backend/services/guided_restore_pair_lab.py
+      - lab/lot05_r21_offline_recovery.py
 permissions:
   contents: read
 jobs:
@@ -35,9 +37,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base=181d50a84e4cca28b03e919a99c6489828a7daa6
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml lab/lot05_j501_format.py)"
-          git diff --exit-code "$base" HEAD -- backend lab/lot05_r21_offline_recovery.py lab/lot05_r33_int01_g5.py
-          python -m py_compile lab/lot05_j501_format.py
+          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py lab/lot05_j501_format.py lab/lot05_r21_offline_recovery.py)"
+          git diff --exit-code "$base" HEAD -- backend/services/guided_restore.py backend/services/guided_restore_worker.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_r33_int01_g5.py
+          python -m py_compile lab/lot05_j501_format.py lab/lot05_r21_offline_recovery.py backend/services/guided_restore_pair_lab.py
           echo G5_EXACT_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
