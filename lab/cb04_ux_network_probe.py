@@ -9,14 +9,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def assert_isolated_network():
     assert os.getenv("GITHUB_ACTIONS") == "true" and os.getuid() != 0
-    links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"], text=True))
+    links = json.loads(subprocess.check_output(["ip", "-j", "-d", "link", "show"], text=True))
     by_name = {row["ifname"]: row for row in links}
     assert set(by_name) == {"lo", "dc-lab-a", "dc-lab-b"}
-    assert {name for _, name in socket.if_nameindex()} == set(by_name)
+    assert {name: index for index, name in socket.if_nameindex()} == {
+        name: row["ifindex"] for name, row in by_name.items()
+    }
     a, b = by_name["dc-lab-a"], by_name["dc-lab-b"]
-    # Both veth ends must be in this namespace, not connected to the host.
-    assert a.get("link_index") == b["ifindex"] and b.get("link_index") == a["ifindex"]
-    assert "link_netnsid" not in a and "link_netnsid" not in b
+    # iproute2 emits the resolved "link" name for a same-namespace peer;
+    # "link_index" denotes a peer with IFLA_LINK_NETNSID instead.
+    for local, peer in ((a, b), (b, a)):
+        print("UX_NET_PEER " + json.dumps({
+            key: local.get(key) for key in ("ifname", "ifindex", "link", "link_index", "link_netnsid")
+        }, sort_keys=True), flush=True)
+        assert local.get("linkinfo", {}).get("info_kind") == "veth"
+        assert "link_netnsid" not in local and "link_index" not in local
+        assert local.get("link") == peer["ifname"]
+        assert socket.if_nametoindex(local["link"]) == peer["ifindex"]
     assert "LOWER_UP" in a["flags"] and "LOWER_UP" in b["flags"]
     for family in ("-4", "-6"):
         routes = json.loads(subprocess.check_output(["ip", "-j", family, "route", "show", "table", "all"], text=True))
