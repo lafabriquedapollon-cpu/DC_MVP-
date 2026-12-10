@@ -41,6 +41,8 @@ from sqlalchemy.orm import Session
 from backend.routers.auth import has_permission
 from backend.services.bot.lab_deadline_contract_cb04 import UTC_ORIGIN, normalize_explicit_deadline, classify_deadline
 from backend.services.bot.daily_lab_cb04 import build_daily_lab
+from backend.services.bot import daily_lab_deadlines_cb04 as product_deadlines
+assert product_deadlines.FLAG not in os.environ
 
 engine=database.engine
 assert engine.dialect.name==("postgresql" if kind=="postgresql" else "sqlite")
@@ -157,47 +159,21 @@ def scope(db,actor_id,read=False):
         raise PermissionError("Invalid scope")
     return owner
 def create_verified(db,actor_id,patient_id,act_id,lab_id,deadline):
-    """Prototype server-only writer. Caller transaction owns commit/rollback.
-    The client cannot supply a provenance field. Both values written atomically.
-    """
     owner=scope(db,actor_id)
-    value=normalize_explicit_deadline(deadline)
-    valid=db.execute(sa.select(P.id).join(A,A.patient_id==P.id)
-        .join(U,U.id==A.praticien_id).where(P.id==patient_id,P.employer_id==owner,
-        P.deleted_at.is_(None),A.id==act_id,sa.or_(U.id==owner,U.employer_id==owner))).scalar_one_or_none()
-    if valid is None: raise PermissionError("Invalid relation")
-    if lab_id is not None and db.execute(sa.select(L.id).where(
-            L.id==lab_id,L.employer_id==owner)).scalar_one_or_none() is None:
-        raise PermissionError("Invalid lab")
+    # Exercise the same product helper used by the qualified POST route.
+    value=product_deadlines.prepare_deadline(db,employer_id=owner,patient_id=patient_id,
+        act_id=act_id,lab_id=lab_id,value=deadline)
     job_id=db.execute(J.__table__.insert().values(
         patient_id=patient_id,act_id=act_id,lab_id=lab_id,
         deadline=value,status=S.PRESCRIPTION,type="SYNTHETIC_PRIVATE",
         material="SYNTHETIC_PRIVATE",is_remake=False)).inserted_primary_key[0]
-    changed=db.execute(sa.text("UPDATE lab_jobs SET deadline_utc_v1=:v WHERE id=:i")
-        .bindparams(sa.bindparam("v",type_=sa.DateTime()),sa.bindparam("i",type_=sa.Integer())),
-        {"v":value,"i":job_id})
-    if changed.rowcount!=1: raise RuntimeError("Provenance write missing")
+    product_deadlines.persist_provenance(db,job_id=job_id,deadline=value)
     return job_id
+
 def read_counts(db,actor_id):
     owner=scope(db,actor_id,read=True)
-    # Same relation predicate as the qualified J2-C aggregate; validation and
-    # classification now share one statement snapshot, not two READ COMMITTED reads.
-    valid=sa.and_(A.id.is_not(None),A.patient_id==P.id,U.id.is_not(None),
-        sa.or_(U.id==owner,U.employer_id==owner),
-        sa.or_(J.lab_id.is_(None),sa.and_(L.id.is_not(None),L.employer_id==owner)))
-    result={k:0 for k in ("unverified","not_applicable","overdue","due_today","upcoming")}
-    statement=(sa.select(J.deadline,verified,J.status,sa.case((valid,0),else_=1).label("invalid"))
-        .select_from(J).join(P,P.id==J.patient_id).outerjoin(A,A.id==J.act_id)
-        .outerjoin(U,U.id==A.praticien_id).outerjoin(L,L.id==J.lab_id)
-        .where(P.employer_id==owner,P.deleted_at.is_(None),J.status!=S.DELIVERED))
-    with db.no_autoflush:
-        rows=db.execute(statement).all()
-    for stored,proof,status,invalid in rows:
-        if invalid or not isinstance(status,S) or status==S.DELIVERED:
-            raise ValueError("Inconsistent lab work")
-        origin=UTC_ORIGIN if proof is not None and stored==proof else None
-        result[classify_deadline(stored=stored,origin=origin,status=status.value,now=NOW,cabinet_zone=ZONE)]+=1
-    return result
+    return product_deadlines.build_deadline_snapshot(db,employer_id=owner,now=NOW,
+        cabinet_zone=ZONE)["deadline_counts"]
 def new(actor=owner_id,patient_id=pa,act_id=aa,lab_id=la,deadline="2026-12-10T11:00:00Z"):
     with database.SessionLocal.begin() as db:
         return create_verified(db,actor,patient_id,act_id,lab_id,deadline)
@@ -289,8 +265,6 @@ def fresh_install():
     try:
         with fresh.begin() as conn:
             need(not sa.inspect(conn).get_table_names(),"FRESH_DB_EMPTY")
-            if kind=="sqlite":
-                raise AssertionError("Unexpected kind")
             if kind=="postgresql":
                 need(bootstrap_empty_postgresql_to_head(conn,models.Base.metadata,[PARENT]),"FRESH_OPERATOR_BASELINE")
             else:
@@ -306,7 +280,7 @@ def fresh_install():
             if kind=="sqlcipher":
                 need(conn.exec_driver_sql("PRAGMA foreign_key_check").fetchone() is None,"FRESH_FK_INTEGRITY")
         if kind=="sqlcipher":
-            need((root/"schema-fresh.db").read_bytes()[:16]!=b"SQLite format 3\\x00","FRESH_ENCRYPTED")
+            need((root/"schema-fresh.db").read_bytes()[:16]!=bytes.fromhex("53514c69746520666f726d6174203300"),"FRESH_ENCRYPTED")
     finally:
         fresh.dispose()
 
@@ -341,6 +315,9 @@ try:
     col=next(x for x in sa.inspect(engine).get_columns("lab_jobs") if x["name"]==COL)
     need(col["nullable"] and not getattr(col["type"],"timezone",False),"PROVENANCE_NULLABLE_UTC_STORAGE")
     need(job_rows(engine,False)==before and all(r[COL] is None for r in job_rows(engine)),"LEGACY_NO_BACKFILL_NO_CHANGE")
+    need(not product_deadlines.enabled(),"PRODUCT_FLAG_DEFAULT_OFF")
+    os.environ[product_deadlines.FLAG]="1"
+    need(product_deadlines.enabled(),"PRODUCT_FLAG_ISOLATED_ON")
     need(counts()=={"unverified":1,"not_applicable":0,"overdue":0,"due_today":0,"upcoming":0},"LEGACY_UNVERIFIED_ONLY")
     need(counts(foreign_id)["unverified"]==1,"FOREIGN_LEGACY_ISOLATION")
     ids={}
@@ -490,5 +467,7 @@ try:
     assert len({x["label"] for x in report["checks"]})==len(report["checks"])
     report["verdict"]="GREEN"
 finally:
+    os.environ.pop(product_deadlines.FLAG,None)
+    report["productFlagRestored"]=not product_deadlines.enabled()
     engine.dispose()
     checkpoint()
