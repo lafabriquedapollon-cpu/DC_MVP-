@@ -35,8 +35,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "99a48d4914f8e868d5e44f4bc01c5a3a9a3f6432"
-          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/lot05-r33-mobile-restore.yml lab/lot05_r30_reference_contract.py lab/lot05_r33_mobile_restore.py)"
+          test "$(git rev-parse HEAD^)" = "8b094950506bc84b0e2ea5b2cb40ac2ccf4f586e"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-mobile-restore.yml"
           cat > lab/r33_mobile_restore_ci.py <<'PY'
           import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
           from pathlib import Path
@@ -184,6 +184,47 @@ jobs:
                           os.environ.update(DC_R30C_RECOVERY_LAB="1",DC_R29_ENVELOPE_LAB="1",
                                             DC_R29_TRANSFER=str(transfer),DC_R29_RECOVERY_CODE=code)
                           boundary=create_rehearsal_backup_boundary(rt,backup_service.BackupService.backup_active_database,drain_timeout=60)
+                          # Native HTTP writes use WAL. Characterize the current offline
+                          # engine refusal before any synthetic-only offline preparation.
+                          with closing(_open_db(source,key)) as conn:
+                              mode=conn.execute("PRAGMA journal_mode").fetchone()
+                          need(mode==("wal",),"NATIVE_WAL_MODE")
+                          failed=boundary.run_once()
+                          need(failed["status"]=="FAILED" and failed["backup_filename"] is None
+                               and failed["cabinet_backup_verified"] is False,"WAL_FAIL_CLOSED")
+                          need(not any(transfer.iterdir()),"WAL_TRANSFER_EMPTY")
+                          backups=root/"data"/"backups"
+                          need(not backups.exists() or not list(backups.glob("pair-*.zip")),"WAL_NO_PAIR")
+                          print("R33_ARCHIVE_MOBILE_NATIVE_WAL_REFUSED_KEEP_HOLD_PASS",flush=True)
+                          # Prove why the native writer lock creates sidecars, then prepare the
+                          # disposable DB under the same drained boundary. This is NOT a runtime fix.
+                          def prepare_offline_fixture():
+                              from backend.core.runtime_supervisor import RuntimeSupervisor
+                              supervisor=RuntimeSupervisor(8765,runtime_dir=root/"runtime")
+                              lease=supervisor.try_acquire_instance()
+                              need(lease is not None,"OFFLINE_FIXTURE_LOCK")
+                              with lease:
+                                  database.engine.dispose()
+                                  offline._sidecars(source)
+                                  with closing(_open_db(source,key)) as conn:
+                                      conn.execute("BEGIN IMMEDIATE")
+                                      try:
+                                          try:
+                                              offline._sidecars(source)
+                                          except ValueError as exc:
+                                              need(str(exc)=="OFFLINE_DB_SIDECARS","WAL_SIDECAR_REASON")
+                                          else:
+                                              raise AssertionError("R33_ARCHIVE_WAL_SIDECARS_NOT_REPRODUCED")
+                                      finally:
+                                          conn.rollback()
+                                      need(conn.execute("PRAGMA journal_mode=DELETE").fetchone()==("delete",),"OFFLINE_FIXTURE_MODE")
+                                  offline._sidecars(source)
+                              return "KEEP_HOLD"
+                          prep=create_rehearsal_backup_boundary(rt,prepare_offline_fixture,drain_timeout=60)
+                          need(prep.run_once()=="KEEP_HOLD","OFFLINE_FIXTURE_PREP")
+                          need(offline.inventory(source,key,check_scope=False)==(schema,rows_before)
+                               and references(source,media,key)==(refs,files_before),"OFFLINE_PREP_UNCHANGED")
+                          print("R33_ARCHIVE_MOBILE_OFFLINE_FIXTURE_PREP_PASS",flush=True)
                           result=boundary.run_once()
                           need(result["status"]=="LAB_PRESERVATION_VERIFIED" and result["lab_envelope_verified"] is True
                                and all(result.get(k) is False for k in ("cabinet_backup_verified","apply_permitted","boot_permitted","identity_activation")),"REAL_CAPTURE")
@@ -232,11 +273,11 @@ jobs:
                   need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
                   print(marker,flush=True)
                   p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
-                  expected=["R33_ARCHIVE_MOBILE_DEFAULT_HOLD_PASS","R33_ARCHIVE_MOBILE_SOURCE_REFERENCE_PASS","R33_ARCHIVE_MOBILE_REAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  expected=["R33_ARCHIVE_MOBILE_DEFAULT_HOLD_PASS","R33_ARCHIVE_MOBILE_SOURCE_REFERENCE_PASS","R33_ARCHIVE_MOBILE_NATIVE_WAL_REFUSED_KEEP_HOLD_PASS","R33_ARCHIVE_MOBILE_OFFLINE_FIXTURE_PREP_PASS","R33_ARCHIVE_MOBILE_REAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
                   observed=[x for x in p.stdout.splitlines() if x in expected]
                   for x in observed: print(x,flush=True)
                   for x in p.stderr.splitlines():
-                      if re.fullmatch(r"R33_ARCHIVE_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_(?:ARCHIVE|MOBILE)_[A-Z_]+)",x): print(x,flush=True)
+                      if re.fullmatch(r"(?:R33_ARCHIVE|R27)_SAFE_(?:ERROR [A-Za-z_][A-Za-z0-9_]*|FRAME [a-z_0-9]+\.py [0-9]+|REASON R33_(?:ARCHIVE|MOBILE)_[A-Z_]+)",x): print(x,flush=True)
                   need(p.returncode==0 and observed==expected,"WORKER")
               finally:
                   shutil.rmtree(root)
