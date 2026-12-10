@@ -26,7 +26,8 @@ exact_delta("f6b23f67ff40e8d7204d48ea51b76ccb186668d1","5520cff064f64e1cb7b46eb7
 exact_delta("5520cff064f64e1cb7b46eb777eb1b44c2de8c14","8c943c0502b497df56348387bf455e6a96fb118f",{"lab/cb04_schema_versioned.py","lab/cb04_schema_versions/cb04_deadline_v1_lab.py",".github/workflows/cb04-schema-versioned.yml"})
 exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","6a7c0ff41597ab05e01e41d7acc81af0260f6705",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
 exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","8bdf514c149d6a66c3fedfd0167fdf1176ce40f3",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
-exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","HEAD",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
+exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","28b8c5e50b837b2a7381e99000fcb02ec07b3cd7",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
+exact_delta("28b8c5e50b837b2a7381e99000fcb02ec07b3cd7","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml","lab/cb04_j3_desktop_http.py"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -541,10 +542,19 @@ def ux_connectivity(ctx,page,base,calls,blocked):
     baseline=snapshot()
     calls.clear()
     block_start=len(blocked)
-    # Browser-level connectivity emulation changes navigator.onLine and network
-    # availability; no injected JS state, events, API mocks or external route.
-    ctx.set_offline(True)
-    page.wait_for_function("()=>navigator.onLine === false")
+    # CDP network-state override is separate from transport emulation: the
+    # isolated local API and Vite modules remain reachable while Chromium
+    # reports network status. No JS state/event injection, no mocked response.
+    cdp=ctx.new_cdp_session(page)
+    cdp.send("Network.enable")
+    def state(offline):
+        cdp.send("Network.overrideNetworkState",{"offline":offline,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1,"connectionType":"none" if offline else "ethernet"})
+        page.wait_for_function("offline=>navigator.onLine === !offline",arg=offline,timeout=15000)
+    state(False)
+    expect(viewer).to_have_count(0,timeout=15000)
+    need(True,"UX01_INITIAL_ONLINE_EMPTY_QUEUE_HIDDEN")
+    state(True)
+    verify_profile(page,"owner",base,"UX01_LOCAL_API_WHILE_OFFLINE")
     for width,height in ((1280,900),(1600,900),(640,450)):
         name="UX01_"+str(width)+"x"+str(height)
         page.set_viewport_size({"width":width,"height":height})
@@ -576,8 +586,8 @@ def ux_connectivity(ctx,page,base,calls,blocked):
         expect(collapsed).to_be_focused()
         need(disjoint(),name+"_COLLAPSE_FOCUS")
     page.set_viewport_size({"width":1280,"height":900})
-    ctx.set_offline(False)
-    page.wait_for_function("()=>navigator.onLine === true",timeout=10000)
+    state(False)
+    verify_profile(page,"owner",base,"UX01_LOCAL_API_AFTER_RECONNECT")
     expect(viewer).to_have_count(0,timeout=10000)
     need(not calls,"UX01_NO_IMPLICIT_BRIEFING_AFTER_RECONNECT")
     need(not [x for x in blocked[block_start:] if x[1] in PATHS] and snapshot()==baseline,"UX01_NO_BRIEFING_MUTATION")
