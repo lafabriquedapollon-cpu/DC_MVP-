@@ -112,11 +112,16 @@ class GuidedRestoreWorker:
         media_root: Path,
         rescue_media: Path,
         expected_current_digest: dict[str, Any] | None,
+        *, r33_manifest: dict[str, Any] | None = None,
     ) -> None:
         prepared = media_root.parent / f".guided-restore-media-{uuid.uuid4().hex}"
         if prepared.exists():
             shutil.rmtree(prepared)
-        _extract_encrypted_media(source_enc, prepared)
+        if r33_manifest is None:
+            _extract_encrypted_media(source_enc, prepared)
+        else:
+            from backend.services.guided_restore_pair_lab import extract_worker_media
+            extract_worker_media(source_enc, prepared, r33_manifest)
         if rescue_media.exists():
             shutil.rmtree(rescue_media)
         if media_root.exists():
@@ -283,6 +288,14 @@ class GuidedRestoreWorker:
 
                 assert_not_restore_staging(os.environ["DATABASE_URL"])
                 GuidedRestoreService._verify_staged_job(job)
+                r33_manifest = None
+                if root.name.startswith(("dc-r21-j501-", "dc-j41-win-r21-j501-")):
+                    from backend.services.guided_restore_pair_lab import verify_worker_pair
+                    if _sha256(directory/"job.json") != os.environ.get("DC_J501_APPROVED_JOB_SHA256"):
+                        return 3
+                    r33_manifest = verify_worker_pair(directory, job)
+                elif "r33_pair" in job:
+                    return 3
                 if is_portable_restore_archive(directory/"source.upload"):
                     update("blocked",message="Portable restore rebind not qualified")
                     return 3
@@ -293,6 +306,9 @@ class GuidedRestoreWorker:
                 old_hash=_sha256(target)
                 old_media=_directory_digest(media)
                 if old_media!=job.get("prepared_media_digest"):
+                    return 3
+                if r33_manifest is not None and (old_hash!=job.get("prepared_db_sha256")
+                        or (_sha256(vault) if vault.exists() else None)!=job.get("prepared_vault_sha256")):
                     return 3
                 if cls._rescue_database(target,db_rescue)!=["clinical_vault.db"]:
                     return 3
@@ -307,6 +323,8 @@ class GuidedRestoreWorker:
                 if vault_present and _sha256(vault_rescue)!=vault_hash:
                     return 3
                 GuidedRestoreService._verify_staged_job(job)
+                if r33_manifest is not None and verify_worker_pair(directory,job)!=r33_manifest:
+                    return 3
                 update("rescue_verified",rescue_db_sha256=old_hash,rescue_media_digest=old_media,
                        rescue_vault_sha256=vault_hash,smoke_check="not_run",rollback="not_needed")
                 if os.name=="nt" and root.name.startswith("dc-j41-win-r21-"):
@@ -322,7 +340,10 @@ class GuidedRestoreWorker:
                 update("applying_quarantined")
                 cls._apply_database(directory/"database.enc",target,"pysqlcipher")
                 update("database_swapped")
-                cls._apply_media(directory/"media.enc",media,media_live,old_media)
+                if r33_manifest is None:
+                    cls._apply_media(directory/"media.enc",media,media_live,old_media)
+                else:
+                    cls._apply_media(directory/"media.enc",media,media_live,old_media,r33_manifest=r33_manifest)
                 if (_directory_digest(media_before)!=old_media
                         or _directory_digest(media_live)!=old_media
                         or (_sha256(vault) if vault.exists() else None)!=vault_hash

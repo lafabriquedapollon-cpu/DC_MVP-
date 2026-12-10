@@ -238,9 +238,10 @@ def fixture(scenario):
             try:
                 assert_private_tree(root)
             except ValueError as exc:
-                if "stage=CHECK_RULES " not in str(exc):
+                # Native ACL verifier replaced the PowerShell diagnostic format.
+                if str(exc) not in {"NATIVE_FOREIGN_ACE", "NATIVE_OWNER"}:
                     raise
-                print("R21DIAG_MODE0700_ACL_REFUSED",flush=True)
+                print("R21DIAG_MODE0700_ACL_REFUSED "+str(exc),flush=True)
             else:
                 print("R21DIAG_MODE0700_ACL_ACCEPTED",flush=True)
         finally:
