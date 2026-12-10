@@ -1,0 +1,74 @@
+name: CB04 R9 exact source delta export
+on:
+  push:
+    branches: [evidence/cb04-r9-backup-20261210]
+    paths: ['.github/workflows/cb04-r9-backup-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 192f08cbdaf7e470fc115a5f10a2191c5a2d77ca
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact tracked delta and reconstruct tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, tempfile, zipfile
+          base="7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          head="192f08cbdaf7e470fc115a5f10a2191c5a2d77ca"
+          expected=[".github/workflows/cb04-d3-deadline-provenance.yml",".github/workflows/cb04-j2-deadlines-real-http.yml",".github/workflows/cb04-j2a-aggregate-contract.yml",".github/workflows/cb04-j2a-http-contract.yml",".github/workflows/cb04-j2a-real-http.yml",".github/workflows/cb04-j2b-contract.yml",".github/workflows/cb04-j2b-real-http.yml",".github/workflows/cb04-j2c-real-http.yml",".github/workflows/cb04-j3-browser.yml",".github/workflows/cb04-j3-contract.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j3-native.yml",".github/workflows/cb04-j4-browser.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j5-real-http.yml",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-schema-versioned.yml","backend/routers/intelligence.py","backend/routers/intelligence_cb04.py","backend/routers/lab_jobs.py","backend/services/bot/daily_briefing_cb04.py","backend/services/bot/daily_debts_cb04.py","backend/services/bot/daily_lab_cb04.py","backend/services/bot/daily_lab_deadlines_cb04.py","backend/services/bot/lab_deadline_contract_cb04.py","frontend/cb04-j3-mainlayout-lab.html","frontend/cb04-j3-real-http-lab.html","frontend/scripts/cb04-j3-browser.mjs","frontend/scripts/cb04-j3-native.mjs","frontend/scripts/cb04-j3-vitest.config.ts","frontend/scripts/cb04-j3.test.tsx","frontend/scripts/cb04-j4-browser.mjs","frontend/scripts/cb04-j4-ui.test.tsx","frontend/scripts/cb04-j4-vitest.config.ts","frontend/scripts/cb04-j4.test.ts","frontend/src/components/CrownBot/CB04J3MainLayoutLab.tsx","frontend/src/components/CrownBot/CB04J3RealHttpLab.tsx","frontend/src/components/CrownBot/CrownBotChat.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","frontend/src/components/CrownBot/cb04BriefingProjection.ts","frontend/src/components/CrownBot/cb04Notifications.ts","frontend/src/components/Header.tsx","frontend/src/components/mobile/OfflineQueueViewer.tsx","lab/cb04_d3_deadline_provenance.py","lab/cb04_j2_deadlines_real_http.py","lab/cb04_j2a_real_http.py","lab/cb04_j2b_real_http.py","lab/cb04_j2c_real_http.py","lab/cb04_j3_desktop_http.py","lab/cb04_j5_real_http.py","lab/cb04_login01_real.py","lab/cb04_schema_versioned.py","lab/cb04_schema_versions/cb04_deadline_v1_lab.py","lab/cb04_ux_network_probe.py","lab/test_cb04_j2a_contract.py","lab/test_cb04_j2a_http.py","lab/test_cb04_j2b_contract.py","lab/test_cb04_j2b_http.py","lab/test_cb04_j2c_contract.py","lab/test_cb04_j2c_http.py","lab/test_cb04_lab_deadline_contract.py"]
+          def git(*args, env=None):
+              return subprocess.check_output(["git",*args],env=env)
+          assert git("rev-parse","HEAD").decode().strip()==head
+          assert git("rev-parse",head+"^{tree}").decode().strip()=="9ab2652841247a33b992b1463a9cbb5dbf6087c2"
+          actual=sorted(x.decode("utf-8") for x in git("diff","--name-only","-z",base,head).split(b"\0") if x)
+          assert actual==expected and len(actual)==61
+          manifest={"format":"DC_SOURCE_DELTA_V1","lot":"CB04","date":"2026-12-10","base":base,"head":head,"tree":git("rev-parse",head+"^{tree}").decode().strip(),"entries":[]}
+          payload={}
+          with tempfile.TemporaryDirectory() as tmp:
+              env=dict(os.environ,GIT_INDEX_FILE=str(pathlib.Path(tmp)/"index"))
+              git("read-tree",base,env=env)
+              for p in actual:
+                  assert not pathlib.PurePosixPath(p).is_absolute() and ".." not in pathlib.PurePosixPath(p).parts
+                  assert pathlib.PurePosixPath(p).suffix in (".py",".tsx",".ts",".mjs",".html",".yml")
+                  raw=git("ls-tree","-z",head,"--",p)
+                  assert raw.count(b"\0")==1
+                  meta,name=raw[:-1].split(b"\t",1)
+                  mode,kind,oid=meta.decode().split()
+                  assert kind=="blob" and mode in ("100644","100755") and name.decode()==p
+                  data=git("cat-file","blob",oid)
+                  assert b"\0" not in data
+                  assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==oid
+                  patterns=[rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----",rb"\bgh[pousr]_[A-Za-z0-9]{30,}\b",rb"\bgithub_pat_[A-Za-z0-9_]{40,}\b",rb"\bAIza[0-9A-Za-z_-]{35}\b",rb"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"]
+                  assert not any(re.search(pat,data) for pat in patterns),"credential signature refused: "+p
+                  payload[p]=data
+                  manifest["entries"].append({"path":p,"mode":mode,"git_blob":oid,"size":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+                  git("update-index","--add","--cacheinfo",mode,oid,p,env=env)
+              restored=git("write-tree",env=env).decode().strip()
+              assert restored==manifest["tree"]
+          manifest["restored_tree"]=restored
+          manifest["scope"]="Tracked CB04 source delta only; no database, media, environment, history, clinical data or private backup; bounded credential signature scan, not exhaustive DLP."
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"cb04-r9-source-delta.zip"
+          with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
+              z.writestr("SOURCE_MANIFEST.json",json.dumps(manifest,indent=2,sort_keys=True)+"\n")
+              for p,data in payload.items(): z.writestr("source/"+p,data)
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None and len(z.namelist())==62
+              for item in manifest["entries"]:
+                  assert hashlib.sha256(z.read("source/"+item["path"])).hexdigest()==item["sha256"]
+          print("CB04_EXPORT_PASS files=61 tree="+restored+" sha256="+hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb04-r9-exact-source-delta
+          path: ${{ runner.temp }}/cb04-r9-source-delta.zip
+          if-no-files-found: error
+          retention-days: 7
