@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, DESKTOP_SESSION_EXIT_EVENT } from '../../services/api';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { parseBriefingCB04, type Snapshot } from './cb04BriefingProjection';
+import { parseBriefingCB04, type Snapshot, type Source } from './cb04BriefingProjection';
 import { createCB04Notifications, type CB04Notification } from './cb04Notifications';
 export { parseBriefingCB04 } from './cb04BriefingProjection';
 
-const SOURCES = ['agenda', 'finance', 'lab'] as const;
-type Source = typeof SOURCES[number];
+const BASE_SOURCES:Source[] = ['agenda', 'finance', 'lab'];
+const deadlineFlag=()=>import.meta.env.VITE_CROWN_BOT_CB04_LAB_DEADLINES_ENABLED==='true';
 const PATHS: Record<Source,string> = {
   agenda: '/intelligence/briefing-cb04',
   finance: '/intelligence/briefing-cb04-debts',
   lab: '/intelligence/briefing-cb04-lab',
+  deadlines: '/intelligence/briefing-cb04-lab-deadlines',
 };
-const TITLES: Record<Source,string> = { agenda:'Agenda', finance:'Impayés du jour', lab:'Laboratoire' };
+const TITLES: Record<Source,string> = { agenda:'Agenda', finance:'Impayés du jour', lab:'Laboratoire', deadlines:'Échéances laboratoire' };
 type Result = { kind:'ready'; snapshot:Snapshot } | { kind:'unavailable'|'denied'|'disabled' };
 type Results = Partial<Record<Source,Result>>;
 const liveScope=()=>{
@@ -24,9 +25,9 @@ const ERRORS: Record<Exclude<Result['kind'],'ready'>,string>={
 };
 const notificationFlag=()=>import.meta.env.VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED==='true';
 const NOTICE_LABELS: Record<CB04Notification['kind'],string>={
-  waiting:'Rendez-vous en salle d’attente',debts:'Patients avec impayé',unassigned:'Travaux sans laboratoire affecté',
+  waiting:'Rendez-vous en salle d’attente',debts:'Patients avec impayé',unassigned:'Travaux sans laboratoire affecté',overdue:'Travaux labo en retard vérifié',due_today:'Travaux labo à échéance aujourd’hui',
 };
-const NOTICE_SOURCES: Record<CB04Notification['kind'],Source>={waiting:'agenda',debts:'finance',unassigned:'lab'};
+const NOTICE_SOURCES: Record<CB04Notification['kind'],Source>={waiting:'agenda',debts:'finance',unassigned:'lab',overdue:'deadlines',due_today:'deadlines'};
 const codeOf=(e:unknown)=>(e as {response?:{status?:number}})?.response?.status;
 
 export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?: (expanded:boolean)=>void} = {}) {
@@ -42,6 +43,8 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
   const [notificationOptIn,setNotificationOptIn]=useState(false);
   const [notifications,setNotifications]=useState<CB04Notification[]>([]);
   const enabled=notificationFlag();
+  const deadlinesEnabled=deadlineFlag();
+  const SOURCES:Source[]=deadlinesEnabled?[...BASE_SOURCES,'deadlines']:BASE_SOURCES;
   const resetNotifications=()=>{
     notificationEngine.endSession();
     setNotificationOptIn(false);
@@ -172,7 +175,7 @@ export function CrownBotDailyBriefingCB04({onExpandedChange}: {onExpandedChange?
         </div>)}
         </div>}
       </section>}
-      <p className="text-xs text-slate-600 dark:text-slate-300">Les échéances laboratoire ne sont pas évaluées.</p>
+      <p className="text-xs text-slate-600 dark:text-slate-300">{deadlinesEnabled?"Les échéances non vérifiées ne déclenchent aucune alerte.":"Les échéances laboratoire ne sont pas évaluées."}</p>
     </div>}
   </section>;
 }

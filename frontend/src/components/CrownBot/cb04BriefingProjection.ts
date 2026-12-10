@@ -1,4 +1,4 @@
-export type Source = 'agenda'|'finance'|'lab';
+export type Source = 'agenda'|'finance'|'lab'|'deadlines';
 const AGENDA: Record<string,string> = {
   'PRÉVU':'Prévus', EN_S_ATTENTE:'En salle d’attente', EN_FAUTEUIL:'Au fauteuil',
   'TERMINÉ':'Terminés', 'ANNULÉ':'Annulés', EN_ATTENTE_DEMANDE:'Demandes en attente',
@@ -43,13 +43,26 @@ export function parseBriefingCB04(source:Source,raw:unknown):Snapshot|null {
     const {eligible_patients:e,patients_with_debt:d,patients_without_billing_basis:u,total_known_due:m}=raw;
     if (!count(e)||!count(d)||!count(u)||d+u>e||typeof m!=='number'||!Number.isFinite(m)||m<0||(d===0)!==(m===0)) return null;
     rows=[['Patients concernés',String(e)],['Patients avec impayé',String(d)],['Sans base de facturation',String(u)],['Solde connu',money.format(m)]];
-  } else {
+  } else if (source==='lab') {
     if (raw.source!=='lab_jobs'||!exact(raw,[...common,'total_open_jobs','status_counts','unassigned_open_jobs','remake_open_jobs'])) return null;
     const {total_open_jobs:t,unassigned_open_jobs:u,remake_open_jobs:r}=raw;
     if (!count(t)||!count(u)||!count(r)||u>t||r>t) return null;
     const statuses=statusRows(raw.status_counts,LAB,t);
     if (!statuses) return null;
     rows=[['Travaux ouverts',String(t)],...statuses,['Sans laboratoire affecté',String(u)],['Reprises',String(r)]];
+  } else {
+    if (raw.source!=='lab_deadlines_verified_v1'||!exact(raw,[...common,'total_open_jobs','deadline_counts'])) return null;
+    const labels={overdue:'En retard (vérifiées)',due_today:'Aujourd’hui (vérifiées)',upcoming:'À venir (vérifiées)',unverified:'Échéances non vérifiées',not_applicable:'Prêts — hors retard'};
+    const counts=raw.deadline_counts;
+    if(!count(raw.total_open_jobs)||!object(counts)||!exact(counts,Object.keys(labels)))return null;
+    let sum=0;
+    rows=[];
+    for(const [key,label] of Object.entries(labels)){
+      const value=counts[key];
+      if(!count(value))return null;
+      sum+=value;rows.push([label,String(value)]);
+    }
+    if(!Number.isSafeInteger(sum)||sum!==raw.total_open_jobs)return null;
   }
   return {date,asOf,rows};
 }

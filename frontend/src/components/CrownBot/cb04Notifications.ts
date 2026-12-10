@@ -1,18 +1,17 @@
 // Pure session-memory engine; no transport, storage or timers.
-import { parseBriefingCB04 } from './cb04BriefingProjection';
-type Source = 'agenda'|'finance'|'lab';
-type Kind = 'waiting'|'debts'|'unassigned';
+import { parseBriefingCB04, type Source } from './cb04BriefingProjection';
+type Kind = 'waiting'|'debts'|'unassigned'|'overdue'|'due_today';
 type Marker = 'new'|'seen'|'hidden';
 type Scope = string; // opaque authenticated session + tenant + principal + rights + workstation context
 export type CB04Notification = {kind:Kind; date:string; asOf:string; count:number; marker:Marker};
 type Alert = CB04Notification;
-const kinds:Kind[]=['waiting','debts','unassigned'];
-const sourceOf:Record<Kind,Source>={waiting:'agenda',debts:'finance',unassigned:'lab'};
+const kinds:Kind[]=['waiting','debts','unassigned','overdue','due_today'];
+const sourceOf:Record<Kind,Source>={waiting:'agenda',debts:'finance',unassigned:'lab',overdue:'deadlines',due_today:'deadlines'};
 const isCount=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 export function createCB04Notifications(){
   let scope:Scope|null=null, enabled=false, generation=0, request=0;
   let current:Alert[]=[];
-  // Only three bounded records, one per kind for the current server day.
+  // At most five bounded records, one per kind for the current server day.
   let history:Partial<Record<Kind,{date:string;marker:Marker;asOf:string;count:number}>>={};
   let day:string|null=null;
   const reset=()=>{generation++;request++;current=[];history={};day=null;enabled=false;};
@@ -45,7 +44,7 @@ export function createCB04Notifications(){
         validDates.add(parsed.date);
         const v=raw as Record<string,unknown>;
         const count=kind==='waiting'?(v.status_counts as Record<string,unknown>).EN_S_ATTENTE??0:
-          kind==='debts'?v.patients_with_debt:v.unassigned_open_jobs;
+          kind==='debts'?v.patients_with_debt:kind==='unassigned'?v.unassigned_open_jobs:(v.deadline_counts as Record<string,unknown>)[kind];
         if(!isCount(count))continue;
         candidates.push({kind,date:parsed.date,asOf:parsed.asOf,count,marker:'new'});
       }

@@ -40,3 +40,15 @@ describe('CB04 J4 isolated session memory',()=>{
  it('no automatic timers or persistence',()=>{vi.useFakeTimers();try{const m=setup();refresh(m);vi.advanceTimersByTime(86400000);expect(m.snapshot()).toHaveLength(3);expect(vi.getTimerCount()).toBe(0)}finally{vi.useRealTimers()}});
  it('mark absent alert is a no-op',()=>{const m=setup();expect(m.mark('waiting','hidden')).toEqual([]);expect(refresh(m)[0].marker).toBe('new')});
 });
+
+const deadlines={date,as_of,source:'lab_deadlines_verified_v1',total_open_jobs:6,deadline_counts:{overdue:1,due_today:2,upcoming:1,unverified:1,not_applicable:1}};
+describe('J4 verified laboratory deadlines',()=>{
+ it('only verified overdue and today become alerts',()=>{const m=setup();expect(refresh(m,{deadlines}).map(a=>[a.kind,a.count])).toEqual([['overdue',1],['due_today',2]])});
+ it('unknown deadlines never create alerts',()=>{const m=setup();expect(refresh(m,{deadlines:{...deadlines,deadline_counts:{overdue:0,due_today:0,upcoming:0,unverified:5,not_applicable:1}}})).toEqual([])});
+ it.each([{...deadlines,patient_id:1},{...deadlines,total_open_jobs:5},{...deadlines,deadline_counts:{...deadlines.deadline_counts,overdue:-1}},{...deadlines,deadline_counts:{...deadlines.deadline_counts,overdue:0.5}},{...deadlines,deadline_counts:{overdue:6}},{...deadlines,deadline_counts:{...deadlines.deadline_counts,extra:0}}])('invalid contract rejects deadlines but keeps independent source %#',bad=>{const m=setup();expect(refresh(m,{agenda,deadlines:bad}).map(x=>x.kind)).toEqual(['waiting'])});
+ it('markers independent and preserved after manual refresh',()=>{const m=setup();refresh(m,{deadlines});m.mark('overdue','hidden');m.mark('due_today','seen');expect(refresh(m,{deadlines})).toMatchObject([{kind:'due_today',marker:'seen'}])});
+ it('denial removes alert and does not reset hidden marker',()=>{const m=setup();refresh(m,{deadlines});m.mark('overdue','hidden');expect(refresh(m,{})).toEqual([]);expect(refresh(m,{deadlines}).map(x=>x.kind)).toEqual(['due_today'])});
+ it('mixed cabinet dates reject all alerts',()=>{const m=setup();expect(refresh(m,{agenda,deadlines:{...deadlines,date:'2026-12-10',as_of:'2026-12-10T12:00:00Z'}})).toEqual([])});
+ it('stale deadline payload cannot resurrect a notice',()=>{const m=setup();refresh(m,{deadlines});expect(refresh(m,{deadlines:{...deadlines,as_of:date+'T11:00:00+01:00'}})).toEqual([])});
+ it('context change invalidates late deadline completion',()=>{const m=setup();const ticket=m.begin();m.setContext('B');m.setOptIn(true);expect(m.complete(ticket,{deadlines})).toEqual([])});
+});

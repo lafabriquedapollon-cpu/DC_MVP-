@@ -35,9 +35,9 @@ async function stop(){
   if(proc.exitCode===null&&proc.signalCode===null){proc.kill('SIGKILL');await new Promise(r=>proc.once('exit',r));}
  }
 }
-async function start(enabled){
+async function start(enabled,deadlineEnabled=false){
  vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort'],{
-  cwd:path.resolve('frontend'),env:{...process.env,VITE_CB04_J3_MAINLAYOUT_LAB:'true',VITE_CROWN_BOT_CB04_READONLY_ENABLED:'true',VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED:enabled?'true':'false',
+  cwd:path.resolve('frontend'),env:{...process.env,VITE_CB04_J3_MAINLAYOUT_LAB:'true',VITE_CROWN_BOT_CB04_READONLY_ENABLED:'true',VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED:enabled?'true':'false',VITE_CROWN_BOT_CB04_LAB_DEADLINES_ENABLED:deadlineEnabled?'true':'false',
   VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED:'true',VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED:'true',
   VITE_CROWN_BOT_GUIDED_NLU_ENABLED:'true',VITE_CROWN_BOT_CB03_G3_ENABLED:'true',VITE_CROWN_BOT_CB03_CHAT_ENABLED:'true',
   VITE_CB03_G4_NATIVE_A11Y_LAB:'true',VITE_ENABLE_HTTPS:'false',VITE_API_URL:origin},stdio:'inherit'});
@@ -202,6 +202,68 @@ try{
   }
   await stop();
  }
+ // Preserve every R7 oracle above with deadlines OFF; qualify the additional
+ // cards separately at the same viewports (the new content legitimately adds height).
+ await start(true,true);
+ for(const m of modes){
+   const name='DEADLINES-'+m.w+'x'+m.h+'-'+m.theme;
+   const item={name,viewport:[m.w,m.h],theme:m.theme,checks:[]};report.cases.push(item);
+   const check=(label,ok)=>{item.checks.push({label,pass:!!ok});assert(ok,name+' '+label)};
+   const ctx=await browser.newContext({viewport:{width:m.w,height:m.h},colorScheme:m.theme,serviceWorkers:'block',reducedMotion:'reduce'});
+   const f={...fixtures,'/api/intelligence/briefing-cb04-lab-deadlines':{source:'lab_deadlines_verified_v1',total_open_jobs:6,deadline_counts:{overdue:1,due_today:2,upcoming:1,unverified:1,not_applicable:1}}};
+   const calls=[],errors=[],mutations=[];let refused=false;
+   try{
+     await ctx.routeWebSocket('**/*',ws=>ws.close());
+     await ctx.route('**/*',async route=>{
+       const req=route.request(),url=new URL(req.url()),method=req.method();
+       if(url.origin!==origin)return route.abort();
+       if(!url.pathname.startsWith('/api/'))return ['GET','HEAD'].includes(method)?route.continue():route.abort();
+       if(method!=='GET'&&method!=='HEAD')mutations.push(method);
+       if(Object.hasOwn(f,url.pathname)){
+         calls.push({path:url.pathname,method,query:url.search});
+         if(method!=='GET'||url.search)return route.fulfill({status:405,json:{}});
+         if(refused&&url.pathname.endsWith('-lab-deadlines'))return route.fulfill({status:403,json:{detail:'SYNTHETIC_PRIVATE'}});
+         return route.fulfill({json:{...f[url.pathname],date:'2026-12-09',as_of:'2026-12-09T12:00:00+01:00'}});
+       }
+       if(url.pathname==='/api/bot/sessions'&&method==='GET')return route.fulfill({json:[]});
+       if(url.pathname==='/api/bot/guided/practitioners'&&method==='GET')return route.fulfill({json:[{id:9,name:'Praticien synthétique',role:'DENTISTE'}]});
+       return route.fulfill({status:503,json:{detail:'isolated browser lab: unrelated request blocked'}});
+     });
+     const page=await ctx.newPage();page.on('pageerror',e=>errors.push(String(e.message).slice(0,200)));
+     await page.goto(origin+'/cb04-j3-mainlayout-lab.html?theme='+m.theme,{waitUntil:'load',timeout:45000});
+     await visible(page.locator('[data-cb04-lab-workspace]'));
+     await page.getByRole('button',{name:'Ouvrir CrownBot',exact:true}).click();
+     const briefing=page.getByRole('region',{name:'Briefing du jour',exact:true});
+     const region=briefing.getByRole('region',{name:'Notifications du briefing',exact:true});
+     const scroll=briefing.locator('[aria-busy]'),opt=region.getByRole('checkbox');
+     const groups=region.getByRole('group'),overdue=region.getByRole('group',{name:'Travaux labo en retard vérifié',exact:true}),today=region.getByRole('group',{name:'Travaux labo à échéance aujourd’hui',exact:true});
+     const refresh=briefing.getByRole('button',{name:'Actualiser',exact:true});
+     const exactGets=n=>calls.length===n&&calls.every(c=>c.method==='GET'&&!c.query)&&Object.keys(f).every(p=>calls.filter(c=>c.path===p).length===n/4);
+     const settled=async()=>{await scroll.locator('xpath=self::*[@aria-busy="false"]').waitFor({state:'visible'});await visible(briefing.getByText('Rendez-vous (tous statuts)',{exact:true}));};
+     const key=async(l,k='Enter')=>{await reach(page,l);await page.keyboard.press(k)};
+     check('no_implicit_get',calls.length===0);
+     await key(briefing.getByRole('button',{name:'Charger le briefing',exact:true}));await settled();
+     check('four_gets',exactGets(4));check('unknown_count_visible',await briefing.getByText('Échéances non vérifiées',{exact:true}).count()===1);
+     await key(opt,'Space');check('opt_in_no_retroactive',await groups.count()===0&&exactGets(4));
+     await key(refresh);await settled();await visible(overdue);
+     check('five_alerts',await groups.count()===5&&exactGets(8));
+     check('verified_counts',await overdue.getByText('Travaux labo en retard vérifié : 1',{exact:true}).count()===1&&await today.getByText('Travaux labo à échéance aujourd’hui : 2',{exact:true}).count()===1);
+     check('no_unknown_alert',!(await region.innerText()).includes('Échéances non vérifiées'));
+     check('geometry',await region.evaluate(e=>e.scrollWidth<=e.clientWidth+1&&[...e.querySelectorAll('[role=group]')].every(x=>x.scrollWidth<=x.clientWidth+1)&&[...e.querySelectorAll('button')].every(x=>{const r=x.getBoundingClientRect();return r.width>=44&&r.height>=44})));
+     const seen=today.getByRole('button',{name:'Marquer vu : Travaux labo à échéance aujourd’hui'}),hide=overdue.getByRole('button',{name:'Masquer : Travaux labo en retard vérifié'});
+     await reach(page,seen);check('last_notice_focus',await seen.evaluate(e=>document.activeElement===e));await shot(page,name+'-last');
+     await page.keyboard.press('Enter');check('seen',await seen.getAttribute('aria-pressed')==='true');
+     await reach(page,hide);await shot(page,name+'-overdue');await page.keyboard.press('Enter');
+     check('hide_focus',await overdue.count()===0&&await opt.evaluate(e=>document.activeElement===e)&&exactGets(8));
+     await key(refresh);await settled();check('dedup',await overdue.count()===0&&await seen.getAttribute('aria-pressed')==='true'&&exactGets(12));
+     refused=true;await key(refresh);await settled();check('refusal_isolated',await today.count()===0&&await groups.count()===3&&exactGets(16)&&!(await briefing.innerText()).includes('SYNTHETIC_PRIVATE'));
+     await key(briefing.getByRole('button',{name:'Fermer le briefing',exact:true}));
+     check('close_clears',await region.count()===0);
+     check('no_mutation_or_error',mutations.length===0&&errors.length===0&&exactGets(16));
+     console.log('CB04_J4_DEADLINES '+name+' '+JSON.stringify({checks:item.checks.length,calls:calls.length}));
+   }finally{await ctx.close()}
+ }
+ await stop();
  report.verdict='GREEN';
 }finally{
  if(browser)await browser.close();
