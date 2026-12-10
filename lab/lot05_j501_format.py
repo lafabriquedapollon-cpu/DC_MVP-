@@ -157,6 +157,8 @@ def target(transfer, receipt, code):
             else:
                 need(False,"J501_LEGACY_EMPTY_ACCEPTED")
             mark("J501_AUTHENTIC_EMPTY_ONLY")
+            from lab.lot05_j501_integrated import run
+            run(stage,verified,material,receipt)
     need(not stage.exists() and sha(local)==initial
          and not (root/"fresh-rehearsal.db").exists()
          and not any((root/"rehearsal-media").iterdir())
@@ -423,10 +425,10 @@ def launch(integrated=False):
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_format","worker-integrated" if integrated else "worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
         forward(p)
         expected=["AUTH_PREPARE_REFUSAL","DRAIN_REFUSAL","ATOMIC_COMMIT_DRAIN","REAL_CAPTURE_HOLD","J501_IDENTITY_TAMPER","J501_FORMAT_GAP","J501_HOLD_CLEANUP","J501_STAGE_REFUSALS","J501_AUTHENTIC_EMPTY_ONLY","J501_AUTHENTICATED_STAGE","J501_STAGE_MUTATION_REFUSED","INDEPENDENT_RESTORE","SOURCE_AND_REPLAY","FLAGS_OFF","WORKER","HTTP_CLEANUP"]
-        if integrated:
-            index=expected.index("J501_AUTHENTIC_EMPTY_ONLY")
-            expected[index:index+1]=["J501_WORKER_HANDOFF","J501_WORKER_TAMPER_REFUSED",
+        index=expected.index("J501_AUTHENTIC_EMPTY_ONLY")
+        integrated_marks=["J501_WORKER_HANDOFF","J501_JOB_APPROVAL_REFUSED","J501_WORKER_TAMPER_REFUSED",
                 "J501_SAME_PAIR_APPLIED","J501_SAME_PAIR_ROLLBACK","J501_SAME_PAIR_HOLD","J501_INTEGRATED_CLEANUP"]
+        expected[index:index+1]=integrated_marks if integrated else ["J501_AUTHENTIC_EMPTY_ONLY"]+integrated_marks
         markers=["G5_"+x+"_PASS" for x in expected]
         need(p.returncode==0 and [x for x in p.stdout.splitlines() if x in markers]==markers
              and p.stdout.splitlines().count("R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")==1,"WORKER_VERDICT")

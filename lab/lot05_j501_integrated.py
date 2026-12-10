@@ -64,7 +64,7 @@ def run(stage, manifest, material, receipt):
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_integrated"],
             env=env,input=json.dumps({"receipt":receipt,"job_id":job_id,"manifest":manifest}),
             capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
-        expected=["G5_J501_WORKER_HANDOFF_PASS","G5_J501_WORKER_TAMPER_REFUSED_PASS",
+        expected=["G5_J501_WORKER_HANDOFF_PASS","G5_J501_JOB_APPROVAL_REFUSED_PASS","G5_J501_WORKER_TAMPER_REFUSED_PASS",
                   "G5_J501_SAME_PAIR_APPLIED_PASS","G5_J501_SAME_PAIR_ROLLBACK_PASS",
                   "G5_J501_SAME_PAIR_HOLD_PASS"]
         for line in p.stdout.splitlines():
@@ -111,7 +111,8 @@ def fixture(payload):
     key=sqlcipher_passphrase()
     need(sha(original)==receipt["pair_sha256"],"HANDOFF_POINT")
     manifest=pair._verify(original,directory,receipt["cabinet_id"],receipt["pair_id"],key)
-    need(manifest==payload["manifest"] and len(manifest["inventory"])==1 and manifest["bound_assets"]==1
+    count=1 if receipt.get("integrated") else 0
+    need(manifest==payload["manifest"] and len(manifest["inventory"])==count and manifest["bound_assets"]==count
          and sha(directory/"database.enc")==manifest["database_sha256"]
          and sha(directory/"media.enc")==manifest["media_sha256"],"HANDOFF_AUTH")
     with pair._scratch_directory(prefix=".handoff-",dir=directory) as tmp:
@@ -134,19 +135,32 @@ def fixture(payload):
     vault.write_bytes(b"SYNTHETIC_J501_VAULT")
     before_db,before_media,before_vault=sha(target),snapshot(media),sha(vault)
     sealed={p:sha(p) for p in (original,directory/"manifest.enc",directory/"database.enc",directory/"media.enc",data/"backup.key")}
-    # Explicit LAB scheduler fixture; no production prepare/request_apply or
-    # claim of runtime authorization. All fields derive from verified input.
-    job={"restore_id":job_id,"status":"scheduled","compatible":True,
-         "active_driver":"pysqlcipher","target_db_path":str(target),"restore_media":True,
-         "source_sha256":receipt["pair_sha256"],"database_sha256":manifest["database_sha256"],
-         "media_sha256":manifest["media_sha256"],"prepared_media_digest":_directory_digest(media),"steps":[]}
-    GuidedRestoreService._write_job(job)
+    from backend.services.guided_restore_pair_lab import prepare_worker_job
+    approved=prepare_worker_job(directory,restore_id=job_id,cabinet_id=receipt["cabinet_id"],
+        pair_id=receipt["pair_id"],pair_sha256=receipt["pair_sha256"],expected_manifest=manifest)
+    job_path=directory/"job.json"
+    need(approved==sha(job_path),"PREPARE_HASH")
+    job=GuidedRestoreService.get_job(job_id)
     GuidedRestoreService._verify_staged_job(job)
     need(GuidedRestoreService.runtime_apply_supported() is False,"APPLY_DISABLED")
     print("G5_J501_WORKER_HANDOFF_PASS",flush=True)
     dead=subprocess.Popen([sys.executable,"-B","-c","pass"],stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     dead.wait(timeout=30)
+    # Exact independently retained approval digest, not a cabinet credential.
+    os.environ["DC_J501_APPROVED_JOB_SHA256"]="0"*64
+    p=child(WORKER,job_id,str(dead.pid),"post_media")
+    need(p.returncode==3 and sha(target)==before_db and snapshot(media)==before_media
+         and not any(q.exists() for q in active_lock_paths(target)) and not (directory/"rescue").exists(),"JOB_APPROVAL")
+    os.environ["DC_J501_APPROVED_JOB_SHA256"]=approved
+    original_job=job_path.read_bytes()
+    changed={**job,"r33_pair":{**job["r33_pair"],"cabinet_id":str(uuid.uuid4())}}
+    GuidedRestoreService._write_job(changed)
+    p=child(WORKER,job_id,str(dead.pid),"post_media")
+    need(p.returncode==3 and sha(target)==before_db and not (directory/"rescue").exists(),"JOB_MUTATION")
+    job_path.write_bytes(original_job)
+    need(sha(job_path)==approved,"JOB_RESET")
+    print("G5_J501_JOB_APPROVAL_REFUSED_PASS",flush=True)
     # Real worker refuses post-verification mutation before arming.
     enc=directory/"database.enc"
     with enc.open("ab") as f: f.write(b"x")

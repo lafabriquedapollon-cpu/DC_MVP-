@@ -1,4 +1,4 @@
-name: LOT05 J5-01C same R33 pair worker and rollback
+name: LOT05 J5-01D final empty and populated pair rollback
 on:
   push:
     branches: [qualification/lot05-j5-01-format-20261210]
@@ -7,6 +7,8 @@ on:
       - lab/lot05_j501_format.py
       - lab/lot05_j501_integrated.py
       - backend/services/guided_restore_pair_lab.py
+      - backend/services/guided_restore_worker.py
+      - backend/services/offline_restore_human_lab.py
       - lab/lot05_r21_offline_recovery.py
 permissions:
   contents: read
@@ -38,9 +40,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base=181d50a84e4cca28b03e919a99c6489828a7daa6
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py)"
-          git diff --exit-code "$base" HEAD -- backend/services/guided_restore.py backend/services/guided_restore_worker.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_r33_int01_g5.py
-          python -m py_compile lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py backend/services/guided_restore_pair_lab.py
+          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py backend/services/guided_restore_worker.py backend/services/offline_restore_human_lab.py lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py)"
+          git diff --exit-code "$base" HEAD -- backend/services/guided_restore.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_r33_int01_g5.py
+          python -m py_compile lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py backend/services/guided_restore_pair_lab.py backend/services/guided_restore_worker.py backend/services/offline_restore_human_lab.py
           echo G5_EXACT_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'

@@ -105,6 +105,8 @@ def identity(job):
     keys=("restore_id","target_db_path","active_driver","restore_media","compatible",
           "source_sha256","database_sha256","media_sha256","prepared_media_digest",
           "rescue_db_sha256","rescue_media_digest","rescue_vault_sha256")
+    if "r33_pair" in job:
+        keys += ("r33_pair","prepared_db_sha256","prepared_vault_sha256")
     return {k:job[k] for k in keys}
 
 def lock_proof(target):
@@ -142,7 +144,13 @@ def bind_recovery(root,target,media,directory,job):
         candidate=stage/"candidate.db"
         _decrypt_backup_key(directory/"database.enc",candidate)
         _validate_database_file(candidate,"pysqlcipher")
-        _extract_encrypted_media(directory/"media.enc",stage/"candidate-media")
+        if "r33_pair" in job:
+            from backend.services.guided_restore_pair_lab import verify_worker_pair, extract_worker_media
+            manifest=verify_worker_pair(directory,job)
+            need(_sha256(candidate)==manifest["snapshot_sha256"],"R33_SNAPSHOT")
+            extract_worker_media(directory/"media.enc",stage/"candidate-media",manifest)
+        else:
+            _extract_encrypted_media(directory/"media.enc",stage/"candidate-media")
         proof={"version":1,"job":identity(job),
                "old_db":_sha256(before_db),"new_db":_sha256(candidate),
                "old_media":fingerprint(before_media),"new_media":fingerprint(stage/"candidate-media")}
@@ -191,6 +199,11 @@ def recover(restore_id, expected_job_sha, expected_binding_sha, *, checkpoint=la
              and job["active_driver"]=="pysqlcipher" and job["restore_media"] is True
              and job["compatible"] is True,"IDENTITY")
         GuidedRestoreService._verify_staged_job(job)
+        if root.name.startswith(("dc-r21-j501-","dc-j41-win-r21-j501-")):
+            from backend.services.guided_restore_pair_lab import verify_worker_pair
+            verify_worker_pair(directory,job)
+        elif "r33_pair" in job:
+            need(False,"R33_ROOT")
         rescue=directory/"rescue"
         before_db=rescue/"db"/"clinical_vault.db"
         before_media=rescue/"media-before"
