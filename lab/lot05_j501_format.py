@@ -144,14 +144,19 @@ def target(transfer, receipt, code):
              and sha(stage/"media.enc")==manifest["media_sha256"]
              and not (stage/"preflight.db").exists()
              and not (stage/".inspect-media.zip").exists(),"J501_STAGE_EXACT")
-        need(verified["inventory"]=={},"J501_EMPTY_FIXTURE")
-        try:
-            pair.archive._inspect_encrypted_media(stage/"media.enc")
-        except ValueError as exc:
-            need(str(exc)=="Archive non reconnue ou trop complexe","J501_LEGACY_EMPTY_REASON")
+        if receipt.get("integrated"):
+            need(len(verified["inventory"])==1 and verified["bound_assets"]==1,"J501_NONEMPTY_FIXTURE")
+            from lab.lot05_j501_integrated import run
+            run(stage,verified,material,receipt)
         else:
-            need(False,"J501_LEGACY_EMPTY_ACCEPTED")
-        mark("J501_AUTHENTIC_EMPTY_ONLY")
+            need(verified["inventory"]=={},"J501_EMPTY_FIXTURE")
+            try:
+                pair.archive._inspect_encrypted_media(stage/"media.enc")
+            except ValueError as exc:
+                need(str(exc)=="Archive non reconnue ou trop complexe","J501_LEGACY_EMPTY_REASON")
+            else:
+                need(False,"J501_LEGACY_EMPTY_ACCEPTED")
+            mark("J501_AUTHENTIC_EMPTY_ONLY")
     need(not stage.exists() and sha(local)==initial
          and not (root/"fresh-rehearsal.db").exists()
          and not any((root/"rehearsal-media").iterdir())
@@ -184,7 +189,7 @@ def target(transfer, receipt, code):
     need(not attempts,"TARGET_NETWORK")
     mark("INDEPENDENT_RESTORE")
 
-def exercise(root, app, origin, attempts):
+def exercise(root, app, origin, attempts, integrated=False):
     import httpx
     from sqlalchemy import event, text
     from backend import database, models
@@ -221,6 +226,16 @@ def exercise(root, app, origin, attempts):
         db.add(p);db.flush()
         patient=p.id
         db.add(models.CabinetConfig(owner_id=actor,nom_cabinet="Synthetic G5",nom_praticien="Synthetic owner",is_initialized=True))
+        if integrated:
+            from backend.models_media_core import ClinicalAsset
+            from backend.services.clinical_asset_storage import store_clinical_asset_bytes
+            asset=ClinicalAsset(employer_id=actor,patient_id=patient,asset_type="PHOTO",
+                source_kind="UPLOAD",source_ref="PATIENT_PROFILE_PHOTO")
+            db.add(asset)
+            db.flush()
+            store_clinical_asset_bytes(db,employer_id=actor,patient_id=patient,
+                asset_id=asset.id,content=b"SYNTHETIC J501 R33",media_root=media)
+            p.photo_url=f"/api/patients/{patient}/photo"
         db.commit()
     database.engine.dispose()
     os.environ.update({FLAG:"1",HTTP_FLAG:"1","DC_R28_PRESERVATION_LAB":"1","DC_R30_REFERENCES_LAB":"1",
@@ -347,7 +362,7 @@ def exercise(root, app, origin, attempts):
                 for n in ("data","rehearsal-media","runtime","home"):(target_root/n).chmod(0o700)
             receipt={"cabinet_id":cabinet,"pair_id":result["pair"],"pair_sha256":result["checksum"],
                      "oracle":digest([observed[k] for k in ("schema","rows","refs","files")]),
-                     "executed":executed,"denied":denied,"actor":actor,"patient":patient}
+                     "executed":executed,"denied":denied,"actor":actor,"patient":patient,"integrated":integrated}
             p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_format","target",str(transfer)],
                              env=env,input=json.dumps({"receipt":receipt,"code":code}),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
             forward(p)
@@ -373,14 +388,14 @@ def exercise(root, app, origin, attempts):
     need(not attempts,"NETWORK")
     mark("WORKER")
 
-def worker():
+def worker(integrated=False):
     from lab.lot05_r22_iam import guard
     from lab.lot05_r33_fue_g import local_asgi_loop, local_http
     root=guard()
     if os.name!="nt":(root/"fue-browser").mkdir()
     with local_asgi_loop() as loop:
         with local_http(loop,root) as (app,origin,attempts):
-            exercise(root,app,origin,attempts)
+            exercise(root,app,origin,attempts,integrated)
     mark("HTTP_CLEANUP")
 
 def forward(p):
@@ -391,7 +406,7 @@ def forward(p):
         if re.fullmatch(r"G5_SAFE_(?:FRAME [a-zA-Z_0-9]+\.py [0-9]+|ERROR [a-zA-Z_0-9]+|REASON G5_[A-Z_]+)|R27_SAFE_(?:FRAME [a-z_0-9]+\.py [0-9]+|ERROR [A-Za-z_]+)",line):
             print(line,file=sys.stderr,flush=True)
 
-def launch():
+def launch(integrated=False):
     from lab.lot05_j44full_windows_envelope import environment
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("ENVIRONMENT")=="e2e_install_rehearsal","LAB")
     root=Path(tempfile.mkdtemp(prefix="dc-j41-win-r22-r28-r30-c-final-" if os.name=="nt" else "dc-j41-r22-r28-r30-c-final-",dir=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True))).resolve(strict=True)
@@ -405,9 +420,13 @@ def launch():
         baseline=subprocess.run([sys.executable,"-B","-m","lab.lot05_r22_iam","baseline"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
         forward(baseline)
         need(baseline.returncode==0 and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in baseline.stdout.splitlines(),"BASELINE")
-        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_format","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
+        p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_format","worker-integrated" if integrated else "worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
         forward(p)
         expected=["AUTH_PREPARE_REFUSAL","DRAIN_REFUSAL","ATOMIC_COMMIT_DRAIN","REAL_CAPTURE_HOLD","J501_IDENTITY_TAMPER","J501_FORMAT_GAP","J501_HOLD_CLEANUP","J501_STAGE_REFUSALS","J501_AUTHENTIC_EMPTY_ONLY","J501_AUTHENTICATED_STAGE","J501_STAGE_MUTATION_REFUSED","INDEPENDENT_RESTORE","SOURCE_AND_REPLAY","FLAGS_OFF","WORKER","HTTP_CLEANUP"]
+        if integrated:
+            index=expected.index("J501_AUTHENTIC_EMPTY_ONLY")
+            expected[index:index+1]=["J501_WORKER_HANDOFF","J501_WORKER_TAMPER_REFUSED",
+                "J501_SAME_PAIR_APPLIED","J501_SAME_PAIR_ROLLBACK","J501_SAME_PAIR_HOLD","J501_INTEGRATED_CLEANUP"]
         markers=["G5_"+x+"_PASS" for x in expected]
         need(p.returncode==0 and [x for x in p.stdout.splitlines() if x in markers]==markers
              and p.stdout.splitlines().count("R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")==1,"WORKER_VERDICT")
@@ -419,6 +438,8 @@ def launch():
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["worker"]:worker()
+        elif sys.argv[1:]==["worker-integrated"]:worker(True)
+        elif sys.argv[1:]==["integrated"]:launch(True)
         elif len(sys.argv)==3 and sys.argv[1]=="target":
             payload=json.load(sys.stdin)
             target(Path(sys.argv[2]),payload["receipt"],payload["code"])

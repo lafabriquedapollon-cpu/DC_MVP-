@@ -1,10 +1,11 @@
-name: LOT05 J5-01B authenticated R33 staging and R21 rollback
+name: LOT05 J5-01C same R33 pair worker and rollback
 on:
   push:
     branches: [qualification/lot05-j5-01-format-20261210]
     paths:
       - .github/workflows/lot05-j501-format.yml
       - lab/lot05_j501_format.py
+      - lab/lot05_j501_integrated.py
       - backend/services/guided_restore_pair_lab.py
       - lab/lot05_r21_offline_recovery.py
 permissions:
@@ -37,9 +38,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base=181d50a84e4cca28b03e919a99c6489828a7daa6
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py lab/lot05_j501_format.py lab/lot05_r21_offline_recovery.py)"
+          test "$(git diff --name-only "$base" HEAD)" = "$(printf '%s\n' .github/workflows/lot05-j501-format.yml backend/services/guided_restore_pair_lab.py lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py)"
           git diff --exit-code "$base" HEAD -- backend/services/guided_restore.py backend/services/guided_restore_worker.py backend/services/backup_pair_lab.py backend/services/windows_pair_acl_lab.py lab/lot05_r33_int01_g5.py
-          python -m py_compile lab/lot05_j501_format.py lab/lot05_r21_offline_recovery.py backend/services/guided_restore_pair_lab.py
+          python -m py_compile lab/lot05_j501_format.py lab/lot05_j501_integrated.py lab/lot05_r21_offline_recovery.py backend/services/guided_restore_pair_lab.py
           echo G5_EXACT_DELTA_PASS
       - name: Linux isolated runtime
         if: runner.os == 'Linux'
@@ -57,12 +58,14 @@ jobs:
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
           g5_rc=0
+          integrated_rc=0
           r21_rc=0
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format || g5_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format integrated || integrated_rc=$?
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery || r21_rc=$?
           git diff --exit-code
-          echo "J501_EXIT staging=$g5_rc r21=$r21_rc"
-          test "$g5_rc" -eq 0 && test "$r21_rc" -eq 0
+          echo "J501_EXIT staging=$g5_rc integrated=$integrated_rc r21=$r21_rc"
+          test "$g5_rc" -eq 0 && test "$integrated_rc" -eq 0 && test "$r21_rc" -eq 0
       - name: Windows isolated runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -81,12 +84,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
             & $py -B -m lab.lot05_j501_format
             $g5rc = $LASTEXITCODE
+            & $py -B -m lab.lot05_j501_format integrated
+            $integratedrc = $LASTEXITCODE
             & $py -B -m lab.lot05_r21_offline_recovery
             $r21rc = $LASTEXITCODE
             git diff --exit-code
             if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
-            Write-Output "J501_EXIT staging=$g5rc r21=$r21rc"
-            if ($g5rc -ne 0 -or $r21rc -ne 0) { throw 'J501_RUNTIME_FAILED' }
+            Write-Output "J501_EXIT staging=$g5rc integrated=$integratedrc r21=$r21rc"
+            if ($g5rc -ne 0 -or $integratedrc -ne 0 -or $r21rc -ne 0) { throw 'J501_RUNTIME_FAILED' }
           } finally {
             if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
             if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
