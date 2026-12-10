@@ -81,12 +81,125 @@ def protect_new_root(root):
     assert_private_tree(root)
 
 
+def _assert_native_paths(paths):
+    """Read-only Win32 ACL inspection, restricted to the existing synthetic LAB.
+    
+    No authorization cache, fallback, ACL repair or production activation.
+    Native libraries are loaded lazily, after the LAB/root guard.
+    """
+    _root(paths[0])
+    import ctypes as C
+    from ctypes import wintypes as W
+    P=C.c_void_p
+    D=W.DWORD
+    B=W.BOOL
+    K=C.WinDLL("kernel32",use_last_error=True)
+    A=C.WinDLL("advapi32",use_last_error=True)
+    def bind(dll,name,result,*args):
+        f=getattr(dll,name); f.restype=result; f.argtypes=args
+        return f
+    current=bind(K,"GetCurrentProcess",W.HANDLE)
+    close=bind(K,"CloseHandle",B,W.HANDLE)
+    free=bind(K,"LocalFree",P,P)
+    drive_type=bind(K,"GetDriveTypeW",W.UINT,W.LPCWSTR)
+    volume=bind(K,"GetVolumeInformationW",B,W.LPCWSTR,W.LPWSTR,D,C.POINTER(D),C.POINTER(D),C.POINTER(D),W.LPWSTR,D)
+    attrs=bind(K,"GetFileAttributesW",D,W.LPCWSTR)
+    open_token=bind(A,"OpenProcessToken",B,W.HANDLE,D,C.POINTER(W.HANDLE))
+    token_info=bind(A,"GetTokenInformation",B,W.HANDLE,D,P,D,C.POINTER(D))
+    named=bind(A,"GetNamedSecurityInfoW",D,W.LPWSTR,D,D,C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P),C.POINTER(P))
+    valid_sd=bind(A,"IsValidSecurityDescriptor",B,P)
+    control=bind(A,"GetSecurityDescriptorControl",B,P,C.POINTER(W.WORD),C.POINTER(D))
+    valid_acl=bind(A,"IsValidAcl",B,P)
+    acl_info=bind(A,"GetAclInformation",B,P,P,D,D)
+    get_ace=bind(A,"GetAce",B,P,D,C.POINTER(P))
+    valid_sid=bind(A,"IsValidSid",B,P)
+    sid_len=bind(A,"GetLengthSid",D,P)
+    equal=bind(A,"EqualSid",B,P,P)
+    sid_from_string=bind(A,"ConvertStringSidToSidW",B,W.LPCWSTR,C.POINTER(P))
+    class AclSize(C.Structure):
+        _fields_=[("count",D),("used",D),("free",D)]
+    class AceHeader(C.Structure):
+        _fields_=[("kind",C.c_ubyte),("flags",C.c_ubyte),("size",W.WORD)]
+    def need(value,label):
+        if not value: raise ValueError("NATIVE_"+label)
+    def read_identity():
+        handle=W.HANDLE()
+        need(open_token(current(),8,C.byref(handle)),"TOKEN")
+        try:
+            size=D()
+            token_info(handle,1,None,0,C.byref(size))
+            need(C.get_last_error()==122 and 0<size.value<=65536,"TOKEN_SIZE")
+            buf=C.create_string_buffer(size.value)
+            need(token_info(handle,1,C.cast(buf,P),size.value,C.byref(size)),"TOKEN_USER")
+            sid=P.from_buffer(buf).value
+            need(sid and valid_sid(sid),"TOKEN_SID")
+            n=sid_len(sid)
+            need(8<=n<=68,"TOKEN_SID_SIZE")
+            copied=C.create_string_buffer(C.string_at(sid,n))
+            return copied
+        finally:
+            need(close(handle),"TOKEN_CLOSE")
+    def sid_literal(value):
+        p=P()
+        need(sid_from_string(value,C.byref(p)),"SID_LITERAL")
+        return p
+    def owner_allowed(owner,user,admins):
+        return bool(owner and valid_sid(owner) and (equal(owner,user) or equal(owner,admins)))
+    def verify(paths):
+        need(1<=len(paths)<=MAX_ENTRIES,"COUNT")
+        root=_root(paths[0])
+        disk=root.anchor
+        fs=C.create_unicode_buffer(32)
+        need(drive_type(disk)==3 and volume(disk,None,0,None,None,None,fs,len(fs)) and fs.value=="NTFS","FILESYSTEM")
+        user_buf=read_identity()
+        user=C.cast(user_buf,P)
+        admins=sid_literal("S-1-5-32-544")
+        try:
+            for idx,path in enumerate(paths):
+                p=str(path)
+                flags=attrs(p)
+                need(flags!=0xffffffff and not flags&0x400,"ATTRIBUTES")
+                owner=P(); dacl=P(); sd=P()
+                rc=named(p,1,0x5,C.byref(owner),None,C.byref(dacl),None,C.byref(sd))
+                try:
+                    need(rc==0 and sd.value and valid_sd(sd),"READ_SD")
+                    flags2=W.WORD(); revision=D()
+                    need(control(sd,C.byref(flags2),C.byref(revision)),"SD_CONTROL")
+                    need(idx!=0 or flags2.value&0x1000,"ROOT_INHERITANCE")
+                    need(flags2.value&0x4 and dacl.value and valid_acl(dacl),"DACL")
+                    info=AclSize()
+                    need(acl_info(dacl,C.byref(info),C.sizeof(info),2),"ACL_INFO")
+                    need(0<info.count<=65535 and 8<=info.used<=65535,"EMPTY_OR_INVALID_DACL")
+                    for i in range(info.count):
+                        ace=P()
+                        need(get_ace(dacl,i,C.byref(ace)) and ace.value,"ACE")
+                        need(dacl.value+8<=ace.value<=dacl.value+info.used-8,"ACE_BOUNDS")
+                        header=AceHeader.from_address(ace.value)
+                        # Fail closed for any non-simple-allow ACE, including object,
+                        # callback, deny and unrecognized types. No ACL interpretation cache.
+                        need(header.kind==0 and 16<=header.size<=info.used-(ace.value-dacl.value),"ACE_TYPE_SIZE")
+                        sid=ace.value+8
+                        subcount=C.c_ubyte.from_address(sid+1).value
+                        need(subcount<=15 and 8+4*subcount<=header.size-8 and valid_sid(sid),"ACE_SID")
+                        need(sid_len(sid)==8+4*subcount and equal(sid,user),"FOREIGN_ACE")
+                    need(owner_allowed(owner,user,admins),"OWNER")
+                finally:
+                    if sd.value: need(not free(sd),"SD_FREE")
+        finally:
+            need(not free(admins),"SID_FREE")
+    verify(paths)
+
+
 def assert_private_tree(root):
     started=time.monotonic()
     root=_root(root)
+    if not root.is_dir():
+        raise ValueError("WINPAIR_ROOT")
     paths=[root]
+    def walk_error(exc):
+        raise ValueError("WINPAIR_WALK_REFUSED") from exc
     # Never recurse into junctions, symlinks or other reparse points.
-    for directory,dirs,files in os.walk(root,followlinks=False):
+    for directory,dirs,files in os.walk(root,followlinks=False,onerror=walk_error):
         for name in dirs+files:
             path=Path(directory)/name
             st=path.lstat()
@@ -99,37 +212,7 @@ def assert_private_tree(root):
             paths.append(path)
             if len(paths)>MAX_ENTRIES:
                 raise ValueError("WINPAIR_LIMIT")
-    _powershell("""
-    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-    $stage='CHECK_FILESYSTEM'
-    $drive=New-Object IO.DriveInfo([IO.Path]::GetPathRoot($paths[0]))
-    if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { throw 'FILESYSTEM' }
-    foreach ($p in $paths) {
-      $stage='READ_ACL'
-      $sections=[Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
-      $stage='READ_ATTRIBUTES'
-      $attrs=[System.IO.File]::GetAttributes([string]$p)
-      if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'REPARSE' }
-      if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
-        $stage='READ_DIRECTORY_ACL'
-        $a=[System.IO.Directory]::GetAccessControl([string]$p,$sections)
-      } else {
-        $stage='READ_FILE_ACL'
-        $a=[System.IO.File]::GetAccessControl([string]$p,$sections)
-      }
-      $stage='CHECK_ROOT_INHERITANCE'
-      if ($p -eq $paths[0] -and -not $a.AreAccessRulesProtected) { throw 'ROOT_INHERITANCE' }
-      $stage='CHECK_RULES'
-      $rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-      if ($rules.Count -eq 0) { throw 'EMPTY_DACL' }
-      foreach ($r in $rules) {
-        if ($r.IdentityReference.Value -ne $sid.Value -or $r.AccessControlType -ne 'Allow') { throw 'FOREIGN_ACE' }
-      }
-      $stage='CHECK_OWNER'
-      if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($sid.Value,'S-1-5-32-544')) { throw 'OWNER' }
-    }
-    Write-Output OK
-    """,paths)
+    _assert_native_paths(paths)
     print(f"WINPAIR_ACL_TIMING entries={len(paths)} elapsed_ms={int((time.monotonic()-started)*1000)}",flush=True)
 
 
