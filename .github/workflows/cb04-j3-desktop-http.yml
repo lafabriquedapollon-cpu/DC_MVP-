@@ -5,6 +5,7 @@ on:
     paths:
       - 'lab/cb04_j3_desktop_http.py'
       - '.github/workflows/cb04-j3-desktop-http.yml'
+      - 'frontend/src/components/mobile/OfflineQueueViewer.tsx'
       - 'frontend/cb04-j3-real-http-lab.html'
       - 'frontend/src/components/CrownBot/CB04J3RealHttpLab.tsx'
       - 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx'

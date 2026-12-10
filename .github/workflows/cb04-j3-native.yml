@@ -2,7 +2,7 @@ name: CB04 J3 native Windows zoom and NVDA
 on:
   push:
     branches: [review/cb04-j2a-agenda-20261209]
-    paths: ['frontend/scripts/cb04-j3-native.mjs', '.github/workflows/cb04-j3-native.yml', 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx', 'frontend/src/components/CrownBot/CrownBotChat.tsx']
+    paths: ['frontend/scripts/cb04-j3-native.mjs', '.github/workflows/cb04-j3-native.yml', 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx', 'frontend/src/components/CrownBot/CrownBotChat.tsx', 'frontend/src/components/mobile/OfflineQueueViewer.tsx']
 permissions:
   contents: read
 jobs:

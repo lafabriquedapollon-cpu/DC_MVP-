@@ -8,6 +8,7 @@ on:
       - 'frontend/src/components/CrownBot/cb04BriefingProjection.ts'
       - 'frontend/scripts/cb04-j4*'
       - '.github/workflows/cb04-j4-contract.yml'
+      - 'frontend/src/components/mobile/OfflineQueueViewer.tsx'
       - '.github/workflows/cb04-j4-browser.yml'
 permissions:
   contents: read
