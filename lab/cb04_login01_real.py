@@ -900,6 +900,126 @@ def ux_a11y_themes(ctx,page,base,calls,blocked):
     need(not contrast_fail,"UX_R6_SCOPED_CONTRAST_AA")
 
 
+
+def ux_native_zoom(ctx,page,base,calls,blocked):
+    """Real Chrome browser UI zoom via X11 on a dedicated, disposable display."""
+    stage("UX01_R7_NATIVE_ZOOM")
+    assert os.environ.get("DISPLAY") and os.environ.get("XAUTHORITY")
+    baseline=snapshot()
+    calls.clear()
+    block_start=len(blocked)
+    panel=page.get_by_role("region",name="Briefing du jour",exact=True)
+    results=panel.get_by_role("region",name="Résultats du briefing")
+    viewer=page.locator("[data-offline-queue-viewer]")
+    refresh=panel.get_by_role("button",name="Actualiser",exact=True)
+    close=panel.get_by_role("button",name="Fermer le briefing",exact=True)
+    toggle=panel.get_by_role("checkbox",name="Notifications de cette consultation")
+    cdp=ctx.new_cdp_session(page)
+    cdp.send("Network.enable")
+    original=page.evaluate("""()=>({theme:document.documentElement.dataset.theme||'elite',
+      tokens:Object.fromEntries(['--primary','--secondary','--accent','--app-accent','--text-on-primary'].map(k=>[k,document.documentElement.style.getPropertyValue(k)]))})""")
+    def x(*args):
+        return subprocess.check_output(["xdotool",*args],text=True,timeout=10).strip()
+    def metrics():
+        return page.evaluate("""()=>({dpr:devicePixelRatio,w:innerWidth,h:innerHeight,
+          outerW:outerWidth,outerH:outerHeight,visual:visualViewport.scale})""")
+    # Disable Playwright's emulated device metrics before measuring native zoom.
+    # No CSS zoom, pinch scale or deviceScaleFactor substitution.
+    cdp.send("Emulation.clearDeviceMetricsOverride")
+    page.bring_to_front()
+    title=page.title()
+    assert title
+    candidates=x("search","--onlyvisible","--name",re.escape(title)).splitlines()
+    windows=[wid for wid in candidates if title in x("getwindowname",wid)]
+    need(len(windows)==1,"UX_R7_SINGLE_BROWSER_WINDOW")
+    window=windows[0]
+    x("windowsize","--sync",window,"1280","900")
+    x("windowfocus","--sync",window)
+    need(x("getwindowfocus")==window,"UX_R7_NATIVE_WINDOW_FOCUS")
+    def key(combo):
+        # Actual browser accelerator, not Playwright DOM keyboard dispatch.
+        x("windowfocus","--sync",window)
+        x("key","--clearmodifiers",combo)
+    def reset():
+        key("ctrl+0")
+        page.wait_for_function("()=>Math.abs(devicePixelRatio-1)<.02 && Math.abs(visualViewport.scale-1)<.02",timeout=10000)
+    def native200(before):
+        for _ in range(5):
+            key("ctrl+equal")
+            page.wait_for_timeout(250)
+        page.wait_for_function("d=>Math.abs(devicePixelRatio/d-2)<.03",arg=before["dpr"],timeout=10000)
+        after=metrics()
+        need(abs(after["outerW"]-before["outerW"])<=2 and abs(after["outerH"]-before["outerH"])<=2,"UX_R7_"+current+"_WINDOW_UNCHANGED")
+        need(abs(after["w"]*2-before["w"])<=4 and abs(after["visual"]-1)<.02,"UX_R7_"+current+"_NATIVE_200_REFLOW")
+        report.setdefault("uxR7Metrics",[]).append({"theme":current,"before":before,"after":after})
+        checkpoint()
+    try:
+        reset()
+        for current in ("elite","dark"):
+            page.evaluate("""async name=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');applyRuntimeTheme({selected_theme:name},false)}""",current)
+            need(page.evaluate("()=>document.documentElement.dataset.theme")==("" if current=="elite" else current),"UX_R7_"+current+"_THEME")
+            before=metrics()
+            need(before["w"]>=1200 and before["h"]>=650 and abs(before["dpr"]-1)<.02,"UX_R7_"+current+"_NATIVE_100_BASELINE")
+            set_browser_network_state(cdp,page,True)
+            collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
+            expect(collapsed).to_be_visible()
+            shot(page,"UX_R7_"+current+"_100_collapsed")
+            native200(before)
+            tag="UX_R7_"+current
+            expect(collapsed).to_be_visible()
+            expect(results).to_have_attribute("aria-busy","false")
+            need(panel.evaluate("""e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1&&e.scrollWidth<=e.clientWidth+1}"""),tag+"_PANEL_REFLOW")
+            need(results.evaluate("e=>e.clientHeight>0&&e.scrollWidth<=e.clientWidth+1"),tag+"_RESULTS_REFLOW")
+            for name,target in (("refresh",refresh),("close",close),("toggle",toggle),("queue",collapsed)):
+                target.scroll_into_view_if_needed()
+                target.click(trial=True,timeout=10000)
+                need(True,tag+"_HIT_"+name)
+            refresh.focus()
+            expect(refresh).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(close).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(results).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(toggle).to_be_focused()
+            page.keyboard.press("Space")
+            expect(toggle).to_be_checked()
+            page.keyboard.press("Space")
+            expect(toggle).not_to_be_checked()
+            need(True,tag+"_KEYBOARD")
+            for source in ("Agenda","Impayés du jour","Laboratoire","Échéances laboratoire"):
+                item=results.get_by_role("region",name=source,exact=True)
+                item.locator("dl").scroll_into_view_if_needed()
+                expect(item.locator("dl")).to_be_visible()
+            need(True,tag+"_FOUR_SOURCE_RESULTS_PRESENT")
+            collapsed.scroll_into_view_if_needed()
+            shot(page,tag+"_200_collapsed")
+            collapsed.focus()
+            page.keyboard.press("Enter")
+            reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
+            expect(reduce).to_be_focused()
+            need(viewer.evaluate("""e=>{const r=e.getBoundingClientRect(),p=document.querySelector('[aria-label="Résultats du briefing"]').getBoundingClientRect();return r.bottom<=p.top+1||r.top>=p.bottom-1}"""),tag+"_NO_OVERLAP")
+            shot(page,tag+"_200_expanded")
+            page.keyboard.press("Enter")
+            expect(collapsed).to_be_focused()
+            set_browser_network_state(cdp,page,False)
+            expect(viewer).to_have_count(0,timeout=15000)
+            verify_profile(page,"owner",base,"UX_R7_"+current+"_LOCAL_AUTHORITY")
+            reset()
+            restored=metrics()
+            need(abs(restored["w"]-before["w"])<=4 and abs(restored["dpr"]-before["dpr"])<.02,tag+"_100_RESTORED")
+    finally:
+        reset()
+        set_browser_network_state(cdp,page,False)
+        page.set_viewport_size({"width":1280,"height":900})
+        page.evaluate("""async orig=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');
+          applyRuntimeTheme({selected_theme:orig.theme},false);
+          for(const e of [document.documentElement,document.body])for(const [k,v] of Object.entries(orig.tokens)){if(v)e.style.setProperty(k,v);else e.style.removeProperty(k)}}""",original)
+    need(not calls and not [x for x in blocked[block_start:] if x[1] in PATHS] and snapshot()==baseline,"UX_R7_NO_MUTATION_OR_IMPLICIT_BRIEFING")
+    report["uxR7Scope"]="Headed Chrome on isolated Xvfb; actual X11 Ctrl+= browser zoom accelerator, DPR doubled and CSS viewport halved with unchanged outer window and no pinch scaling; native 100% restored. Theme token rendering only."
+    checkpoint()
+
+
 def logout(ctx,page,label,base,calls):
     stage("LOGIN_"+label+"_LOGOUT")
     trigger=page.locator('button[title="Déconnexion"]')
@@ -961,7 +1081,7 @@ try:
                     time.sleep(.3)
                 else:raise AssertionError("Vite not ready")
             with sync_playwright() as pw:
-                browser=pw.chromium.launch(executable_path=os.environ["DC_CHROME"],headless=True,timeout=30000,args=["--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+                browser=pw.chromium.launch(executable_path=os.environ["DC_CHROME"],headless=False,timeout=30000,args=["--force-device-scale-factor=1","--window-size=1280,900","--disable-background-networking","--disable-sync","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
                 try:
                     for group in (("owner","secretary","denied"),("foreign",)):
                         ctx,page,calls,responses,blocked,errors,lifecycle=observe_context(browser,base)
@@ -989,6 +1109,7 @@ try:
                                     ux_connectivity(ctx,page,base,calls,blocked)
                                     ux_transport_nonempty(ctx,page,base,calls,responses,blocked,errors,service)
                                     ux_a11y_themes(ctx,page,base,calls,blocked)
+                                    ux_native_zoom(ctx,page,base,calls,blocked)
                                 logout(ctx,page,label,base,calls)
                             report["browser"].setdefault("lifecycle",[]).extend(lifecycle)
                             report["browser"].setdefault("blockedUnrelatedWrites",[]).extend(sorted(set(blocked)))
