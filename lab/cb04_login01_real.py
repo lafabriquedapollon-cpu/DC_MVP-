@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 BASE="f27116c8606514f864cc75967710ce4de36d12bd"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
-assert [n for _,n in socket.if_nameindex()]==["lo"]
+from lab.cb04_ux_network_probe import assert_isolated_network, set_browser_network_state
+assert_isolated_network()
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
 R3="d0512fa07c079e896918b1291db5375a66e2ea57"
 def exact_delta(start, end, expected):
@@ -27,7 +28,8 @@ exact_delta("5520cff064f64e1cb7b46eb777eb1b44c2de8c14","8c943c0502b497df56348387
 exact_delta("8c943c0502b497df56348387bf455e6a96fb118f","6a7c0ff41597ab05e01e41d7acc81af0260f6705",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
 exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","8bdf514c149d6a66c3fedfd0167fdf1176ce40f3",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","frontend/src/components/Header.tsx"})
 exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","28b8c5e50b837b2a7381e99000fcb02ec07b3cd7",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
-exact_delta("28b8c5e50b837b2a7381e99000fcb02ec07b3cd7","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml","lab/cb04_j3_desktop_http.py"})
+exact_delta("28b8c5e50b837b2a7381e99000fcb02ec07b3cd7","6eb69407cbf7e24e92264db726fb93df63cc197d",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml","lab/cb04_j3_desktop_http.py"})
+exact_delta("6eb69407cbf7e24e92264db726fb93df63cc197d","HEAD",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","lab/cb04_ux_network_probe.py"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
@@ -150,7 +152,7 @@ print("CB04_DB_READY",kind,CURRENT_ALEMBIC_HEAD,flush=True)
 },indent=2)+"\n")
 
 password=secrets.token_urlsafe(28)
-# Reserved documentation domain accepted by EmailStr. Namespace has loopback only;
+# Reserved documentation domain accepted by EmailStr. Namespace has no external network route;
 # no email delivery or external DNS.
 from pydantic import TypeAdapter, EmailStr
 for label in ("owner","secretary","denied","foreign"):
@@ -548,8 +550,7 @@ def ux_connectivity(ctx,page,base,calls,blocked):
     cdp=ctx.new_cdp_session(page)
     cdp.send("Network.enable")
     def state(offline):
-        cdp.send("Network.overrideNetworkState",{"offline":offline,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1,"connectionType":"none" if offline else "ethernet"})
-        page.wait_for_function("offline=>navigator.onLine === !offline",arg=offline,timeout=15000)
+        set_browser_network_state(cdp,page,offline)
     state(False)
     expect(viewer).to_have_count(0,timeout=15000)
     need(True,"UX01_INITIAL_ONLINE_EMPTY_QUEUE_HIDDEN")
@@ -643,7 +644,7 @@ try:
         service.stop();service.start(deadlines_on=True)
         env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","XDG_DATA_HOME") if k in os.environ}
         env.update(VITE_API_URL=base,VITE_CROWN_BOT_CB04_READONLY_ENABLED="true",VITE_CROWN_BOT_CB04_NOTIFICATIONS_ENABLED="true",VITE_CROWN_BOT_CB04_LAB_DEADLINES_ENABLED="true",VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED="true",VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED="true",VITE_CROWN_BOT_GUIDED_NLU_ENABLED="true",VITE_CROWN_BOT_CB03_G3_ENABLED="true",VITE_CROWN_BOT_CB03_CHAT_ENABLED="true",VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED="false",VITE_CB03_G4_NATIVE_A11Y_LAB="true",VITE_ENABLE_HTTPS="false",VITE_TELEMETRY_ENABLED="false")
-        # Network namespace remains loopback-only; no external API can be reached.
+        # Network namespace contains only loopback and an internal veth pair; no external API can be reached.
         vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         try:
             with httpx.Client(trust_env=False,timeout=2) as readiness:
