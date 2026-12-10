@@ -731,6 +731,112 @@ def ux_transport_nonempty(ctx,page,base,calls,blocked,service):
     checkpoint()
 
 
+
+def ux_a11y_themes(ctx,page,base,calls,blocked):
+    """Scoped CB04 accessibility and reflow audit; not an OS/browser zoom claim."""
+    stage("UX01_R6_ACCESSIBILITY_THEMES")
+    baseline=snapshot()
+    calls.clear()
+    block_start=len(blocked)
+    panel=page.get_by_role("region",name="Briefing du jour",exact=True)
+    results=panel.get_by_role("region",name="Résultats du briefing")
+    viewer=page.locator("[data-offline-queue-viewer]")
+    refresh=panel.get_by_role("button",name="Actualiser",exact=True)
+    close=panel.get_by_role("button",name="Fermer le briefing",exact=True)
+    toggle=panel.get_by_role("checkbox",name="Notifications de cette consultation")
+    cdp=ctx.new_cdp_session(page)
+    cdp.send("Network.enable")
+    # Invoke the real visual token service; no persisted preference, auth
+    # changes, API mocks or injected CSS. This tests rendering, not settings UI.
+    original=page.evaluate("""()=>({theme:document.documentElement.dataset.theme||'elite',
+      tokens:Object.fromEntries(['--primary','--secondary','--accent','--app-accent','--text-on-primary'].map(k=>[k,document.documentElement.style.getPropertyValue(k)]))})""")
+    def theme(name):
+        page.evaluate("""async name=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');applyRuntimeTheme({selected_theme:name},false)}""",name)
+        need(page.evaluate("()=>document.documentElement.dataset.theme") == ("" if name=="elite" else name),"UX_R6_THEME_"+name)
+    def audit_contrast(locator,label):
+        # Resolve computed sRGB/OKLCH through a canvas; compose translucent
+        # ancestors over the browser's white canvas. Reject gradients/images
+        # and group opacity rather than claiming unsupported contrast proof.
+        value=locator.evaluate("""e=>{
+          const cv=document.createElement('canvas');cv.width=cv.height=1;
+          const c=cv.getContext('2d',{willReadFrequently:true});
+          const rgb=s=>{c.clearRect(0,0,1,1);c.fillStyle=s;c.fillRect(0,0,1,1);
+            return Array.from(c.getImageData(0,0,1,1).data).map(v=>v/255)};
+          const over=(a,b)=>a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3])).concat(1);
+          const lum=a=>a.slice(0,3).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+            .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+          const chain=[];for(let n=e;n;n=n.parentElement)chain.unshift(n);
+          let bg=[1,1,1,1];
+          for(const n of chain){const s=getComputedStyle(n);
+            if(s.backgroundImage!=='none'||Number(s.opacity)!==1)return {unsupported:true};
+            bg=over(rgb(s.backgroundColor),bg)}
+          const fg=over(rgb(getComputedStyle(e).color),bg);
+          return {ratio:Math.round((Math.max(lum(fg),lum(bg))+.05)/(Math.min(lum(fg),lum(bg))+.05)*100)/100};
+        }""")
+        report.setdefault("uxR6Contrast",[]).append({"label":label,**value})
+        return not value.get("unsupported") and value.get("ratio",0)>=4.5
+    # Collect contrast failures across all cases, preserving screenshots
+    # and report rather than stopping at the first low-contrast element.
+    contrast_fail=[]
+    try:
+        for name in ("elite","dark"):
+            theme(name)
+            for width,height,case in ((1280,900,"desktop"),(640,450,"reflow200")):
+                tag="UX_R6_"+name+"_"+case
+                page.set_viewport_size({"width":width,"height":height})
+                set_browser_network_state(cdp,page,True)
+                collapsed=viewer.get_by_role("button",name="Afficher le statut hors-ligne",exact=True)
+                expect(collapsed).to_be_visible()
+                expect(results).to_have_attribute("aria-busy","false")
+                need(panel.evaluate("""e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1&&e.scrollWidth<=e.clientWidth+1}"""),tag+"_PANEL_REFLOW")
+                need(results.evaluate("e=>e.clientHeight>0&&e.scrollWidth<=e.clientWidth+1"),tag+"_RESULTS_REFLOW")
+                refresh.focus()
+                expect(refresh).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(close).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(results).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(toggle).to_be_focused()
+                need(True,tag+"_NATIVE_TAB_ORDER")
+                page.keyboard.press("Space")
+                expect(toggle).to_be_checked()
+                page.keyboard.press("Space")
+                expect(toggle).not_to_be_checked()
+                need(True,tag+"_NATIVE_CHECKBOX")
+                for key,target in (("refresh",refresh),("close",close),("toggle",toggle),("queue",collapsed)):
+                    target.scroll_into_view_if_needed()
+                    need(target.evaluate("""e=>{const r=e.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return r.width>0&&r.height>0&&!!hit&&(hit===e||e.contains(hit))}"""),tag+"_HIT_"+key)
+                    target.focus()
+                    expect(target).to_be_focused()
+                    need(target.evaluate("""e=>{const s=getComputedStyle(e);return (s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>0)||s.boxShadow!=='none'}"""),tag+"_FOCUS_STYLE_"+key)
+                for key,target in (("refresh",refresh),("close",close),("queue",collapsed),("title",panel.get_by_role("heading",name="Briefing du jour")),("source",results.locator("p").filter(has_text="Source :").first)):
+                    if not audit_contrast(target,tag+"_"+key):contrast_fail.append(tag+"_"+key)
+                shot(page,tag+"_collapsed")
+                collapsed.focus()
+                page.keyboard.press("Enter")
+                reduce=viewer.get_by_role("button",name="Réduire le bandeau hors-ligne",exact=True)
+                expect(reduce).to_be_focused()
+                need(viewer.evaluate("""e=>{const r=e.getBoundingClientRect(),p=document.querySelector('[aria-label="Résultats du briefing"]').getBoundingClientRect();return r.bottom<=p.top+1||r.top>=p.bottom-1}"""),tag+"_NO_OVERLAP")
+                shot(page,tag+"_expanded")
+                page.keyboard.press("Enter")
+                expect(collapsed).to_be_focused()
+                set_browser_network_state(cdp,page,False)
+                expect(viewer).to_have_count(0,timeout=15000)
+                need(True,tag+"_ONLINE_RESTORE")
+    finally:
+        page.set_viewport_size({"width":1280,"height":900})
+        set_browser_network_state(cdp,page,False)
+        page.evaluate("""async orig=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');
+          applyRuntimeTheme({selected_theme:orig.theme},false);
+          for(const e of [document.documentElement,document.body])for(const [k,v] of Object.entries(orig.tokens)){if(v)e.style.setProperty(k,v);else e.style.removeProperty(k)}}""",original)
+    need(not calls and not [x for x in blocked[block_start:] if x[1] in PATHS] and snapshot()==baseline,"UX_R6_NO_MUTATION_OR_IMPLICIT_BRIEFING")
+    report["uxR6Scope"]="Native keyboard, focus indicators, hit tests, scoped computed text contrast and real runtime theme tokens; 640x450 CSS viewport is 200% reflow proxy only, not native browser zoom; no settings persistence or full WCAG claim."
+    report["uxR6ContrastFailures"]=contrast_fail
+    checkpoint()
+    need(not contrast_fail,"UX_R6_SCOPED_CONTRAST_AA")
+
+
 def logout(ctx,page,label,base,calls):
     stage("LOGIN_"+label+"_LOGOUT")
     trigger=page.locator('button[title="Déconnexion"]')
@@ -819,6 +925,7 @@ try:
                                     briefing(page,label,"reload",base,calls,responses,blocked,errors)
                                     ux_connectivity(ctx,page,base,calls,blocked)
                                     ux_transport_nonempty(ctx,page,base,calls,blocked,service)
+                                    ux_a11y_themes(ctx,page,base,calls,blocked)
                                 logout(ctx,page,label,base,calls)
                             report["browser"].setdefault("lifecycle",[]).extend(lifecycle)
                             report["browser"].setdefault("blockedUnrelatedWrites",[]).extend(sorted(set(blocked)))
