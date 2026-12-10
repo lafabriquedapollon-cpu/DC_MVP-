@@ -37,11 +37,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "d0a283c7a27d05d7bf0c76defe3ae8ee91e83b87"
+          test "$(git rev-parse HEAD^)" = "d86c89b8f7dc4f7ac3fc8bbcfd420da6f833acc0"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-fue-g.yml"
-          test "$(git rev-parse HEAD^^)" = "1c2edc7bf4b08df4211ec6dc0f736ac539d5f63e"
+          test "$(git rev-parse HEAD^^)" = "4aa16f9867c35c59b73e7b75b25cde90d267a374"
           test "$(git diff --name-only HEAD^^ HEAD^)" = "lab/lot05_r33_fue_g.py"
-          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "be1827a30972ac7a692edfc9c9311a906b9763b3"
+          test "$(git rev-parse HEAD^^^^)" = "1c2edc7bf4b08df4211ec6dc0f736ac539d5f63e"
+          test "$(git diff --name-only HEAD^^^^ HEAD)" = "$(printf '%s\n' .github/workflows/lot05-r33-fue-g.yml lab/lot05_r33_fue_g.py)"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
 
           python -m py_compile lab/lot05_r33_fue_g.py lab/lot05_r30_reference_contract.py lab/lot05_r33_mobile_restore.py backend/services/backup_entry_pair_lab.py
           python -B -m unittest -v lab.lot05_r31_contract lab.lot05_r32_contract lab.lot05_r33_operation_contract
