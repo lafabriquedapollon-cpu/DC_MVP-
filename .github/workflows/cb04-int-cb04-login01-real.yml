@@ -20,12 +20,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+          test "$(git rev-parse HEAD^)" = "73d3db6e7c505ddc16c6c19f3e713ac471ccc382"
+          test "$(git rev-parse 73d3db6e7c505ddc16c6c19f3e713ac471ccc382^{tree})" = "7883c60381cd6400c3bf9402ddab582f1ab54d52"
+          test "$(git rev-parse 73d3db6e7c505ddc16c6c19f3e713ac471ccc382^)" = "caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+          diff -u <(printf '%s\n' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-login01-real.yml' | sort) <(git diff --name-only --no-renames 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 HEAD | sort)
+          test "$(git diff --name-status --no-renames 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 HEAD | grep -c '^M[[:space:]]')" -eq 4
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^{tree})" = "07c69abf0ab88ea444b5400b9ad1fff8c453eef7"
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^1)" = "181d50a84e4cca28b03e919a99c6489828a7daa6"
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^2)" = "192f08cbdaf7e470fc115a5f10a2191c5a2d77ca"
-          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' | sort) <(git diff --name-only --no-renames caaf0ccfc5511d2458c0437f966e8b78e629f6a8 HEAD | sort)
-          test "$(git diff --diff-filter=AMDRT --name-status caaf0ccfc5511d2458c0437f966e8b78e629f6a8 HEAD | grep -c '^A[[:space:]]')" -eq 7
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' | sort) <(git diff --name-only --no-renames caaf0ccfc5511d2458c0437f966e8b78e629f6a8 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 | sort)
+          test "$(git diff --diff-filter=AMDRT --name-status caaf0ccfc5511d2458c0437f966e8b78e629f6a8 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 | grep -c '^A[[:space:]]')" -eq 7
           echo CB04_INT_EXACT_UNION_PASS
       - uses: actions/setup-python@v5
         with:
@@ -70,12 +74,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+          test "$(git rev-parse HEAD^)" = "73d3db6e7c505ddc16c6c19f3e713ac471ccc382"
+          test "$(git rev-parse 73d3db6e7c505ddc16c6c19f3e713ac471ccc382^{tree})" = "7883c60381cd6400c3bf9402ddab582f1ab54d52"
+          test "$(git rev-parse 73d3db6e7c505ddc16c6c19f3e713ac471ccc382^)" = "caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+          diff -u <(printf '%s\n' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-login01-real.yml' | sort) <(git diff --name-only --no-renames 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 HEAD | sort)
+          test "$(git diff --name-status --no-renames 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 HEAD | grep -c '^M[[:space:]]')" -eq 4
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^{tree})" = "07c69abf0ab88ea444b5400b9ad1fff8c453eef7"
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^1)" = "181d50a84e4cca28b03e919a99c6489828a7daa6"
           test "$(git rev-parse caaf0ccfc5511d2458c0437f966e8b78e629f6a8^2)" = "192f08cbdaf7e470fc115a5f10a2191c5a2d77ca"
-          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' | sort) <(git diff --name-only --no-renames caaf0ccfc5511d2458c0437f966e8b78e629f6a8 HEAD | sort)
-          test "$(git diff --diff-filter=AMDRT --name-status caaf0ccfc5511d2458c0437f966e8b78e629f6a8 HEAD | grep -c '^A[[:space:]]')" -eq 7
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' | sort) <(git diff --name-only --no-renames caaf0ccfc5511d2458c0437f966e8b78e629f6a8 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 | sort)
+          test "$(git diff --diff-filter=AMDRT --name-status caaf0ccfc5511d2458c0437f966e8b78e629f6a8 73d3db6e7c505ddc16c6c19f3e713ac471ccc382 | grep -c '^A[[:space:]]')" -eq 7
           echo CB04_INT_EXACT_UNION_PASS
       - uses: actions/setup-python@v5
         with:

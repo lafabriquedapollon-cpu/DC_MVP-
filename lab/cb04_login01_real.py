@@ -30,7 +30,14 @@ exact_delta("6a7c0ff41597ab05e01e41d7acc81af0260f6705","8bdf514c149d6a66c3fedfd0
 exact_delta("8bdf514c149d6a66c3fedfd0167fdf1176ce40f3","28b8c5e50b837b2a7381e99000fcb02ec07b3cd7",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/components/Header.tsx","frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx","lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml"})
 exact_delta("28b8c5e50b837b2a7381e99000fcb02ec07b3cd7","6eb69407cbf7e24e92264db726fb93df63cc197d",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml","lab/cb04_j3_desktop_http.py"})
 exact_delta("6eb69407cbf7e24e92264db726fb93df63cc197d","fa7ef2d0d0082f426117c5243dca3a29cb8c5faf",{"lab/cb04_login01_real.py",".github/workflows/cb04-login01-real.yml","lab/cb04_ux_network_probe.py"})
-exact_delta("fa7ef2d0d0082f426117c5243dca3a29cb8c5faf","HEAD",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","lab/cb04_login01_real.py","lab/cb04_j3_desktop_http.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml"})
+# Integration-only qualification: pin the previously verified combined tree and exact repair delta.
+assert subprocess.check_output(["git","rev-parse","HEAD^"],text=True).strip()=="73d3db6e7c505ddc16c6c19f3e713ac471ccc382"
+assert subprocess.check_output(["git","rev-parse","73d3db6e7c505ddc16c6c19f3e713ac471ccc382^{tree}"],text=True).strip()=="7883c60381cd6400c3bf9402ddab582f1ab54d52"
+assert subprocess.check_output(["git","rev-parse","73d3db6e7c505ddc16c6c19f3e713ac471ccc382^"],text=True).strip()=="caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+assert subprocess.check_output(["git","rev-parse","caaf0ccfc5511d2458c0437f966e8b78e629f6a8^{tree}"],text=True).strip()=="07c69abf0ab88ea444b5400b9ad1fff8c453eef7"
+exact_delta("73d3db6e7c505ddc16c6c19f3e713ac471ccc382","HEAD",{"lab/cb04_j3_desktop_http.py","lab/cb04_login01_real.py",".github/workflows/cb04-int-cb04-j3-desktop-http.yml",".github/workflows/cb04-int-cb04-login01-real.yml"})
+assert subprocess.check_output(["git","diff","--name-status","--no-renames","73d3db6e7c505ddc16c6c19f3e713ac471ccc382","HEAD"],text=True).splitlines()==["M\t.github/workflows/cb04-int-cb04-j3-desktop-http.yml","M\t.github/workflows/cb04-int-cb04-login01-real.yml","M\tlab/cb04_j3_desktop_http.py","M\tlab/cb04_login01_real.py"]
+exact_delta("fa7ef2d0d0082f426117c5243dca3a29cb8c5faf","192f08cbdaf7e470fc115a5f10a2191c5a2d77ca",{"frontend/src/components/mobile/OfflineQueueViewer.tsx","lab/cb04_login01_real.py","lab/cb04_j3_desktop_http.py",".github/workflows/cb04-login01-real.yml",".github/workflows/cb04-j3-desktop-http.yml",".github/workflows/cb04-j4-contract.yml",".github/workflows/cb04-j3-native.yml"})
 print("CB04_SCOPE_EXACT PASS",flush=True)
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
