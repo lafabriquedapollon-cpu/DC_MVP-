@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "ba69089d0822d45e1efef5412b24860a5bf16bb5"
+          test "$(git rev-parse HEAD^)" = "08e7e2ffed5bbb93fb96182a336bb4c833be8cf8"
           test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/lot05-r33-mobile-concurrent.yml"
           cat > lab/r33_mobile_concurrent_ci.py <<'PY'
           import os,sys,tempfile,subprocess,shutil,re,threading,hashlib
@@ -202,9 +202,33 @@ jobs:
                               need(refs["b.mobile_devis"]==2 and refs["b.mobile_signed"]==1,"CAPTURE_SIGNED")
                               with closing(_open_db(source,key)) as conn:
                                   need(conn.execute("SELECT count(*) FROM audit_logs WHERE action='MOBILE_PATIENT_SIGNATURE_RECORDED' AND resource_id=?",(str(adoc),)).fetchone()==(1,),"CAPTURE_AUDIT")
-                              observed.update(schema=schema,rows=rows_before,refs=refs,files=files_before,
-                                              source_hash=pair.archive._sha256(source))
-                              return backup_service.BackupService.backup_active_database()
+                              # Main-file bytes may change when SQLite closes the final pooled
+                              # handle and automatically checkpoints committed WAL. Compare logical
+                              # state across that real product disposal, and bytes after it.
+                              pre_hash=pair.archive._sha256(source)
+                              wal_file=Path(str(source)+"-wal")
+                              pending_wal=wal_file.is_file() and wal_file.stat().st_size>0
+                              observed.update(schema=schema,rows=rows_before,refs=refs,files=files_before)
+                              def after_dispose(engine):
+                                  need(engine is database.engine and "source_hash" not in observed,"DISPOSE_ONCE")
+                                  offline._sidecars(source)
+                                  post_hash=pair.archive._sha256(source)
+                                  need(post_hash==pre_hash or pending_wal,"UNEXPLAINED_MAIN_FILE_CHANGE")
+                                  with closing(_open_db(source,key)) as conn:
+                                      need(conn.execute("PRAGMA journal_mode").fetchone()==("wal",),"DISPOSE_WAL_MODE")
+                                  need(offline.inventory(source,key,check_scope=False)==(schema,rows_before)
+                                       and references(source,media,key)==(refs,files_before),"DISPOSE_LOGICAL_STATE")
+                                  offline._sidecars(source)
+                                  need(pair.archive._sha256(source)==post_hash,"DISPOSE_READBACK_BYTES")
+                                  observed["source_hash"]=post_hash
+                                  print("R33_ARCHIVE_MOBILE_NATIVE_DISPOSE_INTEGRITY_PASS",flush=True)
+                              event.listen(database.engine,"engine_disposed",after_dispose)
+                              try:
+                                  outcome=backup_service.BackupService.backup_active_database()
+                                  need("source_hash" in observed,"DISPOSE_NOT_OBSERVED")
+                                  return outcome
+                              finally:
+                                  event.remove(database.engine,"engine_disposed",after_dispose)
                           boundary=create_rehearsal_backup_boundary(rt,capture,drain_timeout=90)
                           event.listen(database.SessionLocal,"before_commit",before_commit)
                           event.listen(database.SessionLocal,"after_commit",after_commit)
@@ -297,7 +321,7 @@ jobs:
                   need(p.returncode==0 and marker in p.stdout.splitlines(),"BASELINE")
                   print(marker,flush=True)
                   p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
-                  expected=["R33_ARCHIVE_MOBILE_PRECOMMIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_CONCURRENT_WAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_POSTCAPTURE_REPLAY_REFUSED_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
+                  expected=["R33_ARCHIVE_MOBILE_PRECOMMIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_NATIVE_DISPOSE_INTEGRITY_PASS","R33_ARCHIVE_MOBILE_CONCURRENT_WAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_POSTCAPTURE_REPLAY_REFUSED_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
                   observed=[x for x in p.stdout.splitlines() if x in expected]
                   for x in observed: print(x,flush=True)
                   witness="R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS"
