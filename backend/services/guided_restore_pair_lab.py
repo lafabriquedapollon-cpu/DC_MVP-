@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import zipfile
 
 from backend.core.key_material import sqlcipher_passphrase
 from backend.services import backup_pair_lab as pair
@@ -57,8 +58,21 @@ def verified_components(root, *, cabinet_id, pair_id, pair_sha256, material):
             archive._decrypt_backup_key(stage / "database.enc", plain)
             _same(plain, manifest["snapshot_sha256"])
             archive._validate_database_file(plain, "pysqlcipher")
-            if archive._inspect_encrypted_media(stage / "media.enc") != len(manifest["inventory"]):
-                raise ValueError("J501_MEDIA_COUNT")
+            # R33 permits a genuinely empty media ZIP. The authenticated pair
+            # verifier above checked names, hashes, references and inventory.
+            # Keep the generic legacy validator strict.
+            media_zip = stage / ".inspect-media.zip"
+            try:
+                archive._decrypt_streaming_media_archive(stage / "media.enc", media_zip)
+                with zipfile.ZipFile(media_zip) as z:
+                    infos = z.infolist()
+                    if infos or manifest["inventory"]:
+                        archive._validate_zip_infos(infos, max_entries=archive.MAX_MEDIA_ARCHIVE_ENTRIES)
+                    if len(infos) != len(manifest["inventory"]) or any(i.is_dir() for i in infos):
+                        raise ValueError("J501_MEDIA_COUNT")
+            finally:
+                if media_zip.exists():
+                    media_zip.unlink()
         finally:
             if plain.exists():
                 plain.unlink()

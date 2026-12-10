@@ -56,9 +56,13 @@ jobs:
           "$venv/bin/python" -m pip check
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery
+          g5_rc=0
+          r21_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format || g5_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery || r21_rc=$?
           git diff --exit-code
+          echo "J501_EXIT staging=$g5_rc r21=$r21_rc"
+          test "$g5_rc" -eq 0 && test "$r21_rc" -eq 0
       - name: Windows isolated runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,11 +80,13 @@ jobs:
             & $py -m pip check
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
             & $py -B -m lab.lot05_j501_format
-            if ($LASTEXITCODE -ne 0) { throw 'G5_WINDOWS_FAILED' }
+            $g5rc = $LASTEXITCODE
             & $py -B -m lab.lot05_r21_offline_recovery
-            if ($LASTEXITCODE -ne 0) { throw 'R21_WINDOWS_FAILED' }
+            $r21rc = $LASTEXITCODE
             git diff --exit-code
             if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+            Write-Output "J501_EXIT staging=$g5rc r21=$r21rc"
+            if ($g5rc -ne 0 -or $r21rc -ne 0) { throw 'J501_RUNTIME_FAILED' }
           } finally {
             if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
             if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }

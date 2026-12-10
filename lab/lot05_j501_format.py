@@ -142,7 +142,16 @@ def target(transfer, receipt, code):
         need(verified==manifest and sha(stage/"source.upload")==initial
              and sha(stage/"database.enc")==manifest["database_sha256"]
              and sha(stage/"media.enc")==manifest["media_sha256"]
-             and not (stage/"preflight.db").exists(),"J501_STAGE_EXACT")
+             and not (stage/"preflight.db").exists()
+             and not (stage/".inspect-media.zip").exists(),"J501_STAGE_EXACT")
+        need(verified["inventory"]=={},"J501_EMPTY_FIXTURE")
+        try:
+            pair.archive._inspect_encrypted_media(stage/"media.enc")
+        except ValueError as exc:
+            need(str(exc)=="Archive non reconnue ou trop complexe","J501_LEGACY_EMPTY_REASON")
+        else:
+            need(False,"J501_LEGACY_EMPTY_ACCEPTED")
+        mark("J501_AUTHENTIC_EMPTY_ONLY")
     need(not stage.exists() and sha(local)==initial
          and not (root/"fresh-rehearsal.db").exists()
          and not any((root/"rehearsal-media").iterdir())
@@ -398,7 +407,7 @@ def launch():
         need(baseline.returncode==0 and "FRESH_SQLCIPHER_BASELINE_PASS tables=130 revision=neo000000033 users=0 patients=0" in baseline.stdout.splitlines(),"BASELINE")
         p=subprocess.run([sys.executable,"-B","-m","lab.lot05_j501_format","worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
         forward(p)
-        expected=["AUTH_PREPARE_REFUSAL","DRAIN_REFUSAL","ATOMIC_COMMIT_DRAIN","REAL_CAPTURE_HOLD","J501_IDENTITY_TAMPER","J501_FORMAT_GAP","J501_HOLD_CLEANUP","J501_STAGE_REFUSALS","J501_AUTHENTICATED_STAGE","J501_STAGE_MUTATION_REFUSED","INDEPENDENT_RESTORE","SOURCE_AND_REPLAY","FLAGS_OFF","WORKER","HTTP_CLEANUP"]
+        expected=["AUTH_PREPARE_REFUSAL","DRAIN_REFUSAL","ATOMIC_COMMIT_DRAIN","REAL_CAPTURE_HOLD","J501_IDENTITY_TAMPER","J501_FORMAT_GAP","J501_HOLD_CLEANUP","J501_STAGE_REFUSALS","J501_AUTHENTIC_EMPTY_ONLY","J501_AUTHENTICATED_STAGE","J501_STAGE_MUTATION_REFUSED","INDEPENDENT_RESTORE","SOURCE_AND_REPLAY","FLAGS_OFF","WORKER","HTTP_CLEANUP"]
         markers=["G5_"+x+"_PASS" for x in expected]
         need(p.returncode==0 and [x for x in p.stdout.splitlines() if x in markers]==markers
              and p.stdout.splitlines().count("R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS")==1,"WORKER_VERDICT")
