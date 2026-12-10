@@ -73,8 +73,8 @@ const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: bool
         data-offline-queue-inline={inline || undefined}
         className={inline ? "w-full min-w-0" : "fixed bottom-20 left-4 right-4 z-50 pointer-events-none"}
       >
-        <div className={`bg-slate-900 text-white rounded-2xl p-4 shadow-xl pointer-events-auto border border-slate-800 ${briefing ? "[@media(max-height:500px)]:p-2" : ""}`}>
-          <div className={inline ? `flex flex-wrap items-center justify-between gap-2 mb-3 ${briefing ? "[@media(max-height:500px)]:mb-1 [@media(max-height:500px)]:gap-1" : ""}` : "flex items-center justify-between mb-3"}>
+        <div className={`bg-slate-900 text-white rounded-2xl p-4 shadow-xl pointer-events-auto border border-slate-800 ${briefing ? "[@media(max-height:500px)]:p-1.5" : ""}`}>
+          <div className={inline ? `flex flex-wrap items-center justify-between gap-2 mb-3 ${briefing ? "[@media(max-height:500px)]:mb-0 [@media(max-height:500px)]:gap-1" : ""}` : "flex items-center justify-between mb-3"}>
             <div className="flex items-center gap-2">
               {isOffline ? (
                 <CloudOff className="w-5 h-5 text-amber-400" />
