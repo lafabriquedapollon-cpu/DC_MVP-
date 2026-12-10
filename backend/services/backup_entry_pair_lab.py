@@ -58,6 +58,9 @@ def _capture():
         require_capture_owner()
     root,source,media,data,runtime=_guard()
     preserve=_preservation()
+    wal_candidate=os.environ.get("DC_R33_WAL_CAPTURE_LAB")=="1"
+    if wal_candidate:
+        _need(preserve and os.environ.get("DC_R33_BOUNDARY_LAB")=="1","R33_WAL_SCOPE")
     extended=os.environ.get("DC_R30_REFERENCES_LAB")=="1"
     documents=os.environ.get("DC_R30B_DOCUMENT_CONTEXT_LAB")=="1"
     if documents:
@@ -124,12 +127,19 @@ def _capture():
         original=pair.archive._sha256(source)
         owned_db=owned_media=False
         with closing(pair._open_db(source,key)) as lock:
+            mode=lock.execute("PRAGMA journal_mode").fetchone()
+            _need(mode in (("delete",),("wal",)),"R33_JOURNAL_MODE")
+            wal=wal_candidate and mode==("wal",)
             lock.execute("BEGIN IMMEDIATE")
             try:
                 if os.environ.get("DC_R33_BOUNDARY_LAB")=="1" and os.environ.get("DC_R33_EXTERNAL_PROOF")=="1":
                     from lab.lot05_r33_external import probe_inside_native_locks
                     probe_inside_native_locks()
-                offline._sidecars(source)
+                if not wal:
+                    offline._sidecars(source)
+                # WAL sidecars are SQLite-owned under the native writer lock;
+                # never copy, remove or checkpoint them manually. Logical
+                # inventory and encrypted SQLCipher export include committed WAL.
                 schema,rows=evidence_inventory(source)
                 _need(len(rows)==130 and set(offline.REVIEWED)<=set(rows),"R27_BASELINE")
                 # The pair identity is a canonical UUID, not the 16-character URL slug.
@@ -141,10 +151,27 @@ def _capture():
                     from backend.services.backup_base_archive_lab import validate_source
                     base_witness=validate_source(lock,media)
                     _need(bool(base_witness) and all(files.get(k)==v for k,v in base_witness.items()),"R33_BASE_ARCHIVE_SOURCE")
-                with stage.open("xb") as out:
-                    owned_db=True
-                    with source.open("rb") as src:
-                        shutil.copyfileobj(src,out)
+                if wal:
+                    # Export in private owned scratch. A failed export must
+                    # not leave untracked clinical staging at a reusable name.
+                    from backend.services.backup_service import BackupService
+                    with pair._scratch_directory(prefix=".r33-wal-export-",dir=data) as tmp:
+                        exported=Path(tmp)/"snapshot.db"
+                        BackupService._export_sqlcipher_snapshot(source,exported,key)
+                        offline._sidecars(exported)
+                        _need(evidence_inventory(exported)==(schema,rows),"R33_WAL_EXPORT_ROWS")
+                        with closing(pair._open_db(exported,key)) as snapshot:
+                            _need(snapshot.execute("PRAGMA journal_mode").fetchone()==("delete",),"R33_WAL_EXPORT_MODE")
+                        with stage.open("xb") as out:
+                            owned_db=True
+                            with exported.open("rb") as src:
+                                shutil.copyfileobj(src,out)
+                    offline._sidecars(stage)
+                else:
+                    with stage.open("xb") as out:
+                        owned_db=True
+                        with source.open("rb") as src:
+                            shutil.copyfileobj(src,out)
                 stage_media.mkdir() if os.name=="nt" else stage_media.mkdir(mode=0o700)
                 owned_media=True
                 for name in files:
@@ -152,7 +179,8 @@ def _capture():
                     dst.parent.mkdir(parents=True,exist_ok=True)
                     with dst.open("xb") as out,(media/name).open("rb") as src:
                         shutil.copyfileobj(src,out)
-                _need(pair.archive._sha256(stage)==original and pair._inventory(stage_media)==files,"R27_STAGE")
+                _need((evidence_inventory(stage)==(schema,rows) if wal else pair.archive._sha256(stage)==original)
+                      and pair._inventory(stage_media)==files,"R27_STAGE")
                 point=str(uuid4())
                 result=pair.build_pair(root,cabinet_id=cabinet,pair_id=point,passphrase=key)
                 target=backups/("pair-"+point+".zip")
@@ -177,7 +205,10 @@ def _capture():
                           and reference_inventory(restored,recovered)==(refs,files),"R27_RESTORED")
                 _need(pair.archive._sha256(source)==original and pair._inventory(media)==files
                       and evidence_inventory(source)==(schema,rows),"R27_SOURCE_CHANGED")
-                offline._sidecars(source)
+                if wal:
+                    _need(lock.execute("PRAGMA journal_mode").fetchone()==("wal",),"R33_WAL_MODE_CHANGED")
+                else:
+                    offline._sidecars(source)
                 if envelope:
                     # Existing recovery engine still sees the attested staging
                     # tree. The transfer is independent, private and empty.
@@ -214,6 +245,15 @@ def _capture():
                     stage.unlink()
                 if owned_media:
                     shutil.rmtree(stage_media)
+        if wal:
+            # Last native handle closes its own sidecars; any remaining
+            # handle/residue is a refusal, never permission to unlink.
+            offline._sidecars(source)
+            with closing(pair._open_db(source,key)) as mode_check:
+                _need(mode_check.execute("PRAGMA journal_mode").fetchone()==("wal",),"R33_WAL_MODE_CHANGED")
+            offline._sidecars(source)
+            _need(pair.archive._sha256(source)==original and evidence_inventory(source)==(schema,rows)
+                  and reference_inventory(source,media)==(refs,files),"R33_WAL_SOURCE_CHANGED")
         # The native instance lock is still held. Publication follows successful
         # readback, final source revalidation and removal of owned staging.
         if os.environ.get("DC_R33_PUBLICATION_LAB")=="1":
