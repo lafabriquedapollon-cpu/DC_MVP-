@@ -147,6 +147,21 @@ def exercise_http(root,app,origin,attempts):
         headers={"Authorization":"Bearer "+token} if token else {}
         with httpx.Client(base_url=origin,trust_env=False,timeout=90) as client:
             return client.post(f"/api/mobile/documents/{doc}/sign",headers=headers,json={"signature_base64":signature if body is None else body})
+    def refused_auth(response,label,missing_header):
+        # Only emit bounded status metadata, never headers, tokens or response content.
+        print(f"R33_FUE_AUTH_STATUS {label} {response.status_code}",flush=True)
+        need(response.status_code==(422 if missing_header else 401),label+"_STATUS")
+        payload=response.json()
+        need(isinstance(payload,dict) and set(payload)=={"detail"},label+"_ERROR_ONLY")
+        if missing_header:
+            details=payload["detail"]
+            need(isinstance(details,list) and bool(details) and all(
+                isinstance(item,dict) and item.get("type")=="missing"
+                and item.get("loc")==["header","authorization"]
+                and item.get("input") is None for item in details),label+"_HEADER")
+        else:
+            need(isinstance(payload["detail"],str) and bool(payload["detail"]),label+"_DETAIL")
+        need(unchanged(),label+"_UNCHANGED")
     need(not app.dependency_overrides,"NO_OVERRIDES")
     os.environ[FLAG]="1"
     os.environ[HTTP_FLAG]="1"
@@ -179,9 +194,13 @@ def exercise_http(root,app,origin,attempts):
                 master=AESGCM(k).decrypt(box[:12],box[12:],None).decode("ascii")
                 need(master==mobile_pairing_key_hex(),"CLAIM_KEY")
                 tokens.append(phone["access_token"])
-                need(client.get(f"/api/mobile/patients/{patient_id}/documents").status_code==401,"UNAUTHENTICATED_LIST")
+                list_path=f"/api/mobile/patients/{patient_id}/documents"
+                refused_auth(client.get(list_path),"LIST_MISSING",True)
+                refused_auth(client.get(list_path,headers={"Authorization":"Bearer invalid-synthetic-token"}),"LIST_INVALID",False)
             print("R33_ARCHIVE_FUE_REAL_PAIRED_CLAIM_PASS",flush=True)
-            need(req(adoc,None).status_code==401 and unchanged(),"UNAUTHENTICATED_SIGN")
+            refused_auth(req(adoc,None),"SIGN_MISSING",True)
+            refused_auth(req(adoc,"invalid-synthetic-token"),"SIGN_INVALID",False)
+            print("R33_ARCHIVE_FUE_AUTH_NEGATIVES_PASS",flush=True)
             need(req(adoc,tokens[0],"not-a-png").status_code==422 and unchanged(),"WARM_UP")
             def browser_writer():
                 if os.name=="nt":
@@ -426,13 +445,14 @@ def launch():
         print(marker,flush=True)
         p=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve()),"worker"],env=env,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1800)
         expected=["R33_ARCHIVE_MOBILE_PRECOMMIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS","R33_ARCHIVE_MOBILE_NATIVE_DISPOSE_INTEGRITY_PASS","R33_ARCHIVE_MOBILE_CONCURRENT_WAL_CAPTURE_PASS","R33_ARCHIVE_MOBILE_INDEPENDENT_RECOVERY_PASS","R33_ARCHIVE_MOBILE_POSTCAPTURE_REPLAY_REFUSED_PASS","R33_ARCHIVE_MOBILE_SOURCE_UNCHANGED_KEEP_HOLD_PASS","R33_ARCHIVE_P3_LIFECYCLE_PASS","R33_ARCHIVE_P3_PROVENANCE_NEGATIVES_PASS","R33_ARCHIVE_HTTP_LOOP_CLEANUP_PASS"]
-        expected.insert(0,"R33_ARCHIVE_FUE_REAL_PAIRED_CLAIM_PASS")
+        expected[0:0]=["R33_ARCHIVE_FUE_REAL_PAIRED_CLAIM_PASS","R33_ARCHIVE_FUE_AUTH_NEGATIVES_PASS"]
         if os.name!="nt":
             expected.insert(expected.index("R33_ARCHIVE_MOBILE_ATOMIC_AUDIT_DRAIN_PASS")+1,"R33_ARCHIVE_FUE_BROWSER_SIGNATURE_PASS")
         observed=[x for x in p.stdout.splitlines() if x in expected]
         for x in observed: print(x,flush=True)
         for x in p.stdout.splitlines():
             if re.fullmatch(r'(?:WINPAIR_ACL_TIMING entries=[0-9]{1,5}|R33_PHASE_TIMING phase=(?:capture|restore)) elapsed_ms=[0-9]{1,10}',x): print(x,flush=True)
+            if re.fullmatch(r"R33_FUE_AUTH_STATUS (?:LIST|SIGN)_(?:MISSING|INVALID) [1-5][0-9]{2}",x): print(x,flush=True)
         witness="R33_EXTERNAL_INSTANCE_AND_DB_REFUSED_PASS"
         for x in p.stdout.splitlines():
             if x==witness: print(x,flush=True)
