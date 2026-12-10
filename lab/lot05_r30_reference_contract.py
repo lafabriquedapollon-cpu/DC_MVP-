@@ -86,10 +86,10 @@ def references(db,media,key):
             need(name.endswith("."+suffix),"ATTACHMENT_FORMAT")
         counts["bc.canonical_attachments"]=len(attachments)-len(legacy)
         if os.environ.get("DC_R30B_DOCUMENT_CONTEXT_LAB")=="1":
-            counts.update(document_context(c))
+            counts.update(document_context(c,media=media,files=files))
     return counts,files
 
-def document_context(c):
+def document_context(c,*,media=None,files=None):
     """R30-B: narrow local-document shape and historical context resource links.
     No access-time, expiry, identity activation, or renderer authorization claims.
     """
@@ -111,7 +111,14 @@ def document_context(c):
         # and external resource-bearing templates are not admitted by this LAB.
         need(json.dumps(obj,sort_keys=True)==json.dumps(expected,sort_keys=True),"TEMPLATE_DESIGN_UNQUALIFIED")
         totals["b.templates"]+=1
-    for pid,aid,raw in c.execute("SELECT patient_id,analysis_id,clinical_data FROM document_archives"):
+    mobile=os.environ.get("DC_R33_MOBILE_RESTORE_LAB")=="1"
+    if mobile:
+        from lab.lot05_r33_mobile_restore import verify_devis
+        need(media is not None and files is not None,"MOBILE_RESTORE_CONTEXT")
+        totals.update(verify_devis(c,media,files))
+    for pid,aid,raw,kind in c.execute("SELECT patient_id,analysis_id,clinical_data,document_type FROM document_archives"):
+        if mobile and kind=="DEVIS":
+            continue
         if raw is None:
             continue
         obj=strict_json(raw)
