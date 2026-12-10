@@ -754,9 +754,10 @@ def ux_a11y_themes(ctx,page,base,calls,blocked):
         page.evaluate("""async name=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');applyRuntimeTheme({selected_theme:name},false)}""",name)
         need(page.evaluate("()=>document.documentElement.dataset.theme") == ("" if name=="elite" else name),"UX_R6_THEME_"+name)
     def audit_contrast(locator,label):
-        # Resolve computed sRGB/OKLCH through a canvas; compose translucent
-        # ancestors over the browser's white canvas. Reject gradients/images
-        # and group opacity rather than claiming unsupported contrast proof.
+        # The nearest opaque painted surface hides ancestor backgrounds.
+        # A gradient behind that surface cannot affect local text contrast.
+        # Reject only unresolved visible backgrounds and compositing effects;
+        # do not classify an unsupported sample as an AA pass.
         value=locator.evaluate("""e=>{
           const cv=document.createElement('canvas');cv.width=cv.height=1;
           const c=cv.getContext('2d',{willReadFrequently:true});
@@ -765,13 +766,31 @@ def ux_a11y_themes(ctx,page,base,calls,blocked):
           const over=(a,b)=>a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3])).concat(1);
           const lum=a=>a.slice(0,3).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
             .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
-          const chain=[];for(let n=e;n;n=n.parentElement)chain.unshift(n);
-          let bg=[1,1,1,1];
+          const ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+          if(Math.abs(ratio([0,0,0],[1,1,1])-21)>1e-9||ratio([1,1,1],[1,1,1])!==1)
+            throw new Error('contrast arithmetic self-check failed');
+          const chain=[];for(let n=e;n;n=n.parentElement)chain.push(n);
           for(const n of chain){const s=getComputedStyle(n);
-            if(s.backgroundImage!=='none'||Number(s.opacity)!==1)return {unsupported:true};
-            bg=over(rgb(s.backgroundColor),bg)}
+            if(Number(s.opacity)!==1||s.filter!=='none'||s.mixBlendMode!=='normal')
+              return {unsupported:true,reason:'ancestor-compositing',tag:n.tagName}}
+          const layers=[];
+          let opaque=null;
+          for(const n of chain){
+            const s=getComputedStyle(n);
+            if(s.backgroundImage!=='none')
+              return {unsupported:true,reason:'visible-background-image',tag:n.tagName};
+            const color=rgb(s.backgroundColor);
+            if(color[3]===1){opaque=color;break}
+            if(s.backdropFilter&&s.backdropFilter!=='none')
+              return {unsupported:true,reason:'visible-backdrop-filter',tag:n.tagName};
+            layers.push(color);
+          }
+          if(!opaque)return {unsupported:true,reason:'no-opaque-surface'};
+          let bg=opaque;
+          for(const layer of layers.reverse())bg=over(layer,bg);
           const fg=over(rgb(getComputedStyle(e).color),bg);
-          return {ratio:Math.round((Math.max(lum(fg),lum(bg))+.05)/(Math.min(lum(fg),lum(bg))+.05)*100)/100};
+          const actual=ratio(fg,bg);
+          return {ratio:actual,foreground:fg.slice(0,3),background:bg.slice(0,3)};
         }""")
         report.setdefault("uxR6Contrast",[]).append({"label":label,**value})
         return not value.get("unsupported") and value.get("ratio",0)>=4.5
