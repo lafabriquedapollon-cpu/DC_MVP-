@@ -827,8 +827,12 @@ def certify_j5(primary,service,clients,base,env):
         vite.terminate()
         try:vite.wait(timeout=10)
         except subprocess.TimeoutExpired:vite.kill();vite.wait(timeout=10)
-        report["j5"]["viteStopped"]=vite.poll() is None
+        report["j5"]["viteStopped"]=vite.poll() is not None
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            report["j5"]["viteListenerStopped"]=probe.connect_ex(("127.0.0.1",5173))!=0
     need(report["j5"]["viteStopped"],"J5_VITE_STOPPED")
+    need(report["j5"]["viteListenerStopped"],"J5_VITE_LISTENER_STOPPED")
     report["j5"]["verdict"]="GREEN"
     checkpoint()
 
