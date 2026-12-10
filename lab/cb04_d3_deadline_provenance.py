@@ -180,13 +180,21 @@ def create_verified(db,actor_id,patient_id,act_id,lab_id,deadline):
     return job_id
 def read_counts(db,actor_id):
     owner=scope(db,actor_id,read=True)
-    # Reuse the existing all-or-nothing relation validator. Both queries run
-    # inside the disposable lab transaction, not a production projection.
-    build_daily_lab(db,employer_id=owner,now=NOW)
+    # Same relation predicate as the qualified J2-C aggregate; validation and
+    # classification now share one statement snapshot, not two READ COMMITTED reads.
+    valid=sa.and_(A.id.is_not(None),A.patient_id==P.id,U.id.is_not(None),
+        sa.or_(U.id==owner,U.employer_id==owner),
+        sa.or_(J.lab_id.is_(None),sa.and_(L.id.is_not(None),L.employer_id==owner)))
     result={k:0 for k in ("unverified","not_applicable","overdue","due_today","upcoming")}
-    rows=db.execute(sa.select(J.deadline,verified,J.status).join(P,P.id==J.patient_id)
+    statement=(sa.select(J.deadline,verified,J.status,sa.case((valid,0),else_=1).label("invalid"))
+        .select_from(J).join(P,P.id==J.patient_id).outerjoin(A,A.id==J.act_id)
+        .outerjoin(U,U.id==A.praticien_id).outerjoin(L,L.id==J.lab_id)
         .where(P.employer_id==owner,P.deleted_at.is_(None),J.status!=S.DELIVERED))
-    for stored,proof,status in rows:
+    with db.no_autoflush:
+        rows=db.execute(statement).all()
+    for stored,proof,status,invalid in rows:
+        if invalid or not isinstance(status,S) or status==S.DELIVERED:
+            raise ValueError("Inconsistent lab work")
         origin=UTC_ORIGIN if proof is not None and stored==proof else None
         result[classify_deadline(stored=stored,origin=origin,status=status.value,now=NOW,cabinet_zone=ZONE)]+=1
     return result
@@ -208,6 +216,21 @@ try:
     with engine.begin() as conn:
         dt=sa.DateTime().compile(dialect=conn.dialect)
         conn.exec_driver_sql("ALTER TABLE lab_jobs ADD COLUMN deadline_utc_v1 "+str(dt)+" NULL")
+    # LAB-only invalidation guard. Any changed legacy deadline permanently
+    # invalidates provenance, even if a later legacy write returns to the old value.
+    with engine.begin() as conn:
+        if kind=="postgresql":
+            conn.exec_driver_sql("""CREATE FUNCTION cb04_d3_invalidate_deadline() RETURNS trigger
+                LANGUAGE plpgsql AS $ BEGIN
+                IF NEW.deadline IS DISTINCT FROM OLD.deadline THEN NEW.deadline_utc_v1 := NULL; END IF;
+                RETURN NEW; END; $""")
+            conn.exec_driver_sql("""CREATE TRIGGER cb04_d3_invalidate_deadline
+                BEFORE UPDATE OF deadline ON lab_jobs FOR EACH ROW
+                EXECUTE FUNCTION cb04_d3_invalidate_deadline()""")
+        else:
+            conn.exec_driver_sql("""CREATE TRIGGER cb04_d3_invalidate_deadline
+                AFTER UPDATE OF deadline ON lab_jobs WHEN NEW.deadline IS NOT OLD.deadline
+                BEGIN UPDATE lab_jobs SET deadline_utc_v1=NULL WHERE id=NEW.id; END""")
     col=next(x for x in sa.inspect(engine).get_columns("lab_jobs") if x["name"]==COL)
     need(col["nullable"] and not getattr(col["type"],"timezone",False),"PROVENANCE_NULLABLE_UTC_STORAGE")
     need(job_rows(engine,False)==before and all(r[COL] is None for r in job_rows(engine)),"LEGACY_NO_BACKFILL_NO_CHANGE")
@@ -242,6 +265,51 @@ try:
     with database.SessionLocal.begin() as db:
         db.execute(J.__table__.update().where(J.id==ids["past"]).values(deadline=datetime(2026,12,9,10)))
     need(counts()["overdue"]==0 and counts()["unverified"]==2,"DRIFT_FAIL_CLOSED")
+    need(row_map()[ids["past"]][COL] is None,"DRIFT_PROVENANCE_INVALIDATED")
+    with database.SessionLocal.begin() as db:
+        db.execute(J.__table__.update().where(J.id==ids["past"]).values(deadline=datetime(2026,12,10,10)))
+    need(row_map()[ids["past"]][COL] is None and counts()["overdue"]==0 and counts()["unverified"]==2,
+         "LEGACY_REVERSION_DOES_NOT_REVERIFY")
+    # Rollback of an actual change rolls back the invalidation as well.
+    with database.SessionLocal() as db:
+        db.execute(J.__table__.update().where(J.id==ids["future"]).values(deadline=datetime(2026,12,13,11)))
+        db.rollback()
+    need(stored_equal(row_map()[ids["future"]],datetime(2026,12,12,11)),"INVALIDATION_ROLLBACK_ATOMIC")
+    # FK-valid cross-cabinet relation must reject entire snapshot, not silently count.
+    with database.SessionLocal.begin() as db:
+        db.execute(J.__table__.update().where(J.id==ids["future"]).values(lab_id=lb))
+    try:
+        refuse(lambda:counts(),"INCONSISTENT_RELATION_REFUSES_WHOLE_PROJECTION")
+    finally:
+        with database.SessionLocal.begin() as db:
+            db.execute(J.__table__.update().where(J.id==ids["future"]).values(lab_id=la))
+    need(counts()["upcoming"]==1,"RELATION_RESTORE")
+    # Writer commits after the one projection SELECT has executed, before the
+    # consumer processes its result. WAL/PG allow the independent write.
+    from sqlalchemy import event
+    projection_statements=[]
+    committed=[]
+    def race_after_execute(conn,cursor,statement,parameters,context,executemany):
+        if not statement.lstrip().upper().startswith("SELECT") or "deadline_utc_v1" not in statement:
+            return
+        projection_statements.append(statement)
+        if len(projection_statements)!=1: return
+        with database.SessionLocal.begin() as other:
+            other.execute(J.__table__.update().where(J.id==ids["future"]).values(lab_id=lb))
+        committed.append(True)
+    event.listen(engine,"after_cursor_execute",race_after_execute)
+    try:
+        observed=counts()
+    finally:
+        event.remove(engine,"after_cursor_execute",race_after_execute)
+    need(len(projection_statements)==1 and committed==[True],"ONE_SNAPSHOT_CONCURRENT_WRITER_COMMITTED")
+    try:
+        need(observed["upcoming"]==1,"CONCURRENT_READ_CONSISTENT_PRECOMMIT_SNAPSHOT")
+        refuse(lambda:counts(),"NEXT_READ_REFUSES_POSTCOMMIT_CORRUPTION")
+    finally:
+        with database.SessionLocal.begin() as db:
+            db.execute(J.__table__.update().where(J.id==ids["future"]).values(lab_id=la))
+    need(counts()["upcoming"]==1,"CONCURRENT_FIXTURE_RESTORED")
     with database.SessionLocal.begin() as db:
         db.execute(J.__table__.update().where(J.id==ids["utc"]).values(status=S.READY))
         db.execute(J.__table__.update().where(J.id==ids["offset"]).values(status=S.DELIVERED))
@@ -293,6 +361,15 @@ try:
         with Session(restored) as db:
             need(read_counts(db,owner_id)==expected,"RESTORE_CLASSIFICATION")
             need(read_counts(db,foreign_id)["unverified"]==1,"RESTORE_FOREIGN_ISOLATION")
+        with Session(restored) as db:
+            db.execute(J.__table__.update().where(J.id==ids["future"]).values(deadline=datetime(2026,12,13,11)))
+            db.commit()
+        with Session(restored) as db:
+            db.execute(J.__table__.update().where(J.id==ids["future"]).values(deadline=datetime(2026,12,12,11)))
+            db.commit()
+            changed=read_counts(db,owner_id)
+            need(changed["unverified"]==expected["unverified"]+1 and changed["upcoming"]==0,
+                 "RESTORED_INVALIDATION_GUARD_SURVIVES")
     finally:
         restored.dispose()
     need(hash_rows(job_rows(engine))==before_restart,"SOURCE_UNCHANGED_AFTER_RESTORE")
