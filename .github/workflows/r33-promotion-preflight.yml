@@ -1,0 +1,118 @@
+name: R33 promotion / exact candidate preflight (READ ONLY)
+on:
+  push:
+    branches: [qualification/lot05-r33-promotion-preflight-20261210]
+    paths: ['.github/workflows/r33-promotion-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact candidate and review automatic triggers without executing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34"
+          test "$(git rev-parse f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34^{tree})" = "2ed72de3c9e45d50bb99bddfc926e761ee64ab7e"
+          test "$(git rev-parse 7913e67d0f2f8f303965111e26682eaa4df5ab33^{tree})" = "49b9b84776cf2e8c5f22b82ffe59adb6d6e29af6"
+          test "$(git diff --name-only f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34 HEAD)" = ".github/workflows/r33-promotion-preflight.yml"
+          git merge-base --is-ancestor 7913e67d0f2f8f303965111e26682eaa4df5ab33 f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34
+          python -m pip install --disable-pip-version-check --no-cache-dir --index-url https://pypi.org/simple 'PyYAML==6.0.2'
+          python - <<'PY'
+          import json, re, subprocess
+          from pathlib import PurePosixPath
+          import yaml
+          base = "7913e67d0f2f8f303965111e26682eaa4df5ab33"
+          candidate = "f27b6d4fcc55aaffefc8fb1c8da9eb24b10d6a34"
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def tree(rev):
+              out = {}
+              for item in git("ls-tree", "-r", "-z", rev).split(b"\0"):
+                  if not item:
+                      continue
+                  meta, name = item.split(b"\t", 1)
+                  mode, kind, sha = meta.decode().split()
+                  out[name.decode("utf-8")] = (mode, kind, sha)
+              return out
+          old, new = tree(base), tree(candidate)
+          changed = sorted(p for p, v in new.items() if old.get(p) != v)
+          deleted = sorted(set(old) - set(new))
+          assert len(changed) == 189 and not deleted, "Unexpected candidate delta"
+          assert int(git("rev-list", "--count", base+".."+candidate)) == 248
+          assert set(p.split("/")[0] for p in changed) == {".github","backend","frontend","lab"}
+          assert all(new[p][1] == "blob" and new[p][0] in {"100644","100755"} for p in changed)
+          assert not any(PurePosixPath(p).name.startswith(".env") or re.search(r"\.(?:pem|pfx|p12|key|sqlite3?|db|bak|zip|tar|gz|7z|rar)$", p, re.I) for p in changed)
+          print("PROMOTION_SCOPE_PASS", len(changed), "changed", len(deleted), "deleted", flush=True)
+          # High-confidence patterns only; never print values or source contents.
+          secret_patterns = {
+              "private-key": rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{40,}",
+              "github-token": rb"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})",
+              "aws-access-key": rb"(?:AKIA|ASIA)[A-Z0-9]{16}",
+              "google-api-key": rb"AIza[A-Za-z0-9_-]{35}",
+              "stripe-live": rb"sk_live_[A-Za-z0-9]{20,}",
+          }
+          hits = []
+          for p in changed:
+              blob = git("cat-file", "blob", new[p][2])
+              for label, pattern in secret_patterns.items():
+                  if re.search(pattern, blob):
+                      hits.append({"path":p,"category":label})
+          print("PROMOTION_SECRET_PATTERN_RESULTS", json.dumps(hits), flush=True)
+          assert not hits, "Candidate needs manual review for possible secrets"
+          # Strict conservative trigger analysis: wildcard expressions are
+          # considered potentially matching, not treated as harmless.
+          def as_list(x):
+              return x if isinstance(x,list) else [x] if isinstance(x,str) else []
+          def literal(p):
+              return not any(c in p for c in "*?!+[]{}")
+          def may_match(patterns, vals):
+              patterns=as_list(patterns)
+              return not patterns or any(not literal(p) or p in vals for p in patterns)
+          def branch_may(cfg, vals):
+              if not may_match(cfg.get("branches"), vals):
+                  return False
+              ignore=as_list(cfg.get("branches-ignore"))
+              return not ignore or not all(v in ignore for v in vals)
+          def paths_may(cfg):
+              if not may_match(cfg.get("paths"), changed):
+                  return False
+              ignore=as_list(cfg.get("paths-ignore"))
+              return not ignore or not all(p in ignore for p in changed)
+          def event_map(value):
+              if isinstance(value,str): return {value:{}}
+              if isinstance(value,list): return {x:{} for x in value}
+              if isinstance(value,dict): return value
+              raise AssertionError("Unrecognized workflow trigger syntax")
+          workflows=[p for p in new if p.startswith(".github/workflows/") and p.endswith((".yml",".yaml"))]
+          potential=[]
+          for p in sorted(workflows):
+              data=yaml.load(git("cat-file","blob",new[p][2]), Loader=yaml.BaseLoader)
+              assert isinstance(data,dict) and "on" in data, "Unrecognized workflow: "+p
+              events=event_map(data["on"])
+              for event,cfg in events.items():
+                  if cfg in (None,""): cfg={}
+                  assert isinstance(cfg,dict), "Unrecognized trigger filter: "+p
+                  relevant=False
+                  if event in {"push","pull_request","pull_request_target","merge_group"}:
+                      relevant=branch_may(cfg,["main"]) and paths_may(cfg)
+                  elif event=="workflow_run":
+                      relevant=branch_may(cfg,["main","qualification/lot05-r33-evid-doc01-native-20261210"])
+                  elif event in {"check_run","check_suite","status","deployment","deployment_status"}:
+                      relevant=True
+                  if relevant: potential.append({"path":p,"event":event})
+          print("PROMOTION_WORKFLOW_TRIGGER_REVIEW", json.dumps({"count":len(workflows),"potential":potential},sort_keys=True),flush=True)
+          assert not potential, "Automatic trigger(s) require targeted review before PR or merge"
+          print("PROMOTION_NO_REACHABLE_AUTO_WORKFLOW_PASS",flush=True)
+          print("PROMOTION_PREFLIGHT_PASS",flush=True)
+          PY
