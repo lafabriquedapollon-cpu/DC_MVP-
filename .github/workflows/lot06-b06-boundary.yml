@@ -6,6 +6,8 @@ on:
       - 'backend/services/imaging_acquisition_denial_proof_v15.py'
       - 'lab/test_lot06_b06_boundary.py'
       - '.github/workflows/lot06-b06-boundary.yml'
+      - 'scripts/lot06_b06_native_authority.py'
+      - 'scripts/ci_lot06_b06_native_authority.py'
 permissions:
   contents: read
 jobs:
@@ -24,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/utils/access_control.py)" = a7bddecc03ff256ff3effac9e606ecd8c310c725
@@ -49,3 +51,38 @@ jobs:
           name: lot06-b06-boundary
           path: ${{ runner.temp }}/lot06-boundary.log
           if-no-files-found: warn
+
+  native-authority:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Pinned native fixture dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: 'pywin32==311' 'pyinstaller==6.22.3' 'webauthn==3.0.0' 'cryptography==49.0.0' 'cbor2==6.3.0' 'sqlcipher3==0.6.2'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+      - name: Exact checkout and reuse
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:scripts/j5_owner_broker.py)" = 494baea8abb3e4774b455aec03a9fe66c0228ae8
+          test "$(git rev-parse HEAD:scripts/ci_j5_04c_native_broker.py)" = 1023d85a81cf90362b641c0b3f13161dea868530
+          test "$(git rev-parse HEAD:backend/services/imaging_acquisition_denial_proof_v15.py)" = 726a6e39fd5165df042835d05fc1b1827696d462
+          python -m py_compile scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py
+      - name: Isolated native service and two standard-user tokens
+        run: |
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-b06-build-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $lab | Out-Null
+          try {
+            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --add-data "backend/services/imaging_acquisition_denial_proof_v15.py:." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
+            if ($LASTEXITCODE -ne 0) { throw 'B06_BUILD_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority"
+            if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_FAILED' }
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
