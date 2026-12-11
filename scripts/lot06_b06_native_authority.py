@@ -29,6 +29,8 @@ from scripts.j5_owner_broker import (
     MAX,FIRST,REJECT_REMOTE,pipe_acl,read,write,encode,sid,sid_text,user_sid,require,unique
 )
 
+from scripts.lot06_b06_desktop_lab import DesktopProof
+
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
 FIXTURE_CONTEXT={"tenant":1,"staff":2,"patient":3,"station":"lab-station",
@@ -48,7 +50,7 @@ def config(path):
     p=pathlib.Path(path)
     require(p.is_absolute() and p.is_file() and not p.is_symlink(),"CONFIG_PATH")
     c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
-    require(set(c)=={"mode","client_sid","service_sid","pipe","context"} and c["mode"]==MODE,"CONFIG_SCHEMA")
+    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","context","desktop"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
     require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
     require(re.fullmatch(r"\\\\\.\\pipe\\dc-b06-lab-[a-f0-9]{32}",c["pipe"]) is not None,"PIPE_NAME")
     require(sid_text(sid(c["client_sid"]))==c["client_sid"] and
@@ -62,9 +64,10 @@ class FixtureAuthority:
     The checkpoint shares the ledger's rollback domain: SEC02 is NOT proven.
     Ephemeral keys are never returned, logged or persisted.
     """
-    def __init__(self,root,context):
+    def __init__(self,root,context,desktop=None):
         self.b=load_boundary()
         self.expected=self.b.Context(**context)
+        self.desktop=DesktopProof(self.expected,desktop) if desktop is not None else None
         require(root.is_dir() and not root.is_symlink(),"STATE_PATH")
         self.path=root/"audit.db"
         self.pub=root/"authority.pub"
@@ -135,7 +138,12 @@ class FixtureAuthority:
         require(type(payload) is dict,"PAYLOAD")
         if operation=="status" and not payload:
             return self.status()
-        if operation=="issue" and set(payload)=={"context"}:
+        if operation=="challenge" and not payload and self.desktop is not None:
+            return self.desktop.challenge()
+        if operation=="issue_desktop" and set(payload)=={"patient_id","credential"} and self.desktop is not None:
+            return self.desktop.authorize_and_issue(payload["patient_id"],payload["credential"],
+                lambda ctx:self.issue(dataclasses.asdict(ctx)))
+        if operation=="issue" and set(payload)=={"context"} and self.desktop is None:
             return self.issue(payload["context"])
         if operation=="consume" and set(payload)=={"payload","signature"}:
             require(type(payload["payload"]) is str and len(payload["payload"])<=2*self.b.MAX_RECEIPT and
@@ -167,7 +175,7 @@ class Service(win32serviceutil.ServiceFramework):
             require(groups.get(c["service_sid"],0)&4,"SERVICE_SID_REQUIRED")
         finally:
             token.Close()
-        store=FixtureAuthority(root,c["context"])
+        store=FixtureAuthority(root,c["context"],c.get("desktop"))
         h=win32pipe.CreateNamedPipe(c["pipe"],win32pipe.PIPE_ACCESS_DUPLEX|FIRST,
             win32pipe.PIPE_TYPE_MESSAGE|win32pipe.PIPE_READMODE_MESSAGE|win32pipe.PIPE_NOWAIT|REJECT_REMOTE,
             1,MAX,MAX,0,pipe_acl(c["client_sid"],c["service_sid"]))

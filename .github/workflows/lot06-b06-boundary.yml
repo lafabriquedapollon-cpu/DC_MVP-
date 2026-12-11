@@ -8,6 +8,10 @@ on:
       - '.github/workflows/lot06-b06-boundary.yml'
       - 'scripts/lot06_b06_native_authority.py'
       - 'scripts/ci_lot06_b06_native_authority.py'
+      - 'backend/routers/imaging_acquisition_unassigned_v15.py'
+      - 'scripts/lot06_b06_desktop_lab.py'
+      - 'scripts/lot06_b06_http_lab.py'
+      - 'lab/test_lot06_b06_http.py'
 permissions:
   contents: read
 jobs:
@@ -26,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py backend/routers/imaging_acquisition_unassigned_v15.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py lab/test_lot06_b06_http.py | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/utils/access_control.py)" = a7bddecc03ff256ff3effac9e606ecd8c310c725
@@ -36,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libsqlcipher-dev swtpm tpm2-tools libtss2-tcti-swtpm0t64
-          python -m pip install 'cryptography==49.0.0' 'sqlcipher3==0.6.2' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'webauthn==3.0.0'
+          python -m pip install 'cryptography==49.0.0' 'sqlcipher3==0.6.2' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'webauthn==3.0.0' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1'
           python -m pip check
       - name: Execute synthetic cases only
         shell: bash
@@ -45,11 +49,15 @@ jobs:
           umask 077
           python -B lab/test_lot06_b06_boundary.py 2>&1 | tee "$RUNNER_TEMP/lot06-boundary.log"
           grep -F 'Ran 24 tests' "$RUNNER_TEMP/lot06-boundary.log"
+          python -B lab/test_lot06_b06_http.py 2>&1 | tee "$RUNNER_TEMP/lot06-http.log"
+          grep -F 'Ran 9 tests' "$RUNNER_TEMP/lot06-http.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: lot06-b06-boundary
-          path: ${{ runner.temp }}/lot06-boundary.log
+          path: |
+            ${{ runner.temp }}/lot06-boundary.log
+            ${{ runner.temp }}/lot06-http.log
           if-no-files-found: warn
 
   native-authority:
@@ -65,7 +73,7 @@ jobs:
           python-version: '3.12.10'
       - name: Pinned native fixture dependencies
         run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: 'pywin32==311' 'pyinstaller==6.22.3' 'webauthn==3.0.0' 'cryptography==49.0.0' 'cbor2==6.3.0' 'sqlcipher3==0.6.2'
+          python -m pip install --disable-pip-version-check --only-binary=:all: 'pywin32==311' 'pyinstaller==6.22.3' 'webauthn==3.0.0' 'cryptography==49.0.0' 'cbor2==6.3.0' 'sqlcipher3==0.6.2' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
       - name: Exact checkout and reuse
@@ -86,4 +94,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'B06_BUILD_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority"
             if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --desktop-http
+            if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_HTTP_FAILED' }
           } finally { Remove-Item -LiteralPath $lab -Recurse -Force }

@@ -35,6 +35,47 @@ def stopped():
     finally:win32service.CloseServiceHandle(manager)
 
 
+
+def desktop_http_checks(call,reject,b,key,check,f):
+    from scripts.ci_j5_02c_recovery_lab import assertion
+    from scripts.lot06_b06_desktop_lab import decode,RP,ORIGIN
+    from scripts.lot06_b06_http_lab import loopback
+    class Remote:
+        def challenge(self):
+            return call("challenge")
+        def issue_desktop(self,patient_id,credential):
+            return call("issue_desktop",patient_id=patient_id,credential=credential)
+        def consume(self,payload,signature):
+            return call("consume",payload=payload.hex(),signature=signature.hex())["accepted"]
+    ctx=b.Context(**FIXTURE_CONTEXT)
+    check("HTTP_RAW_ISSUE_DENIED",reject("issue",context=FIXTURE_CONTEXT))
+    with loopback(boundary=b,expected=ctx,key=key,authority=Remote()) as client:
+        q=client.get("/lab/denial/challenge")
+        check("HTTP_CHALLENGE",q.status_code==200 and q.json()["rp_id"]==RP)
+        ch=decode(q.json()["challenge"])
+        def signed(**kw):
+            return assertion(f,ch,origin=kw.pop("origin",ORIGIN),rp=kw.pop("rp",RP),
+                             flags=kw.pop("flags",5),count=1,**kw)
+        def post(proof,patient=3):
+            r=client.post("/lab/denial",json={"patient_id":patient,"credential":proof})
+            require(r.json()["server_confirmed"] is False and r.json()["clinical_enabled"] is False,
+                    "HTTP_INERT")
+            return r.status_code
+        check("HTTP_WRONG_ORIGIN",post(signed(origin="https://wrong.invalid"))==503)
+        check("HTTP_WRONG_RP",post(signed(rp="wrong.invalid"))==503)
+        check("HTTP_NO_UV",post(signed(flags=1))==503)
+        check("HTTP_WRONG_CHALLENGE",post(signed(extra={"challenge":"YQ"}))==503)
+        check("HTTP_WRONG_PATIENT",post(signed(),patient=9)==503)
+        check("HTTP_NO_FALSE_AUDIT",call("status")["audit_count"]==0)
+        proof=signed()
+        check("HTTP_SIGNED_DENIAL",post(proof)==403)
+        check("HTTP_AUDIT_AND_CONSUMPTION",call("status")["audit_count"]==1 and
+              call("status")["consumed"]==1)
+        check("HTTP_REPLAY",post(proof)==503)
+        check("HTTP_NO_NEW_CHALLENGE",client.get("/lab/denial/challenge").status_code==503)
+    print("B06_RED_SOFTWARE_AUTHENTICATOR_UV_REPRODUCED",flush=True)
+
+
 def main():
     require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
             os.getenv("RUNNER_ENVIRONMENT")=="github-hosted","HOSTED_WINDOWS_ONLY")
@@ -57,6 +98,11 @@ def main():
     tokens=[]
     created=False
     checks=[]
+    integrated="--desktop-http" in sys.argv[2:]
+    if integrated:
+        from scripts.ci_j5_02c_recovery_lab import fixture
+        from scripts.lot06_b06_desktop_lab import encode
+        f=fixture()
     def check(name,condition):
         require(condition,name)
         checks.append(name)
@@ -81,8 +127,10 @@ def main():
             acl(state,[(admin,full),("S-1-5-18",full),(service,full)])
             acl(bundle,[(admin,full),("S-1-5-18",full),(service,rx)])
             pipe=r"\\.\pipe\dc-b06-lab-"+secrets.token_hex(16)
-            (root/"config.json").write_text(json.dumps({"mode":MODE,"client_sid":client,
-                "service_sid":service,"pipe":pipe,"context":FIXTURE_CONTEXT}),encoding="utf-8")
+            config={"mode":MODE,"client_sid":client,"service_sid":service,"pipe":pipe,"context":FIXTURE_CONTEXT}
+            if integrated:
+                config["desktop"]={"cid":f[0],"cose":encode(f[1])}
+            (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
             sc("start",NAME)
             def call(op,**kw):
                 response=request(tokens[0],pipe,op,kw)
@@ -110,26 +158,30 @@ def main():
             # Out-of-band pin from service-owned file, not from the untrusted request.
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
-            signed=call("issue",context=FIXTURE_CONTEXT)
-            raw=bytes.fromhex(signed["payload"])
-            sig=bytes.fromhex(signed["signature"])
-            key.verify(sig,raw)
-            check("REAL_SIGNED_DURABLE_AUDIT",call("status")["audit_count"]==1)
-            check("SECOND_ISSUE_DENIED",reject("issue",context=FIXTURE_CONTEXT))
-            check("FORGED_SIGNATURE_DENIED",call("consume",payload=raw.hex(),
-                    signature=Ed25519PrivateKey.generate().sign(raw).hex())=={"accepted":False})
-            def consume(r):
-                return call("consume",payload=b.canonical(r).hex(),signature=sig.hex())["accepted"]
-            def status(expected=ctx,callback=consume):
-                return b.denial_status_lab(expected,raw,sig,public_key=key,now=int(time.time()),
-                            verify_durable_and_consume=callback)
-            check("WRONG_BINDING_DENIED",status(dataclasses.replace(ctx,staff=99))==503)
-            check("NO_AUTHORITY_503",status(callback=None)==503)
-            check("NATIVE_ACCEPT_ONCE",status()==403)
-            check("REPLAY_503",status()==503)
-            check("DURABLE_CONSUMED",call("status")["consumed"]==1)
-            check("NO_CLINICAL_ENABLE",call("status")["clinical_enabled"] is False)
-            require(len(checks)==18,"EXPECTED_CHECK_COUNT")
+            if integrated:
+                desktop_http_checks(call,reject,b,key,check,f)
+                require(len(checks)==21,"EXPECTED_HTTP_CHECK_COUNT")
+            else:
+                signed=call("issue",context=FIXTURE_CONTEXT)
+                raw=bytes.fromhex(signed["payload"])
+                sig=bytes.fromhex(signed["signature"])
+                key.verify(sig,raw)
+                check("REAL_SIGNED_DURABLE_AUDIT",call("status")["audit_count"]==1)
+                check("SECOND_ISSUE_DENIED",reject("issue",context=FIXTURE_CONTEXT))
+                check("FORGED_SIGNATURE_DENIED",call("consume",payload=raw.hex(),
+                        signature=Ed25519PrivateKey.generate().sign(raw).hex())=={"accepted":False})
+                def consume(r):
+                    return call("consume",payload=b.canonical(r).hex(),signature=sig.hex())["accepted"]
+                def status(expected=ctx,callback=consume):
+                    return b.denial_status_lab(expected,raw,sig,public_key=key,now=int(time.time()),
+                                verify_durable_and_consume=callback)
+                check("WRONG_BINDING_DENIED",status(dataclasses.replace(ctx,staff=99))==503)
+                check("NO_AUTHORITY_503",status(callback=None)==503)
+                check("NATIVE_ACCEPT_ONCE",status()==403)
+                check("REPLAY_503",status()==503)
+                check("DURABLE_CONSUMED",call("status")["consumed"]==1)
+                check("NO_CLINICAL_ENABLE",call("status")["clinical_enabled"] is False)
+                require(len(checks)==18,"EXPECTED_CHECK_COUNT")
         finally:
             if created:
                 subprocess.run([str(SC),"stop",NAME],capture_output=True,timeout=30)

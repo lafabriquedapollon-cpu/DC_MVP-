@@ -1,0 +1,164 @@
+"""FUE-I: real loopback HTTP + same proof contract + SQLCipher/swtpm.
+The TPM is a disposable emulator; the service/credential are software fixtures.
+"""
+import dataclasses
+import pathlib
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+sys.path.insert(0,str(ROOT/"lab"))
+from test_lot06_b06_boundary import TpmWitness,b
+from scripts.ci_j5_02c_recovery_lab import fixture,assertion
+from scripts.lot06_b06_desktop_lab import DesktopProof,encode,decode,RP,ORIGIN
+from scripts.lot06_b06_http_lab import loopback,load_router
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+class Authority:
+    def __init__(self,w,ctx,f,clock):
+        self.w=w
+        self.sk=Ed25519PrivateKey.generate()
+        self.clock=clock
+        self.proof=DesktopProof(ctx,{"cid":f[0],"cose":encode(f[1])},clock=clock)
+        self.context=ctx
+        self.last=None
+        self.before_consume=None
+
+    def challenge(self):
+        return self.proof.challenge()
+
+    def issue_desktop(self,patient_id,credential):
+        def issue(ctx):
+            seq,digest,prev,anchor=self.w.append("denial",dataclasses.asdict(ctx))
+            now=int(self.clock())
+            r=b.Receipt(ctx,1,seq,now,now+30,digest,prev,anchor)
+            raw=b.canonical(r)
+            self.last=(raw,self.sk.sign(raw))
+            return {"payload":raw.hex(),"signature":self.last[1].hex()}
+        return self.proof.authorize_and_issue(patient_id,credential,issue)
+
+    def consume(self,payload,signature):
+        if self.before_consume is not None:
+            self.before_consume()
+        # The witness is under authority control, not a client-supplied callback.
+        return b.denial_status_lab(self.context,payload,signature,
+            public_key=self.sk.public_key(),now=int(self.clock()),
+            verify_durable_and_consume=self.w.consume)==403
+
+
+class HttpTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(prefix="dc-b06-http-")
+        self.addCleanup(tmp.cleanup)
+        self.root=pathlib.Path(tmp.name)
+        self.w=TpmWitness(self.root)
+        self.addCleanup(self.w.tpm.close)
+        self.ctx=b.Context(1,2,3,"lab-station","a"*64,"b"*64,"/lab/denial")
+        self.f=fixture()
+        self.now=int(time.time())
+        self.a=Authority(self.w,self.ctx,self.f,lambda:self.now)
+
+    def http(self):
+        return loopback(boundary=b,expected=self.ctx,key=self.a.sk.public_key(),
+                        authority=self.a,clock=lambda:self.now)
+
+    def assertion(self,client,**kw):
+        q=client.get("/lab/denial/challenge")
+        self.assertEqual(q.status_code,200)
+        self.assertEqual(q.json()["rp_id"],RP)
+        return assertion(self.f,decode(q.json()["challenge"]),origin=kw.pop("origin",ORIGIN),
+                         rp=kw.pop("rp",RP),flags=kw.pop("flags",5),count=1,**kw)
+
+    def post(self,client,proof,patient=3):
+        r=client.post("/lab/denial",json={"patient_id":patient,"credential":proof})
+        self.assertFalse(r.json()["server_confirmed"])
+        self.assertFalse(r.json()["clinical_enabled"])
+        self.assertEqual(r.headers["cache-control"],"no-store")
+        return r.status_code
+
+    def test_real_http_nominal_and_replay(self):
+        with self.http() as c:
+            proof=self.assertion(c)
+            self.assertEqual(self.post(c,proof),403)
+            self.assertEqual(self.w.state()[1],"consumed")
+            self.assertEqual(self.post(c,proof),503)
+
+    def test_bad_origin_rp_uv_challenge_and_patient(self):
+        with self.http() as c:
+            for kw in ({"origin":"https://wrong.invalid"},{"rp":"wrong.invalid"},{"flags":1},
+                       {"extra":{"challenge":"YQ"}},{"extra":{"crossOrigin":True}}):
+                self.assertEqual(self.post(c,self.assertion(c,**kw)),503)
+            proof=self.assertion(c)
+            self.assertEqual(self.post(c,proof,patient=9),503)
+            self.assertEqual(self.w.state()[1],"genesis")
+            self.assertEqual(self.post(c,proof),403)
+
+    def test_expired_and_revoked_challenge(self):
+        with self.http() as c:
+            proof=self.assertion(c)
+            self.now+=46
+            self.assertEqual(self.post(c,proof),503)
+            proof=self.assertion(c)
+            self.a.proof.revoke()
+            self.assertEqual(self.post(c,proof),503)
+            self.assertEqual(self.w.state()[1],"genesis")
+
+    def test_unknown_credential_and_wrong_signature(self):
+        with self.http() as c:
+            q=c.get("/lab/denial/challenge").json()
+            other=fixture()
+            self.assertEqual(self.post(c,assertion(other,decode(q["challenge"]),
+                             origin=ORIGIN,rp=RP,flags=5,count=1)),503)
+            forged=(other[0],other[1],self.f[2])
+            # Credential identity is pinned, not accepted from the caller.
+            self.assertEqual(self.post(c,assertion(forged,decode(q["challenge"]),
+                             origin=ORIGIN,rp=RP,flags=5,count=1)),503)
+            self.assertEqual(self.w.state()[1],"genesis")
+
+    def test_rollback_between_signed_receipt_and_consume(self):
+        old=self.root/"old.db"
+        shutil.copyfile(self.w.path,old)
+        self.a.before_consume=lambda:shutil.copyfile(old,self.w.path)
+        with self.http() as c:
+            proof=self.assertion(c)
+            self.assertEqual(self.post(c,proof),503)
+            self.assertEqual(self.post(c,proof),503)
+        with self.assertRaises(ValueError):
+            self.w.state()
+
+    def test_concurrent_one_acceptance(self):
+        with self.http() as c:
+            proof=self.assertion(c)
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                statuses=list(workers.map(lambda _:self.post(c,proof),range(2)))
+            self.assertEqual(sorted(statuses),[403,503])
+            self.assertEqual(self.w.state()[1],"consumed")
+
+    def test_oversize_duplicate_fields_no_side_effect(self):
+        with self.http() as c:
+            for body in (b"x"*16385,b'{"patient_id":3,"patient_id":3,"credential":{}}'):
+                self.assertEqual(c.post("/lab/denial",content=body,
+                    headers={"content-type":"application/json"}).status_code,503)
+            self.assertEqual(self.w.state()[1],"genesis")
+
+    def test_red_software_authenticator_can_assert_uv(self):
+        # Critical limitation: this success uses an exportable synthetic key.
+        # It proves verifier behavior, never genuine human presence.
+        with self.http() as c:
+            self.assertEqual(self.post(c,self.assertion(c)),403)
+        print("B06_RED_SOFTWARE_AUTHENTICATOR_UV_REPRODUCED",flush=True)
+
+    def test_non_lab_factory_refused(self):
+        with self.assertRaises(ValueError):
+            load_router().make_lab_router(mode="production",boundary=b,expected=self.ctx,
+                key=self.a.sk.public_key(),authority=self.a,clock=lambda:self.now)
+
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)
