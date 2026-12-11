@@ -1,0 +1,22 @@
+name: LOT05 J1 historical graph source-only
+on:
+  push:
+    branches: [lab/lot05-j1-history-20261211]
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact checkout
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Source-only graph and negative fixtures
+        run: python -I -B lab/lot05_j1_history_graph.py

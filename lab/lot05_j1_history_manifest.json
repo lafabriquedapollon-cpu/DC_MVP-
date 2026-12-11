@@ -1,0 +1,398 @@
+{
+  "schema": "dc-j1-recovered-source-v1",
+  "source_commit": "96192dcdf3006a8ca7866db31b8917ebfa500c06",
+  "source_archive_sha256": "48340ac4261b8c018c912fdf670c49141f4319f4d342d25777c3dd3fc09d13ec",
+  "base_commit": "58a1bd72d7d750602cd70908c237c19a5ad72525",
+  "scope": "source-only; never run historical migration automatically",
+  "recovered": [
+    {
+      "source_path": "alembic/versions/0ac66fa0bdb8_remove_color_ref_and_init_lab_jobs.py",
+      "path": "backend/alembic/versions/0ac66fa0bdb8_remove_color_ref_and_init_lab_jobs.py",
+      "blob": "c250f7e137ff87cba3c2e7f0b59e2ec064ef613f",
+      "sha256": "6088dec6b76a6032e10a0cc932a3adc29d4088f2a198081324273a2726420562",
+      "bytes": 41313
+    },
+    {
+      "source_path": "alembic/versions/2872d2ae6349_add_superadmin_features.py",
+      "path": "backend/alembic/versions/2872d2ae6349_add_superadmin_features.py",
+      "blob": "9c2a50f6ab168d78661591ad4bc5ead66496434c",
+      "sha256": "94e29b77b364a32551fad32c3f0ee8de5270ab1b1b16b5d8190ab667a6d4fe05",
+      "bytes": 3306
+    },
+    {
+      "source_path": "alembic/versions/74e675197637_add_medical_library_models.py",
+      "path": "backend/alembic/versions/74e675197637_add_medical_library_models.py",
+      "blob": "610b64759e276a0c31daffe55cd71f48c622a1e0",
+      "sha256": "b6561d40572a8edb3e043d76bf2f4a50f16f55e071ae0094a412c5d03b860207",
+      "bytes": 11133
+    },
+    {
+      "source_path": "alembic/versions/8f6465e49d90_sync_db_and_models_after_god_file_split_.py",
+      "path": "backend/alembic/versions/8f6465e49d90_sync_db_and_models_after_god_file_split_.py",
+      "blob": "7e9a9be9e82cce3aa4cae80c46b3cc7b6223ab32",
+      "sha256": "4038e8af4b8ff22ddceed6c8394101eb1af0b3258da651bfd99870cad2792b4a",
+      "bytes": 25275
+    },
+    {
+      "source_path": "alembic/versions/a1b2c3d4e5f6_add_user_id_to_bot_sessions.py",
+      "path": "backend/alembic/versions/a1b2c3d4e5f6_add_user_id_to_bot_sessions.py",
+      "blob": "7f131b7ec2f4cdeb8baefe5acdb0463f38428190",
+      "sha256": "360cccc70885d01acf6aa2e7cb724d17d40a366ed900c0d46eca08cb88646d94",
+      "bytes": 689
+    },
+    {
+      "source_path": "alembic/versions/a3pa0000003_add_practitioner_agenda_availability.py",
+      "path": "backend/alembic/versions/a3pa0000003_add_practitioner_agenda_availability.py",
+      "blob": "e48887a26e8987848b358f636e29c401432fc36d",
+      "sha256": "83c114cc392bee61809e14e5e91b7ad7a33d9370e2bd599dc9f4b11ce1f74bf8",
+      "bytes": 2841
+    },
+    {
+      "source_path": "alembic/versions/a4rs0000004_add_agenda_resources.py",
+      "path": "backend/alembic/versions/a4rs0000004_add_agenda_resources.py",
+      "blob": "9011e4cb048cac7a5f9a466455a8ee5b9ae15cb7",
+      "sha256": "798f0c9477ddd65e3ae7addba61e41e76e105de8add29fc130cc430ca6084ed7",
+      "bytes": 2131
+    },
+    {
+      "source_path": "alembic/versions/a5th0000005_agenda_temporal_history.py",
+      "path": "backend/alembic/versions/a5th0000005_agenda_temporal_history.py",
+      "blob": "2f96d32eae047aa47bc31543130fd07f14c86e1e",
+      "sha256": "b0d23fca7a32e66a250a4856fa75349905eb301d4218322b5ed58959c93be1ef",
+      "bytes": 1084
+    },
+    {
+      "source_path": "alembic/versions/b2c3d4e5f6a7_add_patient_id_to_bot_sessions.py",
+      "path": "backend/alembic/versions/b2c3d4e5f6a7_add_patient_id_to_bot_sessions.py",
+      "blob": "e67464bf3a2cc651f07f82dd1278d26f2e2b7fd3",
+      "sha256": "b8388e2062a4d686b429e299f97c24cb442b4e70ca009137705dc2e0ea539a33",
+      "bytes": 708
+    },
+    {
+      "source_path": "alembic/versions/c1a55e700001_add_clinical_assets.py",
+      "path": "backend/alembic/versions/c1a55e700001_add_clinical_assets.py",
+      "blob": "84972b7e86392aed9af2d9d299119e66fc1bde9e",
+      "sha256": "6f5ea2c03da307ee781c0c271794e51db146febd164a071cfbfad7e45075d33e",
+      "bytes": 5226
+    },
+    {
+      "source_path": "alembic/versions/c1ctx0000001_add_patient_clinical_context.py",
+      "path": "backend/alembic/versions/c1ctx0000001_add_patient_clinical_context.py",
+      "blob": "2f155e809bf229cb2ad6bf4c14d06ef15ebbc14e",
+      "sha256": "863b1c01b8cdee2d3125c69b37d3d2e84438927a99484bd0613e611eab179b33",
+      "bytes": 2012
+    },
+    {
+      "source_path": "alembic/versions/c2a55e700002_add_clinical_asset_storage.py",
+      "path": "backend/alembic/versions/c2a55e700002_add_clinical_asset_storage.py",
+      "blob": "952a2a5f2557ada82ca35ba2d8a463533035bdfa",
+      "sha256": "1e3487ded70b7645f29bc3ad677b828e89b30102d874b4b2ff4f743ab2b019ad",
+      "bytes": 1508
+    },
+    {
+      "source_path": "alembic/versions/c2ie0000002_add_ie_prophylaxis_patient_context.py",
+      "path": "backend/alembic/versions/c2ie0000002_add_ie_prophylaxis_patient_context.py",
+      "blob": "3ae3fccf7c3539241d2e13957ebe12d9ab0458f9",
+      "sha256": "b84b006d4f3a042c2b1b3b4d7bbecb4cb9053dbbc97d3464bbff74fa9e732d6b",
+      "bytes": 802
+    },
+    {
+      "source_path": "alembic/versions/c4d5e6f7a8b9_link_installment_plans_to_actes.py",
+      "path": "backend/alembic/versions/c4d5e6f7a8b9_link_installment_plans_to_actes.py",
+      "blob": "9f210a376c14c20c07752e128c7f793a3f2cba31",
+      "sha256": "cd5eb3a437322f6348c0ae1ed51b4cb8752a25eded7ecb7c15cb20de452a3968",
+      "bytes": 1295
+    },
+    {
+      "source_path": "alembic/versions/cust02000015_add_cabinet_motifs.py",
+      "path": "backend/alembic/versions/cust02000015_add_cabinet_motifs.py",
+      "blob": "3ffbc59a5a9f31062aefa90e58d2cb59c2773b74",
+      "sha256": "a1f33f21f2317954f0ada864de23253ab08204c1069f6f9dab98ebaabc0a6452",
+      "bytes": 1446
+    },
+    {
+      "source_path": "alembic/versions/d0b000000001_add_patient_companion_tables.py",
+      "path": "backend/alembic/versions/d0b000000001_add_patient_companion_tables.py",
+      "blob": "f2b240cad08fd861193079e55e72d1d5dbc0cad4",
+      "sha256": "2315763c2a50030470ca130f6ff65935c61be483e3e2aa66be85a51a46e40c7a",
+      "bytes": 9474
+    },
+    {
+      "source_path": "alembic/versions/d0b000000002_add_explicit_runtime_schema.py",
+      "path": "backend/alembic/versions/d0b000000002_add_explicit_runtime_schema.py",
+      "blob": "59284a71de19346e72f2d8bda00c41962bb057b9",
+      "sha256": "2975d2f4f45c7be1e3588394a5d9cebc31937f7978e5ac942de60a439de85193",
+      "bytes": 14208
+    },
+    {
+      "source_path": "alembic/versions/d0b000000003_add_ngap_insurance_schema.py",
+      "path": "backend/alembic/versions/d0b000000003_add_ngap_insurance_schema.py",
+      "blob": "7cf0d5fa142a554a07e287582d999f2324fd4d13",
+      "sha256": "23b921a8e57b510d4ff032286f8f99861b6406544b37c1e9b2d50b5f4a0ad96a",
+      "bytes": 9758
+    },
+    {
+      "source_path": "alembic/versions/d3a55e700003_add_appointment_praticien.py",
+      "path": "backend/alembic/versions/d3a55e700003_add_appointment_praticien.py",
+      "blob": "26d06ad1f9ad53327378d2069a44d0e7f36e0e8a",
+      "sha256": "9302d3e754bc0d34fdc85738323c88dc6fcaa6baa4403cba80b2ac71d01a599b",
+      "bytes": 999
+    },
+    {
+      "source_path": "alembic/versions/d5e6f7a8b9c0_add_patient_odontograms.py",
+      "path": "backend/alembic/versions/d5e6f7a8b9c0_add_patient_odontograms.py",
+      "blob": "89ca3d967221e29285862d56a50b9f39a1ffd64d",
+      "sha256": "9c85d775b93ce1e06f1fa18a24c7890b9bf116f7797257f262314a5e09f72a90",
+      "bytes": 3224
+    },
+    {
+      "source_path": "alembic/versions/e4a55e700004_add_patient_practitioner_assignment.py",
+      "path": "backend/alembic/versions/e4a55e700004_add_patient_practitioner_assignment.py",
+      "blob": "0b6838566f0e711dc6fd72e1d617ab194d9c9171",
+      "sha256": "f444e3f23b603c4b30c7b01ec38a19a7af53b67fd8020e2fbd27f9c407c64676",
+      "bytes": 2202
+    },
+    {
+      "source_path": "alembic/versions/e6f7a8b9c0d1_add_master_plan_revisions.py",
+      "path": "backend/alembic/versions/e6f7a8b9c0d1_add_master_plan_revisions.py",
+      "blob": "d04d48996831f93928f7e5a4919331a2fe693d19",
+      "sha256": "13f277c48c18d909750e1592826d8f788cd6016d157b1be153c4f9f1b9542133",
+      "bytes": 2609
+    },
+    {
+      "source_path": "alembic/versions/f5a55e700005_add_document_provenance.py",
+      "path": "backend/alembic/versions/f5a55e700005_add_document_provenance.py",
+      "blob": "a4f19d272cbeb9ff1888fe0a1166774c18346fe4",
+      "sha256": "b4ba8f7126fb4aa8a5e961048b070960fcec29f5fdedf892f3589deb85eefd51",
+      "bytes": 1928
+    },
+    {
+      "source_path": "alembic/versions/f7a8b9c0d1e2_add_imaging_trash_records.py",
+      "path": "backend/alembic/versions/f7a8b9c0d1e2_add_imaging_trash_records.py",
+      "blob": "880a574538fea924f893104fa0f358fc561f10e0",
+      "sha256": "5ba9ec55b53e44509ab8ce0acca5a120583d2cd73effe46280d161988075fec4",
+      "bytes": 2473
+    },
+    {
+      "source_path": "alembic/versions/neo000000023_add_neo_rx_context_fields.py",
+      "path": "backend/alembic/versions/neo000000023_add_neo_rx_context_fields.py",
+      "blob": "59f36a56227917654aa31f04c996b9788d0c4fc3",
+      "sha256": "f25405227e1a0696d24cad9ed30f21bfe34c40ae30e22a0830589bc1dc6a39df",
+      "bytes": 1131
+    },
+    {
+      "source_path": "alembic/versions/neo000000024_extend_reusable_prescription_preferences.py",
+      "path": "backend/alembic/versions/neo000000024_extend_reusable_prescription_preferences.py",
+      "blob": "02dca0ecfe9acc35b0af3d995835e8c34058bf5f",
+      "sha256": "9e3a70ed223346ac02943a66c8d7c8d173a3c98fda47264d054015b0433eae4c",
+      "bytes": 2414
+    },
+    {
+      "source_path": "alembic/versions/neo000000025_add_procedure_safety_context.py",
+      "path": "backend/alembic/versions/neo000000025_add_procedure_safety_context.py",
+      "blob": "60ed4282b7a33af6355b2b166a90e45d03cbc176",
+      "sha256": "4d26111515723cfb191af3f277d4e49d056ee3257ca625bdeba29edb19ca7ced",
+      "bytes": 5808
+    },
+    {
+      "source_path": "alembic/versions/neo000000026_station_identity_pairing.py",
+      "path": "backend/alembic/versions/neo000000026_station_identity_pairing.py",
+      "blob": "1f09b9fd69ab818a638aab92f8c91f759295dabb",
+      "sha256": "4f481dcd9bc15dbfa410709084acb4119c668e6366e52756ddf1f82216205bdb",
+      "bytes": 3300
+    },
+    {
+      "source_path": "alembic/versions/neo000000027_station_patient_session.py",
+      "path": "backend/alembic/versions/neo000000027_station_patient_session.py",
+      "blob": "d70f1ecd83ebecb7cccfd793683313f975131491",
+      "sha256": "454b6cbd1a08462e62e8f4a83dabe843173df7848939cb1fbcc3ff599bcf35c9",
+      "bytes": 2893
+    },
+    {
+      "source_path": "alembic/versions/neo000000028_station_print_owner_config.py",
+      "path": "backend/alembic/versions/neo000000028_station_print_owner_config.py",
+      "blob": "679c9b7f45d0ad4bc9b99398df84bc1b894dffa9",
+      "sha256": "e0629a50b2eb95da3844721431d0980d611517c46060c521358de40a3984af3d",
+      "bytes": 3647
+    },
+    {
+      "source_path": "alembic/versions/neo000000029_station_print_staged_registry_ledger.py",
+      "path": "backend/alembic/versions/neo000000029_station_print_staged_registry_ledger.py",
+      "blob": "c264817aab288a921890d5661d926edda7c7f17d",
+      "sha256": "542cc24ebea26161e6d308bf6a84c7c1cd80b96f4fbd3193f7309941f5b4ec5d",
+      "bytes": 3714
+    },
+    {
+      "source_path": "alembic/versions/neo000000030_print_evidence_investigation.py",
+      "path": "backend/alembic/versions/neo000000030_print_evidence_investigation.py",
+      "blob": "48091485a4fd18dbedc5ded6c00c18c2032ca802",
+      "sha256": "7ac1f5d8ce66536e4c9253ce85948efd3456cfe3ce121b290fc9ed7e10bececa",
+      "bytes": 2754
+    },
+    {
+      "source_path": "alembic/versions/neo000000031_print_audit_append_only.py",
+      "path": "backend/alembic/versions/neo000000031_print_audit_append_only.py",
+      "blob": "276c5e698a15ad59f2a188c0754e61eaa1b0bb35",
+      "sha256": "4534b9cae83550d88b509a94dfa642bedf65ef3e9114bbab89fdf227373ebe73",
+      "bytes": 896
+    },
+    {
+      "source_path": "alembic/versions/neo000000032_appointment_clinical_revision.py",
+      "path": "backend/alembic/versions/neo000000032_appointment_clinical_revision.py",
+      "blob": "49469fc5e68d76b74eb0e7c6f2f22821489cddec",
+      "sha256": "3e9829be619455d1d59e86dedb44f5a303128dc57749840d25f250c1c58da006",
+      "bytes": 987
+    },
+    {
+      "source_path": "alembic/versions/neo000000033_r5_desktop_preferences.py",
+      "path": "backend/alembic/versions/neo000000033_r5_desktop_preferences.py",
+      "blob": "e4d79989ce3b36fb500146c6a1c70d39a8b7eb39",
+      "sha256": "2bf4f80a1c8daf07b58f6e4e75798270ac3eebe66a52cab6d590109a2f57b7f3",
+      "bytes": 1755
+    },
+    {
+      "source_path": "alembic/versions/ojf1a000006_add_ortho_journey_f1a.py",
+      "path": "backend/alembic/versions/ojf1a000006_add_ortho_journey_f1a.py",
+      "blob": "126b5f9e4603c3b9593b64566ddbfe1c151eaec8",
+      "sha256": "ca2887514c1ba41f002b9b3919d24b9859ec5f39845727765af2412507f96509",
+      "bytes": 5248
+    },
+    {
+      "source_path": "alembic/versions/ojf1b000007_add_ortho_controls.py",
+      "path": "backend/alembic/versions/ojf1b000007_add_ortho_controls.py",
+      "blob": "4ca16f7dbefe26182250a24042482a2113fc166d",
+      "sha256": "5f0902c00bb3b1e342b5f42ccf8231ae48054512073972ea280f7c30cbcea07d",
+      "bytes": 3074
+    },
+    {
+      "source_path": "alembic/versions/ojf20000008_add_ortho_timepoints.py",
+      "path": "backend/alembic/versions/ojf20000008_add_ortho_timepoints.py",
+      "blob": "5d634ad1c15ed37aee99824a08f5c078e85f3942",
+      "sha256": "a80cd38b6a74a2ab27de281d18de8d3022182b8e7667772ae68bc9f652cde318",
+      "bytes": 5344
+    },
+    {
+      "source_path": "alembic/versions/pc020000010_add_pc02_appointment_refs.py",
+      "path": "backend/alembic/versions/pc020000010_add_pc02_appointment_refs.py",
+      "blob": "e2e66d5e7362fc947a310735b2b4dc822478fdc6",
+      "sha256": "ee1bac79317270f6deb049ad2b798d1febeddd48c4091497c89c80d861eac822",
+      "bytes": 10614
+    },
+    {
+      "source_path": "alembic/versions/pc030000011_add_pc03_questionnaire_intake.py",
+      "path": "backend/alembic/versions/pc030000011_add_pc03_questionnaire_intake.py",
+      "blob": "43a38bfce4f1a4dddcbf2b4af1db3173e9ed4817",
+      "sha256": "278afa88928aef86f62971685f5027554794cc8a4d6c7c1049a6de5c2b76d431",
+      "bytes": 8300
+    },
+    {
+      "source_path": "alembic/versions/pc040000012_add_pc04_consent_vault.py",
+      "path": "backend/alembic/versions/pc040000012_add_pc04_consent_vault.py",
+      "blob": "fc5ab778bf4653f64b1dd4b47432e47c3028d71d",
+      "sha256": "358d7bf0821993e4ec90d42cb90edceb2dcdaebd2a642aa55324108bd46aef20",
+      "bytes": 4172
+    },
+    {
+      "source_path": "alembic/versions/pc050000013_add_pc05_notifications.py",
+      "path": "backend/alembic/versions/pc050000013_add_pc05_notifications.py",
+      "blob": "54c90ed7820bf24d713217d3f8dde41a3458e82b",
+      "sha256": "26303293c7e04b1424981854806ed736f354a3935eaeb8716933905e2c211af2",
+      "bytes": 3053
+    },
+    {
+      "source_path": "alembic/versions/pc070000014_add_pc07_emergency_photo_chunks.py",
+      "path": "backend/alembic/versions/pc070000014_add_pc07_emergency_photo_chunks.py",
+      "blob": "9df93645dcf59c96897aeee86d5a2bc57eb53ebd",
+      "sha256": "1d51772ce5e04b47252b8ea7c3ecf98c69247db16ea6eb3e62fbe927d5fc2b7b",
+      "bytes": 3749
+    },
+    {
+      "source_path": "alembic/versions/pc080000015_add_pc08_secure_messages.py",
+      "path": "backend/alembic/versions/pc080000015_add_pc08_secure_messages.py",
+      "blob": "910be29b3be0f512c1bfa465b450d3ab6082b739",
+      "sha256": "3f194e9be73e09966cc86776086d24a5f935f1e3bdbb30081748efd5e2372464",
+      "bytes": 2384
+    },
+    {
+      "source_path": "alembic/versions/pc090000016_add_pc09_teleconsultation.py",
+      "path": "backend/alembic/versions/pc090000016_add_pc09_teleconsultation.py",
+      "blob": "d55581f39ed297acdfd881d3f9761ed89b5cf742",
+      "sha256": "d79055a1887d8cb017e91555b6053cf6ec4e80313e94d30edcd8a75f42d11545",
+      "bytes": 4637
+    },
+    {
+      "source_path": "alembic/versions/pcrt0000009_add_pc_remote_transport_state.py",
+      "path": "backend/alembic/versions/pcrt0000009_add_pc_remote_transport_state.py",
+      "blob": "cc718fd04b2e018b76c0cff5705311a0340eb0e0",
+      "sha256": "6c100a3d426b69d828c01d7436fd90b0b6cb45d363bd4c86ffd89fdee626f3b8",
+      "bytes": 9222
+    },
+    {
+      "source_path": "alembic/versions/v1070000016_merge_pc08_cust02.py",
+      "path": "backend/alembic/versions/v1070000016_merge_pc08_cust02.py",
+      "blob": "fe40243df2425d4180debbc9dcefdaf75747781e",
+      "sha256": "c699fc98bb7c9c7855ce77aa3f89b26a6fcfacd100b65e989ee6963f7de054f4",
+      "bytes": 432
+    },
+    {
+      "source_path": "alembic/versions/v1070000017_merge_v107_pc09.py",
+      "path": "backend/alembic/versions/v1070000017_merge_v107_pc09.py",
+      "blob": "a720ea8d8c1615449113035488a9c7f2f959be6d",
+      "sha256": "43ce8a50d6b737ee553ddc56b78f81a52fe459d98cbf2e3440f65f0da6041054",
+      "bytes": 435
+    },
+    {
+      "source_path": "alembic/versions/v7100000018_add_catalog_act_applicability.py",
+      "path": "backend/alembic/versions/v7100000018_add_catalog_act_applicability.py",
+      "blob": "a6425804501750800dfd95b46560070413e0f015",
+      "sha256": "2c05c5b7920bc2a866355c378b7716ede76227a200171325e97da56c0c45c493",
+      "bytes": 643
+    },
+    {
+      "source_path": "alembic/versions/v7100000019_add_catalog_reference_state.py",
+      "path": "backend/alembic/versions/v7100000019_add_catalog_reference_state.py",
+      "blob": "09f5d4adf35c021fce7fc80b55386d1b0acba336",
+      "sha256": "43e7a9b80f82726899f80a32d258971806102d445bd1ff61f3f065c25ef3ae96",
+      "bytes": 816
+    },
+    {
+      "source_path": "alembic/versions/v7100000020_add_catalog_favorites_recents.py",
+      "path": "backend/alembic/versions/v7100000020_add_catalog_favorites_recents.py",
+      "blob": "2c7d32240d2cd6c3e87c4f0a966c22313d9a89c3",
+      "sha256": "d67efbb9d49d44ce67dff62428e362a270be0ba42a0b68264d5a0246cc16ed74",
+      "bytes": 1426
+    },
+    {
+      "source_path": "alembic/versions/v7100000021_workstation_mode_memory.py",
+      "path": "backend/alembic/versions/v7100000021_workstation_mode_memory.py",
+      "blob": "86cc6c65160c115f7ade992f5b2d52a6e62e094a",
+      "sha256": "bf9d4b6669437f2e8d32126279b9609d9395e63fc877b788b155a4c2e977d345",
+      "bytes": 2198
+    },
+    {
+      "source_path": "alembic/versions/v7100000022_agenda_identity_defaults.py",
+      "path": "backend/alembic/versions/v7100000022_agenda_identity_defaults.py",
+      "blob": "654529b4f2d32819611e7f9e483c94399b7c5738",
+      "sha256": "ece65ebfda47033c4ab02c4bfd6c1ceb2cdbbfa7e3494906ba782cde57c54525",
+      "bytes": 1540
+    }
+  ],
+  "preserved": [
+    {
+      "path": "backend/alembic/versions/cust05000016_lab_tenant_scope.py",
+      "blob": "8b5bde7fa3ab1757ac5172b46dfd05e0193db507"
+    },
+    {
+      "path": "backend/alembic/versions/neo000000034_document_drafts_v15.py",
+      "blob": "241e88dba578330d92142f9feff92ba2795abe85"
+    },
+    {
+      "path": "backend/alembic/versions/neo000000035_document_validation_v15.py",
+      "blob": "6709903d52483df31331c1cbe2cb1d1bc9fc4dea"
+    },
+    {
+      "path": "backend/alembic/versions/neo000000036_document_issue_receipts_v15.py",
+      "blob": "a14f624bb7aed93b72d48e1b9c8eb1514e3eae4d"
+    }
+  ]
+}
