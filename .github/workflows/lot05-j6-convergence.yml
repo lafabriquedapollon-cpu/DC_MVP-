@@ -26,8 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 86d8aeaac085f836f6b67f02816ef04919fa2837
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml frontend/src/features/admin/Settings/tabs/SecurityTab.j601.test.tsx)"
+          test "$(git rev-parse HEAD^)" = f99d5f71b84efe003ca41736ad7c5bcbdd2de38b
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml backend/schemas/patient.py)"
           if true; then
             test "$(git hash-object frontend/src/App.tsx)" = 3638e41eff9ac2a5b6cc52856da0010e3b5340eb
             test "$(git hash-object frontend/src/components/Layout/MainLayout.tsx)" = 4e2ddb92de5b48cad63a64cbf85e20a36c723e5d
@@ -119,6 +119,8 @@ jobs:
             await ctx.addCookies([{name:'dc_workstation',value:process.env.DC_SYNTH_STATION,url:api,httpOnly:true,sameSite:'Lax'}]);
             const p=await ctx.newPage();let errors=0,apply=0;
             p.on('pageerror',()=>errors++);
+            const api5xx=[];
+            p.on('response',r=>{const u=new URL(r.url());if(u.origin===api&&u.pathname.startsWith('/api/')&&r.status()>=500){api5xx.push([r.request().method(),u.pathname,r.status()]);console.log('J6_API_5XX',r.request().method(),u.pathname,r.status())}});
             p.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/apply')&&r.method()==='POST')apply++});
             const response=(method,match)=>p.waitForResponse(r=>r.request().method()===method&&match(new URL(r.url()).pathname),{timeout:120000});
             await p.goto(web+'/login');
@@ -268,6 +270,7 @@ jobs:
             }
             mark('SHARED_ROUTE_SINGLE_NOTICE');
             assert.equal(errors,0);mark('NO_PAGEERROR');
+            assert.deepEqual(api5xx,[],'Unexpected backend 5xx');console.log('J6_BROWSER_NO_API_5XX_PASS');
             }
           }finally{await browser.close()}
           JS
@@ -372,7 +375,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
           test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
-          test "$(git rev-parse HEAD^)" = 86d8aeaac085f836f6b67f02816ef04919fa2837
+          test "$(git rev-parse HEAD^)" = f99d5f71b84efe003ca41736ad7c5bcbdd2de38b
           test -z "$(git status --porcelain)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
           echo J601_HTTP_EXACT_CANDIDATE_PASS
@@ -448,8 +451,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 86d8aeaac085f836f6b67f02816ef04919fa2837
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml frontend/src/features/admin/Settings/tabs/SecurityTab.j601.test.tsx)"
+          test "$(git rev-parse HEAD^)" = f99d5f71b84efe003ca41736ad7c5bcbdd2de38b
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml backend/schemas/patient.py)"
           ns="dc-j6-front-$GITHUB_RUN_ID"
           lab=$(mktemp -d "$RUNNER_TEMP/dc-j6-front.XXXXXXXX")
           trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT

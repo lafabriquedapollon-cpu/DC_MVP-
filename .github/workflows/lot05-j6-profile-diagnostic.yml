@@ -1,4 +1,4 @@
-name: LOT05 J6 profile null diagnostic
+name: LOT05 J6 profile nullable contract
 on:
   push:
     branches: [qualification/lot05-j6-01a-20261211]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  profile-null-diagnostic:
+  profile-null-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -24,10 +24,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
           test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
-          test "$(git rev-parse HEAD^)" = efcc5afbead413a813e2a5c09aff142b4cf914b6
+          test "$(git rev-parse HEAD^)" = f99d5f71b84efe003ca41736ad7c5bcbdd2de38b
           test -z "$(git status --porcelain)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/lot05-j6-profile-diagnostic.yml
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml backend/schemas/patient.py)"
           git grep -n 'PraticienProfileOut' -- backend
           echo J6_PROFILE_EXACT_BASE_PASS
       - uses: actions/setup-python@v5
@@ -95,55 +95,66 @@ jobs:
           assert database.engine.dialect.driver == "pysqlcipher" and not app.dependency_overrides
           assert_database_at_current_head(database.engine)
           assert S.runtime_apply_supported() is False
-          routes = sorted({r.path for r in app.routes if getattr(r, "response_model", None) is schemas.PraticienProfileOut and "GET" in getattr(r, "methods", set()) and "{" not in r.path})
-          for r in app.routes:
-              if getattr(r, "response_model", None) is schemas.PraticienProfileOut:
-                  print("J6_PROFILE_ROUTE", sorted(r.methods), r.path, r.endpoint.__module__, r.endpoint.__name__, flush=True)
-          assert routes, "No static GET profile route"
+          route = "/api/admin/cabinet/me"
+          assert {(method, r.path) for r in app.routes if getattr(r, "response_model", None) is schemas.PraticienProfileOut for method in r.methods} == {("GET",route),("PUT",route)}
           password, stations, _ = seed()
-          before = clinical_snapshot()
           with database.SessionLocal() as db:
               owner = db.query(models.User).filter_by(email="j24-owner@example.com").one()
-              assert owner.nom_complet is None
-              owner_id = owner.id
+              other = db.query(models.User).filter_by(email="j24-other@example.com").one()
+              assert owner.nom_complet is None and other.nom_complet is None
+              other.nom_complet = "J6 OTHER SYNTHETIC"
+              db.commit()
+              ids = (owner.id, other.id)
+          before = clinical_snapshot()
+          def mark(label):
+              print("J6_PROFILE_CONTRACT_"+label+"_PASS",flush=True)
           with server() as client:
-              email = "j24-owner@example.com"
-              login = client.post("/api/auth/login", data={"username":email,"password":password})
-              assert login.status_code == 200
-              auth = headers(login.json()["access_token"], stations[email])
-              client.cookies.clear()
-              reproduced = []
-              for route in routes:
-                  res = client.get(route, headers=auth)
-                  print("J6_PROFILE_NULL_STATUS", route, res.status_code, flush=True)
-                  if res.status_code == 500:
-                      reproduced.append(route)
-              assert reproduced, "No profile HTTP 500 reproduced"
-              with database.SessionLocal() as db:
-                  db.get(models.User, owner_id).nom_complet = "J6 SYNTHETIC PROFILE"
-                  db.commit()
-              for route in reproduced:
-                  res = client.get(route, headers=auth)
-                  print("J6_PROFILE_NAMED_STATUS", route, res.status_code, flush=True)
-                  assert res.status_code == 200
-                  assert res.json()["nom_complet"] == "J6 SYNTHETIC PROFILE"
-                  unauth = client.get(route, headers=headers(None, stations[email]))
-                  print("J6_PROFILE_UNAUTH_STATUS", route, unauth.status_code, flush=True)
-                  assert unauth.status_code in (401, 403)
-              with database.SessionLocal() as db:
-                  db.get(models.User, owner_id).nom_complet = None
-                  db.commit()
-              for route in reproduced:
-                  res = client.get(route, headers=auth)
-                  print("J6_PROFILE_NULL_RECHECK", route, res.status_code, flush=True)
-                  assert res.status_code == 500
+              auth = {}
+              for label in ("owner","other","staff"):
+                  email = f"j24-{label}@example.com"
+                  login = client.post("/api/auth/login",data={"username":email,"password":password})
+                  assert login.status_code == 200
+                  auth[label] = headers(login.json()["access_token"],stations["j24-owner@example.com" if label=="staff" else email])
+                  client.cookies.clear()
+              def profile(res, name):
+                  assert res.status_code == 200, res.status_code
+                  body = res.json()
+                  assert "nom_complet" in body and "nom" in body
+                  assert body["nom_complet"] == name and body["nom"] == name
+                  assert body["nom_cabinet"] == "J24 SYNTHETIC"
+              profile(client.get(route,headers=auth["owner"]),None)
+              mark("NULL_GET")
+              profile(client.put(route,headers=auth["owner"],json={"nom":"J6 SYNTHETIC PROFILE"}),"J6 SYNTHETIC PROFILE")
+              profile(client.get(route,headers=auth["owner"]),"J6 SYNTHETIC PROFILE")
+              mark("NAMED_PUT_GET")
+              profile(client.get(route,headers=auth["other"]),"J6 OTHER SYNTHETIC")
+              profile(client.get(route,headers=auth["staff"]),"J6 SYNTHETIC PROFILE")
+              mark("TENANT_READ")
+              assert client.put(route,headers=auth["staff"],json={"nom":"DENIED"}).status_code == 403
+              for method in ("GET","PUT"):
+                  kw = {"json":{"nom":"DENIED"}} if method=="PUT" else {}
+                  assert client.request(method,route,headers=headers(None,stations["j24-owner@example.com"]),**kw).status_code == 401
+              profile(client.get(route,headers=auth["owner"]),"J6 SYNTHETIC PROFILE")
+              mark("AUTH_RBAC")
+              profile(client.put(route,headers=auth["owner"],json={"nom":None}),None)
+              profile(client.get(route,headers=auth["owner"]),None)
+              profile(client.get(route,headers=auth["other"]),"J6 OTHER SYNTHETIC")
+              mark("NULL_PUT_GET")
+          with database.SessionLocal() as db:
+              assert db.get(models.User,ids[0]).nom_complet is None
+              assert db.get(models.User,ids[1]).nom_complet == "J6 OTHER SYNTHETIC"
           after = clinical_snapshot()
-          assert all(after[k] == before[k] for k in before if k != "users")
-          print("J6_PROFILE_NULL_CAUSAL_DIAGNOSTIC_PASS", flush=True)
+          assert all(after[k]==before[k] for k in before if k!="users")
+          mark("PERSISTENCE_INTEGRITY")
           database.engine.dispose()
           PY
           "$DC_PYTHON" "$DC_LAB_ROOT/profile-diagnostic.py" | tee "$DC_LAB_ROOT/profile.log"
-          grep -qx J6_PROFILE_NULL_CAUSAL_DIAGNOSTIC_PASS "$DC_LAB_ROOT/profile.log"
+          test "$(grep -c '^J6_PROFILE_CONTRACT_.*_PASS
+          test -z "$(git diff --name-only)"
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
+          echo J6_PROFILE_CONTRACT_6_OF_6_PASS
+          LAB
+ "$DC_LAB_ROOT/profile.log")" -eq 6
           test -z "$(git diff --name-only)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
           echo J6_PROFILE_DIAGNOSTIC_COMPLETE
