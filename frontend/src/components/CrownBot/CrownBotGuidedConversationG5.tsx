@@ -471,7 +471,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
           </div>
         )}
         {phase?.kind === 'docReady' && (
-          <div aria-label="Document à ouvrir" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+          <div aria-label="Document à ouvrir" className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-surface)] p-3 space-y-2 text-text-main">
             <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-bold">Patient vérifié · ouverture manuelle uniquement</p>
             <p className="text-xs break-words">{person(phase.patient)} · {phase.document === 'devis' ? 'Devis' : 'Ordonnance'}</p>
             <p className="text-xs">Aucun médicament, acte, montant, signature ou document généré automatiquement.</p>
