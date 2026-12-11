@@ -1,7 +1,7 @@
 """Disposable hosted Windows B06 authority fixture. NOT a clinical issuer.
 Uses the existing commissioning pipe primitives without changing that service.
 The fixed synthetic policy is provisioned outside the untrusted client.
-No physical TPM, human-presence proof, production installation or restart recovery.
+No physical TPM, human-presence proof or production installation. Same-host LAB recovery only.
 """
 import dataclasses
 import hashlib
@@ -30,7 +30,8 @@ from scripts.j5_owner_broker import (
 )
 
 from scripts.lot06_b06_desktop_lab import DesktopProof,SignedDesktopPolicy,verify_revocation
-from scripts.lot06_b06_anchor_lab import Client as AnchorClient,Service as AnchorService
+from scripts.lot06_b06_anchor_lab import (Client as AnchorClient,Service as AnchorService,
+    protected_create,protected_read,raw_public,raw_private,durable_write)
 
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
@@ -51,9 +52,9 @@ def config(path):
     p=pathlib.Path(path)
     require(p.is_absolute() and p.is_file() and not p.is_symlink(),"CONFIG_PATH")
     c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
-    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","policy","anchor"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
+    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","policy","anchor","startup"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
     if "policy" in c:
-        require(type(c["policy"]) is dict and set(c["policy"])=={"public_key"} and type(c["anchor"]) is dict,"INTEGRATED_CONFIG")
+        require(type(c["policy"]) is dict and set(c["policy"])=={"public_key"} and type(c["anchor"]) is dict and c["startup"] in ("initialize","resume"),"INTEGRATED_CONFIG")
     else:
         require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
     require(re.fullmatch(r"\\\\\.\\pipe\\dc-b06-lab-[a-f0-9]{32}",c["pipe"]) is not None,"PIPE_NAME")
@@ -67,9 +68,10 @@ class FixtureAuthority:
     """A single trusted process owns a fresh, encrypted audit fixture.
     Legacy fixture shares the ledger rollback domain; integrated mode uses a
     separate OS-protected observer, not hardware or complete recovery proof.
-    Ephemeral keys are never returned, logged or persisted.
+    Integrated LAB keys are DPAPI-sealed under the existing service ACL.
+    Legacy keys remain ephemeral. No key bytes are returned or logged.
     """
-    def __init__(self,root,context=None,anchor=None,policy_config=None,client_sid=None):
+    def __init__(self,root,context=None,anchor=None,policy_config=None,client_sid=None,startup="initialize",service_sid=None):
         self.b=load_boundary()
         self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b) if policy_config is not None else None
         self.expected=self.policy.context if self.policy is not None else self.b.Context(**context)
@@ -77,7 +79,8 @@ class FixtureAuthority:
         self.anchor=AnchorClient(anchor,self.b) if anchor is not None else None
         require((self.desktop is None)==(self.anchor is None),"ANCHOR_REQUIRED")
         if self.anchor is not None:
-            require(self.anchor.current()=={"seq":0,"anchor":"0"*64},"ANCHOR_GENESIS")
+            if startup=="initialize":
+                require(self.anchor.current()=={"seq":0,"anchor":"0"*64},"ANCHOR_GENESIS")
             # Prove this service cannot directly read the observer state.
             try:
                 with (root.parent/"anchor-state"/"anchor.db").open("rb") as f:
@@ -89,15 +92,39 @@ class FixtureAuthority:
         require(root.is_dir() and not root.is_symlink(),"STATE_PATH")
         self.path=root/"audit.db"
         self.pub=root/"authority.pub"
-        require(not self.path.exists() and not self.pub.exists(),"FRESH_FIXTURE_REQUIRED")
-        self.key=secrets.token_hex(32)
-        self.signer=Ed25519PrivateKey.generate()
-        with closing(self.connect()) as db:
-            db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL, epoch INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used IN(0,1)))")
-            db.execute("CREATE TABLE revocation(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, envelope BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL)")
-            db.commit()
-        self.pub.write_bytes(self.signer.public_key().public_bytes(
-            serialization.Encoding.Raw,serialization.PublicFormat.Raw))
+        sealed=root/"authority.dpapi"
+        require(startup in ("initialize","resume"),"AUTHORITY_STARTUP")
+        if self.policy is not None:
+            from scripts.lot06_b06_desktop_lab import policy_bytes
+            scope=("DC/B06/authority/LAB/"+service_sid+"/"+client_sid+"/"+anchor["public_key"]+"/"+
+                   hashlib.sha256(policy_bytes(self.policy.baseline)).hexdigest()).encode("ascii")
+        if startup=="resume":
+            require(self.anchor is not None and all(p.is_file() and not p.is_symlink()
+                    for p in (self.path,self.pub,sealed)),"AUTHORITY_RESUME_FILES")
+            require(not any(root.glob("*.pending")),"AUTHORITY_PENDING")
+            raw=protected_read(sealed,scope,64)
+            self.key=raw[:32].hex()
+            self.signer=Ed25519PrivateKey.from_private_bytes(raw[32:])
+            require(self.pub.read_bytes()==raw_public(self.signer),"AUTHORITY_KEY_CHANGED")
+            with closing(self.connect()) as db:
+                require(db.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"AUTHORITY_DB_INTEGRITY")
+            recovered=self.checked_state()
+            self.desktop.used=recovered["total"]!=0
+            if recovered["revoked"]:
+                self.desktop.revoke()
+        else:
+            require(not any(root.iterdir()),"FRESH_FIXTURE_REQUIRED")
+            self.key=secrets.token_hex(32)
+            self.signer=Ed25519PrivateKey.generate()
+            if self.anchor is not None:
+                protected_create(sealed,scope,bytes.fromhex(self.key)+raw_private(self.signer))
+            with closing(self.connect()) as db:
+                db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL, epoch INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used IN(0,1)))")
+                db.execute("CREATE TABLE revocation(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, envelope BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL)")
+                db.commit()
+            if self.anchor is not None:
+                self.checked_state()
+            durable_write(self.pub,raw_public(self.signer))
 
     def connect(self):
         db=cipher.connect(str(self.path))
@@ -288,7 +315,8 @@ class Service(win32serviceutil.ServiceFramework):
             require(groups.get(c["service_sid"],0)&4,"SERVICE_SID_REQUIRED")
         finally:
             token.Close()
-        store=FixtureAuthority(root,c.get("context"),c.get("anchor"),c.get("policy"),c["client_sid"])
+        store=FixtureAuthority(root,c.get("context"),c.get("anchor"),c.get("policy"),c["client_sid"],
+                               c.get("startup","initialize"),c["service_sid"])
         h=win32pipe.CreateNamedPipe(c["pipe"],win32pipe.PIPE_ACCESS_DUPLEX|FIRST,
             win32pipe.PIPE_TYPE_MESSAGE|win32pipe.PIPE_READMODE_MESSAGE|win32pipe.PIPE_NOWAIT|REJECT_REMOTE,
             1,MAX,MAX,0,pipe_acl(c["client_sid"],c["service_sid"]))

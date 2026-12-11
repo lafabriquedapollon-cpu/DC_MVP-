@@ -85,14 +85,14 @@ jobs:
           test "$(git rev-parse HEAD:scripts/j5_owner_broker.py)" = 494baea8abb3e4774b455aec03a9fe66c0228ae8
           test "$(git rev-parse HEAD:scripts/ci_j5_04c_native_broker.py)" = 1023d85a81cf90362b641c0b3f13161dea868530
           test "$(git rev-parse HEAD:backend/services/imaging_acquisition_denial_proof_v15.py)" = 726a6e39fd5165df042835d05fc1b1827696d462
-          python -m py_compile scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py
+          python -m py_compile scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py scripts/lot06_b06_anchor_lab.py
       - name: Isolated native service and two standard-user tokens
         run: |
           $lab = Join-Path $env:RUNNER_TEMP ('dc-b06-build-' + [guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $lab | Out-Null
           try {
             $boundary = (Resolve-Path -LiteralPath "backend/services/imaging_acquisition_denial_proof_v15.py").Path
-            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --add-data "$($boundary):." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
+            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --hidden-import win32crypt --add-data "$($boundary):." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
             if ($LASTEXITCODE -ne 0) { throw 'B06_BUILD_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority"
             if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_FAILED' }

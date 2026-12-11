@@ -51,6 +51,7 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
         def issue_desktop(self,patient_id,credential):
             self.signed=call("issue_desktop",patient_id=patient_id,credential=credential)
             shutil.copyfile(state/"audit.db",snapshot)
+            shutil.copyfile(root/"anchor-state"/"anchor.db",root/"before-consumption-anchor.db")
             if revoke is not None:
                 ack=call("revoke",envelope=revoke())
                 check("REVOCATION_ACK_ANCHORED",ack["revoked"] is True and ack["anchor_seq"]==2)
@@ -93,12 +94,14 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
             check("REVOKED_NO_CONSUMPTION",observed["audit_count"]==1 and observed["consumed"]==0 and observed["anchor_seq"]==2 and observed["revoked"] is True and observed["anchor_consistent"] is True)
             check("REVOCATION_REPLAY_DENIED",reject("revoke",envelope=revoke()))
             # Policy file has always remained the old signed active admission.
+            shutil.copyfile(state/"audit.db",root/"latest-audit.db")
+            shutil.copyfile(root/"anchor-state"/"anchor.db",root/"latest-anchor.db")
             shutil.copyfile(snapshot,state/"audit.db")
             rolled=call("status")
             check("REVOCATION_LEDGER_ROLLBACK_DETECTED",rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False and rolled["revoked"] is None)
             check("POLICY_ROLLBACK_LATCHED",call("consume",**remote.signed)=={"accepted":False})
             check("REVOKED_CHALLENGE_DENIED",client.get("/lab/denial/challenge").status_code==503)
-            return
+            return remote.signed
         check("HTTP_SIGNED_DENIAL",post(proof)==403)
         check("HTTP_AUDIT_AND_CONSUMPTION",call("status")["audit_count"]==1 and
               call("status")["consumed"]==1)
@@ -106,11 +109,14 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
         check("HTTP_NO_NEW_CHALLENGE",client.get("/lab/denial/challenge").status_code==503)
     check("ANCHOR_CONSUMPTION_DURABLE",call("status")["anchor_seq"]==2 and call("status")["anchor_consistent"] is True)
     # Privileged test controller restores ONLY the encrypted ledger. Observer is untouched.
+    shutil.copyfile(state/"audit.db",root/"latest-audit.db")
+    shutil.copyfile(root/"anchor-state"/"anchor.db",root/"latest-anchor.db")
     shutil.copyfile(snapshot,state/"audit.db")
     rolled=call("status")
     check("ANCHOR_ROLLBACK_MISMATCH",rolled["consumed"]==0 and rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False)
     check("ANCHOR_REPLAY_AFTER_ROLLBACK",call("consume",**remote.signed)=={"accepted":False})
     print("B06_RED_SOFTWARE_AUTHENTICATOR_UV_REPRODUCED",flush=True)
+    return remote.signed
 
 
 def main():
@@ -202,8 +208,9 @@ def main():
                 config["policy"]={"public_key":policy_key.public_key().public_bytes(
                     serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()}
                 anchor_pipe=r"\\.\pipe\dc-b06-anchor-lab-"+secrets.token_hex(16)
-                (root/"anchor.json").write_text(json.dumps({"mode":ANCHOR_MODE,"service_sid":anchor_sid,
-                    "authority_sid":service,"pipe":anchor_pipe}),encoding="utf-8")
+                anchor_config={"mode":ANCHOR_MODE,"service_sid":anchor_sid,
+                    "authority_sid":service,"pipe":anchor_pipe,"startup":"initialize"}
+                (root/"anchor.json").write_text(json.dumps(anchor_config),encoding="utf-8")
                 sc("start",ANCHOR_NAME)
                 end=time.monotonic()+10
                 while not (anchor_state/"anchor.pub").is_file():
@@ -212,6 +219,7 @@ def main():
                 pin=(anchor_state/"anchor.pub").read_bytes()
                 require(len(pin)==32,"ANCHOR_PIN")
                 config["anchor"]={"pipe":anchor_pipe,"public_key":pin.hex()}
+                config["startup"]="initialize"
             (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
             sc("start",NAME)
             def call(op,**kw):
@@ -254,7 +262,23 @@ def main():
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
             if integrated:
-                desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke if revoked else None)
+                # Controller closes the explicit provisioning phase outside the restored stores.
+                config["startup"]="resume"
+                anchor_config["startup"]="resume"
+                (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
+                (root/"anchor.json").write_text(json.dumps(anchor_config),encoding="utf-8")
+                preserved=(state/"authority.dpapi",state/"authority.pub",
+                           anchor_state/"anchor.dpapi",anchor_state/"anchor.pub")
+                pinned=[p.read_bytes() for p in preserved]
+                sc("stop",NAME)
+                stopped()
+                sc("stop",ANCHOR_NAME)
+                stopped(ANCHOR_NAME)
+                sc("start",ANCHOR_NAME)
+                sc("start",NAME)
+                check("RESUME_ACTIVE_STATE",call("status")==expected)
+                check("RESUME_ACTIVE_KEYS",pinned==[p.read_bytes() for p in preserved])
+                signed=desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke if revoked else None)
                 if revoked:
                     # Actual SCM stop/start after ledger-only rollback.
                     # The separate anchor remains live; no key/state reset allowed.
@@ -284,7 +308,45 @@ def main():
                         try:check("RESTART_OBSERVER_STILL_RUNNING",win32service.QueryServiceStatus(observer)[1]==win32service.SERVICE_RUNNING)
                         finally:win32service.CloseServiceHandle(observer)
                     finally:win32service.CloseServiceHandle(mgr)
-                require(len(checks)==(33 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
+                require(len(checks)==(35 if revoked else 30),"EXPECTED_HTTP_CHECK_COUNT")
+                # The existing rollback test left only the authority ledger stale.
+                # Restore both exact latest DBs while the services are stopped; retain
+                # their protected keys and the independently retained checkpoint.
+                if not revoked:
+                    sc("stop",NAME)
+                    stopped()
+                sc("stop",ANCHOR_NAME)
+                stopped(ANCHOR_NAME)
+                def restore(ledger,observed):
+                    shutil.copyfile(root/ledger,state/"audit.db")
+                    shutil.copyfile(root/observed,anchor_state/"anchor.db")
+                def restart_pair():
+                    sc("start",ANCHOR_NAME)
+                    sc("start",NAME)
+                def stop_pair():
+                    sc("stop",NAME)
+                    stopped()
+                    sc("stop",ANCHOR_NAME)
+                    stopped(ANCHOR_NAME)
+                terminal={**expected,"audit_count":1,"consumed":0 if revoked else 1,
+                          "anchor_seq":2,"revoked":revoked}
+                restore("latest-audit.db","latest-anchor.db")
+                restart_pair()
+                check("RESTORE_LATEST_PAIR",call("status")==terminal)
+                check("RESTORE_KEYS_UNCHANGED",pinned==[p.read_bytes() for p in preserved])
+                check("RESTORE_REPLAY_REFUSED",call("consume",**signed)=={"accepted":False})
+                check("RESTORE_NEW_CHALLENGE_REFUSED",reject("challenge"))
+                stop_pair()
+                restore("before-consumption.db","before-consumption-anchor.db")
+                retained=(state/"audit.db",anchor_state/"anchor.db",anchor_state/"anchor.checkpoint",*preserved)
+                before=[p.read_bytes() for p in retained]
+                subprocess.run([str(SC),"start",ANCHOR_NAME],capture_output=True,timeout=30)
+                stopped(ANCHOR_NAME)
+                check("STALE_PAIR_REFUSED_NO_RESET",before==[p.read_bytes() for p in retained])
+                restore("latest-audit.db","latest-anchor.db")
+                restart_pair()
+                check("RESTORE_AFTER_STALE_PAIR",call("status")==terminal)
+                require(len(checks)==(41 if revoked else 36),"EXPECTED_RECOVERY_CHECK_COUNT")
             else:
                 signed=call("issue",context=FIXTURE_CONTEXT)
                 raw=bytes.fromhex(signed["payload"])

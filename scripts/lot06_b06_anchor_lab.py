@@ -3,6 +3,8 @@ No hardware root; privileged rollback of both stores is outside this LAB proof.
 Only the dedicated authority service SID can read/extend via the pipe.
 """
 import json
+import os
+import win32crypt
 import pathlib
 import re
 import secrets
@@ -28,6 +30,45 @@ NAME="DigitalCrownB06AnchorLab"
 MODE="B06_ANCHOR_SYNTHETIC_ONLY"
 DOMAIN=b"DC/B06/ANCHOR/OS-LAB/v1\x00"
 ZERO="0"*64
+CHECKPOINT_DOMAIN=b"DC/B06/OBSERVER-CHECKPOINT/LAB/v1\x00"
+
+
+def protected_read(path,scope,size):
+    require(path.is_file() and not path.is_symlink(),"PROTECTED_STATE_MISSING")
+    with path.open("rb") as f:
+        blob=f.read(16385)
+    require(0<len(blob)<=16384,"PROTECTED_STATE_SIZE")
+    _,raw=win32crypt.CryptUnprotectData(blob,scope,None,None,1)
+    require(len(raw)==size,"PROTECTED_STATE_FORMAT")
+    return raw
+
+
+def durable_write(path,data,*,replace=False):
+    # Explicitly provisioned ACL-private directory, no automatic repair.
+    tmp=path.with_name(path.name+".pending")
+    require(not tmp.exists() and not tmp.is_symlink(),"PENDING_STATE")
+    require(not path.is_symlink() and (replace or not path.exists()),"STATE_EXISTS")
+    with tmp.open("xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp,path)
+
+
+def protected_create(path,scope,raw):
+    blob=win32crypt.CryptProtectData(raw,"DC B06 LAB",scope,None,None,1)
+    durable_write(path,blob)
+    require(protected_read(path,scope,len(raw))==raw,"PROTECTED_STATE_READBACK")
+
+
+def raw_public(signer):
+    return signer.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+
+
+def raw_private(signer):
+    return signer.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption())
+
 
 
 def canonical(value):
@@ -44,19 +85,45 @@ def service_token(token,expected):
 
 
 class Store:
-    def __init__(self,root,boundary):
+    def __init__(self,root,boundary,startup,scope):
         self.b=boundary
         self.path=root/"anchor.db"
         self.pub=root/"anchor.pub"
-        require(root.is_dir() and not root.is_symlink() and not self.path.exists() and not self.pub.exists(),
-                "ANCHOR_FRESH_FIXTURE")
-        self.signer=Ed25519PrivateKey.generate()
-        with closing(self.connect()) as db:
-            db.execute("CREATE TABLE anchor(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL,digest TEXT NOT NULL)")
-            db.execute("INSERT INTO anchor VALUES(1,0,?)",(ZERO,))
-            db.commit()
-        self.pub.write_bytes(self.signer.public_key().public_bytes(
-            serialization.Encoding.Raw,serialization.PublicFormat.Raw))
+        self.sealed=root/"anchor.dpapi"
+        self.witness=root/"anchor.checkpoint"
+        require(root.is_dir() and not root.is_symlink(),"ANCHOR_STATE_PATH")
+        require(startup in ("initialize","resume"),"ANCHOR_STARTUP")
+        if startup=="initialize":
+            require(not any(root.iterdir()),"ANCHOR_FRESH_FIXTURE")
+            self.signer=Ed25519PrivateKey.generate()
+            protected_create(self.sealed,scope,raw_private(self.signer))
+            with closing(self.connect()) as db:
+                db.execute("CREATE TABLE anchor(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL,digest TEXT NOT NULL)")
+                db.execute("INSERT INTO anchor VALUES(1,0,?)",(ZERO,))
+                db.commit()
+            self.write_checkpoint({"seq":0,"anchor":ZERO},replace=False)
+            durable_write(self.pub,raw_public(self.signer))
+        else:
+            require(all(p.is_file() and not p.is_symlink() for p in
+                        (self.path,self.pub,self.sealed,self.witness)),"ANCHOR_RESUME_FILES")
+            require(not any(root.glob("*.pending")),"ANCHOR_PENDING")
+            self.signer=Ed25519PrivateKey.from_private_bytes(protected_read(self.sealed,scope,32))
+            require(self.pub.read_bytes()==raw_public(self.signer),"ANCHOR_KEY_CHANGED")
+            with closing(self.connect()) as db:
+                require(db.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"ANCHOR_DB_INTEGRITY")
+        self.current()
+
+    def write_checkpoint(self,state,*,replace=True):
+        body=CHECKPOINT_DOMAIN+json.dumps(state,sort_keys=True,separators=(",",":")).encode("ascii")
+        durable_write(self.witness,self.signer.sign(body)+body,replace=replace)
+
+    def checkpoint(self):
+        require(self.witness.is_file() and not self.witness.is_symlink(),"ANCHOR_CHECKPOINT_MISSING")
+        with self.witness.open("rb") as stream:
+            raw=stream.read(1025)
+        require(64<len(raw)<=1024 and raw[64:].startswith(CHECKPOINT_DOMAIN),"ANCHOR_CHECKPOINT_FORMAT")
+        self.signer.public_key().verify(raw[:64],raw[64:])
+        return json.loads(raw[64+len(CHECKPOINT_DOMAIN):],object_pairs_hook=unique)
 
     def connect(self):
         db=sqlite3.connect(self.path)
@@ -64,11 +131,16 @@ class Store:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
-    def current(self):
+    def db_state(self):
         with closing(self.connect()) as db:
             row=db.execute("SELECT seq,digest FROM anchor WHERE id=1").fetchone()
         require(row is not None and type(row[0]) is int and row[0]>=0 and self.b._digest(row[1]),"ANCHOR_STATE")
         return {"seq":row[0],"anchor":row[1]}
+
+    def current(self):
+        state=self.db_state()
+        require(self.checkpoint()==state,"ANCHOR_CHECKPOINT_DIVERGENCE")
+        return state
 
     def dispatch(self,operation,payload):
         require(type(payload) is dict,"ANCHOR_PAYLOAD")
@@ -78,6 +150,7 @@ class Store:
         seq,prev,digest,epoch=(payload[k] for k in ("sequence","previous","ledger_digest","epoch"))
         require(type(epoch) is int and epoch==1,"ANCHOR_EPOCH")
         next_value=self.b.next_anchor(prev,seq,digest,epoch)
+        require(self.current()=={"seq":seq-1,"anchor":prev},"ANCHOR_CHECKPOINT_CAS")
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT seq,digest FROM anchor WHERE id=1").fetchone()
@@ -86,8 +159,11 @@ class Store:
                            (seq,next_value,seq-1,prev))
             require(cur.rowcount==1,"ANCHOR_CAS")
             db.commit()
+        expected={"seq":seq,"anchor":next_value}
+        require(self.db_state()==expected,"ANCHOR_DB_READBACK")
+        self.write_checkpoint(expected)
         result=self.current()
-        require(result=={"seq":seq,"anchor":next_value},"ANCHOR_DURABLE_READBACK")
+        require(result==expected,"ANCHOR_DURABLE_READBACK")
         return result
 
 
@@ -169,7 +245,7 @@ class Service(win32serviceutil.ServiceFramework):
         p=pathlib.Path(sys.argv[2])
         require(p.is_absolute() and p.is_file() and not p.is_symlink(),"ANCHOR_CONFIG")
         c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
-        require(set(c)=={"mode","service_sid","authority_sid","pipe"} and c["mode"]==MODE
+        require(set(c)=={"mode","service_sid","authority_sid","pipe","startup"} and c["mode"]==MODE
             and pipe_valid(c["pipe"]) and c["service_sid"]!=c["authority_sid"],"ANCHOR_CONFIG")
         for principal in (c["service_sid"],c["authority_sid"]):
             require(sid_text(sid(principal))==principal,"ANCHOR_SID")
@@ -178,7 +254,8 @@ class Service(win32serviceutil.ServiceFramework):
             require(service_token(token,c["service_sid"]),"ANCHOR_SERVICE_TOKEN")
         finally:
             token.Close()
-        store=Store(p.parent/"anchor-state",load_boundary())
+        scope=("DC/B06/observer/LAB/"+c["service_sid"]+"/"+c["authority_sid"]+"/"+c["pipe"]).encode("ascii")
+        store=Store(p.parent/"anchor-state",load_boundary(),c["startup"],scope)
         h=win32pipe.CreateNamedPipe(c["pipe"],win32pipe.PIPE_ACCESS_DUPLEX|FIRST,
             win32pipe.PIPE_TYPE_MESSAGE|win32pipe.PIPE_READMODE_MESSAGE|win32pipe.PIPE_NOWAIT|REJECT_REMOTE,
             1,MAX,MAX,0,pipe_acl(c["authority_sid"],c["service_sid"]))
