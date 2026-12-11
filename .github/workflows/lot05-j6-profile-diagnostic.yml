@@ -24,10 +24,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
           test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
-          test "$(git rev-parse HEAD^)" = f99d5f71b84efe003ca41736ad7c5bcbdd2de38b
+          test "$(git rev-parse HEAD^)" = dfaca1dbba068d6f696072d62513e31b570c8e70
           test -z "$(git status --porcelain)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml backend/schemas/patient.py)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml)"
           git grep -n 'PraticienProfileOut' -- backend
           echo J6_PROFILE_EXACT_BASE_PASS
       - uses: actions/setup-python@v5
@@ -149,13 +149,8 @@ jobs:
           database.engine.dispose()
           PY
           "$DC_PYTHON" "$DC_LAB_ROOT/profile-diagnostic.py" | tee "$DC_LAB_ROOT/profile.log"
-          test "$(grep -c '^J6_PROFILE_CONTRACT_.*_PASS
+          test "$(grep -c '^J6_PROFILE_CONTRACT_.*_PASS$' "$DC_LAB_ROOT/profile.log")" -eq 6
           test -z "$(git diff --name-only)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
           echo J6_PROFILE_CONTRACT_6_OF_6_PASS
-          LAB
- "$DC_LAB_ROOT/profile.log")" -eq 6
-          test -z "$(git diff --name-only)"
-          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
-          echo J6_PROFILE_DIAGNOSTIC_COMPLETE
           LAB
