@@ -19,7 +19,6 @@ jobs:
           ref: 58a1bd72d7d750602cd70908c237c19a5ad72525
           fetch-depth: 0
           persist-credentials: false
-          fetch-depth: 0
       - name: Verify integrated product blobs without patching
         shell: bash
         env:
@@ -369,7 +368,6 @@ jobs:
           ref: 58a1bd72d7d750602cd70908c237c19a5ad72525
           fetch-depth: 0
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -414,7 +412,6 @@ jobs:
           ref: 58a1bd72d7d750602cd70908c237c19a5ad72525
           fetch-depth: 0
           persist-credentials: false
-          fetch-depth: 0
       - name: Verify integrated product blobs without patching
         shell: bash
         env:
@@ -723,6 +720,16 @@ jobs:
           ref: 58a1bd72d7d750602cd70908c237c19a5ad72525
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify exact postmerge tree before network preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 58a1bd72d7d750602cd70908c237c19a5ad72525
+          test "$(git rev-parse HEAD^1)" = f2829064404e3703201f38ecfa7d5038b447bd8e
+          test "$(git rev-parse HEAD^2)" = 3cb239a9d41a9e9a6e5343bc018a2eaa39b4a039
+          test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse 3cb239a9d41a9e9a6e5343bc018a2eaa39b4a039^{tree})"
+          test -z "$(git status --porcelain)"
+          echo J6_POSTMERGE_NETWORK_EXACT_PASS
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -891,7 +898,6 @@ jobs:
           ref: 58a1bd72d7d750602cd70908c237c19a5ad72525
           fetch-depth: 0
           persist-credentials: false
-          fetch-depth: 0
       - name: Verify integrated product blobs without patching
         shell: bash
         env:
