@@ -1,0 +1,237 @@
+name: LOT05 J6-01A real Settings browser FUE
+on:
+  push:
+    branches: [qualification/lot05-j6-01a-20261211]
+    paths: [.github/workflows/lot05-j601-browser.yml]
+permissions:
+  contents: read
+jobs:
+  j601-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify integrated product blobs without patching
+        shell: bash
+        env:
+          ENVIRONMENT: e2e_install_rehearsal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
+          test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
+          test "$(git rev-parse HEAD^)" = 3a080fcf365c71edde5284b356a240f92ef33189
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
+          echo J601_HTTP_EXACT_CANDIDATE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend and browser tools
+        run: |
+          cd frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real Settings browser in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j601http.XXXXXXXX")
+          ns="dc-j601http-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          mkdir -p "$RUNNER_TEMP/j601-browser-evidence"
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_EVIDENCE="$RUNNER_TEMP/j601-browser-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          cat > "$DC_LAB_ROOT/browser.mjs" <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {createRequire} from 'node:module';
+          import {setTimeout as sleep} from 'node:timers/promises';
+          const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+          const {chromium}=req('playwright-core');
+          assert.equal(req('playwright-core/package.json').version,'1.61.0');
+          const api=process.env.VITE_API_URL,web='http://127.0.0.1:5173',lab=process.env.DC_LAB_ROOT,evidence=process.env.DC_EVIDENCE;
+          const mark=(n)=>console.log('J601_BROWSER_'+n+'_PASS');
+          let ready=false;
+          for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
+          assert(ready,'Vite readiness');
+          const browser=await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+          try{
+            const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:true});
+            await ctx.route('http*://**/*',r=>[api,web].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+            await ctx.addCookies([{name:'dc_workstation',value:process.env.DC_SYNTH_STATION,url:api,httpOnly:true,sameSite:'Lax'}]);
+            const p=await ctx.newPage();let errors=0,apply=0;
+            p.on('pageerror',()=>errors++);
+            p.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/apply')&&r.method()==='POST')apply++});
+            const response=(method,match)=>p.waitForResponse(r=>r.request().method()===method&&match(new URL(r.url()).pathname),{timeout:120000});
+            await p.goto(web+'/login');
+            await p.locator('input[type=email]').fill('j24-owner@example.com');
+            await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+            const login=response('POST',x=>x==='/api/auth/login');
+            await p.locator('button[type=submit]').first().click();
+            const loginResult=await login;assert.equal(loginResult.status(),200);
+            const bearer=(await loginResult.json()).access_token;assert(typeof bearer==='string'&&bearer.length>0);
+            await p.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},{},{timeout:45000});
+            await p.goto(web+'/settings');
+            await p.getByRole('button',{name:'Sécurité & Backup',exact:true}).click({timeout:60000});
+            const action=p.getByTestId('guided-restore-action');
+            await action.waitFor({state:'visible',timeout:60000});
+            const shot=async(n)=>{await action.scrollIntoViewIfNeeded();await p.screenshot({path:path.join(evidence,n+'.png'),animations:'disabled',mask:[p.locator('input[type=password]')]})};
+            mark('REAL_LOGIN_SETTINGS');
+            await shot('after-initial-1440');
+            const dl=p.waitForEvent('download',{timeout:120000});
+            await p.getByRole('button',{name:'Créer et télécharger la sauvegarde',exact:true}).click();
+            const download=await dl, file=path.join(lab,'synthetic.db.enc');await download.saveAs(file);
+            assert(fs.statSync(file).size>0&&!fs.readFileSync(file).subarray(0,15).equals(Buffer.from('SQLite format 3')));
+            mark('REAL_ENCRYPTED_DOWNLOAD');
+            const select=async(payload)=>{const r=response('POST',x=>x==='/api/admin/restore/preflight');await p.locator('input[type=file][accept*=".dcbackup"]').setInputFiles(payload);return await r};
+            assert.equal((await select({name:'empty.enc',mimeType:'application/octet-stream',buffer:Buffer.alloc(0)})).status(),400);
+            await p.getByRole('alert').filter({hasText:/./}).first().waitFor({state:'visible'});
+            mark('EMPTY_REFUSED');
+            const pre=await select(file);assert.equal(pre.status(),200);const j=await pre.json();assert(j.compatible&&j.status==='preflight_ready');
+            await p.getByText('Préflight validé',{exact:true}).waitFor({state:'visible'});
+            const prepare=p.getByRole('button',{name:'Préparer la restauration',exact:true}),cancel=p.getByRole('button',{name:'Fermer ce préflight',exact:true});
+            assert(await action.isDisabled());await prepare.waitFor();mark('PREFLIGHT');
+            await shot('after-preflight-1440');
+            const prepared=response('POST',x=>x==='/api/admin/restore/'+j.restore_id+'/prepare');
+            await prepare.click();assert.equal((await prepared).status(),200);
+            await p.getByText('Restauration suspendue',{exact:true}).waitFor({state:'visible'});
+            assert.equal(await p.getByRole('button',{name:/appliquer|restaurer maintenant|confirmer la restauration/i}).count(),0);
+            assert.equal(apply,0);mark('PREPARED_HOLD');
+            await shot('after-prepared-1440');
+            fs.writeFileSync(path.join(lab,'fault-rid'),j.restore_id,{mode:0o600});
+            const failed=response('DELETE',x=>x==='/api/admin/restore/'+j.restore_id);
+            await cancel.click();assert.equal((await failed).status(),409);
+            await p.getByText(/Annulation non confirmée\. Le préflight reste affiché/).waitFor({state:'visible'});
+            assert(await action.isDisabled());assert(await cancel.isEnabled());mark('CANCEL_ERROR_RETAINED');
+            await shot('after-cancel-failed-1440');
+            const retry=response('DELETE',x=>x==='/api/admin/restore/'+j.restore_id);
+            await cancel.click();const rr=await retry;assert.equal(rr.status(),200);assert.equal((await rr.json()).status,'cancelled');
+            await action.waitFor({state:'visible'});await p.waitForFunction(()=>!document.querySelector('[data-testid="guided-restore-action"]').disabled);
+            assert.equal(await p.getByText('Préflight validé',{exact:true}).count(),0);
+            assert.equal(await p.getByText(/Annulation non confirmée\. Le préflight reste affiché/).count(),0);
+            mark('CANCEL_RETRY_CONFIRMED');
+            const status=await fetch(api+'/api/admin/restore/'+j.restore_id+'/status',{headers:{Authorization:'Bearer '+bearer,Cookie:'dc_workstation='+process.env.DC_SYNTH_STATION}});
+            assert.equal(status.status,404);assert.equal(apply,0);mark('STATUS_ABSENT_NO_APPLY');
+            fs.writeFileSync(path.join(lab,'completed-rid'),j.restore_id,{mode:0o600});
+            for(const width of [1440,1366,1280,768,430,390]){
+              await p.setViewportSize({width,height:width===1366?700:900});await action.scrollIntoViewIfNeeded();
+              await action.focus();assert(await action.evaluate(el=>document.activeElement===el));
+              const geometry=await action.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1});
+              assert(geometry,'reachable '+width);await shot('after-ready-'+width);
+            }
+            mark('VIEWPORT_KEYBOARD_FOCUS');
+            assert.equal(errors,0);mark('NO_PAGEERROR');
+          }finally{await browser.close()}
+          JS
+          cat > "$DC_LAB_ROOT/browser.py" <<'PY'
+          import os, subprocess, shutil
+          from pathlib import Path
+          from unittest.mock import patch
+          from lab.lot05_j24_http import seed, clinical_snapshot
+          from backend.scripts.ci_v15_lot04_j4_http import server
+          from backend import database
+          from backend.main import app
+          from backend.core.schema_runtime import assert_database_at_current_head
+          from backend.core.paths import AppPaths
+          from backend.services.guided_restore import GuidedRestoreService as S
+          import sqlalchemy as sa
+          lab=Path(os.environ['DC_LAB_ROOT']).resolve(strict=True)
+          assert lab.parent==Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          assert database.engine.dialect.driver=='pysqlcipher' and not app.dependency_overrides
+          assert_database_at_current_head(database.engine)
+          assert S.runtime_apply_supported() is False
+          assert lab in AppPaths.get_user_data_dir().resolve().parents
+          password,stations,_=seed()
+          before=clinical_snapshot()
+          original=shutil.rmtree
+          fault=lab/'fault-rid'
+          seen=[]
+          def fail_once(path,*args,**kwargs):
+              if fault.is_file():
+                  rid=fault.read_text()
+                  target=S.job_dir(rid)
+                  if Path(path)==target and target.resolve().is_relative_to(lab):
+                      fault.unlink()
+                      (target/'job.json').unlink()
+                      seen.append(rid)
+                      raise PermissionError('synthetic partial cleanup')
+              return original(path,*args,**kwargs)
+          with server() as client:
+              env=dict(os.environ,VITE_API_URL=str(client.base_url).rstrip('/'),VITE_ENABLE_HTTPS='false')
+              vite=subprocess.Popen(['node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort'],cwd='frontend',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              try:
+                  with patch('backend.services.guided_restore.shutil.rmtree',side_effect=fail_once):
+                      subprocess.run(['node',str(lab/'browser.mjs')],env=dict(env,DC_SYNTH_PASSWORD=password,DC_SYNTH_STATION=stations['j24-owner@example.com']),check=True,timeout=300)
+              finally:
+                  vite.terminate()
+                  try: vite.wait(15)
+                  except subprocess.TimeoutExpired: vite.kill();vite.wait()
+              rid=(lab/'completed-rid').read_text()
+              assert seen==[rid] and not S.job_dir(rid).exists() and not fault.exists()
+              after=clinical_snapshot()
+              # Authentication can update user metadata; compare clinical data independently.
+              assert all(after[k]==before[k] for k in before if k!='users')
+              with database.engine.connect() as conn:
+                  t=sa.Table('audit_logs',sa.MetaData(),autoload_with=conn)
+                  a=conn.execute(sa.select(t.c.action).where(t.c.resource_id==rid)).scalars().all()
+                  assert a.count('GUIDED_RESTORE_PREFLIGHT')==a.count('GUIDED_RESTORE_PREPARED')==a.count('GUIDED_RESTORE_CANCELLED')==1
+                  assert 'GUIDED_RESTORE_APPLY_REQUESTED' not in a
+              print('J601_BROWSER_DB_MEDIA_AUDIT_CLEANUP_PASS',flush=True)
+          database.engine.dispose()
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/browser.py" | tee "$DC_LAB_ROOT/browser.log"
+          test "$(grep -c '^J601_BROWSER_.*_PASS$' "$DC_LAB_ROOT/browser.log")" -eq 11
+          test -z "$(git diff --name-only)"
+          echo J601_BROWSER_11_OF_11_PASS
+          LAB
+      - name: Upload synthetic screenshots only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: j601-browser-synthetic-screenshots
+          path: ${{ runner.temp }}/j601-browser-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 7
