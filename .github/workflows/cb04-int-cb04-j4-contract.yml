@@ -1,0 +1,54 @@
+name: POSTMERGE | J501 + CB04+LOT05 | CB04 J4 notification memory and integrated UI contract
+on:
+  push:
+    branches: [qualification/cb04-postmerge-20261211]
+    paths:
+      - .github/workflows/cb04-int-cb04-j4-contract.yml
+permissions:
+  contents: read
+jobs:
+  notification-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^2)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+          echo CB04_POSTMERGE_SOURCE=f2829064404e3703201f38ecfa7d5038b447bd8e
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact isolated scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 2d4a6ecb839481f7d48d047d00be0aa52010297a HEAD
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/cb04Notifications.ts' 'frontend/scripts/cb04-j4.test.ts' 'frontend/scripts/cb04-j4-vitest.config.ts' '.github/workflows/cb04-j4-contract.yml' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' 'frontend/scripts/cb04-j4-ui.test.tsx' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' 'frontend/src/components/CrownBot/cb04BriefingProjection.ts' | sort) <(git diff --name-only 2d4a6ecb839481f7d48d047d00be0aa52010297a 18a8f81090b381869611b3ed30d4f7bcedf1104b | sort)
+          git merge-base --is-ancestor 18a8f81090b381869611b3ed30d4f7bcedf1104b HEAD
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j4-browser.yml' 'frontend/scripts/cb04-j4-browser.mjs' 'frontend/scripts/cb04-j3-native.mjs' | sort) <(git diff --name-only 18a8f81090b381869611b3ed30d4f7bcedf1104b 606b88f94ba02e7a01cb313154e661f1f39e2307 | sort)
+          diff -u <(printf '%s\n' '.github/workflows/cb04-d3-deadline-provenance.yml' '.github/workflows/cb04-j2-deadlines-real-http.yml' '.github/workflows/cb04-j2b-contract.yml' 'backend/routers/intelligence_cb04.py' 'backend/routers/lab_jobs.py' 'backend/services/bot/daily_lab_deadlines_cb04.py' 'backend/services/bot/lab_deadline_contract_cb04.py' 'lab/cb04_d3_deadline_provenance.py' 'lab/cb04_j2_deadlines_real_http.py' 'lab/cb04_j3_desktop_http.py' 'lab/test_cb04_lab_deadline_contract.py' | sort) <(git diff --name-only 606b88f94ba02e7a01cb313154e661f1f39e2307 e5fd6338f546678bc41d039edc4e3068ce9e97a3 | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/cb04BriefingProjection.ts' 'frontend/src/components/CrownBot/cb04Notifications.ts' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' 'frontend/scripts/cb04-j4.test.ts' 'frontend/scripts/cb04-j4-ui.test.tsx' 'frontend/scripts/cb04-j4-browser.mjs' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j4-browser.yml' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' | sort) <(git diff --name-only e5fd6338f546678bc41d039edc4e3068ce9e97a3 f6b23f67ff40e8d7204d48ea51b76ccb186668d1 | sort)
+          diff -u <(printf '%s\n' '.github/workflows/cb04-j5-real-http.yml' '.github/workflows/cb04-login01-real.yml' '.github/workflows/cb04-schema-versioned.yml' 'frontend/src/components/Header.tsx' 'lab/cb04_j5_real_http.py' 'lab/cb04_login01_real.py' 'lab/cb04_schema_versioned.py' 'lab/cb04_schema_versions/cb04_deadline_v1_lab.py' | sort) <(git diff --name-only f6b23f67ff40e8d7204d48ea51b76ccb186668d1 8bdf514c149d6a66c3fedfd0167fdf1176ce40f3 | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' 'frontend/src/components/Header.tsx' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' | sort) <(git diff --name-only 8bdf514c149d6a66c3fedfd0167fdf1176ce40f3 28b8c5e50b837b2a7381e99000fcb02ec07b3cd7 | sort)
+          diff -u <(printf '%s\n' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' '.github/workflows/cb04-j3-desktop-http.yml' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j3-native.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_ux_network_probe.py' | sort) <(git diff --name-only 28b8c5e50b837b2a7381e99000fcb02ec07b3cd7 fa7ef2d0d0082f426117c5243dca3a29cb8c5faf | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' 'lab/cb04_login01_real.py' 'lab/cb04_j3_desktop_http.py' '.github/workflows/cb04-login01-real.yml' '.github/workflows/cb04-j3-desktop-http.yml' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j3-native.yml' | sort) <(git diff --name-only fa7ef2d0d0082f426117c5243dca3a29cb8c5faf 192f08cbdaf7e470fc115a5f10a2191c5a2d77ca | sort)
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx --no-install vitest run --config scripts/cb04-j4-vitest.config.ts --reporter verbose
+      - run: npx --no-install vitest run --config scripts/cb04-j3-vitest.config.ts --reporter verbose
+      - run: npx --no-install tsc --noEmit -p tsconfig.app.json

@@ -1,0 +1,79 @@
+name: POSTMERGE | J501 + CB04+LOT05 | CB04 J2-A HTTP contract
+on:
+  push:
+    branches: [qualification/cb04-postmerge-20261211]
+    paths:
+      - .github/workflows/cb04-int-cb04-j2a-http-contract.yml
+permissions:
+  contents: read
+jobs:
+  synthetic-http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^2)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+          echo CB04_POSTMERGE_SOURCE=f2829064404e3703201f38ecfa7d5038b447bd8e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+      - name: Install canonical backend dependencies in isolated venv
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/cb04-http-venv"
+          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$RUNNER_TEMP/cb04-http-venv/bin/python" -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Execute isolated HTTP lab (no external network or product startup)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-http.XXXXXXXX")
+          ns="cb04-http-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" CB04_LAB="$lab" CB04_CHECKOUT="$GITHUB_WORKSPACE" CB04_PYTHON="$RUNNER_TEMP/cb04-http-venv/bin/python" bash -s <<'LAB'
+          set -euo pipefail
+          cd "$CB04_CHECKOUT"
+          export HOME="$CB04_LAB/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$CB04_LAB/rehearsal-media"
+          touch "$CB04_LAB/empty.env"
+          export DIGITALCROWN_ENV_FILE="$CB04_LAB/empty.env"
+          export ENVIRONMENT=cb04_api_rehearsal DATABASE_URL="sqlite:///:memory:" MEDIA_ROOT="$CB04_LAB/rehearsal-media"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export SECRET_KEY="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$CB04_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export CB04_SYNTHETIC_HTTP_LAB=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$CB04_PYTHON" -c 'import os; from backend.core.media_paths import get_media_root; from backend.core.runtime_safety import is_explicitly_isolated; assert str(get_media_root()) == os.environ["MEDIA_ROOT"]; assert is_explicitly_isolated(os.environ["DATABASE_URL"]); print("CB04_ISOLATION_PREFLIGHT_PASS")'
+          # Reuse the canonical LAB asset provisioner; validates all pinned bytes.
+          "$CB04_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
+          "$CB04_PYTHON" -m pytest -vv lab/test_cb04_j2a_http.py lab/test_cb04_j2b_http.py lab/test_cb04_j2c_http.py
+          LAB

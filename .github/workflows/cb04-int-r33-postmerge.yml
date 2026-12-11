@@ -1,0 +1,99 @@
+name: POSTMERGE | J501 + CB04+LOT05 | R33-INT-01 postmerge G5 and G6 exact main (LAB only)
+on:
+  push:
+    branches: [qualification/cb04-postmerge-20261211]
+    paths:
+      - .github/workflows/cb04-int-r33-postmerge.yml
+permissions:
+  contents: read
+jobs:
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^2)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+          echo CB04_POSTMERGE_SOURCE=f2829064404e3703201f38ecfa7d5038b447bd8e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exact integrated checkout and original G5/G6 harnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          python -m py_compile lab/lot05_r33_int01_g5.py lab/lot05_r33_int01_g6.py
+          echo CB04_INT_R33_EXACT_MAIN_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-g5-venv-XXXXXXXX")"
+          ns="dc-g5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g5
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g6
+          git diff --exit-code
+          echo CB04_INT_R33_LINUX_PASS
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-g5-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g5
+            if ($LASTEXITCODE -ne 0) { throw 'G5_WINDOWS_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g6
+            if ($LASTEXITCODE -ne 0) { throw 'G6_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+            Write-Host 'CB04_INT_R33_WINDOWS_PASS'
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+          }
