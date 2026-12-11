@@ -485,7 +485,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
           </div>
         )}
         {prepared && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"
+          <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-surface)] p-3 space-y-2 text-text-main"
             aria-label="Récapitulatif vérifié par le serveur">
             <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-sm font-bold">Préparation vérifiée · non exécutée</p>
             <dl className="space-y-1 text-xs">
@@ -514,7 +514,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
               <div><dt className="inline font-semibold">Expiration : </dt>
                 <dd className="inline">{prepared.expires_at.slice(0,19).replace('T',' ')} UTC</dd></div>
             </dl>
-            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-white p-2 text-xs font-medium">
+            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-card p-2 text-xs font-medium text-text-main">
               <input type="checkbox" disabled={busy} checked={checked} onChange={e=>setChecked(e.target.checked)}
                 className="mt-0.5 h-4 w-4 shrink-0"/>
               J’ai vérifié le patient, la date, le rendez-vous et l’opération.
