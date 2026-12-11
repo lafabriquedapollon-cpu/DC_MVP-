@@ -1,4 +1,4 @@
-name: LOT05 J6 title contrast diagnostic
+name: LOT05 J6 title contrast AFTER
 on:
   push:
     branches: [qualification/lot05-j6-01a-20261211]
@@ -26,8 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = c71cb00c317cd310ba96bf6fb09afd5f258b0d8d
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-title-contrast.yml)"
+          test "$(git rev-parse HEAD^)" = 7a6820565371beb8b10069867e90d0379c44d2bd
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-title-contrast.yml frontend/src/features/dashboard/components/DashboardHeader.tsx frontend/src/features/patients/PatientDetailsInner.tsx | LC_ALL=C sort)"
           if true; then
             test "$(git hash-object frontend/src/App.tsx)" = 3638e41eff9ac2a5b6cc52856da0010e3b5340eb
             test "$(git hash-object frontend/src/components/Layout/MainLayout.tsx)" = 4e2ddb92de5b48cad63a64cbf85e20a36c723e5d
@@ -140,59 +140,71 @@ jobs:
             const reportPath=path.join(evidence,'title-contrast.jsonl');
             const pythonMeasure=[
               'import sys,json,math',
-              'from PIL import Image',
-              'im=Image.open(sys.argv[1]).convert("RGB")',
-              'meta=json.loads(sys.argv[2])',
-              'fg=meta["rgb"]',
+              'from PIL import Image,ImageChops',
+              'a=Image.open(sys.argv[1]).convert("RGB"); b=Image.open(sys.argv[2]).convert("RGB")',
+              'm=json.loads(sys.argv[3]); fg=m["rgb"]',
+              'assert a.size==b.size',
+              'sx=a.width/m["vw"]; sy=a.height/m["vh"]',
+              'assert abs(sx-m["dpr"])<0.03 and abs(sy-m["dpr"])<0.03, "viewport/device scale mismatch"',
+              'l,t,r,bot=m["textBounds"]',
+              'assert 0<=l<r<=m["vw"] and 0<=t<bot<=m["vh"], "text outside viewport"',
+              'rect=(math.floor(l*sx),math.floor(t*sy),math.ceil(r*sx),math.ceil(bot*sy))',
+              'a=a.crop(rect); b=b.crop(rect)',
+              'a.save(sys.argv[4]); b.save(sys.argv[5])',
+              'assert a.width>0 and a.height>0',
+              'pa=list(a.getdata()); pb=list(b.getdata())',
+              'changed=[(x,y) for x,y in zip(pa,pb) if x!=y]',
+              'solid=[(x,y) for x,y in changed if max(abs(x[i]-fg[i]) for i in range(3))<=3]',
+              'assert len(changed)>20 and len(solid)>5, "oracle must observe actual foreground disappear at target"',
               'def lum(c):',
-              '    a=[v/255 for v in c]',
-              '    a=[v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4 for v in a]',
-              '    return 0.2126*a[0]+0.7152*a[1]+0.0722*a[2]',
-              'sx=im.width/meta["width"]; sy=im.height/meta["height"]',
-              'assert 0.9<=sx<=1.1 and 0.9<=sy<=1.1, "screenshot CSS scale mismatch"',
-              'l,t,r,b=meta["textBounds"]',
-              'crop=im.crop((max(0,math.floor(l*sx)),max(0,math.floor(t*sy)),min(im.width,math.ceil(r*sx)),min(im.height,math.ceil(b*sy))))',
-              'assert crop.width>0 and crop.height>0, "empty visible text bounds"',
-              'colors=crop.getcolors(crop.width*crop.height)',
-              'assert colors',
+              '    v=[x/255 for x in c]',
+              '    v=[x/12.92 if x<=0.04045 else ((x+0.055)/1.055)**2.4 for x in v]',
+              '    return sum(k*x for k,x in zip((0.2126,0.7152,0.0722),v))',
               'f=lum(fg)',
-              'ratios=[((max(f,lum(c))+.05)/(min(f,lum(c))+.05),c) for _,c in colors]',
+              'ratios=[((max(f,lum(c))+.05)/(min(f,lum(c))+.05),c) for _,c in changed]',
               'low,bg=min(ratios); high,_=max(ratios)',
-              'threshold=3 if meta["fontSize"]>=24 or (meta["fontSize"]>=18.6667 and meta["fontWeight"]>=700) else 4.5',
-              'print(json.dumps({"minRatio":low,"maxRatio":high,"worstBackground":bg,"pixels":crop.width*crop.height,"aaThreshold":threshold,"aaPass":low>=threshold,"identityTarget45Pass":low>=4.5}))'
+              'threshold=3 if m["fontSize"]>=24 or (m["fontSize"]>=18.6667 and m["fontWeight"]>=700) else 4.5',
+              'print(json.dumps({"minRatio":low,"maxRatio":high,"worstBackground":bg,"pixels":len(changed),"solidForegroundPixels":len(solid),"aaThreshold":threshold,"aaPass":low>=threshold,"identityTarget45Pass":low>=4.5}))'
             ].join('\n');
             const measure=async (target,surface,z)=>{
               await target.waitFor({state:'visible',timeout:60000});
               assert.equal(await target.count(),1);
               await target.scrollIntoViewIfNeeded();
+              await p.evaluate(()=>document.fonts.ready);
               const prefix='contrast-'+surface+'-'+z;
-              await target.screenshot({path:path.join(evidence,prefix+'-title.png'),animations:'disabled',scale:'css'});
+              const pagePath=path.join(evidence,prefix+'-page.png'), maskedPath=path.join(lab,prefix+'-masked.png');
               const meta=await target.evaluate(el=>{
                 const c=getComputedStyle(el),r=el.getBoundingClientRect(),range=document.createRange();
                 range.selectNodeContents(el);
                 const t=range.getBoundingClientRect();
                 const m=c.color.match(/^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)$/);
-                if(!m||c.webkitTextFillColor!==c.color||c.textShadow!=='none')throw Error('Unsupported foreground rendering: '+c.color);
+                if(!m||c.webkitTextFillColor!==c.color||c.textShadow!=='none')throw Error('Unsupported foreground rendering');
                 for(let a=el;a;a=a.parentElement){
                   const s=getComputedStyle(a);
                   if(Number(s.opacity)<.999||s.mixBlendMode!=='normal'||s.filter!=='none')throw Error('Unsupported foreground composition');
                 }
-                return {rgb:m.slice(1).map(Number),color:c.color,fontSize:parseFloat(c.fontSize),fontWeight:parseInt(c.fontWeight),width:r.width,height:r.height,textBounds:[t.left-r.left,t.top-r.top,t.right-r.left,t.bottom-r.top],theme:document.documentElement.dataset.theme||'elite',dpr:devicePixelRatio};
+                const l=Math.max(t.left,r.left,0),top=Math.max(t.top,r.top,0),right=Math.min(t.right,r.right,innerWidth),bottom=Math.min(t.bottom,r.bottom,innerHeight);
+                if(right<=l||bottom<=top)throw Error('empty title bounds');
+                const hit=document.elementFromPoint((l+right)/2,(top+bottom)/2);
+                if(!(hit===el||el.contains(hit)))throw Error('title is occluded');
+                return {rgb:m.slice(1).map(Number),color:c.color,fontSize:parseFloat(c.fontSize),fontWeight:parseInt(c.fontWeight),vw:innerWidth,vh:innerHeight,textBounds:[l,top,right,bottom],theme:document.documentElement.dataset.theme||'elite',dpr:devicePixelRatio};
               });
               assert.equal(meta.theme,process.env.DC_THEME);
+              await p.screenshot({path:pagePath,animations:'disabled',scale:'device',mask:[p.locator('input[type=password]')]});
               const style=await target.getAttribute('style');
               try{
-                await target.evaluate(el=>{el.style.setProperty('color','transparent','important');el.style.setProperty('-webkit-text-fill-color','transparent','important')});
-                await target.screenshot({path:path.join(evidence,prefix+'-background.png'),animations:'disabled',scale:'css'});
+                await target.evaluate(el=>el.style.setProperty('-webkit-text-fill-color','transparent','important'));
+                await p.screenshot({path:maskedPath,animations:'disabled',scale:'device'});
               }finally{
                 await target.evaluate((el,s)=>s===null?el.removeAttribute('style'):el.setAttribute('style',s),style);
               }
-              const result=JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',pythonMeasure,path.join(evidence,prefix+'-background.png'),JSON.stringify(meta)],{encoding:'utf8'}));
+              assert.equal(await target.evaluate(el=>getComputedStyle(el).webkitTextFillColor),meta.color);
+              const result=JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',pythonMeasure,pagePath,maskedPath,JSON.stringify(meta),path.join(evidence,prefix+'-title.png'),path.join(evidence,prefix+'-background.png')],{encoding:'utf8'}));
+              fs.unlinkSync(maskedPath);
               assert(Number.isFinite(result.minRatio)&&result.pixels>0);
               const record={surface,zoom:z,...meta,...result};
               fs.appendFileSync(reportPath,JSON.stringify(record)+'\n');
               console.log('J6_TITLE_CONTRAST_RESULT '+JSON.stringify(record));
-              await p.screenshot({path:path.join(evidence,prefix+'-page.png'),animations:'disabled',mask:[p.locator('input[type=password]')]});
             };
             const setNativeZoom=async z=>{
               execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
@@ -243,6 +255,7 @@ jobs:
             console.log('J6_TITLE_DIAGNOSTIC_COMPLETE '+JSON.stringify({measured:6,aaFailures:results.filter(r=>!r.aaPass).length,target45Failures:results.filter(r=>!r.identityTarget45Pass).length}));
             assert.equal(errors,0);assert.equal(apply,0);assert.deepEqual(api5xx,[]);
             console.log('J6_SHARED_NO_ERROR_NO_APPLY_PASS');
+            assert(results.every(r=>r.aaPass&&r.identityTarget45Pass),'title contrast target not met');
           }finally{await browser.close()}
           JS
           cat > "$DC_LAB_ROOT/browser.py" <<'PY'
@@ -297,7 +310,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: j6-title-contrast-${{ matrix.theme }}
+          name: j6-title-contrast-after-${{ matrix.theme }}
           path: |
             ${{ runner.temp }}/j601-browser-evidence/*.png
             ${{ runner.temp }}/j601-browser-evidence/title-contrast.jsonl
