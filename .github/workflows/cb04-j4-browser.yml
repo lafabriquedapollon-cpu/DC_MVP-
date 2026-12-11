@@ -1,0 +1,54 @@
+name: CB04 J4 MainLayout notification browser lab
+on:
+  push:
+    branches: [review/cb04-j2a-agenda-20261209]
+    paths:
+      - 'frontend/scripts/cb04-j4-browser.mjs'
+      - '.github/workflows/cb04-j4-browser.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact HEAD and browser prerequisites
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 18a8f81090b381869611b3ed30d4f7bcedf1104b HEAD
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j4-browser.yml' 'frontend/scripts/cb04-j4-browser.mjs' 'frontend/scripts/cb04-j3-native.mjs' | sort) <(git diff --name-only 18a8f81090b381869611b3ed30d4f7bcedf1104b 606b88f94ba02e7a01cb313154e661f1f39e2307 | sort)
+          diff -u <(printf '%s\n' '.github/workflows/cb04-d3-deadline-provenance.yml' '.github/workflows/cb04-j2-deadlines-real-http.yml' '.github/workflows/cb04-j2b-contract.yml' 'backend/routers/intelligence_cb04.py' 'backend/routers/lab_jobs.py' 'backend/services/bot/daily_lab_deadlines_cb04.py' 'backend/services/bot/lab_deadline_contract_cb04.py' 'lab/cb04_d3_deadline_provenance.py' 'lab/cb04_j2_deadlines_real_http.py' 'lab/cb04_j3_desktop_http.py' 'lab/test_cb04_lab_deadline_contract.py' | sort) <(git diff --name-only 606b88f94ba02e7a01cb313154e661f1f39e2307 e5fd6338f546678bc41d039edc4e3068ce9e97a3 | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/CrownBot/cb04BriefingProjection.ts' 'frontend/src/components/CrownBot/cb04Notifications.ts' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' 'frontend/scripts/cb04-j4.test.ts' 'frontend/scripts/cb04-j4-ui.test.tsx' 'frontend/scripts/cb04-j4-browser.mjs' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j4-browser.yml' '.github/workflows/cb04-j3-native.yml' '.github/workflows/cb04-j3-desktop-http.yml' 'lab/cb04_j3_desktop_http.py' | sort) <(git diff --name-only e5fd6338f546678bc41d039edc4e3068ce9e97a3 HEAD | sort)
+          cd frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --check scripts/cb04-j4-browser.mjs
+          npx --no-install tsc --noEmit -p tsconfig.app.json
+          npm install --prefix "$RUNNER_TEMP/cb04-browser-tools" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb04-browsers" node "$RUNNER_TEMP/cb04-browser-tools/node_modules/playwright-core/cli.js" install --with-deps chromium
+      - name: Compare real MainLayout OFF versus ON without external network
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-j4.XXXXXXXX")
+          ns="cb04-j4-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" HOME="$lab" DC_LAB_ROOT="$lab" DC_CB04_BROWSER_LAB=1 DC_BROWSER_TOOLS="$RUNNER_TEMP/cb04-browser-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb04-browsers" bash -c 'set -euo pipefail; test "$(ip -o link show | wc -l)" -eq 1; node frontend/scripts/cb04-j4-browser.mjs' || rc=$?
+          if test -d "$lab/evidence"; then cp -a "$lab/evidence" "$RUNNER_TEMP/cb04-j4-evidence"; fi
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb04-j4-before-after-synthetic
+          path: ${{ runner.temp }}/cb04-j4-evidence/
+          if-no-files-found: error

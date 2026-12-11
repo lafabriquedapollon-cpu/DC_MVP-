@@ -7,6 +7,8 @@ from datetime import datetime
 from backend import models, database
 from backend.routers.auth import require_permission
 from backend.utils.access_control import assert_patient_access
+from sqlalchemy.exc import SQLAlchemyError
+from backend.services.bot import daily_lab_deadlines_cb04 as cb04_deadlines
 
 router = APIRouter()
 
@@ -163,6 +165,19 @@ def create_lab_job(req: LabJobCreate, db: Session = Depends(database.get_db), cu
     if not act:
         raise HTTPException(status_code=422, detail="Acte incompatible avec ce patient")
 
+    verified = cb04_deadlines.enabled()
+    if verified:
+        try:
+            deadline = cb04_deadlines.prepare_deadline(db, employer_id=employer_id,
+                patient_id=req.patient_id, act_id=req.act_id, lab_id=req.lab_id, value=req.deadline)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Échéance ou relation invalide") from None
+        except SQLAlchemyError:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="Travail laboratoire indisponible") from None
+    else:
+        deadline = datetime.fromisoformat(req.deadline.replace('Z', '+00:00'))
+
     new_job = models.LabJob(
         patient_id=req.patient_id,
         act_id=req.act_id,
@@ -172,12 +187,21 @@ def create_lab_job(req: LabJobCreate, db: Session = Depends(database.get_db), cu
         type=req.type,
         tooth_number=req.tooth_number,
         notes=req.notes,
-        deadline=datetime.fromisoformat(req.deadline.replace('Z', '+00:00')),
+        deadline=deadline,
         status=models.LabJobStatus.PRESCRIPTION,
         is_remake=req.is_remake
     )
     db.add(new_job)
-    db.commit()
+    if verified:
+        try:
+            db.flush()
+            cb04_deadlines.persist_provenance(db, job_id=new_job.id, deadline=deadline)
+            db.commit()
+        except (SQLAlchemyError, ValueError):
+            db.rollback()
+            raise HTTPException(status_code=503, detail="Travail laboratoire indisponible") from None
+    else:
+        db.commit()
     db.refresh(new_job)
     
     return {
