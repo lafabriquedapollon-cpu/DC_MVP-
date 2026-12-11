@@ -29,7 +29,7 @@ from scripts.j5_owner_broker import (
     MAX,FIRST,REJECT_REMOTE,pipe_acl,read,write,encode,sid,sid_text,user_sid,require,unique
 )
 
-from scripts.lot06_b06_desktop_lab import DesktopProof
+from scripts.lot06_b06_desktop_lab import DesktopProof,SignedDesktopPolicy
 from scripts.lot06_b06_anchor_lab import Client as AnchorClient,Service as AnchorService
 
 NAME="DigitalCrownB06AuthorityLab"
@@ -51,10 +51,11 @@ def config(path):
     p=pathlib.Path(path)
     require(p.is_absolute() and p.is_file() and not p.is_symlink(),"CONFIG_PATH")
     c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
-    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","context","desktop","anchor"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
-    require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
-    if "desktop" in c:
-        require(type(c["desktop"]) is dict and type(c["anchor"]) is dict,"INTEGRATED_CONFIG")
+    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","policy","anchor"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
+    if "policy" in c:
+        require(type(c["policy"]) is dict and set(c["policy"])=={"public_key"} and type(c["anchor"]) is dict,"INTEGRATED_CONFIG")
+    else:
+        require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
     require(re.fullmatch(r"\\\\\.\\pipe\\dc-b06-lab-[a-f0-9]{32}",c["pipe"]) is not None,"PIPE_NAME")
     require(sid_text(sid(c["client_sid"]))==c["client_sid"] and
             sid_text(sid(c["service_sid"]))==c["service_sid"] and
@@ -64,13 +65,15 @@ def config(path):
 
 class FixtureAuthority:
     """A single trusted process owns a fresh, encrypted audit fixture.
-    The checkpoint shares the ledger's rollback domain: SEC02 is NOT proven.
+    Legacy fixture shares the ledger rollback domain; integrated mode uses a
+    separate OS-protected observer, not hardware or complete recovery proof.
     Ephemeral keys are never returned, logged or persisted.
     """
-    def __init__(self,root,context,desktop=None,anchor=None):
+    def __init__(self,root,context=None,anchor=None,policy_config=None,client_sid=None):
         self.b=load_boundary()
-        self.expected=self.b.Context(**context)
-        self.desktop=DesktopProof(self.expected,desktop) if desktop is not None else None
+        self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b) if policy_config is not None else None
+        self.expected=self.policy.context if self.policy is not None else self.b.Context(**context)
+        self.desktop=DesktopProof(self.expected,self.policy.credential) if self.policy is not None else None
         self.anchor=AnchorClient(anchor,self.b) if anchor is not None else None
         require((self.desktop is None)==(self.anchor is None),"ANCHOR_REQUIRED")
         if self.anchor is not None:
@@ -116,6 +119,8 @@ class FixtureAuthority:
         return result
 
     def issue(self,context):
+        if self.policy is not None:
+            self.policy.require_active()
         b=self.b
         require(type(context) is dict,"CONTEXT_SCHEMA")
         ctx=b.Context(**context)
@@ -144,6 +149,8 @@ class FixtureAuthority:
         return {"payload":payload.hex(),"signature":self.signer.sign(payload).hex()}
 
     def accept(self,r):
+        if self.policy is not None:
+            self.policy.require_active()
         b=self.b
         payload=b.canonical(r)
         if self.anchor is not None and self.anchor.current()!={"seq":r.sequence,"anchor":r.anchor}:
@@ -164,6 +171,8 @@ class FixtureAuthority:
         if self.anchor is not None:
             digest=hashlib.sha256(b"DC/B06/CONSUMED/LAB/v1\x00"+payload).hexdigest()
             self.anchor.extend(2,r.anchor,digest,1)
+        if self.policy is not None:
+            self.policy.require_active()
         return True
 
     def dispatch(self,operation,payload):
@@ -171,8 +180,10 @@ class FixtureAuthority:
         if operation=="status" and not payload:
             return self.status()
         if operation=="challenge" and not payload and self.desktop is not None:
+            self.policy.require_active()
             return self.desktop.challenge()
         if operation=="issue_desktop" and set(payload)=={"patient_id","credential"} and self.desktop is not None:
+            self.policy.require_active()
             return self.desktop.authorize_and_issue(payload["patient_id"],payload["credential"],
                 lambda ctx:self.issue(dataclasses.asdict(ctx)))
         if operation=="issue" and set(payload)=={"context"} and self.desktop is None:
@@ -207,7 +218,7 @@ class Service(win32serviceutil.ServiceFramework):
             require(groups.get(c["service_sid"],0)&4,"SERVICE_SID_REQUIRED")
         finally:
             token.Close()
-        store=FixtureAuthority(root,c["context"],c.get("desktop"),c.get("anchor"))
+        store=FixtureAuthority(root,c.get("context"),c.get("anchor"),c.get("policy"),c["client_sid"])
         h=win32pipe.CreateNamedPipe(c["pipe"],win32pipe.PIPE_ACCESS_DUPLEX|FIRST,
             win32pipe.PIPE_TYPE_MESSAGE|win32pipe.PIPE_READMODE_MESSAGE|win32pipe.PIPE_NOWAIT|REJECT_REMOTE,
             1,MAX,MAX,0,pipe_acl(c["client_sid"],c["service_sid"]))

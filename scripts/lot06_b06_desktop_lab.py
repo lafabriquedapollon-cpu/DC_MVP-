@@ -94,3 +94,94 @@ class DesktopProof:
             self.used=True
             self.pending=None
             return issue(self.context)
+
+
+# This is a signed LAB admission snapshot, NOT a second IAM or production grant.
+# The trusted controller is deliberately separate from the backend SID and service.
+# Revocation latches closed for the lifetime of this fresh, non-restartable fixture.
+POLICY_DOMAIN=b"DC/B06/DESKTOP-POLICY/LAB/v1\x00"
+POLICY_SOURCE="SYNTHETIC_CONTROLLER"
+PROVENANCE="SOFTWARE_FIXTURE"
+MAX_POLICY=8192
+
+
+def policy_bytes(body):
+    return POLICY_DOMAIN+json.dumps(body,sort_keys=True,separators=(",",":"),
+                                    ensure_ascii=True).encode("ascii")
+
+
+def _unique(pairs):
+    out={}
+    for key,value in pairs:
+        if key in out:
+            raise ValueError("B06_POLICY_DUPLICATE")
+        out[key]=value
+    return out
+
+
+class SignedDesktopPolicy:
+    def __init__(self,path,public_key,client_sid,boundary,*,clock=time.time):
+        from pathlib import Path
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        self.path=Path(path)
+        if not self.path.is_absolute() or type(public_key) is not str or len(public_key)!=64:
+            raise ValueError("B06_POLICY_CONFIG")
+        self.pin=Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
+        self.client_sid=client_sid
+        self.b=boundary
+        self.clock=clock
+        self.closed=False
+        self.high=0
+        self.baseline=self._read()
+        if self.baseline["active"] is not True or self.baseline["epoch"]!=1:
+            raise ValueError("B06_POLICY_INITIAL")
+        self.context=self.b.Context(**self.baseline["context"])
+        self.credential=dict(self.baseline["credential"])
+
+    def _read(self):
+        if self.path.is_symlink() or not self.path.is_file():
+            raise ValueError("B06_POLICY_PATH")
+        with self.path.open("rb") as stream:
+            raw=stream.read(MAX_POLICY+1)
+        if len(raw)>MAX_POLICY:
+            raise ValueError("B06_POLICY_SIZE")
+        envelope=json.loads(raw,object_pairs_hook=_unique)
+        if type(envelope) is not dict or set(envelope)!={"body","signature"}:
+            raise ValueError("B06_POLICY_ENVELOPE")
+        body=envelope["body"]
+        if type(body) is not dict or set(body)!={"source","provenance","sid","context",
+                "credential","epoch","active","issued","expires"}:
+            raise ValueError("B06_POLICY_SCHEMA")
+        signature=envelope["signature"]
+        if type(signature) is not str or len(signature)!=128:
+            raise ValueError("B06_POLICY_SIGNATURE")
+        self.pin.verify(bytes.fromhex(signature),policy_bytes(body))
+        now=int(self.clock())
+        if (now<self.high or body["source"]!=POLICY_SOURCE or body["provenance"]!=PROVENANCE
+            or body["sid"]!=self.client_sid or type(body["active"]) is not bool
+            or type(body["epoch"]) is not int or body["epoch"]<1
+            or type(body["issued"]) is not int or type(body["expires"]) is not int
+            or not body["issued"]<=now<body["expires"] or not 0<body["expires"]-body["issued"]<=300):
+            raise ValueError("B06_POLICY_INVALID")
+        ctx=self.b.Context(**body["context"])
+        if not self.b._context_valid(ctx) or ctx.route!="/lab/denial":
+            raise ValueError("B06_POLICY_CONTEXT")
+        cred=body["credential"]
+        if type(cred) is not dict or set(cred)!={"cid","cose"}:
+            raise ValueError("B06_POLICY_CREDENTIAL")
+        if not 16<=len(decode(cred["cid"]))<=1024 or not 16<=len(decode(cred["cose"]))<=1024:
+            raise ValueError("B06_POLICY_CREDENTIAL")
+        self.high=now
+        return body
+
+    def require_active(self):
+        if self.closed:
+            raise ValueError("B06_POLICY_LATCHED")
+        try:
+            current=self._read()
+            if current!=self.baseline or current["active"] is not True:
+                raise ValueError("B06_POLICY_CHANGED")
+        except Exception:
+            self.closed=True
+            raise
+        return True

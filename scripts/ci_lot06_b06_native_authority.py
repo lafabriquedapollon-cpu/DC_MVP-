@@ -17,6 +17,7 @@ import win32security
 import win32service
 import pywintypes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey,Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
 from scripts.ci_j5_04c_native_broker import sc,acl,account,request,SC
 from scripts.j5_owner_broker import require,user_sid,sid_text
 from scripts.lot06_b06_native_authority import NAME,MODE,FIXTURE_CONTEXT,load_boundary
@@ -38,7 +39,7 @@ def stopped(name=NAME):
 
 
 
-def desktop_http_checks(call,reject,b,key,check,f,root,state):
+def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None):
     from scripts.ci_j5_02c_recovery_lab import assertion
     from scripts.lot06_b06_desktop_lab import decode,RP,ORIGIN
     from scripts.lot06_b06_http_lab import loopback
@@ -50,11 +51,13 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state):
         def issue_desktop(self,patient_id,credential):
             self.signed=call("issue_desktop",patient_id=patient_id,credential=credential)
             shutil.copyfile(state/"audit.db",snapshot)
+            if revoke is not None:
+                revoke()
             return self.signed
         def consume(self,payload,signature):
             return call("consume",payload=payload.hex(),signature=signature.hex())["accepted"]
-    ctx=b.Context(**FIXTURE_CONTEXT)
-    check("HTTP_RAW_ISSUE_DENIED",reject("issue",context=FIXTURE_CONTEXT))
+    ctx=b.Context(**context)
+    check("HTTP_RAW_ISSUE_DENIED",reject("issue",context=context))
     remote=Remote()
     with loopback(boundary=b,expected=ctx,key=key,authority=remote) as client:
         q=client.get("/lab/denial/challenge")
@@ -63,7 +66,7 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state):
         def signed(**kw):
             return assertion(f,ch,origin=kw.pop("origin",ORIGIN),rp=kw.pop("rp",RP),
                              flags=kw.pop("flags",5),count=1,**kw)
-        def post(proof,patient=3):
+        def post(proof,patient=ctx.patient):
             r=client.post("/lab/denial",json={"patient_id":patient,"credential":proof})
             require(r.json()["server_confirmed"] is False and r.json()["clinical_enabled"] is False,
                     "HTTP_INERT")
@@ -72,9 +75,21 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state):
         check("HTTP_WRONG_RP",post(signed(rp="wrong.invalid"))==503)
         check("HTTP_NO_UV",post(signed(flags=1))==503)
         check("HTTP_WRONG_CHALLENGE",post(signed(extra={"challenge":"YQ"}))==503)
-        check("HTTP_WRONG_PATIENT",post(signed(),patient=9)==503)
+        check("HTTP_WRONG_PATIENT",post(signed(),patient=ctx.patient+1)==503)
         check("HTTP_NO_FALSE_AUDIT",call("status")["audit_count"]==0)
+        from scripts.ci_j5_02c_recovery_lab import fixture
+        other=fixture()
+        wrong_key=(f[0],f[1],other[2])
+        check("SAME_SID_WRONG_SIGNER_DENIED",post(assertion(wrong_key,ch,origin=ORIGIN,rp=RP,flags=5,count=1))==503)
         proof=signed()
+        if revoke is not None:
+            check("HTTP_REVOKED_AFTER_ISSUE_503",post(proof)==503)
+            observed=call("status")
+            check("REVOKED_NO_CONSUMPTION",observed["audit_count"]==1 and observed["consumed"]==0 and observed["anchor_seq"]==1)
+            revoke(restore=True)
+            check("POLICY_ROLLBACK_LATCHED",call("consume",**remote.signed)=={"accepted":False})
+            check("REVOKED_CHALLENGE_DENIED",client.get("/lab/denial/challenge").status_code==503)
+            return
         check("HTTP_SIGNED_DENIAL",post(proof)==403)
         check("HTTP_AUDIT_AND_CONSUMPTION",call("status")["audit_count"]==1 and
               call("status")["consumed"]==1)
@@ -113,11 +128,13 @@ def main():
     created=False
     anchor_created=False
     checks=[]
-    integrated="--desktop-http" in sys.argv[2:]
+    revoked="--desktop-revocation" in sys.argv[2:]
+    integrated="--desktop-http" in sys.argv[2:] or revoked
     if integrated:
         from scripts.ci_j5_02c_recovery_lab import fixture
-        from scripts.lot06_b06_desktop_lab import encode
+        from scripts.lot06_b06_desktop_lab import encode,policy_bytes,POLICY_SOURCE,PROVENANCE
         f=fixture()
+        policy_key=Ed25519PrivateKey.generate()
     def check(name,condition):
         require(condition,name)
         checks.append(name)
@@ -156,7 +173,24 @@ def main():
             pipe=r"\\.\pipe\dc-b06-lab-"+secrets.token_hex(16)
             config={"mode":MODE,"client_sid":client,"service_sid":service,"pipe":pipe,"context":FIXTURE_CONTEXT}
             if integrated:
-                config["desktop"]={"cid":f[0],"cose":encode(f[1])}
+                context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,
+                         "patient":secrets.randbelow(1000)+100,"station":"lab-"+secrets.token_hex(8),
+                         "session_hash":secrets.token_hex(32),"nonce":secrets.token_hex(32),"route":"/lab/denial"}
+                now=int(time.time())
+                body={"source":POLICY_SOURCE,"provenance":PROVENANCE,"sid":client,
+                    "context":context,"credential":{"cid":f[0],"cose":encode(f[1])},
+                    "epoch":1,"active":True,"issued":now,"expires":now+240}
+                policy_path=root/"desktop-policy.json"
+                def publish_policy(value):
+                    tmp=policy_path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps({"body":value,"signature":policy_key.sign(policy_bytes(value)).hex()}),encoding="utf-8")
+                    os.replace(tmp,policy_path)
+                def revoke(*,restore=False):
+                    publish_policy(body if restore else {**body,"epoch":2,"active":False})
+                publish_policy(body)
+                config.pop("context")
+                config["policy"]={"public_key":policy_key.public_key().public_bytes(
+                    serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()}
                 anchor_pipe=r"\\.\pipe\dc-b06-anchor-lab-"+secrets.token_hex(16)
                 (root/"anchor.json").write_text(json.dumps({"mode":ANCHOR_MODE,"service_sid":anchor_sid,
                     "authority_sid":service,"pipe":anchor_pipe}),encoding="utf-8")
@@ -183,6 +217,14 @@ def main():
             check("INITIAL_INERT",call("status")==expected)
             if integrated:
                 check("ANCHOR_BACKEND_PIPE_DENIED",request(tokens[0],anchor_pipe,"read",{},denied=True) is None)
+                win32security.ImpersonateLoggedOnUser(tokens[0])
+                try:
+                    try:h=win32file.CreateFile(str(policy_path),win32con.GENERIC_WRITE,0,None,win32con.OPEN_EXISTING,0,None)
+                    except pywintypes.error as exc:check("POLICY_BACKEND_WRITE_DENIED",exc.winerror==5)
+                    else:
+                        h.Close()
+                        raise RuntimeError("POLICY_BACKEND_WRITE_ALLOWED")
+                finally:win32security.RevertToSelf()
             check("OTHER_SID_DENIED",request(tokens[1],pipe,"status",{},denied=True) is None)
             for access,label in ((win32con.GENERIC_READ,"READ"),(win32con.GENERIC_WRITE,"WRITE")):
                 win32security.ImpersonateLoggedOnUser(tokens[0])
@@ -202,8 +244,8 @@ def main():
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
             if integrated:
-                desktop_http_checks(call,reject,b,key,check,f,root,state)
-                require(len(checks)==26,"EXPECTED_HTTP_CHECK_COUNT")
+                desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke if revoked else None)
+                require(len(checks)==(25 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
             else:
                 signed=call("issue",context=FIXTURE_CONTEXT)
                 raw=bytes.fromhex(signed["payload"])

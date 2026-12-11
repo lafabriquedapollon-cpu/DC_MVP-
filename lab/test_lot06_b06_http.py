@@ -177,5 +177,76 @@ class HttpTests(unittest.TestCase):
                 key=self.a.sk.public_key(),authority=self.a,clock=lambda:self.now)
 
 
+
+class SignedPolicyTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        from scripts.lot06_b06_desktop_lab import SignedDesktopPolicy,policy_bytes,POLICY_SOURCE,PROVENANCE
+        from cryptography.hazmat.primitives import serialization
+        self.json=json
+        self.Policy=SignedDesktopPolicy
+        self.canonical=policy_bytes
+        tmp=tempfile.TemporaryDirectory(prefix="dc-b06-policy-")
+        self.addCleanup(tmp.cleanup)
+        self.path=pathlib.Path(tmp.name)/"policy.json"
+        self.sk=Ed25519PrivateKey.generate()
+        self.pin=self.sk.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()
+        self.now=1000
+        f=fixture()
+        self.ctx=b.Context(11,22,33,"lab-dynamic","a"*64,"b"*64,"/lab/denial")
+        self.body={"source":POLICY_SOURCE,"provenance":PROVENANCE,"sid":"S-1-5-21-123-456-789-1001",
+                   "context":dataclasses.asdict(self.ctx),"credential":{"cid":f[0],"cose":encode(f[1])},
+                   "epoch":1,"active":True,"issued":1000,"expires":1100}
+        self.publish(self.body)
+
+    def publish(self,body,signer=None):
+        self.path.write_text(self.json.dumps({"body":body,
+            "signature":(signer or self.sk).sign(self.canonical(body)).hex()}),encoding="utf-8")
+
+    def policy(self,**kwargs):
+        return self.Policy(self.path,self.pin,kwargs.get("sid",self.body["sid"]),b,clock=lambda:self.now)
+
+    def test_signed_binding_and_sid(self):
+        policy=self.policy()
+        self.assertEqual(policy.context,self.ctx)
+        self.assertEqual(policy.credential,self.body["credential"])
+        self.assertTrue(policy.require_active())
+        with self.assertRaises(Exception):
+            self.policy(sid="S-1-5-21-123-456-789-1002")
+
+    def test_untrusted_signer_and_fabricated_provenance(self):
+        self.publish(self.body,Ed25519PrivateKey.generate())
+        with self.assertRaises(Exception):
+            self.policy()
+        self.publish({**self.body,"provenance":"HARDWARE_ATTESTED"})
+        with self.assertRaises(Exception):
+            self.policy()
+
+    def test_revocation_then_snapshot_restore(self):
+        policy=self.policy()
+        self.publish({**self.body,"active":False,"epoch":2})
+        with self.assertRaises(Exception):
+            policy.require_active()
+        self.publish(self.body)
+        with self.assertRaises(Exception):
+            policy.require_active()
+
+    def test_expiry_and_clock_rollback(self):
+        policy=self.policy()
+        self.now=999
+        with self.assertRaises(Exception):
+            policy.require_active()
+        self.now=1100
+        with self.assertRaises(Exception):
+            self.policy()
+
+    def test_signed_identity_change_is_not_silent_rebind(self):
+        policy=self.policy()
+        self.publish({**self.body,"context":{**self.body["context"],"tenant":999},"epoch":2})
+        with self.assertRaises(Exception):
+            policy.require_active()
+        self.assertEqual(policy.context,self.ctx)
+
+
 if __name__=="__main__":
     unittest.main(verbosity=2)
