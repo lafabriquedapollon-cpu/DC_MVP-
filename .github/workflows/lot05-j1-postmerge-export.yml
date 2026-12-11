@@ -1,0 +1,84 @@
+name: LOT05 J1 postmerge graph and source delta
+on:
+  push:
+    branches: [qualification/lot05-j1-postmerge-export-20261211]
+    paths: ['.github/workflows/lot05-j1-postmerge-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: af22ee2939980f99510c84981ab88ef414300c40
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export exact merged source delta, no repository runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "af22ee2939980f99510c84981ab88ef414300c40"
+          git rev-parse HEAD^{tree}
+          test "$(git rev-parse 58a1bd72d7d750602cd70908c237c19a5ad72525^{tree})" = "e859a9aae8395d72a73acf8eb749317e40689ebb"
+          test "$(git rev-parse "$GITHUB_SHA^")" = "af22ee2939980f99510c84981ab88ef414300c40"
+          test "$(git diff --name-only HEAD "$GITHUB_SHA")" = ".github/workflows/lot05-j1-postmerge-export.yml"
+          test "$(git rev-parse HEAD^{tree})" = "f6fd945d9b995e445bfbf492aa624106d8c99009"
+          python -I -B lab/lot05_j1_history_graph.py
+          export DC_EXPORT="$RUNNER_TEMP/j1-backup-source"
+          mkdir "$DC_EXPORT"
+          python - <<'PY'
+          import hashlib,json,os,re,subprocess,ast
+          from pathlib import Path,PurePosixPath
+          base="58a1bd72d7d750602cd70908c237c19a5ad72525"
+          head="af22ee2939980f99510c84981ab88ef414300c40"
+          def git(*args):
+              return subprocess.check_output(["git",*args])
+          def entries(rev):
+              out={}
+              for row in git("ls-tree","-rz",rev).split(b"\0"):
+                  if not row:continue
+                  meta,name=row.split(b"\t",1)
+                  mode,kind,sha=meta.decode().split()
+                  out[name.decode()]=(mode,kind,sha)
+              return out
+          old,new=entries(base),entries(head)
+          changed=sorted(p for p,v in new.items() if old.get(p)!=v)
+          assert len(old)==1866 and len(new)==1922 and len(changed)==56 and not set(old)-set(new)
+          root=Path(os.environ["DC_EXPORT"])
+          out=[]
+          patterns=[
+              rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/]{40,}",
+              rb"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})",
+              rb"(?:AKIA|ASIA)[A-Z0-9]{16}",rb"AIza[A-Za-z0-9_-]{35}",rb"sk_live_[A-Za-z0-9]{20,}",
+          ]
+          for p in changed:
+              mode,kind,sha=new[p]
+              assert kind=="blob" and mode in {"100644","100755"}
+              assert not PurePosixPath(p).name.startswith(".env")
+              assert not re.search(r"\.(?:pem|pfx|p12|key|sqlite3?|db|bak|zip|tar|gz|7z|rar)$",p,re.I)
+              assert PurePosixPath(p).parts[0] in {".github","backend","frontend","lab"}
+              data=git("cat-file","blob",sha)
+              assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==sha
+              assert not any(re.search(x,data) for x in patterns), "Possible sensitive material: "+p
+              if p.endswith(".py"):ast.parse(data,filename=p)
+              dst=root/"source"/p
+              dst.parent.mkdir(parents=True,exist_ok=True)
+              dst.write_bytes(data)
+              out.append({"path":"source/"+p,"mode":mode,"git_blob":sha,"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data)})
+          manifest={"base":base,"base_tree":"e859a9aae8395d72a73acf8eb749317e40689ebb","head":head,"tree":git("rev-parse",head+"^{tree}").decode().strip(),"base_count":len(old),"head_count":len(new),"changed":len(out),"deleted":[],"files":out,"scope":"source delta only; no database, keys, runtime, clinical media or patient data"}
+          (root/"DELTA_MANIFEST.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
+          print("J1_BACKUP_EXPORT_PASS",len(out),flush=True)
+          PY
+          git diff --exit-code
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot05-j1-merged-source-delta
+          path: ${{ runner.temp }}/j1-backup-source/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
