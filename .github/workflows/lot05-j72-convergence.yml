@@ -1,0 +1,318 @@
+name: LOT05 J7.2 exact main synthetic convergence
+on:
+  push:
+    branches: [qualification/lot05-j72-convergence-20261211]
+    paths:
+      - .github/workflows/lot05-j72-convergence.yml
+permissions:
+  contents: read
+jobs:
+  native-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify qualification-only delta and detach exact product
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=58a1bd72d7d750602cd70908c237c19a5ad72525
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lot05-j72-convergence.yml"
+          git checkout --detach "$base"
+          test "$(git rev-parse HEAD)" = "$base"
+          test "$(git hash-object lab/lot05_j22_inspector_test.py)" = "b35a4113e4f27b877806af31ad2c665041cb4899"
+          test "$(git hash-object lab/lot05_j32_contract.py)" = "141775f32a8acce281042cc6597d8c9a59fd88ab"
+          test "$(git hash-object lab/lot05_j24_http.py)" = "32ff3972c63a52dce213829bbc906479a96356a2"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_j501_format.py)" = "2e5da3e3bca6d677ecf7766024766c5905c7284d"
+          test "$(git hash-object lab/lot05_j501_integrated.py)" = "74bc5dfa8ee723394a63a665d435ac28db375417"
+          test "$(git hash-object lab/lot05_r21_offline_recovery.py)" = "aa6934814f813f6fc965c84e352e8d3a85b8fd22"
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          echo J72_EXACT_PRODUCT_AND_9_HARNESS_BLOBS_PASS
+      - name: Install declared SQLAlchemy version
+        run: |
+          python -m pip install --no-cache-dir 'SQLAlchemy==2.0.28'
+          python -m pip check
+      - name: J3.2 synthetic contract and J2 native regressions
+        run: python -m unittest -v lab.lot05_j22_inspector_test lab.lot05_j32_contract
+  j4-http-sqlcipher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify qualification-only delta and detach exact product
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=58a1bd72d7d750602cd70908c237c19a5ad72525
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lot05-j72-convergence.yml"
+          git checkout --detach "$base"
+          test "$(git rev-parse HEAD)" = "$base"
+          test "$(git hash-object lab/lot05_j22_inspector_test.py)" = "b35a4113e4f27b877806af31ad2c665041cb4899"
+          test "$(git hash-object lab/lot05_j32_contract.py)" = "141775f32a8acce281042cc6597d8c9a59fd88ab"
+          test "$(git hash-object lab/lot05_j24_http.py)" = "32ff3972c63a52dce213829bbc906479a96356a2"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_j501_format.py)" = "2e5da3e3bca6d677ecf7766024766c5905c7284d"
+          test "$(git hash-object lab/lot05_j501_integrated.py)" = "74bc5dfa8ee723394a63a665d435ac28db375417"
+          test "$(git hash-object lab/lot05_r21_offline_recovery.py)" = "aa6934814f813f6fc965c84e352e8d3a85b8fd22"
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          echo J72_EXACT_PRODUCT_AND_9_HARNESS_BLOBS_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-j4http-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" -m lab.lot05_j24_http | tee "$DC_LAB_ROOT/j4http.log"
+          test "$(grep -c '^J24_.*_PASS$' "$DC_LAB_ROOT/j4http.log")" -eq 8
+          git diff --exit-code
+          echo J24_8_OF_8_PASS
+          LAB
+  r33-g5-g6:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify qualification-only delta and detach exact product
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=58a1bd72d7d750602cd70908c237c19a5ad72525
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lot05-j72-convergence.yml"
+          git checkout --detach "$base"
+          test "$(git rev-parse HEAD)" = "$base"
+          test "$(git hash-object lab/lot05_j22_inspector_test.py)" = "b35a4113e4f27b877806af31ad2c665041cb4899"
+          test "$(git hash-object lab/lot05_j32_contract.py)" = "141775f32a8acce281042cc6597d8c9a59fd88ab"
+          test "$(git hash-object lab/lot05_j24_http.py)" = "32ff3972c63a52dce213829bbc906479a96356a2"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_j501_format.py)" = "2e5da3e3bca6d677ecf7766024766c5905c7284d"
+          test "$(git hash-object lab/lot05_j501_integrated.py)" = "74bc5dfa8ee723394a63a665d435ac28db375417"
+          test "$(git hash-object lab/lot05_r21_offline_recovery.py)" = "aa6934814f813f6fc965c84e352e8d3a85b8fd22"
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          echo J72_EXACT_PRODUCT_AND_9_HARNESS_BLOBS_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-g5-venv-XXXXXXXX")"
+          ns="dc-g5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g5
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r33_int01_g6
+          git diff --exit-code
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-g5-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g5
+            if ($LASTEXITCODE -ne 0) { throw 'G5_WINDOWS_FAILED' }
+            & $py -B -m lab.lot05_r33_int01_g6
+            if ($LASTEXITCODE -ne 0) { throw 'G6_WINDOWS_FAILED' }
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+          }
+  j501-rollback:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify qualification-only delta and detach exact product
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=58a1bd72d7d750602cd70908c237c19a5ad72525
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git diff --name-only "$base" HEAD)" = ".github/workflows/lot05-j72-convergence.yml"
+          git checkout --detach "$base"
+          test "$(git rev-parse HEAD)" = "$base"
+          test "$(git hash-object lab/lot05_j22_inspector_test.py)" = "b35a4113e4f27b877806af31ad2c665041cb4899"
+          test "$(git hash-object lab/lot05_j32_contract.py)" = "141775f32a8acce281042cc6597d8c9a59fd88ab"
+          test "$(git hash-object lab/lot05_j24_http.py)" = "32ff3972c63a52dce213829bbc906479a96356a2"
+          test "$(git hash-object lab/lot05_r33_int01_g5.py)" = "0af9f9a48dc3a3a28e8fb0bdaf6c54c8d9551201"
+          test "$(git hash-object lab/lot05_r33_int01_g6.py)" = "5bd00f5360f6edc270af606ec09231c2e383a00f"
+          test "$(git hash-object lab/lot05_r33_fue_g.py)" = "acb731e14220dcff6487b5ff5886e084e7f0e247"
+          test "$(git hash-object lab/lot05_j501_format.py)" = "2e5da3e3bca6d677ecf7766024766c5905c7284d"
+          test "$(git hash-object lab/lot05_j501_integrated.py)" = "74bc5dfa8ee723394a63a665d435ac28db375417"
+          test "$(git hash-object lab/lot05_r21_offline_recovery.py)" = "aa6934814f813f6fc965c84e352e8d3a85b8fd22"
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+          echo J72_EXACT_PRODUCT_AND_9_HARNESS_BLOBS_PASS
+      - name: Linux isolated runtime
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d "$RUNNER_TEMP/dc-g5-venv-XXXXXXXX")"
+          ns="dc-g5-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cleanup() { sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$venv"; }
+          trap cleanup EXIT
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          "$venv/bin/python" -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          "$venv/bin/python" -m pip check
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          g5_rc=0
+          integrated_rc=0
+          r21_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format || g5_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_j501_format integrated || integrated_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" ENVIRONMENT=e2e_install_rehearsal "$venv/bin/python" -B -m lab.lot05_r21_offline_recovery || r21_rc=$?
+          git diff --exit-code
+          echo "J501_EXIT staging=$g5_rc integrated=$integrated_rc r21=$r21_rc"
+          test "$g5_rc" -eq 0 && test "$integrated_rc" -eq 0 && test "$r21_rc" -eq 0
+      - name: Windows isolated runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-g5-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -B -m lab.lot05_j501_format
+            $g5rc = $LASTEXITCODE
+            & $py -B -m lab.lot05_j501_format integrated
+            $integratedrc = $LASTEXITCODE
+            & $py -B -m lab.lot05_r21_offline_recovery
+            $r21rc = $LASTEXITCODE
+            git diff --exit-code
+            if ($LASTEXITCODE -ne 0) { throw 'SOURCE_MUTATION' }
+            Write-Output "J501_EXIT staging=$g5rc integrated=$integratedrc r21=$r21rc"
+            if ($g5rc -ne 0 -or $integratedrc -ne 0 -or $r21rc -ne 0) { throw 'J501_RUNTIME_FAILED' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-g5-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+          }
