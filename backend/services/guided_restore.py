@@ -38,6 +38,9 @@ def _utc_now() -> str:
 
 
 class GuidedRestoreService:
+    # Serialize prepare/cancel within the cabinet process; Apply stays HOLD.
+    _mutation_lock = threading.RLock()
+
     @staticmethod
     def root() -> Path:
         root = AppPaths.get_user_data_dir() / RESTORE_ROOT_NAME
@@ -316,6 +319,11 @@ class GuidedRestoreService:
 
     @classmethod
     def prepare(cls, restore_id: str, *, owner_employer_id: int | None = None) -> dict[str, Any]:
+        with cls._mutation_lock:
+            return cls._prepare_locked(restore_id, owner_employer_id=owner_employer_id)
+
+    @classmethod
+    def _prepare_locked(cls, restore_id: str, *, owner_employer_id: int | None = None) -> dict[str, Any]:
         job = cls.get_job(restore_id)
         cls._assert_owner(job, owner_employer_id)
         if not job.get("compatible") or job.get("status") != "preflight_ready":
@@ -364,11 +372,44 @@ class GuidedRestoreService:
 
     @classmethod
     def cancel(cls, restore_id: str, *, owner_employer_id: int | None = None) -> None:
-        job = cls.get_job(restore_id)
-        cls._assert_owner(job, owner_employer_id)
-        if job.get("status") not in {"preflight_ready", "blocked", "prepared"}:
-            raise RuntimeError("Restauration déjà engagée : annulation impossible")
-        shutil.rmtree(cls.job_dir(restore_id), ignore_errors=True)
+        with cls._mutation_lock:
+            directory = cls.job_dir(restore_id)
+
+            def checked_directory() -> None:
+                directory.lstat()  # Missing jobs retain the existing 404 contract.
+                if (directory.is_symlink()
+                        or getattr(directory, "is_junction", lambda: False)()
+                        or not directory.is_dir()
+                        or directory.resolve(strict=True).parent != cls.root().resolve(strict=True)):
+                    raise RuntimeError("Répertoire de restauration non vérifié")
+
+            checked_directory()
+            job = cls.get_job(restore_id)
+            cls._assert_owner(job, owner_employer_id)
+            if job.get("status") not in {"preflight_ready", "blocked", "prepared"}:
+                raise RuntimeError("Restauration déjà engagée : annulation impossible")
+            # Persist the non-applicable state before a potentially partial deletion.
+            job.update(status="blocked", compatible=False, updated_at=_utc_now(),
+                       message="Annulation en cours ou non confirmée")
+            job.setdefault("steps", []).append({"at": _utc_now(), "state": "cancel", "result": "pending"})
+            try:
+                cls._write_job(job)
+                shutil.rmtree(directory)
+                try:
+                    directory.lstat()
+                except FileNotFoundError:
+                    return
+                raise RuntimeError("Nettoyage de restauration incomplet")
+            except (OSError, RuntimeError) as exc:
+                # Retain a blocked, tenant-bound receipt when a partial deletion
+                # removed job.json but left staging. Never recreate an absent directory.
+                try:
+                    directory.lstat()
+                    checked_directory()
+                    cls._write_job(job)
+                except (OSError, RuntimeError):
+                    pass
+                raise RuntimeError("Annulation non confirmée : nettoyage incomplet") from exc
 
     @staticmethod
     def runtime_apply_supported() -> bool:
