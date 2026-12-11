@@ -1,0 +1,120 @@
+name: CB05 J1 RDV R2 incremental cancellation oracle
+on:
+  push:
+    branches: [qualification/cb05-j1-20261211]
+    paths:
+      - '.github/workflows/cb05-j1-rdv-r2.yml'
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher, postgresql]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: f2829064404e3703201f38ecfa7d5038b447bd8e
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact source and install targeted LAB benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse HEAD^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, ast
+          p=Path("lab/cb03_g5_01_http.py")
+          assert subprocess.check_output(["git","hash-object",str(p)],text=True).strip()=="e300214fb91d7e5bb3b8f06c93591ddd56313334"
+          src=p.read_text()
+          a=src.index("evid_doc=os.getenv(\"DC_R33_EVID_DOC01\")")
+          b=src.index("root=Path(os.environ[\"DC_LAB_ROOT\"])")
+          assert 0<=a<b
+          src=src[:a]+"evid_doc=False\nassert subprocess.check_output([\"git\",\"rev-parse\",\"HEAD\"],text=True).strip()==\"f2829064404e3703201f38ecfa7d5038b447bd8e\"\nassert subprocess.check_output([\"git\",\"rev-parse\",\"HEAD^{tree}\"],text=True).strip()==\"2c4d09ca9cc67f719404c875877b9fbbca82f5f6\"\nassert subprocess.check_output([\"git\",\"diff\",\"--name-only\"],text=True).splitlines()==[\"lab/cb03_g5_01_http.py\"]\nprint(\"CB05_RDV_EXACT_SOURCE_PASS\",flush=True)\n"+src[b:]
+          k=src.rindex("\ntry:\n    for n in flags:setattr(settings,n,True)")+1
+          assert k>0
+          src=src[:k]+"import math, statistics, platform, re\nreport[\"verdict\"]=\"RED\"\nreport[\"cb05Rdv\"]={\"scope\":\"actual App + LoginPage + real HTTP + native DB; synthetic dentist, 20 warm proposals, explicit cancellation; no appointment confirmation; Vite LAB not packaged Desktop\",\"samples\":[],\"machine\":{\"os\":platform.platform(),\"cpu_count\":os.cpu_count(),\"cpu_model\":next((line.split(\":\",1)[1].strip() for line in Path(\"/proc/cpuinfo\").read_text().splitlines() if line.startswith(\"model name\")),\"unknown\"),\"ram_kib\":int(next(line.split()[1] for line in Path(\"/proc/meminfo\").read_text().splitlines() if line.startswith(\"MemTotal:\"))),\"python\":platform.python_version(),\"browser\":subprocess.check_output([os.environ[\"DC_CHROME\"],\"--version\"],text=True).strip(),\"node\":subprocess.check_output([\"node\",\"--version\"],text=True).strip(),\"network\":\"loopback only\"}}\ndef checkpoint():\n    (root/\"report.json\").write_text(json.dumps(report,indent=2)+\"\\n\")\ndef clinical_hashes():\n    return {k:v for k,v in document_oracle().items() if not any(x in k.lower() for x in (\"bot_\",\"audit\"))}\ntry:\n    from playwright.sync_api import sync_playwright, expect\n    for n in flags:setattr(settings,n,True)\n    with server() as (primary,service):\n        base=str(primary.base_url).rstrip(\"/\")\n        front=\"http://127.0.0.1:5173\"\n        env={k:os.environ[k] for k in (\"PATH\",\"HOME\",\"TMPDIR\",\"XDG_CONFIG_HOME\",\"XDG_RUNTIME_DIR\",\"XDG_DATA_HOME\") if k in os.environ}\n        env.update(VITE_API_URL=base,VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED=\"true\",VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED=\"true\",VITE_CROWN_BOT_GUIDED_NLU_ENABLED=\"true\",VITE_CROWN_BOT_CB03_G3_ENABLED=\"true\",VITE_CROWN_BOT_CB03_CHAT_ENABLED=\"true\",VITE_CROWN_BOT_CB03_DOCUMENT_HANDOFF_ENABLED=\"false\",VITE_ENABLE_HTTPS=\"false\",VITE_TELEMETRY_ENABLED=\"false\")\n        vite=subprocess.Popen([\"node\",\"node_modules/vite/bin/vite.js\",\"--host\",\"127.0.0.1\",\"--port\",\"5173\",\"--strictPort\"],cwd=\"frontend\",env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n        try:\n            with httpx.Client(trust_env=False,timeout=2) as readiness:\n                for _ in range(150):\n                    try:\n                        if readiness.get(front+\"/login\").status_code==200:break\n                    except httpx.HTTPError:pass\n                    assert vite.poll() is None\n                    time.sleep(.3)\n                else:raise AssertionError(\"Vite not ready\")\n            with sync_playwright() as pw:\n                browser=pw.chromium.launch(executable_path=os.environ[\"DC_CHROME\"],headless=True,args=[\"--disable-background-networking\",\"--disable-sync\",\"--disable-quic\",\"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\"])\n                try:\n                    ctx=browser.new_context(viewport={\"width\":1280,\"height\":900},service_workers=\"block\",reduced_motion=\"reduce\")\n                    assert not ctx.cookies()\n                    page=ctx.new_page()\n                    errors=[]; writes=[]; blocked=[]\n                    page.on(\"pageerror\",lambda e:errors.append(type(e).__name__))\n                    def guard(route):\n                        req=route.request;u=urlsplit(req.url);origin=f\"{u.scheme}://{u.netloc}\"\n                        if origin not in (base,front):return route.abort()\n                        if req.method not in (\"GET\",\"HEAD\",\"OPTIONS\"):\n                            if origin!=base or req.method!=\"POST\" or not (u.path in (\"/api/auth/login\",\"/api/auth/logout\",\"/api/auth/refresh\",\"/api/workstation/enroll\",\"/api/bot/guided/prepare-appointment\") or re.fullmatch(r\"/api/bot/guided/actions/[^/]+/cancel\",u.path)):\n                                blocked.append((req.method,u.path));return route.abort()\n                            writes.append((req.method,u.path))\n                        return route.continue_()\n                    ctx.route(\"**/*\",guard)\n                    page.goto(front+\"/dashboard\",wait_until=\"domcontentloaded\",timeout=90000)\n                    expect(page).to_have_url(re.compile(r\"^http://127[.]0[.]0[.]1:5173/login(?:[?].*)?$\"),timeout=90000)\n                    expect(page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True)).to_have_count(0)\n                    page.locator('input[type=\"email\"]').fill(\"cb03-owner@example.com\")\n                    try:page.locator('input[type=\"password\"]').fill(password)\n                    except Exception as exc:raise AssertionError(\"PASSWORD_FILL_FAILED_\"+type(exc).__name__) from None\n                    with page.expect_response(lambda r:urlsplit(r.url).path==\"/api/auth/login\" and r.request.method==\"POST\",timeout=60000) as event:\n                        page.get_by_role(\"button\",name=\"Se connecter\",exact=True).click()\n                    need(event.value.status==200,\"CB05_RDV_REAL_LOGIN\")\n                    expect(page).to_have_url(re.compile(r\"^http://127[.]0[.]0[.]1:5173/(dashboard|cabinet)$\"),timeout=90000)\n                    expect(page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True)).to_be_visible(timeout=90000)\n                    cookies={c[\"name\"]:c for c in ctx.cookies(base)}\n                    need(all(cookies.get(n,{}).get(\"httpOnly\") for n in (\"access_token\",\"refresh_token\",\"dc_workstation\")),\"CB05_RDV_SERVER_COOKIES\")\n                    me=ctx.request.get(base+\"/api/auth/me\")\n                    need(me.status==200 and me.json()[\"id\"]==owner_id,\"CB05_RDV_OWNER_AUTHORITY\")\n                    page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True).click()\n                    panel=page.get_by_role(\"region\",name=\"Conversation Crown Bot — actions guidées CB-03\")\n                    expect(panel).to_be_visible()\n                    draft=panel.get_by_role(\"textbox\",name=\"Votre message à Crown Bot\")\n                    submit=panel.get_by_role(\"button\",name=\"Envoyer\",exact=True)\n                    confirm=panel.get_by_role(\"button\",name=\"Confirmer explicitement cette action\")\n                    day=(datetime.now(ZoneInfo(settings.CROWN_BOT_CABINET_TIMEZONE))+timedelta(days=22)).date()\n                    while day.weekday()!=0:day+=timedelta(days=1)\n                    initial=clinical_hashes()\n                    seen=set()\n                    for i in range(21):\n                        tag=\"CB05_RDV_\"+str(i)\n                        before=counts();writes.clear();blocked.clear()\n                        draft.fill(f\"Prépare un RDV le {day.isoformat()} à 10h pour Mme Benali contrôle\")\n                        start=time.perf_counter_ns()\n                        with page.expect_response(lambda r:urlsplit(r.url).path==\"/api/bot/guided/prepare-appointment\" and r.request.method==\"POST\",timeout=60000) as event:\n                            submit.click()\n                        res=event.value\n                        need(res.status==200,tag+\"_HTTP\")\n                        data=res.json();aid=data[\"preparation_id\"]\n                        expect(panel.get_by_text(\"Préparation vérifiée · non exécutée\",exact=True)).to_be_visible()\n                        expect(confirm).to_be_disabled()\n                        ms=(time.perf_counter_ns()-start)/1e6\n                        need(data[\"status\"]==\"prepared\" and data[\"executable\"] is False and aid not in seen and counts()==(before[0],before[1]+1,before[2]),tag+\"_NO_EXECUTION\")\n                        seen.add(aid)\n                        with oracle_session() as db:\n                            row=db.get(models.BotPendingAction,aid)\n                            need(row.status==\"prepared\" and row.user_id==owner_id and row.employer_id==owner_id and \"_cb03_receipt\" not in row.params_json,tag+\"_DURABLE_PREPARED\")\n                        path=\"/api/bot/guided/actions/\"+aid+\"/cancel\"\n                        cancel_message=panel.get_by_text(\"Crown Bot : Proposition annulée par le serveur. Aucune exécution clinique.\",exact=True)\n                        previous_cancel_count=cancel_message.count()\n                        with page.expect_response(lambda r:urlsplit(r.url).path==path and r.request.method==\"POST\",timeout=60000) as event:\n                            panel.get_by_role(\"button\",name=\"Abandonner sans exécuter\").click()\n                        need(event.value.status==200 and event.value.json()[\"status\"]==\"cancelled\",tag+\"_CANCEL\")\n                        expect(cancel_message).to_have_count(previous_cancel_count+1)\n                        expect(cancel_message.nth(previous_cancel_count)).to_be_visible()\n                        expect(draft).to_be_enabled()\n                        expect(draft).to_have_value(\"\")\n                        expect(confirm).to_have_count(0)\n                        with oracle_session() as db:\n                            row=db.get(models.BotPendingAction,aid)\n                            need(row.status==\"cancelled\" and \"_cb03_receipt\" not in row.params_json and db.query(models.AuditLog).filter_by(action=\"CB03_ACTION_CANCELLED\",resource_id=aid).count()==1,tag+\"_DURABLE_CANCEL\")\n                        need(counts()==(before[0],before[1]+1,before[2]) and clinical_hashes()==initial,tag+\"_CLINICAL_HASH_UNCHANGED\")\n                        relevant=[x for x in writes if x[1].startswith(\"/api/bot/\")]\n                        need(relevant==[(\"POST\",\"/api/bot/guided/prepare-appointment\"),(\"POST\",path)] and not any(x[1].startswith(\"/api/bot/\") for x in blocked) and not errors,tag+\"_EXACT_HTTP_NO_PAGEERROR\")\n                        report[\"cb05Rdv\"][\"samples\"].append({\"trial\":i,\"phase\":\"first\" if i==0 else \"warm\",\"proposal_ms\":ms})\n                        checkpoint()\n                    values=sorted(s[\"proposal_ms\"] for s in report[\"cb05Rdv\"][\"samples\"] if s[\"phase\"]==\"warm\")\n                    need(len(values)==20 and all(math.isfinite(v) and v>0 for v in values),\"CB05_RDV_20_VALID\")\n                    p95=values[math.ceil(.95*len(values))-1]\n                    report[\"cb05Rdv\"][\"warm\"]={\"n\":20,\"p50\":statistics.median(values),\"p95\":p95,\"max\":max(values),\"historical_target_ms\":3000,\"within_target\":p95<=3000}\n                    print(\"CB05_RDV_BASELINE \"+json.dumps(report[\"cb05Rdv\"][\"warm\"],sort_keys=True),flush=True)\n                    ctx.close()\n                finally:\n                    browser.close()\n        finally:\n            vite.terminate()\n            try:vite.wait(timeout=10)\n            except subprocess.TimeoutExpired:vite.kill();vite.wait(timeout=10)\n    need(report.get(\"apiStopped\") is True,\"CB05_RDV_API_STOPPED\")\n    need(len({c[\"label\"] for c in report[\"checks\"]})==len(report[\"checks\"]),\"CB05_RDV_UNIQUE_LABELS\")\n    report[\"verdict\"]=\"GREEN\"\nfinally:\n    for n in flags:setattr(settings,n,False)\n    engine.dispose()\n    report[\"flagsRestored\"]=all(getattr(settings,n) is False for n in flags)\n    checkpoint()\n"
+          ast.parse(src)
+          p.write_text(src)
+          assert subprocess.check_output(["git","diff","--name-only"],text=True).splitlines()==[str(p)]
+          print("CB05_RDV_INSTRUMENTATION_PASS")
+          PY
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple 'playwright==1.61.0'
+          python -m pip check
+          test -n "$(command -v google-chrome || command -v chromium)"
+          (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Dedicated disposable DB and proposal-only HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb03-race.XXXXXXXX")
+          ns="cb03-race-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB' || lab_rc=$?
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb03_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb03_race_lab
+            export DATABASE_URL="postgresql://cb03_lab:$PGPASSWORD@127.0.0.1:5432/cb03_race_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          timeout --signal=TERM --kill-after=15s 1000s "$DC_PYTHON" -B -m lab.cb03_g5_01_http
+          LAB
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb03-race-report.json"; fi
+          if test -d "$lab/browser-evidence"; then
+            mkdir -p "$RUNNER_TEMP/cb03-browser-evidence"
+            find "$lab/browser-evidence" -maxdepth 1 -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/cb03-browser-evidence/" \;
+          fi
+          exit "$lab_rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb05-j1-rdv-r2-${{ matrix.db }}
+          path: |
+            ${{ runner.temp }}/cb03-race-report.json
+          if-no-files-found: error
