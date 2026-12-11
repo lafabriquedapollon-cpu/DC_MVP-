@@ -1,0 +1,75 @@
+name: CB04 cumulative backup source export
+on:
+  push:
+    branches: [qualification/cb04-backup-20261211]
+    paths: ['.github/workflows/cb04-backup-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f2829064404e3703201f38ecfa7d5038b447bd8e
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify immutable source and export checked delta only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, zipfile
+          base = '7913e67d0f2f8f303965111e26682eaa4df5ab33'
+          head = 'f2829064404e3703201f38ecfa7d5038b447bd8e'
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          assert git('rev-parse','HEAD').decode().strip() == head
+          assert git('rev-parse',base+'^{tree}').decode().strip() == '49b9b84776cf2e8c5f22b82ffe59adb6d6e29af6'
+          assert git('rev-parse',head+'^{tree}').decode().strip() == '2c4d09ca9cc67f719404c875877b9fbbca82f5f6'
+          subprocess.check_call(['git','merge-base','--is-ancestor',base,head])
+          def tree(ref):
+              out = {}
+              for entry in git('ls-tree','-rz',ref).split(b'\0'):
+                  if not entry: continue
+                  info, path = entry.split(b'\t',1)
+                  mode, typ, sha = info.decode().split()
+                  name = path.decode('utf-8')
+                  assert typ == 'blob' and mode in ('100644','100755'), 'unsupported tree entry'
+                  assert not pathlib.PurePosixPath(name).is_absolute() and '..' not in pathlib.PurePosixPath(name).parts
+                  out[name] = (mode,sha)
+              return out
+          old, new = tree(base), tree(head)
+          changed = sorted(k for k in new if old.get(k)!=new[k])
+          removed = sorted(set(old)-set(new))
+          assert len(changed)+len(removed)==254
+          assert len(new)==1839
+          print('EXACT_DELTA_SCOPE_PASS',len(old),len(new),len(changed),len(removed))
+          prohibited = re.compile(r'(?i)(?:^|/)(?:\.env(?:\..*)?|id_rsa|id_ed25519|credentials\.json|service[-_]?account[^/]*\.json|[^/]+\.(?:db|sqlite|sqlite3|sqlcipher|pem|p12|pfx|key|dcm|dicom))$')
+          signatures = [rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----',rb'gh[pousr]_[A-Za-z0-9]{30,}',rb'github_pat_[A-Za-z0-9_]{40,}',rb'AKIA[A-Z0-9]{16}',rb'AIza[0-9A-Za-z_-]{35}',rb'xox[baprs]-[A-Za-z0-9-]{15,}',rb'sk-(?:proj-)?[A-Za-z0-9_-]{30,}']
+          records=[]; payload={}
+          for name in changed:
+              if prohibited.search(name) and not name.endswith(('.env.example','.env.sample','.env.template')):
+                  raise SystemExit('Forbidden path category in changed source; no artifact')
+              mode, sha = new[name]
+              b = git('cat-file','blob',sha)
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==sha
+              if any(re.search(p,b) for p in signatures):
+                  raise SystemExit('Potential credential signature in changed source; no artifact')
+              records.append(dict(path=name,mode=mode,git_blob=sha,bytes=len(b),sha256=hashlib.sha256(b).hexdigest()))
+              payload[name]=b
+          manifest=dict(format=1,base=base,base_tree='49b9b84776cf2e8c5f22b82ffe59adb6d6e29af6',head=head,tree='2c4d09ca9cc67f719404c875877b9fbbca82f5f6',removed=removed,changed=records,full_tree=[dict(path=n,mode=m,git_blob=s) for n,(m,s) in sorted(new.items())],scan='tracked changed source only; prohibited paths and bounded credential signature scan; no clinical fixtures from outside repository')
+          dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'cb04-source-delta.zip'
+          with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:
+              z.writestr('DELTA_MANIFEST.json',json.dumps(manifest,sort_keys=True,indent=2))
+              for name,b in payload.items(): z.writestr('source/'+name,b)
+          with zipfile.ZipFile(dest) as z: assert z.testzip() is None
+          print('SOURCE_DELTA_EXPORT_PASS',len(records),len(removed),hashlib.sha256(dest.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb04-exact-source-delta
+          path: ${{ runner.temp }}/cb04-source-delta.zip
+          if-no-files-found: error
+          retention-days: 1
