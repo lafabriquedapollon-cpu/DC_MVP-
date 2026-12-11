@@ -37,7 +37,7 @@ jobs:
           test "$(git hash-object frontend/src/components/Layout/patientDossierResponsive.css)" = "4b3d0be3f02fd78962acf1c1b72ec0c0dc96db55"
           test "$(git hash-object frontend/src/components/mobile/OfflineQueueViewer.tsx)" = "84fd3152b3a9fc1f889ce6dbb866c39ab17a5b33"
           test "$(git hash-object frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx)" = "4395baa019bf23b28e645455c2cbb6399f654cea"
-          test "$(git diff --name-only f2829064404e3703201f38ecfa7d5038b447bd8e HEAD 'frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx' '.github/workflows/cb05-j2-cb01-cb02-ux.yml' | sort)" = "$(printf '%s\n' '.github/workflows/cb05-j2-cb03-ux.yml' 'frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx' 'frontend/src/App.tsx' 'frontend/src/components/Layout/MainLayout.tsx' 'frontend/src/components/Layout/patientDossierResponsive.css' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' | sort)"
+          test "$(git diff --name-only f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cb05-j2-cb03-ux.yml' 'frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx' 'frontend/src/App.tsx' 'frontend/src/components/Layout/MainLayout.tsx' 'frontend/src/components/Layout/patientDossierResponsive.css' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' 'frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx' '.github/workflows/cb05-j2-cb01-cb02-ux.yml' | sort)"
           python - <<'PY'
           from pathlib import Path
           import subprocess, ast
