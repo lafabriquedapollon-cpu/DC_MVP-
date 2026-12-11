@@ -1,0 +1,80 @@
+name: LOT05 J6 integrated Windows R2
+on:
+  push:
+    branches: [qualification/lot05-j6-01a-20261211]
+    paths: [.github/workflows/lot05-j6-integrated-windows-r2.yml]
+permissions:
+  contents: read
+jobs:
+  native-windows:
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5ff08e25a5b1500d75f82ee5c7028a689539b5b8
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exact immutable source and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "5ff08e25a5b1500d75f82ee5c7028a689539b5b8"
+          test "$(git rev-parse HEAD^)" = a12690ee14a4059e0bfa43e6af0e35d15223c0ce
+          test "$(git rev-parse HEAD:backend/services/guided_restore.py)" = 18fe8ad142dfa11b79abc6cd1a2ac524e002c0a0
+          echo J6_PRODUCT_HEAD_PASS
+          python -B - <<'PY'
+          from pathlib import Path
+          import subprocess
+          p = Path("backend/services/guided_restore.py")
+          canonical = subprocess.check_output(["git", "cat-file", "blob", "18fe8ad142dfa11b79abc6cd1a2ac524e002c0a0"])
+          raw = p.read_bytes()
+          if raw == canonical:
+              print("J6_EOL_ALREADY_CANONICAL_PASS")
+          elif raw.replace(b"\r\n", b"\n") == canonical:
+              p.write_bytes(canonical)
+              print("J6_CRLF_NORMALIZED_PASS")
+          else:
+              raise SystemExit("J6_CHECKOUT_BYTES_MISMATCH")
+          assert p.read_bytes() == canonical
+          PY
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = 18fe8ad142dfa11b79abc6cd1a2ac524e002c0a0
+          echo J6_PRODUCT_RAW_BLOB_PASS
+          test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
+          test -z "$(git diff --name-only)"
+          echo J6_PRODUCT_SCOPE_PASS
+      - name: Windows isolated venv and integrated product diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-j601-venv-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $venv 'Scripts\python.exe'
+            & $py -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_RUNTIME_FAILED' }
+            & $py -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            & $py -c "import subprocess,sys; subprocess.run([sys.executable,'-B','-m','lab.lot05_j6_mp_native'],check=True,timeout=240)"
+            if ($LASTEXITCODE -ne 0) { throw 'J6_MP_NATIVE_FAILED' }
+            & $py -B -m lab.lot05_j601_cancel_after
+            if ($LASTEXITCODE -ne 0) { throw 'J601_AFTER_FAILED' }
+            if (git diff --name-only) { throw 'UNEXPECTED_DELTA' }
+          } finally {
+            if ((Split-Path -Parent $venv) -ne $env:RUNNER_TEMP -or (Split-Path -Leaf $venv) -notmatch '^dc-j601-venv-[a-f0-9]{32}$') { throw 'UNSAFE_CLEANUP' }
+            if (Test-Path -LiteralPath $venv) { Remove-Item -LiteralPath $venv -Recurse -Force }
+            if (Test-Path -LiteralPath $venv) { throw 'CLEANUP_FAILED' }
+            Write-Output J601_VENV_CLEANUP_PASS
+          }
