@@ -203,11 +203,11 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
         data-cb01-workspace-shell
         className={`relative z-10 flex flex-1 min-h-0 min-w-0 ${showWorkspaceDock && isBotOpen && !isCommandCabinetLab ? 'flex-col' : 'flex-row'}`}
       >
-      <div className="flex-1 flex flex-col relative z-10 overflow-hidden min-w-0 min-h-0">
+      <div data-cb05-compact-notice-shell={showCompactNoticeSidecar && isBotOpen || undefined} className="flex-1 flex flex-col relative z-10 overflow-hidden min-w-0 min-h-0">
         <LicenseBanner />
         <button
           onClick={() => setIsSidebarOpen(true)}
-          className="lg:hidden fixed top-5 left-4 z-[9998] p-2 rounded-xl bg-card-bg border border-border-main shadow-elite text-text-main hover:text-primary hover:bg-primary/5 transition-all"
+          className={`lg:hidden fixed top-5 ${showCompactNoticeSidecar && isBotOpen ? 'left-1' : 'left-4'} z-[9998] p-2 rounded-xl bg-card-bg border border-border-main shadow-elite text-text-main hover:text-primary hover:bg-primary/5 transition-all`}
           aria-label="Menu"
         >
           <Menu size={22} />
