@@ -1,0 +1,66 @@
+name: CB05 J4 postmerge exact tree and recovery delta
+on:
+  push:
+    branches: [qualification/cb05-convergence-20261211]
+    paths:
+      - '.github/workflows/cb05-j4-postmerge-export.yml'
+permissions:
+  contents: read
+jobs:
+  exact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 89249d04f65257c5b9ff14698c3cf2fc0840aade
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify postmerge exact tree and export only five approved source paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "89249d04f65257c5b9ff14698c3cf2fc0840aade"
+          test "$(git rev-parse HEAD^)" = "af22ee2939980f99510c84981ab88ef414300c40"
+          test "$(git rev-parse HEAD^{tree})" = "d9523ac3400ebf4de8dcca366e669d47cd04d921"
+          test "$(git rev-parse d1cf6f875d8ec630f76c0f479b13e27d53012424^{tree})" = "$(git rev-parse HEAD^{tree})"
+          git diff --exit-code d1cf6f875d8ec630f76c0f479b13e27d53012424 HEAD
+          echo CB05_POSTMERGE_EXACT_TREE_PASS
+          python - <<'PY'
+          import hashlib, json, pathlib, subprocess, re
+          def git(*args):
+              return subprocess.check_output(["git",*args])
+          base="af22ee2939980f99510c84981ab88ef414300c40"
+          head="89249d04f65257c5b9ff14698c3cf2fc0840aade"
+          candidate="d1cf6f875d8ec630f76c0f479b13e27d53012424"
+          paths=sorted([
+              "frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx",
+              "frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx",
+              "frontend/src/components/CrownBot/CrownBotWorkflowPreview.tsx",
+              "frontend/src/components/Layout/MainLayout.tsx",
+              "frontend/src/components/Layout/patientDossierResponsive.css",
+          ])
+          assert sorted(git("diff","--name-only",base,head).decode().splitlines())==paths
+          root=pathlib.Path("cb05-postmerge-export")
+          root.mkdir()
+          entries=[]
+          for p in paths:
+              data=git("show",head+":"+p)
+              blob=git("rev-parse",head+":"+p).decode().strip()
+              assert blob==git("rev-parse",candidate+":"+p).decode().strip()
+              assert hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==blob
+              assert not re.search(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[A-Z0-9]{16}',data)
+              dest=root/"files"/p
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              dest.write_bytes(data)
+              entries.append(dict(path=p,blob=blob,sha256=hashlib.sha256(data).hexdigest(),size=len(data),mode="100644"))
+          tree=git("ls-tree","-r","-z",head)
+          (root/"tree.ls-tree").write_bytes(tree)
+          (root/"manifest.json").write_text(json.dumps(dict(base=base,head=head,candidate=candidate,tree=git("rev-parse",head+"^{tree}").decode().strip(),entries=entries),indent=2)+"\n")
+          print("CB05_POSTMERGE_EXPORT_5_OF_5_PASS")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb05-postmerge-export
+          path: cb05-postmerge-export/
+          if-no-files-found: error
