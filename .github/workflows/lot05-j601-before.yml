@@ -1,0 +1,76 @@
+name: LOT05 J6-01A BEFORE diagnostics (LAB)
+on:
+  push:
+    branches: [qualification/lot05-j6-01a-20261211]
+    paths:
+      - .github/workflows/lot05-j601-before.yml
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exact BEFORE product blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = bdf50e24024fb45c68847d36ce0d7278725fe087
+      - name: Install locked dependencies
+        run: npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
+      - name: Run actual component with synthetic HTTP responses
+        working-directory: frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e j601-before.config.mts
+          trap 'rm -f j601-before.config.mts' EXIT
+          printf '%s\n' "import {defineConfig} from 'vitest/config'; export default defineConfig({test:{environment:'jsdom',include:['src/features/admin/Settings/tabs/SecurityTab.j601.test.tsx']}});" > j601-before.config.mts
+          sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- "$2" node_modules/vitest/vitest.mjs run --config j601-before.config.mts' _ "$USER" "$(command -v node)"
+          git diff --exit-code
+  cancel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      ENVIRONMENT: e2e_install_rehearsal
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exact BEFORE product blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object backend/services/guided_restore.py)" = c378bf87ec4ab98dddfe955001718eee6195ec63
+          test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
+      - name: Install established LAB dependencies
+        shell: bash
+        run: |
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir -r backend/requirements.txt
+          python -m pip check
+      - name: Synthetic cancel diagnostic (Linux isolated)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- env -i PATH="$2" GITHUB_ACTIONS=true RUNNER_TEMP="$3" ENVIRONMENT=e2e_install_rehearsal "$4" -B -m lab.lot05_j601_cancel_diagnostic' _ "$USER" "$PATH" "$RUNNER_TEMP" "$(command -v python)"
+      - name: Synthetic cancel diagnostic (Windows)
+        if: runner.os == 'Windows'
+        run: python -B -m lab.lot05_j601_cancel_diagnostic

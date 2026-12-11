@@ -1,0 +1,156 @@
+name: LOT05 J6 profile nullable contract
+on:
+  push:
+    branches: [qualification/lot05-j6-01a-20261211]
+    paths: [.github/workflows/lot05-j6-profile-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  profile-null-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify integrated product blobs without patching
+        shell: bash
+        env:
+          ENVIRONMENT: e2e_install_rehearsal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
+          test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
+          test "$(git rev-parse HEAD^)" = dfaca1dbba068d6f696072d62513e31b570c8e70
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-convergence.yml .github/workflows/lot05-j6-profile-diagnostic.yml)"
+          git grep -n 'PraticienProfileOut' -- backend
+          echo J6_PROFILE_EXACT_BASE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j601http.XXXXXXXX")
+          ns="dc-j601http-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          cat > "$DC_LAB_ROOT/profile-diagnostic.py" <<'PY'
+          import os
+          from pathlib import Path
+          from lab.lot05_j24_http import seed, clinical_snapshot
+          from backend.scripts.ci_v15_lot04_j4_http import server, headers
+          from backend import database, models, schemas
+          from backend.main import app
+          from backend.config import settings
+          from backend.core.runtime_safety import assert_runtime_startup_allowed, REHEARSAL_MIGRATION_ONLY
+          from backend.core.schema_runtime import assert_database_at_current_head
+          from backend.services.guided_restore import GuidedRestoreService as S
+          lab = Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+          assert os.environ["GITHUB_ACTIONS"] == "true"
+          assert lab.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          assert settings.DATABASE_URL == f"sqlite:///{lab / 'fresh-rehearsal.db'}"
+          assert assert_runtime_startup_allowed(settings) == REHEARSAL_MIGRATION_ONLY
+          assert database.engine.dialect.driver == "pysqlcipher" and not app.dependency_overrides
+          assert_database_at_current_head(database.engine)
+          assert S.runtime_apply_supported() is False
+          route = "/api/admin/cabinet/me"
+          assert {(method, r.path) for r in app.routes if getattr(r, "response_model", None) is schemas.PraticienProfileOut for method in r.methods} == {("GET",route),("PUT",route)}
+          password, stations, _ = seed()
+          with database.SessionLocal() as db:
+              owner = db.query(models.User).filter_by(email="j24-owner@example.com").one()
+              other = db.query(models.User).filter_by(email="j24-other@example.com").one()
+              assert owner.nom_complet is None and other.nom_complet is None
+              other.nom_complet = "J6 OTHER SYNTHETIC"
+              db.commit()
+              ids = (owner.id, other.id)
+          before = clinical_snapshot()
+          def mark(label):
+              print("J6_PROFILE_CONTRACT_"+label+"_PASS",flush=True)
+          with server() as client:
+              auth = {}
+              for label in ("owner","other","staff"):
+                  email = f"j24-{label}@example.com"
+                  login = client.post("/api/auth/login",data={"username":email,"password":password})
+                  assert login.status_code == 200
+                  auth[label] = headers(login.json()["access_token"],stations["j24-owner@example.com" if label=="staff" else email])
+                  client.cookies.clear()
+              def profile(res, name):
+                  assert res.status_code == 200, res.status_code
+                  body = res.json()
+                  assert "nom_complet" in body and "nom" in body
+                  assert body["nom_complet"] == name and body["nom"] == name
+                  assert body["nom_cabinet"] == "J24 SYNTHETIC"
+              profile(client.get(route,headers=auth["owner"]),None)
+              mark("NULL_GET")
+              profile(client.put(route,headers=auth["owner"],json={"nom":"J6 SYNTHETIC PROFILE"}),"J6 SYNTHETIC PROFILE")
+              profile(client.get(route,headers=auth["owner"]),"J6 SYNTHETIC PROFILE")
+              mark("NAMED_PUT_GET")
+              profile(client.get(route,headers=auth["other"]),"J6 OTHER SYNTHETIC")
+              profile(client.get(route,headers=auth["staff"]),"J6 SYNTHETIC PROFILE")
+              mark("TENANT_READ")
+              assert client.put(route,headers=auth["staff"],json={"nom":"DENIED"}).status_code == 403
+              for method in ("GET","PUT"):
+                  kw = {"json":{"nom":"DENIED"}} if method=="PUT" else {}
+                  assert client.request(method,route,headers=headers(None,stations["j24-owner@example.com"]),**kw).status_code == 401
+              profile(client.get(route,headers=auth["owner"]),"J6 SYNTHETIC PROFILE")
+              mark("AUTH_RBAC")
+              profile(client.put(route,headers=auth["owner"],json={"nom":None}),None)
+              profile(client.get(route,headers=auth["owner"]),None)
+              profile(client.get(route,headers=auth["other"]),"J6 OTHER SYNTHETIC")
+              mark("NULL_PUT_GET")
+          with database.SessionLocal() as db:
+              assert db.get(models.User,ids[0]).nom_complet is None
+              assert db.get(models.User,ids[1]).nom_complet == "J6 OTHER SYNTHETIC"
+          after = clinical_snapshot()
+          assert all(after[k]==before[k] for k in before if k!="users")
+          mark("PERSISTENCE_INTEGRITY")
+          database.engine.dispose()
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/profile-diagnostic.py" | tee "$DC_LAB_ROOT/profile.log"
+          test "$(grep -c '^J6_PROFILE_CONTRACT_.*_PASS$' "$DC_LAB_ROOT/profile.log")" -eq 6
+          test -z "$(git diff --name-only)"
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
+          echo J6_PROFILE_CONTRACT_6_OF_6_PASS
+          LAB

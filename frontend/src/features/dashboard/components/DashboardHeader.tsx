@@ -77,7 +77,7 @@ export const DashboardHeader = ({
   return (
     <motion.header variants={dashboardItemVariants} className="relative flex flex-col md:flex-row md:items-end justify-between gap-6">
       <div>
-        <h1 className="text-4xl font-black tracking-tight font-outfit text-primary">Bonjour, {displayName}</h1>
+        <h1 className="text-4xl font-black tracking-tight font-outfit text-primary dark:text-text-main">Bonjour, {displayName}</h1>
         <div className="flex items-center gap-3 mt-3 bg-card-bg/60 backdrop-blur-md px-4 py-2 rounded-elite-sm border border-border-main w-fit">
           <Calendar size={16} className="text-primary" aria-hidden="true" />
           <p className="text-text-muted font-bold text-sm">{dateLabel}</p>

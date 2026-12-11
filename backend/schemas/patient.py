@@ -4,7 +4,7 @@ from typing import Optional, Dict, Union, List
 
 
 class PraticienProfileOut(BaseModel):
-    nom_complet: str
+    nom_complet: Optional[str]
     nom: Optional[str] = None
     # Authenticated, tenant-scoped clinic branding (never infer from localStorage).
     nom_cabinet: Optional[str] = None

@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Sidebar } from '../Sidebar';
 import { Header } from '../Header';
 import { LicenseBanner } from '../LicenseBanner';
-import { OfflineQueueClinicalSlot } from '../mobile/OfflineQueueViewer';
+import { OfflineQueueClinicalSlot, usesCabinetNoticeFlow } from '../mobile/OfflineQueueViewer';
 import { Toaster } from 'react-hot-toast';
 import { useEliteStore } from '../../stores/useEliteStore';
 import { useSettingsStore } from '../../features/admin/Settings/hooks/useSettingsStore';
@@ -168,6 +168,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
     && new URLSearchParams(location.search).get('tab') === 'admin';
   const isClinicalDossier = /^\/patients\/\d+\/?$/.test(location.pathname)
     && new URLSearchParams(location.search).get('tab') === 'clinical';
+  const isCabinetNoticeFlow = usesCabinetNoticeFlow(location.pathname);
   const showPractitionerContext = ['/dashboard', '/agenda', '/settings'].includes(location.pathname);
 
   React.useEffect(() => {
@@ -204,10 +205,10 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           onToggleCrownBot={isPatientRoute ? () => setIsBotOpen(value => !value) : undefined}
         />
         <VoluntaryTutorialPanel />
-        <div className="dc-clinical-scroll-frame" data-clinical-flow={isClinicalDossier || undefined} data-document-flow={isDocumentStudio || undefined}>
-        {isClinicalDossier && <OfflineQueueClinicalSlot />}
-        {(isClinicalDossier || isDocumentStudio) && (
-          <section aria-label={isClinicalDossier ? "Notifications cliniques" : "Notifications documentaires"} data-clinical-toast-slot={isClinicalDossier || undefined} data-document-toast-slot={isDocumentStudio || undefined} tabIndex={0} className="dc-clinical-toast-slot shrink-0 min-w-0 overflow-y-auto px-3 sm:px-4 lg:px-8">
+        <div className="dc-clinical-scroll-frame" data-clinical-flow={isClinicalDossier || undefined} data-document-flow={isDocumentStudio || undefined} data-cabinet-notice-flow={isCabinetNoticeFlow || undefined}>
+        {(isClinicalDossier || (isCabinetNoticeFlow && !(location.pathname.toLowerCase().replace(/\/+$/, '') === '/dashboard' && import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true'))) && <OfflineQueueClinicalSlot />}
+        {(isClinicalDossier || isDocumentStudio || isCabinetNoticeFlow) && (
+          <section aria-label={isClinicalDossier ? "Notifications cliniques" : isDocumentStudio ? "Notifications documentaires" : "Notifications du cabinet"} data-cabinet-toast-slot={isCabinetNoticeFlow || undefined} data-clinical-toast-slot={isClinicalDossier || undefined} data-document-toast-slot={isDocumentStudio || undefined} tabIndex={0} className="dc-clinical-toast-slot shrink-0 min-w-0 overflow-y-auto px-3 sm:px-4 lg:px-8">
             <Toaster containerClassName="dc-clinical-toast-position" position="top-center"
               containerStyle={{ position: 'relative', inset: 'auto', zIndex: 0 }}
               toastOptions={{ style: { borderRadius: '16px', fontWeight: 700, fontSize: '13px', maxWidth: '100%', overflowWrap: 'anywhere' }, success: { duration: 3000 }, error: { duration: 5000 } }} />

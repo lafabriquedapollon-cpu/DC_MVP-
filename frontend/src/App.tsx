@@ -86,7 +86,7 @@ const ContextualToaster = () => {
   const patientDetailCompact = /^\/patients\/\d+(?:\/|$)/.test(location.pathname) && compactViewport;
 
   // Public wall must never inherit staff/application transient chrome.
-  if (location.pathname === '/station/wall') return null;
+  if (location.pathname === '/station/wall' || usesCabinetNoticeFlow(location.pathname)) return null;
   // The clinical and document shells own their single in-flow notification region.
   const patientTab = new URLSearchParams(location.search).get('tab');
   if ((/^\/patients\/\d+\/?$/.test(location.pathname) && patientTab === 'clinical')
@@ -409,7 +409,7 @@ const SmartRootRouter = () => {
 // APP PRINCIPAL
 // =============================================================================
 
-import { OfflineQueueViewer, OfflineQueueReviewProvider } from './components/mobile/OfflineQueueViewer';
+import { OfflineQueueViewer, OfflineQueueReviewProvider, usesCabinetNoticeFlow } from './components/mobile/OfflineQueueViewer';
 
 function App({router}: {router?: ReturnType<typeof createBrowserRouter>} = {}) {
   const [, setAnimatedBg] = useState(() => safeStorage.get('app_background_animated') === 'true');

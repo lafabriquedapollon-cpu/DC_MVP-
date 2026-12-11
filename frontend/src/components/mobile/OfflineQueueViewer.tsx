@@ -144,6 +144,10 @@ const PublicConnectionNotice: React.FC = () => {
     Réseau signalé hors ligne. Le serveur local peut rester accessible.
   </div> : null;
 };
+// Sensitive cabinet surfaces share the same reserved notice flow as clinical routes.
+export const usesCabinetNoticeFlow = (path: string): boolean =>
+  ['/settings', '/dashboard', '/cabinet'].includes(path.toLowerCase().replace(/\/+$/, '') || '/');
+
 export const OfflineQueueViewer: React.FC = () => {
   const location = useLocation();
   const placement = useContext(ReviewQueueContext);
@@ -160,6 +164,9 @@ export const OfflineQueueViewer: React.FC = () => {
       : placement?.dashboardTarget?.isConnected ? placement.dashboardTarget : null;
     return target ? createPortal(<OfflineQueueViewerContent key="cb04-inline" compactable inline clinical briefing={target === placement?.briefingTarget} />, target) : null;
   }
+  if (usesCabinetNoticeFlow(pathname)) return placement?.clinicalTarget?.isConnected
+    ? createPortal(<OfflineQueueViewerContent key="cabinet-inline" compactable inline clinical />, placement.clinicalTarget)
+    : null;
   const patientRoute = /^\/patients\/\d+$/.test(pathname);
   const tab = new URLSearchParams(location.search).get('tab');
   const clinicalRoute = patientRoute && tab === 'clinical';
