@@ -250,5 +250,196 @@ class DenialTests(unittest.TestCase):
                 b.preflight_lab(b"not an image")
 
 
+class TpmWitness:
+    """Reuse the existing disposable swtpm adapter, not physical TPM.
+    SQLCipher append-only fixture and TPM extend commitment; one writer only.
+    No native authorization or production storage provisioned.
+    """
+    def __init__(self, root):
+        import json
+        self.json = json
+        sys.path.insert(0,str(ROOT))
+        from scripts.ci_j5_02c_tpm_anchor_lab import Emulator
+        self.root = root
+        self.path = root / "tpm-ledger.db"
+        self.key = secrets.token_hex(32)
+        tpm_root = root / "tpm-fixture"
+        tpm_root.mkdir()
+        self.tpm = Emulator(tpm_root)
+        try:
+            self.tpm.define()
+            with closing(self.open()) as db:
+                db.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL, epoch INTEGER NOT NULL)")
+                db.commit()
+            self.append("genesis",{"fixture":"b06"},genesis=True)
+        except BaseException:
+            self.tpm.close()
+            raise
+
+    def open(self):
+        db = cipher.connect(str(self.path))
+        db.execute("PRAGMA key = \"x'%s'\"" % self.key)
+        if not db.execute("PRAGMA cipher_version").fetchone():
+            db.close()
+            raise RuntimeError("SQLCipher required")
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def canon(self, value):
+        return self.json.dumps(value, sort_keys=True,separators=(",",":"),ensure_ascii=True)
+
+    def event_digest(self, seq, kind, body, previous_digest, epoch):
+        return hashlib.sha256(self.canon(["B06/LAB/event/v1",seq,kind,body,
+                    previous_digest,epoch]).encode("ascii")).hexdigest()
+
+    def state(self):
+        with closing(self.open()) as db:
+            rows=db.execute("SELECT seq,kind,body,digest,anchor,epoch FROM events ORDER BY seq").fetchall()
+        prev_digest=prev_anchor="0"*64
+        for expected,row in enumerate(rows,1):
+            seq,kind,body,digest,anchor,epoch=row
+            if (seq != expected or epoch != 1 or
+                digest != self.event_digest(seq,kind,body,prev_digest,epoch) or
+                anchor != b.next_anchor(prev_anchor,seq,digest,epoch)):
+                raise ValueError("B06_LAB_LEDGER_INTEGRITY")
+            prev_digest,prev_anchor=digest,anchor
+        if not rows or self.tpm.read().hex()!=prev_anchor:
+            raise ValueError("B06_LAB_ANCHOR_MISMATCH")
+        return rows[-1]
+
+    def append(self,kind,body,*,genesis=False,extend=True):
+        if genesis:
+            seq,previous_digest,previous_anchor=1,"0"*64,"0"*64
+        else:
+            seq0,_,_,previous_digest,previous_anchor,_=self.state()
+            seq=seq0+1
+        body=self.canon(body)
+        epoch=1
+        digest=self.event_digest(seq,kind,body,previous_digest,epoch)
+        expected=b.next_anchor(previous_anchor,seq,digest,epoch)
+        with closing(self.open()) as db:
+            db.execute("INSERT INTO events VALUES(?,?,?,?,?,?)",(seq,kind,body,digest,expected,epoch))
+            db.commit()
+        if not extend:
+            return None
+        # Independent reconstruction of the protocol's extend payload.
+        data=self.json.dumps([seq,digest,epoch],separators=(",",":")).encode("ascii")
+        commitment=hashlib.sha256(b"DC/B06/DENIAL/LAB/v1\x00"+data).digest()
+        actual=self.tpm.extend(commitment).hex()
+        if actual!=expected or self.state()[4]!=actual:
+            raise ValueError("B06_LAB_EXTEND_READBACK")
+        return seq,digest,previous_anchor,actual
+
+    def issue(self,ctx):
+        seq,digest,prev,anchor=self.append("denial",dataclasses.asdict(ctx))
+        return b.Receipt(ctx,1,seq,100,130,digest,prev,anchor)
+
+    def consume(self,r):
+        seq,kind,body,digest,anchor,epoch=self.state()
+        if kind!="denial" or body!=self.canon(dataclasses.asdict(r.context)):
+            return False
+        if not b.checkpoint_matches(r,ledger_sequence=seq,ledger_digest=digest,
+                                    observed_anchor=anchor,policy_epoch=epoch):
+            return False
+        # Nonce consumption itself is anchored BEFORE acceptance; a rollback
+        # of the consumed row cannot recover the earlier TPM state.
+        self.append("consumed",dataclasses.asdict(r.context))
+        return True
+
+
+class TpmBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(prefix="dc-b06-tpm-")
+        self.addCleanup(tmp.cleanup)
+        self.root=pathlib.Path(tmp.name)
+        self.w=TpmWitness(self.root)
+        self.addCleanup(self.w.tpm.close)
+        self.sk=Ed25519PrivateKey.generate()
+        self.ctx=b.Context(1,2,3,"lab-station","a"*64,"b"*64,"/lab/denial")
+
+    def status(self,r):
+        payload=b.canonical(r)
+        return b.denial_status_lab(self.ctx,payload,self.sk.sign(payload),
+                   public_key=self.sk.public_key(),now=101,
+                   verify_durable_and_consume=self.w.consume)
+
+    def test_tpm_nominal_and_consumption_anchored(self):
+        r=self.w.issue(self.ctx)
+        before=self.w.tpm.read()
+        self.assertEqual(self.status(r),403)
+        self.assertNotEqual(before,self.w.tpm.read())
+        self.assertEqual(self.w.state()[1],"consumed")
+        self.assertEqual(self.status(r),503)
+
+    def test_tpm_restart_and_lost_ack(self):
+        r=self.w.issue(self.ctx)
+        self.assertEqual(self.status(r),403)
+        anchor=self.w.tpm.read()
+        self.w.tpm.stop()
+        self.w.tpm.start()
+        self.assertEqual(self.w.tpm.read(),anchor)
+        self.assertEqual(self.status(r),503)
+
+    def test_tpm_rollback_to_pre_consumption_snapshot(self):
+        r=self.w.issue(self.ctx)
+        old=self.root/"older.db"
+        shutil.copyfile(self.w.path,old)
+        self.assertEqual(self.status(r),403)
+        shutil.copyfile(old,self.w.path)
+        self.assertEqual(self.status(r),503)
+        with self.assertRaises(ValueError):
+            self.w.state()
+
+    def test_tpm_crash_window_ledger_before_anchor(self):
+        r=self.w.issue(self.ctx)
+        self.w.append("consumed",dataclasses.asdict(self.ctx),extend=False)
+        self.assertEqual(self.status(r),503)
+        with self.assertRaises(ValueError):
+            self.w.state()
+
+    def test_tpm_tampered_audit_payload(self):
+        r=self.w.issue(self.ctx)
+        with closing(self.w.open()) as db:
+            db.execute("UPDATE events SET body=? WHERE seq=?",("{}",r.sequence))
+            db.commit()
+        self.assertEqual(self.status(r),503)
+
+
+class LegacySourceRedTests(unittest.TestCase):
+    def test_real_access_control_403_after_audit_commit_failure_red(self):
+        class HTTPException(Exception):
+            def __init__(self,status_code,detail):
+                self.status_code=status_code
+        class DB:
+            rolled_back=False
+            def query(self,*a): return self
+            def filter(self,*a): return self
+            def first(self): return types.SimpleNamespace(employer_id=9)
+            def add(self,*a): pass
+            def commit(self): raise RuntimeError("synthetic audit fault")
+            def rollback(self): self.rolled_back=True
+        backend=types.ModuleType("backend")
+        backend.models=types.SimpleNamespace(Patient=types.SimpleNamespace(id=0),
+                         User=object,AuditLog=lambda **kw:object())
+        services=types.ModuleType("backend.services")
+        fastapi=types.ModuleType("fastapi")
+        fastapi.HTTPException=HTTPException
+        sqlalchemy=types.ModuleType("sqlalchemy")
+        orm=types.ModuleType("sqlalchemy.orm")
+        orm.Session=object
+        with patch.dict(sys.modules,{"backend":backend,"backend.services":services,
+                "fastapi":fastapi,"sqlalchemy":sqlalchemy,"sqlalchemy.orm":orm}):
+            load_source("backend.services.audit_service","backend/services/audit_service.py")
+            access=load_source("b06_legacy_access","backend/utils/access_control.py")
+            db=DB()
+            user=types.SimpleNamespace(id=2,get_employer_id=lambda:1)
+            with self.assertRaises(HTTPException) as caught:
+                access.assert_patient_access(3,user,db)
+            self.assertTrue(db.rolled_back)
+            self.assertEqual(caught.exception.status_code,403)
+            # RED reproduced: historical shared route still not corrected.
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
