@@ -30,6 +30,7 @@ from scripts.j5_owner_broker import (
 )
 
 from scripts.lot06_b06_desktop_lab import DesktopProof
+from scripts.lot06_b06_anchor_lab import Client as AnchorClient,Service as AnchorService
 
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
@@ -50,8 +51,10 @@ def config(path):
     p=pathlib.Path(path)
     require(p.is_absolute() and p.is_file() and not p.is_symlink(),"CONFIG_PATH")
     c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
-    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","context","desktop"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
+    require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","context","desktop","anchor"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
     require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
+    if "desktop" in c:
+        require(type(c["desktop"]) is dict and type(c["anchor"]) is dict,"INTEGRATED_CONFIG")
     require(re.fullmatch(r"\\\\\.\\pipe\\dc-b06-lab-[a-f0-9]{32}",c["pipe"]) is not None,"PIPE_NAME")
     require(sid_text(sid(c["client_sid"]))==c["client_sid"] and
             sid_text(sid(c["service_sid"]))==c["service_sid"] and
@@ -64,10 +67,22 @@ class FixtureAuthority:
     The checkpoint shares the ledger's rollback domain: SEC02 is NOT proven.
     Ephemeral keys are never returned, logged or persisted.
     """
-    def __init__(self,root,context,desktop=None):
+    def __init__(self,root,context,desktop=None,anchor=None):
         self.b=load_boundary()
         self.expected=self.b.Context(**context)
         self.desktop=DesktopProof(self.expected,desktop) if desktop is not None else None
+        self.anchor=AnchorClient(anchor,self.b) if anchor is not None else None
+        require((self.desktop is None)==(self.anchor is None),"ANCHOR_REQUIRED")
+        if self.anchor is not None:
+            require(self.anchor.current()=={"seq":0,"anchor":"0"*64},"ANCHOR_GENESIS")
+            # Prove this service cannot directly read the observer state.
+            try:
+                with (root.parent/"anchor-state"/"anchor.db").open("rb") as f:
+                    f.read(1)
+            except PermissionError:
+                pass
+            else:
+                raise ValueError("ANCHOR_DIRECT_ACCESS")
         require(root.is_dir() and not root.is_symlink(),"STATE_PATH")
         self.path=root/"audit.db"
         self.pub=root/"authority.pub"
@@ -92,14 +107,21 @@ class FixtureAuthority:
     def status(self):
         with closing(self.connect()) as db:
             total,used=db.execute("SELECT COUNT(*),COALESCE(SUM(used),0) FROM audit").fetchone()
-        return {"mode":MODE,"clinical_enabled":False,"audit_count":total,"consumed":used,
-                "independent_anchor":False}
+        result={"mode":MODE,"clinical_enabled":False,"audit_count":total,"consumed":used,
+                "independent_anchor":self.anchor is not None}
+        if self.anchor is not None:
+            seq=self.anchor.current()["seq"]
+            result.update(anchor_scope="OS_LAB_ONLY",anchor_seq=seq,
+                anchor_consistent=(seq==total+used))
+        return result
 
     def issue(self,context):
         b=self.b
         require(type(context) is dict,"CONTEXT_SCHEMA")
         ctx=b.Context(**context)
         require(b._context_valid(ctx) and ctx==self.expected,"POLICY_DENIED")
+        if self.anchor is not None:
+            require(self.anchor.current()=={"seq":0,"anchor":"0"*64},"ANCHOR_NOT_FRESH")
         now=int(time.time())
         event=json.dumps(["B06_LAB_ACCESS_DENIED",dataclasses.asdict(self.expected),1],
                          sort_keys=True,separators=(",",":")).encode("ascii")
@@ -115,12 +137,17 @@ class FixtureAuthority:
         with closing(self.connect()) as db:
             row=db.execute("SELECT payload,digest,anchor,epoch,used FROM audit WHERE seq=1").fetchone()
         require(row==(payload,digest,anchor,1,0),"AUDIT_READBACK")
-        # Sign only after commit and independent connection readback.
+        if self.anchor is not None:
+            require(self.anchor.extend(1,"0"*64,digest,1)=={"seq":1,"anchor":anchor},
+                    "ISSUE_ANCHOR")
+        # Sign only after commit, independent connection readback and LAB observer extension.
         return {"payload":payload.hex(),"signature":self.signer.sign(payload).hex()}
 
     def accept(self,r):
         b=self.b
         payload=b.canonical(r)
+        if self.anchor is not None and self.anchor.current()!={"seq":r.sequence,"anchor":r.anchor}:
+            return False
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT seq,payload,digest,anchor,epoch,used FROM audit WHERE seq=1").fetchone()
@@ -132,7 +159,12 @@ class FixtureAuthority:
             require(cursor.rowcount==1,"NONCE_CAS")
             db.commit()
         with closing(self.connect()) as db:
-            return db.execute("SELECT used FROM audit WHERE seq=1").fetchone()==(1,)
+            if db.execute("SELECT used FROM audit WHERE seq=1").fetchone()!=(1,):
+                return False
+        if self.anchor is not None:
+            digest=hashlib.sha256(b"DC/B06/CONSUMED/LAB/v1\x00"+payload).hexdigest()
+            self.anchor.extend(2,r.anchor,digest,1)
+        return True
 
     def dispatch(self,operation,payload):
         require(type(payload) is dict,"PAYLOAD")
@@ -175,7 +207,7 @@ class Service(win32serviceutil.ServiceFramework):
             require(groups.get(c["service_sid"],0)&4,"SERVICE_SID_REQUIRED")
         finally:
             token.Close()
-        store=FixtureAuthority(root,c["context"],c.get("desktop"))
+        store=FixtureAuthority(root,c["context"],c.get("desktop"),c.get("anchor"))
         h=win32pipe.CreateNamedPipe(c["pipe"],win32pipe.PIPE_ACCESS_DUPLEX|FIRST,
             win32pipe.PIPE_TYPE_MESSAGE|win32pipe.PIPE_READMODE_MESSAGE|win32pipe.PIPE_NOWAIT|REJECT_REMOTE,
             1,MAX,MAX,0,pipe_acl(c["client_sid"],c["service_sid"]))
@@ -224,10 +256,10 @@ class Service(win32serviceutil.ServiceFramework):
 
 
 def main():
-    if len(sys.argv)!=3 or sys.argv[1]!="--service" or not getattr(sys,"frozen",False):
+    if len(sys.argv)!=3 or sys.argv[1] not in ("--service","--anchor-service") or not getattr(sys,"frozen",False):
         raise SystemExit("FROZEN_SYNTHETIC_SERVICE_ONLY")
     servicemanager.Initialize()
-    servicemanager.PrepareToHostSingle(Service)
+    servicemanager.PrepareToHostSingle(AnchorService if sys.argv[1]=="--anchor-service" else Service)
     servicemanager.StartServiceCtrlDispatcher()
 
 

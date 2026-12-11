@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,12 +20,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey,E
 from scripts.ci_j5_04c_native_broker import sc,acl,account,request,SC
 from scripts.j5_owner_broker import require,user_sid,sid_text
 from scripts.lot06_b06_native_authority import NAME,MODE,FIXTURE_CONTEXT,load_boundary
+from scripts.lot06_b06_anchor_lab import NAME as ANCHOR_NAME,MODE as ANCHOR_MODE
 
 
-def stopped():
+def stopped(name=NAME):
     manager=win32service.OpenSCManager(None,None,win32service.SC_MANAGER_CONNECT)
     try:
-        service=win32service.OpenService(manager,NAME,win32service.SERVICE_QUERY_STATUS)
+        service=win32service.OpenService(manager,name,win32service.SERVICE_QUERY_STATUS)
         try:
             for _ in range(100):
                 if win32service.QueryServiceStatus(service)[1]==win32service.SERVICE_STOPPED:
@@ -36,20 +38,25 @@ def stopped():
 
 
 
-def desktop_http_checks(call,reject,b,key,check,f):
+def desktop_http_checks(call,reject,b,key,check,f,root,state):
     from scripts.ci_j5_02c_recovery_lab import assertion
     from scripts.lot06_b06_desktop_lab import decode,RP,ORIGIN
     from scripts.lot06_b06_http_lab import loopback
+    snapshot=root/"before-consumption.db"
     class Remote:
+        signed=None
         def challenge(self):
             return call("challenge")
         def issue_desktop(self,patient_id,credential):
-            return call("issue_desktop",patient_id=patient_id,credential=credential)
+            self.signed=call("issue_desktop",patient_id=patient_id,credential=credential)
+            shutil.copyfile(state/"audit.db",snapshot)
+            return self.signed
         def consume(self,payload,signature):
             return call("consume",payload=payload.hex(),signature=signature.hex())["accepted"]
     ctx=b.Context(**FIXTURE_CONTEXT)
     check("HTTP_RAW_ISSUE_DENIED",reject("issue",context=FIXTURE_CONTEXT))
-    with loopback(boundary=b,expected=ctx,key=key,authority=Remote()) as client:
+    remote=Remote()
+    with loopback(boundary=b,expected=ctx,key=key,authority=remote) as client:
         q=client.get("/lab/denial/challenge")
         check("HTTP_CHALLENGE",q.status_code==200 and q.json()["rp_id"]==RP)
         ch=decode(q.json()["challenge"])
@@ -73,6 +80,12 @@ def desktop_http_checks(call,reject,b,key,check,f):
               call("status")["consumed"]==1)
         check("HTTP_REPLAY",post(proof)==503)
         check("HTTP_NO_NEW_CHALLENGE",client.get("/lab/denial/challenge").status_code==503)
+    check("ANCHOR_CONSUMPTION_DURABLE",call("status")["anchor_seq"]==2 and call("status")["anchor_consistent"] is True)
+    # Privileged test controller restores ONLY the encrypted ledger. Observer is untouched.
+    shutil.copyfile(snapshot,state/"audit.db")
+    rolled=call("status")
+    check("ANCHOR_ROLLBACK_MISMATCH",rolled["consumed"]==0 and rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False)
+    check("ANCHOR_REPLAY_AFTER_ROLLBACK",call("consume",**remote.signed)=={"accepted":False})
     print("B06_RED_SOFTWARE_AUTHENTICATOR_UV_REPRODUCED",flush=True)
 
 
@@ -85,11 +98,12 @@ def main():
     require(bundle.is_relative_to(runner) and exe.is_file(),"BUNDLE_PATH")
     manager=win32service.OpenSCManager(None,None,win32service.SC_MANAGER_CONNECT)
     try:
-        try:existing=win32service.OpenService(manager,NAME,win32service.SERVICE_QUERY_STATUS)
-        except pywintypes.error as exc:require(exc.winerror==1060,"PREFLIGHT")
-        else:
-            win32service.CloseServiceHandle(existing)
-            raise RuntimeError("SERVICE_ALREADY_EXISTS")
+        for name in (NAME,ANCHOR_NAME):
+            try:existing=win32service.OpenService(manager,name,win32service.SERVICE_QUERY_STATUS)
+            except pywintypes.error as exc:require(exc.winerror==1060,"PREFLIGHT")
+            else:
+                win32service.CloseServiceHandle(existing)
+                raise RuntimeError("SERVICE_ALREADY_EXISTS")
     finally:win32service.CloseServiceHandle(manager)
     tok=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY)
     try:admin=user_sid(tok)
@@ -97,6 +111,7 @@ def main():
     names=["dcb06a"+secrets.token_hex(4),"dcb06b"+secrets.token_hex(4)]
     tokens=[]
     created=False
+    anchor_created=False
     checks=[]
     integrated="--desktop-http" in sys.argv[2:]
     if integrated:
@@ -123,13 +138,36 @@ def main():
             service=sid_text(win32security.LookupAccountName(None,"NT SERVICE\\"+NAME)[0])
             full=0x1f01ff
             rx=0x1200a9
-            acl(root,[(admin,full),("S-1-5-18",full),(service,rx)])
+            root_acl=[(admin,full),("S-1-5-18",full),(service,rx)]
+            if integrated:
+                anchor_state=root/"anchor-state"
+                anchor_state.mkdir()
+                anchor_command='"'+str(exe)+'" --anchor-service "'+str(root/"anchor.json")+'"'
+                sc("create",ANCHOR_NAME,"binPath=",anchor_command,"start=","demand","obj=","NT AUTHORITY\\LocalService")
+                anchor_created=True
+                sc("sidtype",ANCHOR_NAME,"unrestricted")
+                anchor_sid=sid_text(win32security.LookupAccountName(None,"NT SERVICE\\"+ANCHOR_NAME)[0])
+                check("ANCHOR_DISTINCT_SID",anchor_sid!=service and anchor_sid!=client)
+                root_acl.append((anchor_sid,rx))
+                acl(anchor_state,[(admin,full),("S-1-5-18",full),(anchor_sid,full)])
+            acl(root,root_acl)
             acl(state,[(admin,full),("S-1-5-18",full),(service,full)])
-            acl(bundle,[(admin,full),("S-1-5-18",full),(service,rx)])
+            acl(bundle,root_acl)
             pipe=r"\\.\pipe\dc-b06-lab-"+secrets.token_hex(16)
             config={"mode":MODE,"client_sid":client,"service_sid":service,"pipe":pipe,"context":FIXTURE_CONTEXT}
             if integrated:
                 config["desktop"]={"cid":f[0],"cose":encode(f[1])}
+                anchor_pipe=r"\\.\pipe\dc-b06-anchor-lab-"+secrets.token_hex(16)
+                (root/"anchor.json").write_text(json.dumps({"mode":ANCHOR_MODE,"service_sid":anchor_sid,
+                    "authority_sid":service,"pipe":anchor_pipe}),encoding="utf-8")
+                sc("start",ANCHOR_NAME)
+                end=time.monotonic()+10
+                while not (anchor_state/"anchor.pub").is_file():
+                    require(time.monotonic()<end,"ANCHOR_START_TIMEOUT")
+                    time.sleep(.05)
+                pin=(anchor_state/"anchor.pub").read_bytes()
+                require(len(pin)==32,"ANCHOR_PIN")
+                config["anchor"]={"pipe":anchor_pipe,"public_key":pin.hex()}
             (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
             sc("start",NAME)
             def call(op,**kw):
@@ -138,8 +176,13 @@ def main():
                 return response["result"]
             def reject(op,**kw):
                 return request(tokens[0],pipe,op,kw)["ok"] is False
-            check("INITIAL_INERT",call("status")=={"mode":MODE,"clinical_enabled":False,
-                    "audit_count":0,"consumed":0,"independent_anchor":False})
+            expected={"mode":MODE,"clinical_enabled":False,"audit_count":0,"consumed":0,
+                      "independent_anchor":integrated}
+            if integrated:
+                expected.update(anchor_scope="OS_LAB_ONLY",anchor_seq=0,anchor_consistent=True)
+            check("INITIAL_INERT",call("status")==expected)
+            if integrated:
+                check("ANCHOR_BACKEND_PIPE_DENIED",request(tokens[0],anchor_pipe,"read",{},denied=True) is None)
             check("OTHER_SID_DENIED",request(tokens[1],pipe,"status",{},denied=True) is None)
             for access,label in ((win32con.GENERIC_READ,"READ"),(win32con.GENERIC_WRITE,"WRITE")):
                 win32security.ImpersonateLoggedOnUser(tokens[0])
@@ -159,8 +202,8 @@ def main():
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
             if integrated:
-                desktop_http_checks(call,reject,b,key,check,f)
-                require(len(checks)==21,"EXPECTED_HTTP_CHECK_COUNT")
+                desktop_http_checks(call,reject,b,key,check,f,root,state)
+                require(len(checks)==26,"EXPECTED_HTTP_CHECK_COUNT")
             else:
                 signed=call("issue",context=FIXTURE_CONTEXT)
                 raw=bytes.fromhex(signed["payload"])
@@ -183,13 +226,22 @@ def main():
                 check("NO_CLINICAL_ENABLE",call("status")["clinical_enabled"] is False)
                 require(len(checks)==18,"EXPECTED_CHECK_COUNT")
         finally:
-            if created:
-                subprocess.run([str(SC),"stop",NAME],capture_output=True,timeout=30)
-                stopped()
-                sc("delete",NAME)
-            for token,name in zip(tokens,names):
-                token.Close()
-                win32net.NetUserDel(None,name)
+            try:
+                if created:
+                    subprocess.run([str(SC),"stop",NAME],capture_output=True,timeout=30)
+                    stopped()
+                    sc("delete",NAME)
+            finally:
+                try:
+                    if anchor_created:
+                        subprocess.run([str(SC),"stop",ANCHOR_NAME],capture_output=True,timeout=30)
+                        stopped(ANCHOR_NAME)
+                        sc("delete",ANCHOR_NAME)
+                        print("B06_NATIVE_ANCHOR_CLEANUP_PASS",flush=True)
+                finally:
+                    for token,name in zip(tokens,names):
+                        token.Close()
+                        win32net.NetUserDel(None,name)
     print("B06_NATIVE_CLEANUP_PASS",flush=True)
 
 

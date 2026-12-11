@@ -11,6 +11,7 @@ on:
       - 'backend/routers/imaging_acquisition_unassigned_v15.py'
       - 'scripts/lot06_b06_desktop_lab.py'
       - 'scripts/lot06_b06_http_lab.py'
+      - 'scripts/lot06_b06_anchor_lab.py'
       - 'lab/test_lot06_b06_http.py'
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py backend/routers/imaging_acquisition_unassigned_v15.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py lab/test_lot06_b06_http.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py backend/routers/imaging_acquisition_unassigned_v15.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py lab/test_lot06_b06_http.py scripts/lot06_b06_anchor_lab.py | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/utils/access_control.py)" = a7bddecc03ff256ff3effac9e606ecd8c310c725
@@ -50,7 +51,7 @@ jobs:
           python -B lab/test_lot06_b06_boundary.py 2>&1 | tee "$RUNNER_TEMP/lot06-boundary.log"
           grep -F 'Ran 24 tests' "$RUNNER_TEMP/lot06-boundary.log"
           python -B lab/test_lot06_b06_http.py 2>&1 | tee "$RUNNER_TEMP/lot06-http.log"
-          grep -F 'Ran 9 tests' "$RUNNER_TEMP/lot06-http.log"
+          grep -F 'Ran 11 tests' "$RUNNER_TEMP/lot06-http.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -115,8 +115,8 @@ class HttpTests(unittest.TestCase):
             other=fixture()
             self.assertEqual(self.post(c,assertion(other,decode(q["challenge"]),
                              origin=ORIGIN,rp=RP,flags=5,count=1)),503)
-            forged=(other[0],other[1],self.f[2])
-            # Credential identity is pinned, not accepted from the caller.
+            forged=(self.f[0],self.f[1],other[2])
+            # Same credential ID but signature from another private key.
             self.assertEqual(self.post(c,assertion(forged,decode(q["challenge"]),
                              origin=ORIGIN,rp=RP,flags=5,count=1)),503)
             self.assertEqual(self.w.state()[1],"genesis")
@@ -153,6 +153,23 @@ class HttpTests(unittest.TestCase):
         with self.http() as c:
             self.assertEqual(self.post(c,self.assertion(c)),403)
         print("B06_RED_SOFTWARE_AUTHENTICATOR_UV_REPRODUCED",flush=True)
+
+    def test_clock_rollback_refused(self):
+        with self.http() as c:
+            proof=self.assertion(c)
+            self.now-=1
+            self.assertEqual(self.post(c,proof),503)
+            self.assertEqual(c.get("/lab/denial/challenge").status_code,503)
+            self.assertEqual(self.w.state()[1],"genesis")
+
+    def test_anchored_revocation_after_issue(self):
+        # Trusted controller appends revocation before receipt consumption.
+        self.a.before_consume=lambda:self.w.append("revoked",{"fixture":"revoked"})
+        with self.http() as c:
+            proof=self.assertion(c)
+            self.assertEqual(self.post(c,proof),503)
+            self.assertEqual(self.w.state()[1],"revoked")
+            self.assertEqual(self.post(c,proof),503)
 
     def test_non_lab_factory_refused(self):
         with self.assertRaises(ValueError):

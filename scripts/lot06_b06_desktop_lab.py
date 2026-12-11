@@ -52,12 +52,14 @@ class DesktopProof:
             if self.revoked or self.used:
                 raise ValueError("B06_NO_CHALLENGE")
             now=int(self.clock())
-            if self.pending is None or now>=self.pending[1]:
+            if self.pending is not None and now<self.pending[1]:
+                raise ValueError("B06_CLOCK_ROLLBACK")
+            if self.pending is None or now>=self.pending[2]:
                 bound=json.dumps(asdict(self.context),sort_keys=True,separators=(",",":")).encode("ascii")
                 value=hashlib.sha256(b"DC/B06/DESKTOP/LAB/v1\x00"+secrets.token_bytes(32)+bound).digest()
-                self.pending=(value,now+TTL)
+                self.pending=(value,now,now+TTL)
             return {"challenge":encode(self.pending[0]),"rp_id":RP,
-                    "credential_id":self.cid,"expires_at":self.pending[1]}
+                    "credential_id":self.cid,"expires_at":self.pending[2]}
 
     def revoke(self):
         # Only the trusted test controller may call this; no HTTP or pipe operation.
@@ -69,7 +71,7 @@ class DesktopProof:
         with self.lock:
             now=int(self.clock())
             if (self.revoked or self.used or self.pending is None or
-                now>=self.pending[1] or type(patient_id) is not int or
+                not self.pending[1]<=now<self.pending[2] or type(patient_id) is not int or
                 patient_id!=self.context.patient):
                 raise ValueError("B06_AUTHORITY_POLICY")
             if (type(credential) is not dict or credential.get("id")!=self.cid or
