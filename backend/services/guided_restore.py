@@ -9,9 +9,12 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 from backend.core.media_paths import get_media_root
 from backend.core.paths import AppPaths
@@ -38,8 +41,27 @@ def _utc_now() -> str:
 
 
 class GuidedRestoreService:
-    # Serialize prepare/cancel within the cabinet process; Apply stays HOLD.
+    # One stable lock per private data root, never inside a removable job.
+    # Apply stays HOLD. Do not unlink the lock file on release.
     _mutation_lock = threading.RLock()
+    _mutation_timeout = 90.0
+
+    @classmethod
+    @contextmanager
+    def _interprocess_mutation_lock(cls):
+        path = AppPaths.get_user_data_dir() / "guided-restore.mutation.lock"
+        if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+                or (path.exists() and not path.is_file())):
+            raise RuntimeError("Verrou de restauration non vérifié")
+        lock = FileLock(str(path), timeout=cls._mutation_timeout, mode=0o600)
+        try:
+            lock.acquire()
+        except (Timeout, OSError) as exc:
+            raise RuntimeError("Restauration occupée : opération non effectuée") from exc
+        try:
+            yield
+        finally:
+            lock.release()
 
     @staticmethod
     def root() -> Path:
@@ -319,7 +341,7 @@ class GuidedRestoreService:
 
     @classmethod
     def prepare(cls, restore_id: str, *, owner_employer_id: int | None = None) -> dict[str, Any]:
-        with cls._mutation_lock:
+        with cls._mutation_lock, cls._interprocess_mutation_lock():
             return cls._prepare_locked(restore_id, owner_employer_id=owner_employer_id)
 
     @classmethod
@@ -372,7 +394,7 @@ class GuidedRestoreService:
 
     @classmethod
     def cancel(cls, restore_id: str, *, owner_employer_id: int | None = None) -> None:
-        with cls._mutation_lock:
+        with cls._mutation_lock, cls._interprocess_mutation_lock():
             directory = cls.job_dir(restore_id)
 
             def checked_directory() -> None:
