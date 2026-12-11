@@ -21,7 +21,7 @@ from backend.services.guided_restore import GuidedRestoreService as S
 def mark(label):
     print("J601_HTTP_" + label + "_PASS", flush=True)
 
-def race_worker(mode, rid, owner_id, reached, release, results):
+def race_worker(mode, rid, owner_id, reached, release, attempted, results):
     # Independent interpreter; the only injected action is a scheduling barrier
     # immediately before the real prepared receipt write. No filesystem/DB mock.
     from backend.services.guided_restore import GuidedRestoreService as Service
@@ -39,6 +39,7 @@ def race_worker(mode, rid, owner_id, reached, release, results):
                 receipt = Service.prepare(rid, owner_employer_id=owner_id)
                 assert receipt["status"] == "prepared"
         elif mode == "cancel":
+            attempted.set()
             Service.cancel(rid, owner_employer_id=owner_id)
         else:
             raise AssertionError("unknown mode")
@@ -60,10 +61,10 @@ def race_probe(client, owner, other, prefix, blob, lab):
     check(client.delete(prefix+"/"+rid, headers=other), 404, "race foreign refusal")
     time.sleep(1.2)
     ctx = mp.get_context("spawn")
-    reached, release = ctx.Event(), ctx.Event()
+    reached, release, attempted = ctx.Event(), ctx.Event(), ctx.Event()
     results = ctx.Queue()
-    p = ctx.Process(target=race_worker, args=("prepare",rid,owner_id,reached,release,results))
-    c = ctx.Process(target=race_worker, args=("cancel",rid,owner_id,reached,release,results))
+    p = ctx.Process(target=race_worker, args=("prepare",rid,owner_id,reached,release,attempted,results))
+    c = ctx.Process(target=race_worker, args=("cancel",rid,owner_id,reached,release,attempted,results))
     records = {}
     try:
         p.start()
@@ -71,8 +72,9 @@ def race_probe(client, owner, other, prefix, blob, lab):
         assert (directory/"rescue"/"prepared-current.db.enc").is_file()
         assert S.get_job(rid)["status"] == "preflight_ready"
         c.start()
+        assert attempted.wait(90), "cancel never entered"
         try:
-            mode,pid,result=results.get(timeout=45)
+            mode,pid,result=results.get(timeout=5)
             assert mode=="cancel" and pid==c.pid
             records[mode]=result
         except queue.Empty:
@@ -112,6 +114,8 @@ def race_probe(client, owner, other, prefix, blob, lab):
             directoryAfterBoth=present, statusAfterBoth=status,
             safe=safe, cleanupConfirmed=True)),flush=True)
         print("J6_MP_DIAGNOSTIC_COMPLETE",flush=True)
+        assert safe and not before_release and records["prepare"]=="ok", "multiprocess safety gate failed"
+        print("J6_MP_SAFE_PASS",flush=True)
     finally:
         release.set()
         for proc in (p,c):
