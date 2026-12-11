@@ -33,6 +33,7 @@ def main():
             directory = cls.job_dir(restore_id)
 
             def checked_directory() -> None:
+                directory.lstat()  # Missing jobs retain the existing 404 contract.
                 if (directory.is_symlink()
                         or getattr(directory, "is_junction", lambda: False)()
                         or not directory.is_dir()
