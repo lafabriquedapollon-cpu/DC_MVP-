@@ -13,7 +13,7 @@ const fixture={restore_id:'00000000000000000000000000000001',status:'preflight_r
 beforeEach(()=>{vi.resetAllMocks();calls.post.mockImplementation(async (path:string)=>({data:{...fixture,status:path.endsWith('/prepare')?'prepared':'preflight_ready'}}));});
 afterEach(cleanup);
 async function prepared(){
- const {container}=render(<SecurityTab/>);
+ const {container}=render(React.createElement(SecurityTab));
  const input=container.querySelector('input[type=file]') as HTMLInputElement;
  expect(input).not.toBeNull();
  fireEvent.change(input,{target:{files:[new File(['synthetic'],'synthetic.enc')]}});
