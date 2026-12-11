@@ -1,0 +1,65 @@
+name: J501 + CB04+LOT05 | CB04 J2-A aggregate contract
+on:
+  push:
+    branches: [qualification/cb04-j501-20261211]
+    paths:
+      - .github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml
+permissions:
+  contents: read
+jobs:
+  synthetic-aggregate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          test "$(git rev-parse 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52^2)" = "caaf0ccfc5511d2458c0437f966e8b78e629f6a8"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52 HEAD | sort)
+          test "$(git diff --name-status --no-renames 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52 HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames 134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52 HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Verify source and test blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object backend/services/bot/daily_briefing_cb04.py)" = e8e2bf775f81772ae9634d9a8d07cdaab0ac514d
+          test "$(git hash-object lab/test_cb04_j2a_contract.py)" = 84823fc8d129d4c553ba3747a11e206efb53ef1f
+          test "$(git hash-object backend/models.py)" = 893b83ffb5936b554c3d1875e5fd0ce2a511096c
+          test "$(git hash-object backend/models_base.py)" = 07467e1fb394b1702e37469656dbf1859a7a0e26
+          test "$(git hash-object backend/models_bot_settings.py)" = 782e0af0922999a07ed42ac6491add6c83d6bd6e
+          test "$(git hash-object backend/models_operations.py)" = a78f0640248cd89508c24187e19d2fbdecf0a8e9
+          test "$(git hash-object backend/models_ortho_journey.py)" = ecb3785a3444f5e52d474073891e5b8d9908381b
+          test "$(git hash-object backend/models_platform.py)" = ea7ada99ae673a129f98d15470108943d78ddfc1
+      - name: Minimal isolated dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/cb04-j2a-venv"
+          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
+          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pip check
+      - name: Execute nine synthetic contract tests (model-only sandbox)
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Match the local model-only sandbox; deliberately do not import backend startup.
+          root="$RUNNER_TEMP/cb04-j2a-model-only"
+          mkdir -p "$root/backend/services/bot" "$root/lab"
+          cp backend/models.py backend/models_base.py backend/models_bot_settings.py backend/models_operations.py backend/models_ortho_journey.py backend/models_platform.py "$root/backend/"
+          cp backend/services/bot/daily_briefing_cb04.py "$root/backend/services/bot/"
+          cp lab/test_cb04_j2a_contract.py "$root/lab/"
+          cd "$root"
+          "$RUNNER_TEMP/cb04-j2a-venv/bin/python" -m pytest -vv lab/test_cb04_j2a_contract.py
