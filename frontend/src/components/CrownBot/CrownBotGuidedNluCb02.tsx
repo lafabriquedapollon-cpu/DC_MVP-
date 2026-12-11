@@ -141,7 +141,7 @@ export function CrownBotGuidedNluCb02() {
       {error && <p role="alert" className="mt-2 rounded-md border border-rose-200 p-2 text-xs text-rose-800">{error}</p>}
       {result && <div role="status" className="mt-3 space-y-2 rounded-md border border-slate-200 p-2">
         <p className="font-medium">{result.message}</p>
-        <p className="text-xs font-semibold text-amber-800">
+        <p className="text-xs font-semibold text-warning">
           Prévisualisation sans écriture · Aucune action disponible.
         </p>
         <dl className="space-y-1">
