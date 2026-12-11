@@ -24,8 +24,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
           test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
-          test "$(git rev-parse HEAD^)" = a66e9f8d3c8486ab62faf9bdbed0dc825e70ef18
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-multiprocess-after.yml lab/lot05_j6_mp_native.py lab/lot05_j6_mp_patch.py lab/lot05_j6_multiprocess.py | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^)" = 5a60a8b782d534b6e16cc06a628e104ee7a085bb
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/lot05-j6-multiprocess-after.yml lab/lot05_j6_mp_native.py | LC_ALL=C sort)"
           test -z "$(git status --porcelain)"
           test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
           echo J601_HTTP_EXACT_CANDIDATE_PASS
@@ -35,7 +35,9 @@ jobs:
       - name: Apply anchored candidate in checkout only
         env:
           ENVIRONMENT: e2e_install_rehearsal
-        run: python -B -m lab.lot05_j6_mp_patch
+        run: |
+          python -B -m lab.lot05_j6_mp_patch
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = 18fe8ad142dfa11b79abc6cd1a2ac524e002c0a0
       - name: Install native prerequisites
         run: |
           sudo apt-get update -qq
@@ -79,7 +81,7 @@ jobs:
           test "$(ip -o link show | wc -l)" -eq 1
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
-          "$DC_PYTHON" -B -m lab.lot05_j6_mp_native
+          timeout --kill-after=10s 240s "$DC_PYTHON" -B -m lab.lot05_j6_mp_native
           "$DC_PYTHON" -B -m lab.lot05_j601_cancel_after
           "$DC_PYTHON" -m lab.lot05_j6_multiprocess | tee "$DC_LAB_ROOT/j601http.log"
           test "$(grep -c '^J601_HTTP_.*_PASS$' "$DC_LAB_ROOT/j601http.log")" -eq 10
@@ -111,9 +113,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a66e9f8d3c8486ab62faf9bdbed0dc825e70ef18
+          test "$(git rev-parse HEAD^)" = 5a60a8b782d534b6e16cc06a628e104ee7a085bb
           test "$(git hash-object backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
           python -B -m lab.lot05_j6_mp_patch
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = 18fe8ad142dfa11b79abc6cd1a2ac524e002c0a0
           test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
       - name: Windows isolated venv and original AFTER diagnostic
         shell: pwsh
@@ -130,7 +133,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCIES_FAILED' }
             & $py -m pip check
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
-            & $py -B -m lab.lot05_j6_mp_native
+            & $py -c "import subprocess,sys; subprocess.run([sys.executable,'-B','-m','lab.lot05_j6_mp_native'],check=True,timeout=240)"
             if ($LASTEXITCODE -ne 0) { throw 'J6_MP_NATIVE_FAILED' }
             & $py -B -m lab.lot05_j601_cancel_after
             if ($LASTEXITCODE -ne 0) { throw 'J601_AFTER_FAILED' }

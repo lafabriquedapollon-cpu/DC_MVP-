@@ -3,6 +3,7 @@ import os
 import multiprocessing as mp
 import queue
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +16,10 @@ def worker(mode, root, rid, entered, release, results):
             if mode=="holder":
                 with S._interprocess_mutation_lock():
                     entered.set()
-                    assert release.wait(60)
+                    deadline=time.monotonic()+60
+                    while not Path(release).exists():
+                        assert time.monotonic()<deadline, 'holder release timeout'
+                        time.sleep(0.05)
             elif mode=="timeout":
                 S._mutation_timeout=0.3
                 entered.set()
@@ -53,11 +57,13 @@ def main():
             lockpath=root/"guided-restore.mutation.lock"
             assert not lockpath.exists()
             results=ctx.Queue()
-            release=ctx.Event()
+            # A killed waiter can poison multiprocessing.Event's internal condition.
+            # Use a per-run filesystem signal instead; no IPC waiters to wake on cleanup.
+            release=root/'holder-release.signal'
             processes=[]
             def start(mode):
                 entered=ctx.Event()
-                p=ctx.Process(target=worker,args=(mode,tmp,rid,entered,release,results))
+                p=ctx.Process(target=worker,args=(mode,tmp,rid,entered,str(release),results))
                 p.start()
                 processes.append(p)
                 assert entered.wait(60), "child did not start"
@@ -82,7 +88,7 @@ def main():
                 except queue.Empty:
                     pass
                 assert (directory/"job.json").read_bytes()==original
-                release.set()
+                release.write_bytes(b'release')
                 # Queue order after release is nondeterministic.
                 expected={holder.pid:("holder","ok"),c.pid:("cancel","ok")}
                 for _ in range(2):
@@ -93,7 +99,7 @@ def main():
                     assert p.exitcode==0
                 assert not directory.exists()
                 print("J6_MP_NATIVE_CANCEL_SERIALIZED_PASS",flush=True)
-                release.clear()
+                release.unlink()
                 holder=start("holder")
                 p=start("prepare")
                 try:
@@ -112,7 +118,7 @@ def main():
                 assert S.runtime_apply_supported() is False
                 print("J6_MP_NATIVE_SCOPE_HOLD_PASS",flush=True)
             finally:
-                release.set()
+                release.write_bytes(b'release')
                 for p in processes:
                     p.join(5)
                     if p.is_alive():
@@ -120,5 +126,6 @@ def main():
                         p.join(10)
                 results.close()
                 results.join_thread()
+    print('J6_MP_NATIVE_CLEAN_EXIT_PASS',flush=True)
 if __name__=="__main__":
     main()
