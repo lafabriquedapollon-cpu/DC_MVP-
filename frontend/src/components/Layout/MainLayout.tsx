@@ -76,6 +76,11 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
       && typeof window.matchMedia === 'function'
       && window.matchMedia('(min-width: 1600px)').matches,
   );
+  const [isCompactNoticeViewport, setIsCompactNoticeViewport] = useState(
+    () => typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(min-width: 600px) and (max-width: 767px)').matches,
+  );
   const [isDockableDesktop, setIsDockableDesktop] = useState(
     () => typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
@@ -85,6 +90,10 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
     if (typeof window.matchMedia !== 'function') return;
     const wideQuery = window.matchMedia('(min-width: 1600px)');
     const dockQuery = window.matchMedia('(min-width: 768px)');
+    const compactNoticeQuery = window.matchMedia('(min-width: 600px) and (max-width: 767px)');
+    const onCompactNoticeChange = () => setIsCompactNoticeViewport(compactNoticeQuery.matches);
+    onCompactNoticeChange();
+    compactNoticeQuery.addEventListener('change', onCompactNoticeChange);
     const onWideChange = () => setIsWideDesktop(wideQuery.matches);
     const onDockChange = () => setIsDockableDesktop(dockQuery.matches);
     onWideChange();
@@ -94,17 +103,22 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
     return () => {
       wideQuery.removeEventListener('change', onWideChange);
       dockQuery.removeEventListener('change', onDockChange);
+      compactNoticeQuery.removeEventListener('change', onCompactNoticeChange);
     };
   }, []);
   // CB-01: >=1600 CSS px keeps the sidecar. At 768-1599 CSS px a
   // non-overlapping bottom dock reserves space in the scrollable clinical
   // workspace, instead of covering patient or agenda actions.
-  // Below 768 CSS px retain the original web floating fallback (not Pocket).
+  // At 600–767 CSS px on cabinet-notice routes, reserve a compact sidecar
+  // beside the existing notice flow instead of covering critical messages.
+  // Other narrow routes retain the original web fallback (not Pocket).
   // Both opt-in flags stay OFF in the actual cabinet.
   const associateSidecarEnabled =
     import.meta.env.VITE_CROWN_BOT_ASSOCIATE_SIDECAR_ENABLED === 'true'
     && import.meta.env.VITE_CROWN_BOT_WORKFLOW_PREVIEW_ENABLED === 'true';
-  const showAssociateSidecar = associateSidecarEnabled && isWideDesktop;
+  const isCabinetNoticeFlow = usesCabinetNoticeFlow(location.pathname);
+  const showCompactNoticeSidecar = associateSidecarEnabled && isCompactNoticeViewport && isCabinetNoticeFlow;
+  const showAssociateSidecar = associateSidecarEnabled && (isWideDesktop || showCompactNoticeSidecar);
   const showWorkspaceDock = associateSidecarEnabled && isDockableDesktop && !isWideDesktop;
   const showStructuredPanel = showAssociateSidecar || showWorkspaceDock;
   const guidedActionsLayout = associateSidecarEnabled
@@ -168,7 +182,6 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
     && new URLSearchParams(location.search).get('tab') === 'admin';
   const isClinicalDossier = /^\/patients\/\d+\/?$/.test(location.pathname)
     && new URLSearchParams(location.search).get('tab') === 'clinical';
-  const isCabinetNoticeFlow = usesCabinetNoticeFlow(location.pathname);
   const showPractitionerContext = ['/dashboard', '/agenda', '/settings'].includes(location.pathname);
 
   React.useEffect(() => {
@@ -190,11 +203,11 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
         data-cb01-workspace-shell
         className={`relative z-10 flex flex-1 min-h-0 min-w-0 ${showWorkspaceDock && isBotOpen && !isCommandCabinetLab ? 'flex-col' : 'flex-row'}`}
       >
-      <div className="flex-1 flex flex-col relative z-10 overflow-hidden min-w-0 min-h-0">
+      <div data-cb05-compact-notice-shell={showCompactNoticeSidecar && isBotOpen || undefined} className="flex-1 flex flex-col relative z-10 overflow-hidden min-w-0 min-h-0">
         <LicenseBanner />
         <button
           onClick={() => setIsSidebarOpen(true)}
-          className="lg:hidden fixed top-5 left-4 z-[9998] p-2 rounded-xl bg-card-bg border border-border-main shadow-elite text-text-main hover:text-primary hover:bg-primary/5 transition-all"
+          className={`lg:hidden fixed top-5 ${showCompactNoticeSidecar && isBotOpen ? 'left-1' : 'left-4'} z-[9998] p-2 rounded-xl bg-card-bg border border-border-main shadow-elite text-text-main hover:text-primary hover:bg-primary/5 transition-all`}
           aria-label="Menu"
         >
           <Menu size={22} />
@@ -255,6 +268,7 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
           tabIndex={-1}
           data-cb01-associate-sidecar={showStructuredPanel ? true : undefined}
           data-cb01-workspace-dock={showWorkspaceDock ? true : undefined}
+          data-cb05-compact-notice-sidecar={showCompactNoticeSidecar ? true : undefined}
           data-ux1-c-crownbot-overlay={!showStructuredPanel ? true : undefined}
           role={showStructuredPanel ? 'complementary' : undefined}
           aria-label={showAssociateSidecar
@@ -268,7 +282,9 @@ export const MainLayout: React.FC<LayoutProps> = ({ children }) => {
             }
           }}
           className={showAssociateSidecar
-            ? 'relative z-20 flex h-full min-h-0 w-[clamp(360px,30vw,480px)] shrink-0 flex-col border-l border-slate-200 bg-white shadow-2xl'
+            ? showCompactNoticeSidecar
+              ? 'relative z-20 flex h-full min-h-0 min-w-0 w-[56%] shrink-0 flex-col border-l border-border-main bg-card shadow-2xl'
+              : 'relative z-20 flex h-full min-h-0 w-[clamp(360px,30vw,480px)] shrink-0 flex-col border-l border-slate-200 bg-white shadow-2xl'
             : showWorkspaceDock
               ? `relative z-20 flex ${guidedActionsLayout ? 'h-[clamp(300px,52dvh,440px)]' : 'h-[clamp(250px,36dvh,340px)]'} min-h-0 w-full shrink-0 flex-col border-t border-slate-200 bg-white shadow-2xl`
               : `fixed z-[1000] rounded-[24px] overflow-hidden shadow-2xl border border-white/20 bg-white/5 backdrop-blur-3xl ${

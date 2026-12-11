@@ -329,7 +329,7 @@ export function CrownBotWorkflowPreview({ practitionerId, requirePractitioner = 
           )}
         </div>
       )}
-      {error && <p role="alert" className="break-words rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{error}</p>}
+      {error && <p role="alert" className="break-words rounded-lg border border-danger-border bg-danger-surface p-3 text-xs text-danger">{error}</p>}
       {!completed && transcript.length > 0 && !full && (
         <form className="flex min-w-0 gap-2"
           onSubmit={event => { event.preventDefault(); void send(input); }}>

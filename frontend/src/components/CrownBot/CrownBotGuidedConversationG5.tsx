@@ -471,7 +471,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
           </div>
         )}
         {phase?.kind === 'docReady' && (
-          <div aria-label="Document à ouvrir" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+          <div aria-label="Document à ouvrir" className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-surface)] p-3 space-y-2 text-text-main">
             <p tabIndex={-1} data-cb03-focus="result" className="text-sm font-bold">Patient vérifié · ouverture manuelle uniquement</p>
             <p className="text-xs break-words">{person(phase.patient)} · {phase.document === 'devis' ? 'Devis' : 'Ordonnance'}</p>
             <p className="text-xs">Aucun médicament, acte, montant, signature ou document généré automatiquement.</p>
@@ -485,7 +485,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
           </div>
         )}
         {prepared && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"
+          <div className="rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-surface)] p-3 space-y-2 text-text-main"
             aria-label="Récapitulatif vérifié par le serveur">
             <p tabIndex={-1} data-cb03-focus="result" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 text-sm font-bold">Préparation vérifiée · non exécutée</p>
             <dl className="space-y-1 text-xs">
@@ -514,7 +514,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
               <div><dt className="inline font-semibold">Expiration : </dt>
                 <dd className="inline">{prepared.expires_at.slice(0,19).replace('T',' ')} UTC</dd></div>
             </dl>
-            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-white p-2 text-xs font-medium">
+            <label className="flex min-h-11 items-start gap-2 rounded-lg bg-card p-2 text-xs font-medium text-text-main">
               <input type="checkbox" disabled={busy} checked={checked} onChange={e=>setChecked(e.target.checked)}
                 className="mt-0.5 h-4 w-4 shrink-0"/>
               J’ai vérifié le patient, la date, le rendez-vous et l’opération.
@@ -534,7 +534,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
                 : 'Exécution déjà vérifiée · aucune répétition'}
             </p>
             <p className="text-xs break-all">Identifiant de suivi : {phase.id}</p>
-            {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
+            {!!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-danger-border bg-danger-surface p-2 text-xs text-danger">{error}</p>}
             <button type="button" disabled={busy} onClick={()=>{void reconcile();}}
               className="min-h-11 w-full rounded-lg border border-indigo-300 bg-indigo-50 p-2 text-xs font-bold text-indigo-900">
               Vérifier l’état (lecture seule)
@@ -545,7 +545,7 @@ export function CrownBotGuidedConversationG5({ practitionerId, onOpenDocument }:
           className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-slate-300 bg-slate-100 p-2 text-xs">
           Action terminée sans exécution : {phase.status}
         </p>}
-        {phase?.kind !== 'uncertain' && phase?.kind !== 'finished' && !!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{error}</p>}
+        {phase?.kind !== 'uncertain' && phase?.kind !== 'finished' && !!error && <p role="alert" tabIndex={-1} data-cb03-focus="error" className="focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-indigo-700 rounded-lg border border-danger-border bg-danger-surface p-2 text-xs text-danger">{error}</p>}
         {busy && <p role="status" className="text-xs text-slate-600">Vérification en cours…</p>}
         <div ref={bottom}/>
       </div>
