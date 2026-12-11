@@ -81,7 +81,8 @@ jobs:
           $lab = Join-Path $env:RUNNER_TEMP ('dc-b06-build-' + [guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $lab | Out-Null
           try {
-            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --add-data "backend/services/imaging_acquisition_denial_proof_v15.py:." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
+            $boundary = (Resolve-Path -LiteralPath "backend/services/imaging_acquisition_denial_proof_v15.py").Path
+            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --add-data "$($boundary):." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
             if ($LASTEXITCODE -ne 0) { throw 'B06_BUILD_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority"
             if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_FAILED' }
