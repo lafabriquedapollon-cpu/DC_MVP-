@@ -8,7 +8,6 @@ import {
   Loader2,
   RotateCcw,
   Shield,
-  Upload,
   X,
 } from 'lucide-react';
 import { SettingsSection } from '../components/SharedUI';
@@ -67,9 +66,10 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
   const [isExporting, setIsExporting] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isPreparing, setIsPreparing] = useState(false);
-  const [isApplying, setIsApplying] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
+  const restoreBusy = useRef(false);
   const [restore, setRestore] = useState<RestoreState | null>(null);
-  const [confirmation, setConfirmation] = useState('');
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
@@ -96,11 +96,11 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
   };
 
   const handleRestoreFile = async (file?: File) => {
-    if (!file) return;
+    if (!file || restore || restoreBusy.current) return;
+    restoreBusy.current = true;
     setIsAnalyzing(true);
     setRestoreError(null);
-    setRestore(null);
-    setConfirmation('');
+    setCancelFailed(false);
     try {
       const body = new FormData();
       body.append('backup', file);
@@ -116,100 +116,57 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
       setRestoreError(message);
       toast.error(message);
     } finally {
+      restoreBusy.current = false;
       setIsAnalyzing(false);
       if (restoreInputRef.current) restoreInputRef.current.value = '';
     }
   };
 
   const handlePrepareRestore = async () => {
-    if (!restore || restore.status !== 'preflight_ready') return;
+    if (!restore || !restore.compatible || restore.status !== 'preflight_ready' || cancelFailed || restoreBusy.current) return;
+    restoreBusy.current = true;
     setIsPreparing(true);
     setRestoreError(null);
     try {
       const response = await api.post<RestoreState>(`/admin/restore/${restore.restore_id}/prepare`, {}, { timeout: 600_000 });
       setRestore(response.data);
-      setConfirmation('');
       toast.success('Préparation sécurisée validée');
     } catch (error) {
       const message = apiErrorMessage(error, 'Impossible de préparer le point de secours.');
       setRestoreError(message);
       toast.error(message);
     } finally {
+      restoreBusy.current = false;
       setIsPreparing(false);
     }
   };
 
-  const pollRestoreStatus = async (restoreId: string) => {
-    const deadline = Date.now() + 120_000;
-    while (Date.now() < deadline) {
-      try {
-        const response = await api.get<RestoreState>(`/admin/restore/${restoreId}/status`);
-        setRestore(response.data);
-        if (terminalRestoreStates.has(response.data.status)) {
-          if (response.data.status === 'success') {
-            toast.success('Restauration vérifiée après redémarrage');
-          } else if (response.data.status === 'rolled_back') {
-            toast.error('Restauration annulée automatiquement, état précédent restauré');
-          } else if (response.data.status === 'rollback_failed') {
-            toast.error('Rollback en échec : intervention locale requise');
-          }
-          return;
-        }
-      } catch {
-        // Le backend est volontairement indisponible pendant l'apply hors-processus.
-      }
-      await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    }
-    setRestoreError('Le redémarrage prend trop de temps. Le statut reste consultable après retour du backend.');
-  };
-
-  const handleApplyRestore = async () => {
-    if (!restore || restore.status !== 'prepared' || confirmation !== 'RESTAURER') return;
-    setIsApplying(true);
+  // Apply is intentionally unavailable in this release.
+  const handleCancelRestore = async () => {
+    if (!restore || restoreBusy.current || !['preflight_ready', 'blocked', 'prepared'].includes(restore.status)) return;
+    restoreBusy.current = true;
+    setIsCancelling(true);
     setRestoreError(null);
     try {
-      const response = await api.post<RestoreState>(`/admin/restore/${restore.restore_id}/apply`, {
-        confirmation,
-      });
-      setRestore(response.data);
-      await pollRestoreStatus(restore.restore_id);
+      const response = await api.delete<{ status: string }>(`/admin/restore/${restore.restore_id}`);
+      if (response.data?.status !== 'cancelled') throw new Error('CANCEL_UNCONFIRMED');
+      setRestore(null);
+      setCancelFailed(false);
     } catch (error) {
-      const message = apiErrorMessage(error, 'Impossible d’engager la restauration.');
-      setRestoreError(message);
+      const message = apiErrorMessage(error, 'Impossible de confirmer l’annulation.');
+      setCancelFailed(true);
+      setRestoreError(`Annulation non confirmée. Le préflight reste affiché. ${message}`);
       toast.error(message);
     } finally {
-      setIsApplying(false);
+      restoreBusy.current = false;
+      setIsCancelling(false);
     }
   };
 
-  const handleCancelRestore = async () => {
-    if (!restore) {
-      setRestoreError(null);
-      setConfirmation('');
-      return;
-    }
-    if (['scheduled', 'applying', 'restarting', 'rolling_back'].includes(restore.status)) return;
-    try {
-      await api.delete(`/admin/restore/${restore.restore_id}`);
-    } catch (error) {
-      console.error('Guided restore cancellation error:', error);
-    }
-    setRestore(null);
-    setRestoreError(null);
-    setConfirmation('');
-  };
-
-  const restoreInFlight = restore
-    ? ['scheduled', 'applying', 'restarting', 'rolling_back'].includes(restore.status)
-    : false;
-  const canPrepare = Boolean(restore?.compatible && restore.status === 'preflight_ready' && !isPreparing && !restoreInFlight);
-  const canApply = Boolean(
-    restore?.compatible
-    && restore.status === 'prepared'
-    && confirmation === 'RESTAURER'
-    && !restoreInFlight
-    && !isApplying,
-  );
+  const restoreInFlight = Boolean(restore && ['scheduled', 'applying', 'restarting', 'rolling_back'].includes(restore.status));
+  const restoreBusyUi = isAnalyzing || isPreparing || isCancelling || restoreInFlight;
+  const canPrepare = Boolean(restore?.compatible && restore.status === 'preflight_ready' && !cancelFailed && !restoreBusyUi);
+  const canCancel = Boolean(restore && ['preflight_ready', 'blocked', 'prepared'].includes(restore.status) && !restoreBusyUi);
 
   return (
     <div className="space-y-12">
@@ -248,7 +205,7 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
                   <span className="px-2.5 py-1 rounded-full text-[11px] font-black tracking-wide uppercase bg-warning-surface text-warning">Action sensible</span>
                 </div>
                 <p data-testid="guided-restore-description" className="mt-2 max-w-2xl break-words text-sm font-medium text-text-muted">
-                  Analyse la sauvegarde, prépare un point de secours vérifié, puis exige une confirmation forte avant le redémarrage. La bascule destructive reste hors du processus actif et rollback automatiquement si le smoke check échoue.
+                  Analyse la sauvegarde et prépare un point de secours vérifié. La restauration effective est suspendue : aucune bascule ni aucun redémarrage ne sont autorisés dans cette version.
                 </p>
               </div>
             </div>
@@ -260,12 +217,12 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
                 className="hidden"
                 accept=".enc,.zip,.dcbackup,application/zip,application/octet-stream"
                 onChange={(event) => void handleRestoreFile(event.target.files?.[0])}
-                disabled={isAnalyzing || restoreInFlight}
+                disabled={restoreBusyUi || Boolean(restore)}
               />
               <button
                 type="button"
                 onClick={() => restoreInputRef.current?.click()}
-                disabled={isAnalyzing || restoreInFlight}
+                disabled={restoreBusyUi || Boolean(restore)}
                 data-testid="guided-restore-action"
                 className="w-full min-w-0 sm:w-auto px-[12px] sm:px-5 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black flex flex-wrap items-center justify-center gap-2 sm:gap-3 break-words text-center transition disabled:opacity-60 disabled:cursor-not-allowed"
               >
@@ -276,7 +233,7 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
           </div>
 
           {restoreError && (
-            <div className="mt-6 rounded-2xl border border-danger-border bg-danger-surface px-4 py-3 text-sm font-bold text-danger flex items-start gap-3">
+            <div role="alert" className="mt-6 rounded-2xl border border-danger-border bg-danger-surface px-4 py-3 text-sm font-bold text-danger flex items-start gap-3">
               <AlertTriangle size={18} className="mt-0.5 shrink-0" />
               <span>{restoreError}</span>
             </div>
@@ -304,11 +261,11 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
                 </div>
                 <div className="rounded-2xl bg-background p-4">
                   <p className="text-[11px] uppercase tracking-wide font-black text-text-muted">Base de données</p>
-                  <p className="font-black text-text-main mt-1">{restore.restore_database ? 'Restaurée' : 'Préservée'}</p>
+                  <p className="font-black text-text-main mt-1">{restore.restore_database ? 'À restaurer (non appliqué)' : 'Préservée'}</p>
                 </div>
                 <div className="rounded-2xl bg-background p-4">
                   <p className="text-[11px] uppercase tracking-wide font-black text-text-muted">Médias</p>
-                  <p className="font-black text-text-main mt-1">{restore.restore_media ? `Restaurés${restore.media_file_count ? ` · ${restore.media_file_count}` : ''}` : 'Préservés'}</p>
+                  <p className="font-black text-text-main mt-1">{restore.restore_media ? `À restaurer (non appliqué)${restore.media_file_count ? ` · ${restore.media_file_count}` : ''}` : 'Préservés'}</p>
                 </div>
                 <div className="rounded-2xl bg-background p-4">
                   <p className="text-[11px] uppercase tracking-wide font-black text-text-muted">Date backup</p>
@@ -351,34 +308,15 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
                 </div>
               )}
 
-              {restore.compatible && restore.status === 'prepared' && (
+              {restore.compatible && restore.status === 'prepared' && !cancelFailed && (
                 <div className="mt-6 pt-5 border-t border-border-main">
                   <div className="rounded-2xl border border-success-border bg-success-surface px-4 py-3 text-sm font-bold text-success flex items-start gap-3">
                     <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
-                    <span>Préparation sécurisée validée. Le package et le point de secours DB ont été vérifiés avant confirmation.</span>
+                    <span>Préparation sécurisée validée. Le package et le point de secours DB ont été vérifiés. Aucune bascule effectuée.</span>
                   </div>
-                  <div className="mt-4 rounded-2xl bg-slate-950 p-4 sm:p-5 text-white">
-                    <p className="font-black text-sm">Confirmation finale</p>
-                    <p className="text-xs text-text-muted mt-1">Tapez <span className="font-black text-white">RESTAURER</span>. L’application s’arrêtera, revérifiera le secours exact puis basculera hors-processus.</p>
-                    <div className="mt-4 flex flex-col sm:flex-row gap-3">
-                      <input
-                        value={confirmation}
-                        onChange={(event) => setConfirmation(event.target.value)}
-                        disabled={restoreInFlight || isApplying}
-                        placeholder="RESTAURER"
-                        autoComplete="off"
-                        className="min-w-0 flex-1 rounded-xl border border-border-hover bg-slate-900 px-4 py-3 text-sm font-black tracking-wide text-white placeholder:text-text-muted outline-none focus:border-amber-400 disabled:opacity-60"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleApplyRestore}
-                        disabled={!canApply}
-                        className="rounded-xl bg-amber-500 hover:bg-amber-400 px-5 py-3 text-sm font-black text-text-main transition disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                      >
-                        {isApplying || restoreInFlight ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
-                        {restoreInFlight ? 'Restauration en cours...' : 'Redémarrer et restaurer'}
-                      </button>
-                    </div>
+                  <div role="status" className="mt-4 rounded-2xl border border-warning-border bg-warning-surface p-4 sm:p-5 text-warning">
+                    <p className="font-black text-sm">Restauration suspendue</p>
+                    <p className="text-sm mt-1">Le point de secours est prêt. La bascule reste interdite jusqu’à une autorisation de release distincte.</p>
                   </div>
                 </div>
               )}
@@ -390,10 +328,10 @@ export const SecurityTab: React.FC<{ ownerVerified?: boolean }> = ({ ownerVerifi
                 </div>
               )}
 
-              {!restoreInFlight && (
+              {restore && ['preflight_ready', 'blocked', 'prepared'].includes(restore.status) && (
                 <div className="mt-4 flex justify-end">
-                  <button type="button" onClick={() => void handleCancelRestore()} className="px-4 py-2 text-sm font-black text-text-muted hover:text-text-main flex items-center gap-2">
-                    <X size={16} /> Fermer ce préflight
+                  <button type="button" onClick={() => void handleCancelRestore()} disabled={!canCancel} className="px-4 py-2 text-sm font-black text-text-muted hover:text-text-main flex items-center gap-2">
+                    <X size={16} /> {isCancelling ? 'Annulation en cours…' : 'Fermer ce préflight'}
                   </button>
                 </div>
               )}
