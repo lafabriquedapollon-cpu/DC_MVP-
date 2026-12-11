@@ -185,3 +185,33 @@ class SignedDesktopPolicy:
             self.closed=True
             raise
         return True
+
+
+# Explicit, signed, terminal transition. The old document is not an ACK.
+REVOCATION_DOMAIN=b"DC/B06/DESKTOP-REVOCATION/LAB/v1\x00"
+
+def revocation_bytes(body):
+    return REVOCATION_DOMAIN+json.dumps(body,sort_keys=True,separators=(",",":"),
+                                       ensure_ascii=True).encode("ascii")
+
+def revocation_body(baseline):
+    return {"admission_digest":hashlib.sha256(policy_bytes(baseline)).hexdigest(),
+            "epoch":2,"active":False}
+
+def verify_revocation(policy,envelope,*,submission=True):
+    if type(envelope) is not dict or set(envelope)!={"body","signature"}:
+        raise ValueError("B06_REVOCATION_SCHEMA")
+    body=envelope["body"]
+    if type(body) is not dict or set(body)!={"admission_digest","epoch","active"} or type(body["epoch"]) is not int or body["active"] is not False or body!=revocation_body(policy.baseline):
+        raise ValueError("B06_REVOCATION_BINDING")
+    sig=envelope["signature"]
+    if type(sig) is not str or len(sig)!=128:
+        raise ValueError("B06_REVOCATION_SIGNATURE")
+    policy.pin.verify(bytes.fromhex(sig),revocation_bytes(body))
+    if submission:
+        # Terminal revocation remains permitted after admission expiry.
+        # No time-based reactivation or re-enrollment is allowed.
+        if int(policy.clock())<policy.high:
+            raise ValueError("B06_REVOCATION_CLOCK")
+    raw=json.dumps(envelope,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+    return raw,hashlib.sha256(REVOCATION_DOMAIN+raw).hexdigest()

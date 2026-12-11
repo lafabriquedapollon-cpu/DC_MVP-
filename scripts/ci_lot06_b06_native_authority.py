@@ -52,7 +52,8 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
             self.signed=call("issue_desktop",patient_id=patient_id,credential=credential)
             shutil.copyfile(state/"audit.db",snapshot)
             if revoke is not None:
-                revoke()
+                ack=call("revoke",envelope=revoke())
+                check("REVOCATION_ACK_ANCHORED",ack["revoked"] is True and ack["anchor_seq"]==2)
             return self.signed
         def consume(self,payload,signature):
             return call("consume",payload=payload.hex(),signature=signature.hex())["accepted"]
@@ -83,10 +84,18 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
         check("SAME_SID_WRONG_SIGNER_DENIED",post(assertion(wrong_key,ch,origin=ORIGIN,rp=RP,flags=5,count=1))==503)
         proof=signed()
         if revoke is not None:
+            invalid=revoke()
+            invalid["signature"]="00"*64
+            check("UNSIGNED_REVOCATION_DENIED",reject("revoke",envelope=invalid))
+            check("BAD_REVOCATION_NO_EFFECT",call("status")["anchor_seq"]==0 and call("status")["revoked"] is False)
             check("HTTP_REVOKED_AFTER_ISSUE_503",post(proof)==503)
             observed=call("status")
-            check("REVOKED_NO_CONSUMPTION",observed["audit_count"]==1 and observed["consumed"]==0 and observed["anchor_seq"]==1)
-            revoke(restore=True)
+            check("REVOKED_NO_CONSUMPTION",observed["audit_count"]==1 and observed["consumed"]==0 and observed["anchor_seq"]==2 and observed["revoked"] is True and observed["anchor_consistent"] is True)
+            check("REVOCATION_REPLAY_DENIED",reject("revoke",envelope=revoke()))
+            # Policy file has always remained the old signed active admission.
+            shutil.copyfile(snapshot,state/"audit.db")
+            rolled=call("status")
+            check("REVOCATION_LEDGER_ROLLBACK_DETECTED",rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False and rolled["revoked"] is False)
             check("POLICY_ROLLBACK_LATCHED",call("consume",**remote.signed)=={"accepted":False})
             check("REVOKED_CHALLENGE_DENIED",client.get("/lab/denial/challenge").status_code==503)
             return
@@ -132,7 +141,7 @@ def main():
     integrated="--desktop-http" in sys.argv[2:] or revoked
     if integrated:
         from scripts.ci_j5_02c_recovery_lab import fixture
-        from scripts.lot06_b06_desktop_lab import encode,policy_bytes,POLICY_SOURCE,PROVENANCE
+        from scripts.lot06_b06_desktop_lab import encode,policy_bytes,POLICY_SOURCE,PROVENANCE,revocation_body,revocation_bytes
         f=fixture()
         policy_key=Ed25519PrivateKey.generate()
     def check(name,condition):
@@ -185,8 +194,9 @@ def main():
                     tmp=policy_path.with_suffix(".tmp")
                     tmp.write_text(json.dumps({"body":value,"signature":policy_key.sign(policy_bytes(value)).hex()}),encoding="utf-8")
                     os.replace(tmp,policy_path)
-                def revoke(*,restore=False):
-                    publish_policy(body if restore else {**body,"epoch":2,"active":False})
+                def revoke():
+                    terminal=revocation_body(body)
+                    return {"body":terminal,"signature":policy_key.sign(revocation_bytes(terminal)).hex()}
                 publish_policy(body)
                 config.pop("context")
                 config["policy"]={"public_key":policy_key.public_key().public_bytes(
@@ -213,7 +223,7 @@ def main():
             expected={"mode":MODE,"clinical_enabled":False,"audit_count":0,"consumed":0,
                       "independent_anchor":integrated}
             if integrated:
-                expected.update(anchor_scope="OS_LAB_ONLY",anchor_seq=0,anchor_consistent=True)
+                expected.update(anchor_scope="OS_LAB_ONLY",anchor_seq=0,anchor_consistent=True,revoked=False)
             check("INITIAL_INERT",call("status")==expected)
             if integrated:
                 check("ANCHOR_BACKEND_PIPE_DENIED",request(tokens[0],anchor_pipe,"read",{},denied=True) is None)
@@ -245,7 +255,7 @@ def main():
             ctx=b.Context(**FIXTURE_CONTEXT)
             if integrated:
                 desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke if revoked else None)
-                require(len(checks)==(25 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
+                require(len(checks)==(30 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
             else:
                 signed=call("issue",context=FIXTURE_CONTEXT)
                 raw=bytes.fromhex(signed["payload"])

@@ -248,5 +248,30 @@ class SignedPolicyTests(unittest.TestCase):
         self.assertEqual(policy.context,self.ctx)
 
 
+    def test_revocation_domain_and_binding(self):
+        from scripts.lot06_b06_desktop_lab import revocation_body,revocation_bytes,verify_revocation
+        policy=self.policy()
+        terminal=revocation_body(self.body)
+        envelope={"body":terminal,"signature":self.sk.sign(revocation_bytes(terminal)).hex()}
+        raw,digest=verify_revocation(policy,envelope)
+        self.assertEqual(verify_revocation(policy,self.json.loads(raw),submission=False),(raw,digest))
+        for altered in ({**terminal,"epoch":3},{**terminal,"active":True},
+                        {**terminal,"admission_digest":"0"*64}):
+            with self.assertRaises(Exception):
+                verify_revocation(policy,{"body":altered,"signature":self.sk.sign(revocation_bytes(altered)).hex()})
+        with self.assertRaises(Exception):
+            verify_revocation(policy,{**envelope,"signature":self.sk.sign(self.canonical(terminal)).hex()})
+
+    def test_revocation_after_expiry_is_terminal(self):
+        from scripts.lot06_b06_desktop_lab import revocation_body,revocation_bytes,verify_revocation
+        policy=self.policy()
+        terminal=revocation_body(self.body)
+        envelope={"body":terminal,"signature":self.sk.sign(revocation_bytes(terminal)).hex()}
+        self.now=1101
+        self.assertTrue(verify_revocation(policy,envelope)[1])
+        with self.assertRaises(Exception):
+            policy.require_active()
+
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

@@ -52,7 +52,7 @@ jobs:
           python -B lab/test_lot06_b06_boundary.py 2>&1 | tee "$RUNNER_TEMP/lot06-boundary.log"
           grep -F 'Ran 24 tests' "$RUNNER_TEMP/lot06-boundary.log"
           python -B lab/test_lot06_b06_http.py 2>&1 | tee "$RUNNER_TEMP/lot06-http.log"
-          grep -F 'Ran 16 tests' "$RUNNER_TEMP/lot06-http.log"
+          grep -F 'Ran 18 tests' "$RUNNER_TEMP/lot06-http.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

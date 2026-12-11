@@ -29,7 +29,7 @@ from scripts.j5_owner_broker import (
     MAX,FIRST,REJECT_REMOTE,pipe_acl,read,write,encode,sid,sid_text,user_sid,require,unique
 )
 
-from scripts.lot06_b06_desktop_lab import DesktopProof,SignedDesktopPolicy
+from scripts.lot06_b06_desktop_lab import DesktopProof,SignedDesktopPolicy,verify_revocation
 from scripts.lot06_b06_anchor_lab import Client as AnchorClient,Service as AnchorService
 
 NAME="DigitalCrownB06AuthorityLab"
@@ -94,6 +94,7 @@ class FixtureAuthority:
         self.signer=Ed25519PrivateKey.generate()
         with closing(self.connect()) as db:
             db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL, epoch INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used IN(0,1)))")
+            db.execute("CREATE TABLE revocation(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, envelope BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL)")
             db.commit()
         self.pub.write_bytes(self.signer.public_key().public_bytes(
             serialization.Encoding.Raw,serialization.PublicFormat.Raw))
@@ -107,20 +108,89 @@ class FixtureAuthority:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
+    def ledger_state(self):
+        """Recompute the entire bounded fixture chain, not just counters."""
+        b=self.b
+        with closing(self.connect()) as db:
+            rows=db.execute("SELECT seq,payload,digest,anchor,epoch,used FROM audit").fetchall()
+            revs=db.execute("SELECT id,seq,envelope,digest,anchor FROM revocation").fetchall()
+        require(len(rows)<=1 and len(revs)<=1,"LEDGER_CARDINALITY")
+        seq,head,total,used=0,"0"*64,len(rows),0
+        if rows:
+            n,payload,digest,stored,epoch,used=rows[0]
+            r=b.decode(payload)
+            event=json.dumps(["B06_LAB_ACCESS_DENIED",dataclasses.asdict(self.expected),1],
+                             sort_keys=True,separators=(",",":")).encode("ascii")
+            require(n==1 and epoch==1 and used in (0,1) and r.context==self.expected and
+                    r.sequence==1 and r.policy_epoch==1 and r.previous_anchor=="0"*64 and
+                    r.ledger_digest==digest==hashlib.sha256(event).hexdigest() and
+                    stored==r.anchor==b.next_anchor(head,1,digest,1),"LEDGER_DENIAL_INTEGRITY")
+            seq,head=1,stored
+            if used:
+                seq=2
+                head=b.next_anchor(head,seq,hashlib.sha256(b"DC/B06/CONSUMED/LAB/v1\x00"+payload).hexdigest(),1)
+        if revs:
+            require(self.policy is not None,"REVOCATION_POLICY")
+            ident,n,raw,digest,stored=revs[0]
+            verified,expected=verify_revocation(self.policy,json.loads(raw),submission=False)
+            require(ident==1 and n==seq+1 and raw==verified and digest==expected and
+                    stored==b.next_anchor(head,n,digest,1),"REVOCATION_INTEGRITY")
+            seq,head=n,stored
+        return {"seq":seq,"anchor":head,"total":total,"used":used,"revoked":bool(revs)}
+
+    def checked_state(self):
+        state=self.ledger_state()
+        if self.anchor is not None:
+            require(self.anchor.current()=={"seq":state["seq"],"anchor":state["anchor"]},
+                    "ANCHOR_DIVERGENCE")
+        return state
+
+    def require_active(self):
+        if self.policy is not None:
+            self.policy.require_active()
+            require(not self.checked_state()["revoked"],"POLICY_DURABLY_REVOKED")
+
     def status(self):
         with closing(self.connect()) as db:
             total,used=db.execute("SELECT COUNT(*),COALESCE(SUM(used),0) FROM audit").fetchone()
         result={"mode":MODE,"clinical_enabled":False,"audit_count":total,"consumed":used,
                 "independent_anchor":self.anchor is not None}
         if self.anchor is not None:
-            seq=self.anchor.current()["seq"]
-            result.update(anchor_scope="OS_LAB_ONLY",anchor_seq=seq,
-                anchor_consistent=(seq==total+used))
+            observed=self.anchor.current()
+            try:
+                state=self.ledger_state()
+                consistent=observed=={"seq":state["seq"],"anchor":state["anchor"]}
+                revoked=state["revoked"]
+            except Exception:
+                consistent=False
+                revoked=True
+            result.update(anchor_scope="OS_LAB_ONLY",anchor_seq=observed["seq"],
+                anchor_consistent=consistent,revoked=revoked)
         return result
 
+    def revoke(self,envelope):
+        require(self.policy is not None and self.anchor is not None,"REVOCATION_LAB_ONLY")
+        raw,digest=verify_revocation(self.policy,envelope)
+        state=self.checked_state()
+        require(not state["revoked"],"REVOCATION_ALREADY_COMMITTED")
+        seq=state["seq"]+1
+        previous=state["anchor"]
+        head=self.b.next_anchor(previous,seq,digest,1)
+        # Single SCM request loop serializes challenge, issue, consume and revoke.
+        # A failed commit/extend leaves no successful ACK; divergence fails closed.
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO revocation VALUES(1,?,?,?,?)",(seq,raw,digest,head))
+            db.commit()
+        require(self.ledger_state()["anchor"]==head,"REVOCATION_LEDGER_READBACK")
+        self.anchor.extend(seq,previous,digest,1)
+        observed=self.checked_state()
+        require(observed["revoked"] and observed["anchor"]==head,"REVOCATION_DURABLE_READBACK")
+        self.desktop.revoke()
+        return {"revoked":True,"anchor_seq":seq,"anchor":head}
+
     def issue(self,context):
-        if self.policy is not None:
-            self.policy.require_active()
+        self.require_active()
         b=self.b
         require(type(context) is dict,"CONTEXT_SCHEMA")
         ctx=b.Context(**context)
@@ -149,8 +219,7 @@ class FixtureAuthority:
         return {"payload":payload.hex(),"signature":self.signer.sign(payload).hex()}
 
     def accept(self,r):
-        if self.policy is not None:
-            self.policy.require_active()
+        self.require_active()
         b=self.b
         payload=b.canonical(r)
         if self.anchor is not None and self.anchor.current()!={"seq":r.sequence,"anchor":r.anchor}:
@@ -171,19 +240,20 @@ class FixtureAuthority:
         if self.anchor is not None:
             digest=hashlib.sha256(b"DC/B06/CONSUMED/LAB/v1\x00"+payload).hexdigest()
             self.anchor.extend(2,r.anchor,digest,1)
-        if self.policy is not None:
-            self.policy.require_active()
+        self.require_active()
         return True
 
     def dispatch(self,operation,payload):
         require(type(payload) is dict,"PAYLOAD")
         if operation=="status" and not payload:
             return self.status()
+        if operation=="revoke" and set(payload)=={"envelope"} and self.desktop is not None:
+            return self.revoke(payload["envelope"])
         if operation=="challenge" and not payload and self.desktop is not None:
-            self.policy.require_active()
+            self.require_active()
             return self.desktop.challenge()
         if operation=="issue_desktop" and set(payload)=={"patient_id","credential"} and self.desktop is not None:
-            self.policy.require_active()
+            self.require_active()
             return self.desktop.authorize_and_issue(payload["patient_id"],payload["credential"],
                 lambda ctx:self.issue(dataclasses.asdict(ctx)))
         if operation=="issue" and set(payload)=={"context"} and self.desktop is None:
