@@ -165,7 +165,7 @@ class FixtureAuthority:
                 consistent=False
                 revoked=True
             result.update(anchor_scope="OS_LAB_ONLY",anchor_seq=observed["seq"],
-                anchor_consistent=consistent,revoked=revoked)
+                anchor_consistent=consistent,revoked=revoked if consistent else None)
         return result
 
     def revoke(self,envelope):

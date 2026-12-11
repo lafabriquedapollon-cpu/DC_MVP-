@@ -95,7 +95,7 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
             # Policy file has always remained the old signed active admission.
             shutil.copyfile(snapshot,state/"audit.db")
             rolled=call("status")
-            check("REVOCATION_LEDGER_ROLLBACK_DETECTED",rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False and rolled["revoked"] is False)
+            check("REVOCATION_LEDGER_ROLLBACK_DETECTED",rolled["anchor_seq"]==2 and rolled["anchor_consistent"] is False and rolled["revoked"] is None)
             check("POLICY_ROLLBACK_LATCHED",call("consume",**remote.signed)=={"accepted":False})
             check("REVOKED_CHALLENGE_DENIED",client.get("/lab/denial/challenge").status_code==503)
             return
@@ -255,7 +255,36 @@ def main():
             ctx=b.Context(**FIXTURE_CONTEXT)
             if integrated:
                 desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke if revoked else None)
-                require(len(checks)==(30 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
+                if revoked:
+                    # Actual SCM stop/start after ledger-only rollback.
+                    # The separate anchor remains live; no key/state reset allowed.
+                    sc("stop",NAME)
+                    stopped()
+                    before=[p.read_bytes() for p in (state/"audit.db",state/"authority.pub",
+                                                     anchor_state/"anchor.db")]
+                    attempt=subprocess.run([str(SC),"start",NAME],capture_output=True,timeout=30)
+                    # SCM may report failure immediately or briefly start before fail-closed.
+                    stopped()
+                    check("RESTART_STATE_UNCHANGED",before==[p.read_bytes() for p in
+                          (state/"audit.db",state/"authority.pub",anchor_state/"anchor.db")])
+                    win32security.ImpersonateLoggedOnUser(tokens[0])
+                    try:
+                        try:
+                            h=win32file.CreateFile(pipe,win32con.GENERIC_READ,0,None,win32con.OPEN_EXISTING,0,None)
+                        except pywintypes.error as exc:
+                            check("RESTART_PIPE_NOT_PUBLISHED",exc.winerror==2)
+                        else:
+                            h.Close()
+                            raise RuntimeError("RESTART_PIPE_PUBLISHED")
+                    finally:win32security.RevertToSelf()
+                    # Check observer service still alive, without granting its pipe to backend.
+                    mgr=win32service.OpenSCManager(None,None,win32service.SC_MANAGER_CONNECT)
+                    try:
+                        observer=win32service.OpenService(mgr,ANCHOR_NAME,win32service.SERVICE_QUERY_STATUS)
+                        try:check("RESTART_OBSERVER_STILL_RUNNING",win32service.QueryServiceStatus(observer)[1]==win32service.SERVICE_RUNNING)
+                        finally:win32service.CloseServiceHandle(observer)
+                    finally:win32service.CloseServiceHandle(mgr)
+                require(len(checks)==(33 if revoked else 28),"EXPECTED_HTTP_CHECK_COUNT")
             else:
                 signed=call("issue",context=FIXTURE_CONTEXT)
                 raw=bytes.fromhex(signed["payload"])
