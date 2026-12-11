@@ -1,12 +1,12 @@
 name: DC MVP - isolated desktop integration
 on:
   push:
-    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125]
+    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125, lab/lot06-sec01-sec02-convergence-20261211]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: dc-mvp-desktop-integration
+  group: ${{ github.ref_name == 'lab/lot06-sec01-sec02-convergence-20261211' && 'dc-mvp-desktop-integration-lot06' || 'dc-mvp-desktop-integration' }}
   cancel-in-progress: true
 jobs:
   desktop-integration:

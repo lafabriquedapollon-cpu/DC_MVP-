@@ -731,6 +731,11 @@ from backend.routers import r5_preferences
 app.include_router(r5_preferences.router, prefix="/api/workstation/r5-preferences", tags=["LOT07 R5 DEV Preferences"])
 app.include_router(station_patient_session.router, prefix="/api/workstation", tags=["Station Patient Session"])
 app.include_router(patients.router, prefix="/api/patients", tags=["Patients"])
+# APP-FIRST-01: mount B06 in the real development backend only.
+if _IMPORT_BOOT_POLICY in (DEV_BOOTSTRAP, REHEARSAL_MIGRATION_ONLY):
+    from backend.routers import imaging_acquisition_b06
+    if imaging_acquisition_b06.development_allowed():
+        app.include_router(imaging_acquisition_b06.router, prefix="/api/imaging/acquisition", tags=["B06 development denial"])
 # LOT07 B10: public empty shell only; data enters via isolated MessagePort.
 from backend.routers import ortho_presenter_sandbox
 app.include_router(ortho_presenter_sandbox.router, prefix="/api/ortho", tags=["Opaque Patient Presenter"])

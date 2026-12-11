@@ -257,6 +257,27 @@ try {
   assert.equal(state.status,200);assert(state.body.authenticated===true && state.body.enrollmentRequired===false && Boolean(state.body.workstationId),'Restricted user valid workstation');
   await denied('/api/patients/'+id,restrictedHeaders,403,null,'Restricted patient detail');
   await denied('/api/patients/',restrictedHeaders,403,null,'Restricted patient list');
+  // APP-FIRST-01: exercise B06 on the same real backend/browser-created patient,
+  // existing IAM, real workstation cookies and SQLCipher, no identity overrides.
+  const b06Path='/api/imaging/acquisition/denial';
+  const b06Challenge=b06Path+'/challenge?patient_id='+id;
+  const b06Owner=await login('ci-owner@example.com');
+  const b06OwnerHeaders=withWorkstation(b06Owner.access_token,ownerCookie);
+  await denied(b06Challenge,{},401,null,'B06 unauthenticated');
+  await denied(b06Challenge,bearer(b06Owner.access_token),423,'WORKSTATION_IDENTITY_REQUIRED','B06 missing station');
+  await denied(b06Challenge,withWorkstation(other.access_token,ownerCookie),423,'WORKSTATION_IDENTITY_REQUIRED','B06 cross-tenant station');
+  await denied(b06Challenge,otherHeaders,403,'Accès refusé','B06 cross-tenant patient');
+  await denied(b06Challenge,restrictedHeaders,403,'B06_PERMISSION_REQUIRED','B06 restricted staff');
+  const b06Unavailable=await api(b06Challenge,{headers:b06OwnerHeaders});
+  assert.equal(b06Unavailable.status,503,'B06 no native authority must fail closed');
+  assert.deepEqual(b06Unavailable.body,{status:'B06_AUTHORITY_UNAVAILABLE',server_confirmed:false,clinical_enabled:false});
+  const b06Post=async(headers,data)=>api(b06Path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const b06Denied=await b06Post(b06OwnerHeaders,{patient_id:id,credential:{}});
+  assert.equal(b06Denied.status,503,'B06 cannot issue without native binding');
+  assert.deepEqual(b06Denied.body,b06Unavailable.body);
+  assert.equal((await b06Post(b06OwnerHeaders,{patient_id:id,credential:{},tenant:999})).status,422,'B06 caller identity forbidden');
+  assert.equal((await b06Post(otherHeaders,{patient_id:id,credential:{}})).status,403,'B06 write cross-tenant');
+  console.log('B06_PRODUCT_IAM_PASS cases=9 authority=UNAVAILABLE clinical=false');
   console.log('API_WORKSTATION_DENIAL_PASS');
   console.log('API_TENANT_AND_PERMISSION_DENIAL_PASS');
   const rotated=await api('/api/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:other.refresh_token})});
@@ -266,6 +287,8 @@ try {
   const logout=await api('/api/auth/logout',{method:'POST',headers:{...bearer(rotated.body.access_token),'Content-Type':'application/json'},body:JSON.stringify({refresh_token:rotated.body.refresh_token})});
   assert.equal(logout.status,204);
   assert.equal((await api('/api/auth/me',{headers:bearer(rotated.body.access_token)})).status,401);
+  await denied(b06Challenge,withWorkstation(rotated.body.access_token,otherCookie),401,null,'B06 revoked access');
+  console.log('B06_PRODUCT_REVOKED_SESSION_PASS');
   console.log('API_REFRESH_REPLAY_LOGOUT_PASS');
   }
 } catch(error) {
