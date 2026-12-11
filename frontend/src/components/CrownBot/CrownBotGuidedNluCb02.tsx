@@ -138,7 +138,7 @@ export function CrownBotGuidedNluCb02() {
           {busy ? 'Vérification…' : 'Comprendre la demande'}
         </button>
       </form>
-      {error && <p role="alert" className="mt-2 rounded-md border border-rose-200 p-2 text-xs text-rose-800">{error}</p>}
+      {error && <p role="alert" className="mt-2 rounded-md border border-danger-border bg-danger-surface p-2 text-xs text-danger">{error}</p>}
       {result && <div role="status" className="mt-3 space-y-2 rounded-md border border-slate-200 p-2">
         <p className="font-medium">{result.message}</p>
         <p className="text-xs font-semibold text-warning">
