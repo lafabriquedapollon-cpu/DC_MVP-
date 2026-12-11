@@ -1,4 +1,4 @@
-// Synthetic component diagnostic. Actual SecurityTab, mocked HTTP only.
+// Synthetic AFTER component contract. Actual SecurityTab, mocked HTTP only.
 import React from 'react';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -20,20 +20,49 @@ async function prepared(){
  fireEvent.click(await screen.findByRole('button',{name:'Préparer la restauration'}));
  await screen.findByText(/Préparation sécurisée validée/);
 }
-test('F01 diagnostic: UI enables Apply while server capability absent',async()=>{
+test('F01: explicit HOLD, no Apply control or request',async()=>{
  await prepared();
- const input=screen.getByPlaceholderText('RESTAURER');
- fireEvent.change(input,{target:{value:'RESTAURER'}});
- const b=screen.getByRole('button',{name:'Redémarrer et restaurer'}) as HTMLButtonElement;
- expect(b.disabled).toBe(false);
- console.log('J601_F01_REPRODUCED');
+ expect(screen.getByText('Restauration suspendue')).toBeTruthy();
+ expect(screen.queryByRole('button',{name:'Redémarrer et restaurer'})).toBeNull();
+ expect(screen.queryByPlaceholderText('RESTAURER')).toBeNull();
+ expect(calls.post.mock.calls.some(([path])=>String(path).endsWith('/apply'))).toBe(false);
+ expect((screen.getByRole('button',{name:'Analyser une sauvegarde'}) as HTMLButtonElement).disabled).toBe(true);
+ console.log('J601_F01_FIXED_PASS');
 });
-test('F02 diagnostic: failed DELETE clears visible restore job',async()=>{
+test('F02: failed DELETE preserves job and blocks replacement until confirmed retry',async()=>{
  await prepared();
  calls.delete.mockRejectedValueOnce({response:{status:409,data:{detail:'Annulation refusée'}}});
  fireEvent.click(screen.getByRole('button',{name:'Fermer ce préflight'}));
+ await screen.findByText(/Annulation non confirmée/);
+ expect(screen.getByText('synthetic.enc')).toBeTruthy();
+ expect(screen.queryByText(/Préparation sécurisée validée/)).toBeNull();
+ expect((screen.getByRole('button',{name:'Analyser une sauvegarde'}) as HTMLButtonElement).disabled).toBe(true);
+ calls.delete.mockResolvedValueOnce({data:{status:'cancelled'}});
+ fireEvent.click(screen.getByRole('button',{name:'Fermer ce préflight'}));
  await waitFor(()=>expect(screen.queryByText('synthetic.enc')).toBeNull());
+ expect(calls.delete).toHaveBeenCalledTimes(2);
+ expect(screen.queryByText(/Annulation non confirmée/)).toBeNull();
+ expect((screen.getByRole('button',{name:'Analyser une sauvegarde'}) as HTMLButtonElement).disabled).toBe(false);
+ console.log('J601_F02_RETRY_PASS');
+});
+test('F02: HTTP success without cancelled receipt is not cancellation',async()=>{
+ await prepared();
+ calls.delete.mockResolvedValueOnce({data:{status:'pending'}});
+ fireEvent.click(screen.getByRole('button',{name:'Fermer ce préflight'}));
+ await screen.findByText(/Annulation non confirmée/);
+ expect(screen.getByText('synthetic.enc')).toBeTruthy();
+ console.log('J601_F02_UNCONFIRMED_PASS');
+});
+test('F02: cancel is single-flight while request pending',async()=>{
+ await prepared();
+ let finish:(value:unknown)=>void=()=>{};
+ calls.delete.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+ fireEvent.click(screen.getByRole('button',{name:'Fermer ce préflight'}));
+ const b=screen.getByRole('button',{name:'Annulation en cours…'}) as HTMLButtonElement;
+ expect(b.disabled).toBe(true);
+ fireEvent.click(b);
  expect(calls.delete).toHaveBeenCalledTimes(1);
- expect(screen.queryByText('Annulation refusée')).toBeNull();
- console.log('J601_F02_REPRODUCED');
+ finish({data:{status:'cancelled'}});
+ await waitFor(()=>expect(screen.queryByText('synthetic.enc')).toBeNull());
+ console.log('J601_F02_SINGLE_FLIGHT_PASS');
 });
