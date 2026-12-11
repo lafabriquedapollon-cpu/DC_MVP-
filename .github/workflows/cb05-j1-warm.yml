@@ -1,0 +1,201 @@
+name: CB05 J1 warm baseline dual DB
+on:
+  push:
+    branches: [qualification/cb05-j1-20261211]
+    paths:
+      - .github/workflows/cb05-j1-warm.yml
+permissions:
+  contents: read
+jobs:
+  network-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 14cdb8770232771cde6a3d1549eb22b04c6ebfb0
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "14cdb8770232771cde6a3d1549eb22b04c6ebfb0"
+          test "$(git rev-parse HEAD^)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^2)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+          echo CB04_POSTMERGE_SOURCE=f2829064404e3703201f38ecfa7d5038b447bd8e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only browser driver
+        run: python -m pip install --no-cache-dir 'playwright==1.61.0'
+      - name: Isolated native network state preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-ux-net.XXXXXXXX")
+          ns="cb04-ux-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          # Two ends created in the SAME disposable namespace, no host peer,
+          # no bridge, no default gateway, no forwarding to the runner.
+          sudo ip netns exec "$ns" ip link add dc-lab-a type veth peer name dc-lab-b
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab-a
+          sudo ip netns exec "$ns" ip addr add 192.0.2.2/30 dev dc-lab-b
+          sudo ip netns exec "$ns" ip link set dc-lab-a up
+          sudo ip netns exec "$ns" ip link set dc-lab-b up
+          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$lab" GITHUB_ACTIONS=true DC_CHROME="$(command -v google-chrome || command -v chromium)" "$(command -v python)" -B -m lab.cb04_ux_network_probe
+  audit:
+    needs: network-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher, postgresql]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: 14cdb8770232771cde6a3d1549eb22b04c6ebfb0
+          persist-credentials: false
+      - name: Exact isolated integration scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "14cdb8770232771cde6a3d1549eb22b04c6ebfb0"
+          test "$(git rev-parse HEAD^)" = "f2829064404e3703201f38ecfa7d5038b447bd8e"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^{tree})" = "2c4d09ca9cc67f719404c875877b9fbbca82f5f6"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^1)" = "25bd0aec27309227724b48dc8ceca1fc6ba33997"
+          test "$(git rev-parse f2829064404e3703201f38ecfa7d5038b447bd8e^2)" = "134f44a55b63a06dcdaf11b1a7f5a5e5aa870a52"
+          diff -u <(printf '%s\n' '.github/workflows/cb04-int-cb04-login01-real.yml' '.github/workflows/cb04-int-cb04-j3-native.yml' '.github/workflows/cb04-int-cb04-j3-desktop-http.yml' '.github/workflows/cb04-int-cb04-j4-contract.yml' '.github/workflows/cb04-int-cb04-j2a-http-contract.yml' '.github/workflows/cb04-int-cb04-j2a-aggregate-contract.yml' '.github/workflows/cb04-int-r33-postmerge.yml' '.github/workflows/cb04-int-j501.yml' 'lab/cb04_j3_desktop_http.py' 'lab/cb04_login01_real.py' | sort) <(git diff --name-only --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | sort)
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^A[[:space:]]')" -eq 8
+          test "$(git diff --name-status --no-renames f2829064404e3703201f38ecfa7d5038b447bd8e HEAD | grep -c '^M[[:space:]]')" -eq 2
+          echo CB04_J501_EXACT_UNION_PASS
+          echo CB04_POSTMERGE_SOURCE=f2829064404e3703201f38ecfa7d5038b447bd8e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check exact base and syntax
+        run: |
+          test "$(git rev-parse HEAD)" = "14cdb8770232771cde6a3d1549eb22b04c6ebfb0"
+          git merge-base --is-ancestor 8c943c0502b497df56348387bf455e6a96fb118f HEAD
+          diff -u <(printf '%s\n' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' 'frontend/src/components/Header.tsx' | sort) <(git diff --name-only 8c943c0502b497df56348387bf455e6a96fb118f 8bdf514c149d6a66c3fedfd0167fdf1176ce40f3 | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' 'frontend/src/components/Header.tsx' 'frontend/src/components/CrownBot/CrownBotDailyBriefingCB04.tsx' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' | sort) <(git diff --name-only 8bdf514c149d6a66c3fedfd0167fdf1176ce40f3 28b8c5e50b837b2a7381e99000fcb02ec07b3cd7 | sort)
+          diff -u <(printf '%s\n' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' '.github/workflows/cb04-j3-desktop-http.yml' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j3-native.yml' 'lab/cb04_j3_desktop_http.py' | sort) <(git diff --name-only 28b8c5e50b837b2a7381e99000fcb02ec07b3cd7 6eb69407cbf7e24e92264db726fb93df63cc197d | sort)
+          diff -u <(printf '%s\n' 'lab/cb04_login01_real.py' '.github/workflows/cb04-login01-real.yml' 'lab/cb04_ux_network_probe.py' | sort) <(git diff --name-only 6eb69407cbf7e24e92264db726fb93df63cc197d fa7ef2d0d0082f426117c5243dca3a29cb8c5faf | sort)
+          diff -u <(printf '%s\n' 'frontend/src/components/mobile/OfflineQueueViewer.tsx' 'lab/cb04_login01_real.py' 'lab/cb04_j3_desktop_http.py' '.github/workflows/cb04-login01-real.yml' '.github/workflows/cb04-j3-desktop-http.yml' '.github/workflows/cb04-j4-contract.yml' '.github/workflows/cb04-j3-native.yml' | sort) <(git diff --name-only fa7ef2d0d0082f426117c5243dca3a29cb8c5faf 192f08cbdaf7e470fc115a5f10a2191c5a2d77ca | sort)
+          test "$(git hash-object frontend/src/App.tsx)" = eea9eabd55e3006eb3f1d5689c460769f252023c
+          test "$(git hash-object frontend/src/pages/LoginPage.tsx)" = 066f28435ec1e25ff5af7242b5338877a3719439
+          test "$(git hash-object frontend/src/services/auth.ts)" = a4a4c1db8e3f97bc7de9b5772bff5af8823b1871
+          test "$(git hash-object frontend/src/stores/useAuthStore.ts)" = 6c0af73214fad2e84f61e47472aae3bf0b269d71
+          python -m py_compile lab/cb04_login01_real.py lab/cb04_ux_network_probe.py
+      - name: Instrument qualified harness only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, ast
+          p=Path("lab/cb04_login01_real.py")
+          assert subprocess.check_output(["git","hash-object",str(p)],text=True).strip()=="78a586bd96e08fc9248ca056dffb2488042b9bfb"
+          src=p.read_text()
+          pairs=[["report[\"verdict\"]=\"RED\"","report[\"verdict\"]=\"RED\"\nimport platform, math, statistics\nreport[\"cb05Perf\"]={\"scope\":\"authenticated real browser; first session is not process-cold; Vite LAB not packaged Desktop\",\"clock\":\"time.perf_counter_ns; Playwright click through visible DOM readiness; includes driver overhead\",\"machine\":{\"os\":platform.platform(),\"cpu_count\":os.cpu_count(),\"cpu_model\":next((line.split(\":\",1)[1].strip() for line in Path(\"/proc/cpuinfo\").read_text().splitlines() if line.startswith(\"model name\")),\"unknown\"),\"ram_kib\":int(next(line.split()[1] for line in Path(\"/proc/meminfo\").read_text().splitlines() if line.startswith(\"MemTotal:\"))),\"python\":platform.python_version(),\"browser\":subprocess.check_output([os.environ[\"DC_CHROME\"],\"--version\"],text=True).strip(),\"node\":subprocess.check_output([\"node\",\"--version\"],text=True).strip(),\"network\":\"isolated local loopback\"},\"samples\":[]}"],["    stage(\"LOGIN_\"+label+\"_\"+tag)\n    page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True).click()","    stage(\"LOGIN_\"+label+\"_\"+tag)\n    perf_open_start=time.perf_counter_ns()\n    page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True).click()"],["    expect(panel.get_by_role(\"button\",name=\"Charger le briefing\",exact=True)).to_be_visible()\n    before=snapshot()","    expect(panel.get_by_role(\"button\",name=\"Charger le briefing\",exact=True)).to_be_visible()\n    perf_open_ms=(time.perf_counter_ns()-perf_open_start)/1e6\n    before=snapshot()"],["    block_start=len(blocked)\n    panel.get_by_role(\"button\",name=\"Charger le briefing\",exact=True).click()","    block_start=len(blocked)\n    perf_read_start=time.perf_counter_ns()\n    panel.get_by_role(\"button\",name=\"Charger le briefing\",exact=True).click()"],["    expect(panel.get_by_role(\"region\",name=\"Résultats du briefing\")).to_have_attribute(\"aria-busy\",\"false\")\n    name=\"LOGIN_\"+label+\"_\"+tag","    expect(panel.get_by_role(\"region\",name=\"Résultats du briefing\")).to_have_attribute(\"aria-busy\",\"false\")\n    perf_read_ms=(time.perf_counter_ns()-perf_read_start)/1e6\n    name=\"LOGIN_\"+label+\"_\"+tag"],["    shot(page,name)\n    report[\"browser\"][\"scenarios\"].append(name)","    report[\"cb05Perf\"][\"samples\"].append({\"role\":label,\"tag\":tag,\"open_ms\":perf_open_ms,\"read_ms\":perf_read_ms})\n    checkpoint()\n    shot(page,name)\n    report[\"browser\"][\"scenarios\"].append(name)"],["                                if label==\"owner\":\n                                    calls.clear();responses.clear()","                                if label==\"owner\":\n                                    for i in range(20):\n                                        page.get_by_role(\"button\",name=\"Fermer Crown Bot\",exact=True).click()\n                                        expect(page.get_by_role(\"region\",name=\"Briefing du jour\",exact=True)).to_have_count(0)\n                                        expect(page.get_by_role(\"button\",name=\"Ouvrir CrownBot\",exact=True)).to_be_visible()\n                                        briefing(page,label,\"perf_warm_\"+str(i+1),base,calls,responses,blocked,errors)\n                                    calls.clear();responses.clear()"],["            need(len(report[\"browser\"][\"scenarios\"])==6,\"LOGIN_ALL_SIX_BRIEFINGS_INCLUDING_RECOVERY\")","            need(len([s for s in report[\"browser\"][\"scenarios\"] if \"_perf_warm_\" not in s])==6,\"LOGIN_ALL_SIX_BRIEFINGS_INCLUDING_RECOVERY\")\n            warm=[s for s in report[\"cb05Perf\"][\"samples\"] if s[\"role\"]==\"owner\" and s[\"tag\"].startswith(\"perf_warm_\")]\n            need(len(warm)==20 and {s[\"tag\"] for s in warm}=={\"perf_warm_\"+str(i+1) for i in range(20)},\"CB05_WARM_20_UNIQUE\")\n            report[\"cb05Perf\"][\"warm\"]={}\n            for metric,target in ((\"open_ms\",1000),(\"read_ms\",2000)):\n                values=sorted(s[metric] for s in warm)\n                need(all(math.isfinite(v) and v>0 for v in values),\"CB05_FINITE_\"+metric)\n                p95=values[math.ceil(.95*len(values))-1]\n                report[\"cb05Perf\"][\"warm\"][metric]={\"n\":len(values),\"p50\":statistics.median(values),\"p95\":p95,\"max\":max(values),\"historical_target_ms\":target,\"within_target\":p95<=target}\n            checkpoint()\n            print(\"CB05_WARM_BASELINE \"+json.dumps(report[\"cb05Perf\"][\"warm\"],sort_keys=True),flush=True)"]]
+          for a,b in pairs:
+              assert src.count(a)==1, "instrumentation anchor mismatch"
+              src=src.replace(a,b,1)
+          ast.parse(src)
+          p.write_text(src)
+          assert subprocess.check_output(["git","diff","--name-only"],text=True).splitlines()==[str(p)]
+          print("CB05_INSTRUMENTATION_EXACT_PASS")
+          PY
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16 xvfb xauth xdotool
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple 'playwright==1.61.0'
+          python -m pip check
+          test -n "$(command -v google-chrome || command -v chromium)"
+          (cd frontend && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install tsc --noEmit -p tsconfig.app.json)
+      - name: Dedicated disposable DB and real HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-read.XXXXXXXX")
+          ns="cb04-read-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          # Two ends created in the SAME disposable namespace, no host peer,
+          # no bridge, no default gateway, no forwarding to the runner.
+          sudo ip netns exec "$ns" ip link add dc-lab-a type veth peer name dc-lab-b
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab-a
+          sudo ip netns exec "$ns" ip addr add 192.0.2.2/30 dev dc-lab-b
+          sudo ip netns exec "$ns" ip link set dc-lab-a up
+          sudo ip netns exec "$ns" ip link set dc-lab-b up
+          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB' || lab_rc=$?
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb04_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb04_read_lab
+            export DATABASE_URL="postgresql://cb04_lab:$PGPASSWORD@127.0.0.1:5432/cb04_read_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          # Bound the isolated process group, independently of the CI job deadline.
+          # Preserve incremental report even when a browser/driver call hangs.
+          timeout --signal=TERM --kill-after=15s 1100s xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" "$DC_PYTHON" -B -m lab.cb04_login01_real
+          LAB
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb04-read-report.json"; fi
+          if test -d "$lab/browser-evidence"; then mkdir -p "$RUNNER_TEMP/cb04-j3-browser-evidence"; find "$lab/browser-evidence" -maxdepth 1 -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/cb04-j3-browser-evidence/" \; ; fi
+          exit "$lab_rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb05-j1-warm-${{ matrix.db }}
+          path: |
+            ${{ runner.temp }}/cb04-read-report.json
+            ${{ runner.temp }}/cb04-j3-browser-evidence/
+          if-no-files-found: error
