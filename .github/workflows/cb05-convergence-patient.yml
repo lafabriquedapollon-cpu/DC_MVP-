@@ -1,0 +1,227 @@
+name: CB05 convergence patient shared routes
+on:
+  push:
+    branches: [qualification/cb05-convergence-20261211]
+    paths: [.github/workflows/cb05-convergence-patient.yml]
+permissions:
+  contents: read
+jobs:
+  shared-routes:
+    strategy:
+      fail-fast: false
+      matrix:
+        theme: [elite, dark]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d1cf6f875d8ec630f76c0f479b13e27d53012424
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify integrated product blobs without patching
+        shell: bash
+        env:
+          ENVIRONMENT: e2e_install_rehearsal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d1cf6f875d8ec630f76c0f479b13e27d53012424"
+          test "$(git rev-parse HEAD^)" = "3a0d84e158ef04fca35f4843b3a905939fca1f8a"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' 'frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx' 'frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx' 'frontend/src/components/CrownBot/CrownBotWorkflowPreview.tsx' 'frontend/src/components/Layout/MainLayout.tsx' 'frontend/src/components/Layout/patientDossierResponsive.css' | sort)"
+          if true; then
+            test "$(git hash-object frontend/src/App.tsx)" = 3638e41eff9ac2a5b6cc52856da0010e3b5340eb
+            test "$(git hash-object frontend/src/components/Layout/MainLayout.tsx)" = e8225be4b8a21f0d8f845a53a707b945ea0d0a0a
+            test "$(git hash-object frontend/src/components/Layout/patientDossierResponsive.css)" = 96cb368a03394e57be204d5e5ed111824b840709
+            test "$(git hash-object frontend/src/components/mobile/OfflineQueueViewer.tsx)" = 84fd3152b3a9fc1f889ce6dbb866c39ab17a5b33
+          fi
+          test "$(git hash-object frontend/src/features/admin/Settings/tabs/SecurityTab.tsx)" = 28d30e3b5781ab31e92fbf9c8710baf261b30b78
+          test "$(git hash-object backend/routers/admin.py)" = 04f96ae30e86e20f9bc764e6857d3bd1c356caed
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object --no-filters backend/services/guided_restore.py)" = f21a05bb3122a06eb2ea9362b2c3e3227c99af56
+          echo J601_HTTP_EXACT_CANDIDATE_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend and browser tools
+        run: |
+          cd frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core xvfb xauth xdotool
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real Settings browser in isolated SQLCipher LAB
+        shell: bash
+        env:
+          DC_THEME: ${{ matrix.theme }}
+          DC_PHASE: after
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j601http.XXXXXXXX")
+          ns="dc-j601http-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          mkdir -p "$RUNNER_TEMP/j601-browser-evidence"
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_THEME="$DC_THEME" DC_PHASE="$DC_PHASE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_EVIDENCE="$RUNNER_TEMP/j601-browser-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          cat > "$DC_LAB_ROOT/browser.mjs" <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          import path from 'node:path';
+          import {createRequire} from 'node:module';
+          import {setTimeout as sleep} from 'node:timers/promises';
+          const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+          const {chromium}=req('playwright-core');
+          assert.equal(req('playwright-core/package.json').version,'1.61.0');
+          const api=process.env.VITE_API_URL,web='http://127.0.0.1:5173',lab=process.env.DC_LAB_ROOT,evidence=process.env.DC_EVIDENCE;
+          const mark=(n)=>console.log('J601_BROWSER_'+n+'_PASS');
+          let ready=false;
+          for(let i=0;i<60;i++){try{if((await fetch(web,{signal:AbortSignal.timeout(1500)})).ok){ready=true;break}}catch{}await sleep(1000)}
+          assert(ready,'Vite readiness');
+          const browser=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],proxy:{server:'http://127.0.0.1:1',bypass:'127.0.0.1,localhost'}});
+          try{
+            const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block',acceptDownloads:true});
+            await ctx.route('http*://**/*',r=>[api,web].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+            await ctx.addCookies([{name:'dc_workstation',value:process.env.DC_SYNTH_STATION,url:api,httpOnly:true,sameSite:'Lax'}]);
+            const p=await ctx.newPage();let errors=0,apply=0;
+            p.on('pageerror',()=>errors++);
+            const api5xx=[];
+            p.on('response',r=>{const u=new URL(r.url());if(u.origin===api&&u.pathname.startsWith('/api/')&&r.status()>=500){api5xx.push([r.request().method(),u.pathname,r.status()]);console.log('J6_API_5XX',r.request().method(),u.pathname,r.status())}});
+            p.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/apply')&&r.method()==='POST')apply++});
+            const response=(method,match)=>p.waitForResponse(r=>r.request().method()===method&&match(new URL(r.url()).pathname),{timeout:120000});
+            await p.goto(web+'/login');
+            await p.locator('input[type=email]').fill('j24-owner@example.com');
+            await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+            const login=response('POST',x=>x==='/api/auth/login');
+            await p.locator('button[type=submit]').first().click();
+            const loginResult=await login;assert.equal(loginResult.status(),200);
+            const bearer=(await loginResult.json()).access_token;assert(typeof bearer==='string'&&bearer.length>0);
+            await p.waitForFunction(()=>{try{return !!JSON.parse(localStorage.getItem('auth-storage')||'null')?.state?.user}catch{return false}},{},{timeout:45000});
+            await p.waitForFunction(theme=>(document.documentElement.dataset.theme||'elite')===theme,process.env.DC_THEME,{timeout:30000});
+            const res=await ctx.request.get(api+'/api/patients/',{headers:{Authorization:'Bearer '+bearer}});
+            assert.equal(res.status(),200);const rows=await res.json();assert.equal(rows.length,1);
+            const patient=rows[0];assert.equal(patient.nom,'SYNTHETIC');assert.equal(patient.prenom,'J24-SYNTHETIC');
+            const baseline=await p.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth}));
+            for(const [tab,slot,toastSlot,button] of [['clinical','clinical','clinical','Clinique'],['admin','document','document','Historique']]){
+              await p.goto(web+'/patients/'+patient.id+'?tab='+tab);
+              await p.locator('[data-flow-patient-surface="'+tab+'"]').waitFor({state:'visible',timeout:60000});
+              const queue=p.locator('[data-offline-queue-'+slot+'-slot] [data-offline-queue-viewer]');
+              await queue.waitFor({state:'visible',timeout:60000});
+              const toaster=p.locator('[data-'+toastSlot+'-toast-slot] [data-rht-toaster]');
+              await toaster.waitFor({state:'attached',timeout:60000});
+              await p.evaluate(async()=>{
+                const url=performance.getEntriesByType('resource').map(e=>e.name).find(u=>new URL(u).pathname.endsWith('/react-hot-toast.js'));
+                if(!url)throw Error('Toast runtime URL not found');
+                const {default:toast}=await import(url);
+                toast.error('CI-SYNTHETIC shared notice',{duration:Infinity,id:'j6-shared'});
+              });
+              await toaster.getByText('CI-SYNTHETIC shared notice').waitFor({state:'visible'});
+              for(const z of [100,200]){
+                execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
+                if(z===200)for(let i=0;i<5;i++)execFileSync('xdotool',['key','--clearmodifiers','ctrl+plus'],{timeout:5000});
+                await p.waitForFunction(({b,z})=>Math.abs(devicePixelRatio/b.dpr-z/100)<.02,{b:baseline,z},{timeout:10000});
+                assert.equal(await p.locator('[data-offline-queue-viewer]').count(),1);
+                assert.equal(await p.locator('[data-rht-toaster]').count(),1);
+                assert.equal(await queue.evaluate(el=>getComputedStyle(el).position),'static');
+                assert(await toaster.evaluate(el=>{const a=el.querySelector('[role=status]');return !!a&&getComputedStyle(a.parentElement).position!=='fixed'}));
+                const target=p.getByRole('button',{name:button,exact:true}).first();
+                await target.scrollIntoViewIfNeeded();await target.focus();
+                assert(await target.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return document.activeElement===el&&!!h&&(h===el||el.contains(h));}));
+                await p.screenshot({path:path.join(evidence,tab+'-'+z+'.png'),animations:'disabled',mask:[p.locator('input[type=password]')]});
+                console.log('J6_SHARED_'+tab.toUpperCase()+'_'+z+'_PASS');
+              }
+              execFileSync('xdotool',['key','--clearmodifiers','ctrl+0'],{timeout:5000});
+              await p.waitForFunction(b=>Math.abs(devicePixelRatio/b.dpr-1)<.02,baseline,{timeout:10000});
+            }
+            assert.equal(errors,0);assert.equal(apply,0);assert.deepEqual(api5xx,[]);
+            console.log('J6_SHARED_NO_ERROR_NO_APPLY_PASS');
+          }finally{await browser.close()}
+          JS
+          cat > "$DC_LAB_ROOT/browser.py" <<'PY'
+          import os, subprocess, shutil
+          from pathlib import Path
+          from unittest.mock import patch
+          from lab.lot05_j24_http import seed, clinical_snapshot
+          from backend.scripts.ci_v15_lot04_j4_http import server
+          from backend import database, models
+          from backend.main import app
+          from backend.core.schema_runtime import assert_database_at_current_head
+          from backend.core.paths import AppPaths
+          from backend.services.guided_restore import GuidedRestoreService as S
+          import sqlalchemy as sa
+          lab=Path(os.environ['DC_LAB_ROOT']).resolve(strict=True)
+          assert lab.parent==Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          assert database.engine.dialect.driver=='pysqlcipher' and not app.dependency_overrides
+          assert_database_at_current_head(database.engine)
+          assert S.runtime_apply_supported() is False
+          assert lab in AppPaths.get_user_data_dir().resolve().parents
+          password,stations,_=seed()
+          theme=os.environ['DC_THEME']
+          assert theme in ('elite','dark')
+          with database.SessionLocal() as db:
+              owner=db.query(models.User).filter_by(email='j24-owner@example.com').one()
+              config=db.query(models.CabinetConfig).filter_by(owner_id=owner.id).one()
+              config.selected_theme=theme
+              db.commit()
+          before=clinical_snapshot()
+          with server() as client:
+              env=dict(os.environ,VITE_API_URL=str(client.base_url).rstrip('/'),VITE_ENABLE_HTTPS='false')
+              vite=subprocess.Popen(['node','node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','5173','--strictPort'],cwd='frontend',env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              try:
+                  subprocess.run(['xvfb-run','-a','--server-args=-screen 0 1920x1200x24 -nolisten tcp','node',str(lab/'browser.mjs')],env=dict(env,DC_SYNTH_PASSWORD=password,DC_SYNTH_STATION=stations['j24-owner@example.com']),check=True,timeout=300)
+              finally:
+                  vite.terminate()
+                  try: vite.wait(15)
+                  except subprocess.TimeoutExpired: vite.kill();vite.wait()
+          after=clinical_snapshot()
+          assert all(after[k]==before[k] for k in before if k!='users')
+          print('J6_SHARED_CLINICAL_INTEGRITY_PASS',flush=True)
+          database.engine.dispose()
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/browser.py" | tee "$DC_LAB_ROOT/browser.log"
+          test "$(grep -c '^J6_SHARED_.*_PASS$' "$DC_LAB_ROOT/browser.log")" -eq 6
+          echo J6_SHARED_6_OF_6_PASS
+          test -z "$(git diff --name-only)"
+          LAB
+      - name: Upload synthetic screenshots only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cb05-convergence-patient-${{ matrix.theme }}
+          path: ${{ runner.temp }}/j601-browser-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 7

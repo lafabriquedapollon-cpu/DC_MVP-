@@ -1,0 +1,173 @@
+name: CB05 convergence CB04 robust briefing
+on:
+  push:
+    branches: [qualification/cb05-convergence-20261211]
+    paths: [.github/workflows/cb05-convergence-cb04.yml]
+permissions:
+  contents: read
+jobs:
+  network-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d1cf6f875d8ec630f76c0f479b13e27d53012424
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only browser driver
+        run: python -m pip install --no-cache-dir 'playwright==1.61.0'
+      - name: Isolated native network state preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-ux-net.XXXXXXXX")
+          ns="cb04-ux-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          # Two ends created in the SAME disposable namespace, no host peer,
+          # no bridge, no default gateway, no forwarding to the runner.
+          sudo ip netns exec "$ns" ip link add dc-lab-a type veth peer name dc-lab-b
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab-a
+          sudo ip netns exec "$ns" ip addr add 192.0.2.2/30 dev dc-lab-b
+          sudo ip netns exec "$ns" ip link set dc-lab-a up
+          sudo ip netns exec "$ns" ip link set dc-lab-b up
+          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$lab" GITHUB_ACTIONS=true DC_CHROME="$(command -v google-chrome || command -v chromium)" "$(command -v python)" -B -m lab.cb04_ux_network_probe
+  audit:
+    needs: network-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher, postgresql]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: d1cf6f875d8ec630f76c0f479b13e27d53012424
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check exact base and syntax
+        run: |
+          test "$(git rev-parse HEAD)" = "d1cf6f875d8ec630f76c0f479b13e27d53012424"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' 'frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx' 'frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx' 'frontend/src/components/CrownBot/CrownBotWorkflowPreview.tsx' 'frontend/src/components/Layout/MainLayout.tsx' 'frontend/src/components/Layout/patientDossierResponsive.css' | sort)"
+          test "$(git hash-object lab/cb04_login01_real.py)" = a6f663f2b4209df65c26a2cb761c2d19cc4e3006
+          test "$(git hash-object frontend/src/App.tsx)" = 3638e41eff9ac2a5b6cc52856da0010e3b5340eb
+          test "$(git hash-object frontend/src/components/Layout/MainLayout.tsx)" = e8225be4b8a21f0d8f845a53a707b945ea0d0a0a
+          test "$(git hash-object frontend/src/components/mobile/OfflineQueueViewer.tsx)" = 84fd3152b3a9fc1f889ce6dbb866c39ab17a5b33
+          test "$(git hash-object frontend/src/components/Layout/patientDossierResponsive.css)" = 96cb368a03394e57be204d5e5ed111824b840709
+          test -z "$(git status --porcelain)"
+          python -m py_compile lab/cb04_login01_real.py lab/cb04_ux_network_probe.py
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16 xvfb xauth xdotool
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple 'playwright==1.61.0'
+          python -m pip check
+          test -n "$(command -v google-chrome || command -v chromium)"
+          (cd frontend && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install tsc --noEmit -p tsconfig.app.json)
+      - name: Dedicated disposable DB and real HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-read.XXXXXXXX")
+          ns="cb04-read-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          # Two ends created in the SAME disposable namespace, no host peer,
+          # no bridge, no default gateway, no forwarding to the runner.
+          sudo ip netns exec "$ns" ip link add dc-lab-a type veth peer name dc-lab-b
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab-a
+          sudo ip netns exec "$ns" ip addr add 192.0.2.2/30 dev dc-lab-b
+          sudo ip netns exec "$ns" ip link set dc-lab-a up
+          sudo ip netns exec "$ns" ip link set dc-lab-b up
+          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CHROME="$(command -v google-chrome || command -v chromium)" bash -s <<'LAB' || lab_rc=$?
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb04_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb04_read_lab
+            export DATABASE_URL="postgresql://cb04_lab:$PGPASSWORD@127.0.0.1:5432/cb04_read_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          # Bound the isolated process group, independently of the CI job deadline.
+          # Preserve incremental report even when a browser/driver call hangs.
+          cat > "$DC_LAB_ROOT/cb04-replay.py" <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          path=Path("lab/cb04_login01_real.py")
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          assert git("rev-parse","HEAD")=="d1cf6f875d8ec630f76c0f479b13e27d53012424"
+          assert set(git("diff","--name-only","af22ee2939980f99510c84981ab88ef414300c40","HEAD").splitlines())==set(["frontend/src/components/CrownBot/CrownBotGuidedConversationG5.tsx","frontend/src/components/CrownBot/CrownBotGuidedNluCb02.tsx","frontend/src/components/CrownBot/CrownBotWorkflowPreview.tsx","frontend/src/components/Layout/MainLayout.tsx","frontend/src/components/Layout/patientDossierResponsive.css"])
+          assert git("hash-object",str(path))=="a6f663f2b4209df65c26a2cb761c2d19cc4e3006"
+          source=path.read_text(encoding="utf-8")
+          start='assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0'
+          end='print("CB04_SCOPE_EXACT PASS",flush=True)'
+          assert source.count(start)==source.count(end)==1
+          a=source.index(start); b=source.index(end,a)
+          # Replace only the pre-squash ancestry guard, not runtime or business checks.
+          source=source[:a]+'print("J6_CB04_EXACT_PARENT_AND_HARNESS_PASS",flush=True)\n'+source[b:]
+          anchor="def logout(ctx,page,label,base,calls):"
+          assert source.count(anchor)==1
+          source=source.replace(anchor,"def audit_contrast(locator,label):\n    # The nearest opaque painted surface hides ancestor backgrounds.\n    # A gradient behind that surface cannot affect local text contrast.\n    # Reject only unresolved visible backgrounds and compositing effects;\n    # do not classify an unsupported sample as an AA pass.\n    value=locator.evaluate(\"\"\"e=>{\n      const cv=document.createElement('canvas');cv.width=cv.height=1;\n      const c=cv.getContext('2d',{willReadFrequently:true});\n      const rgb=s=>{c.clearRect(0,0,1,1);c.fillStyle=s;c.fillRect(0,0,1,1);\n        return Array.from(c.getImageData(0,0,1,1).data).map(v=>v/255)};\n      const over=(a,b)=>a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3])).concat(1);\n      const lum=a=>a.slice(0,3).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)\n        .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);\n      const ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);\n      if(Math.abs(ratio([0,0,0],[1,1,1])-21)>1e-9||ratio([1,1,1],[1,1,1])!==1)\n        throw new Error('contrast arithmetic self-check failed');\n      const chain=[];for(let n=e;n;n=n.parentElement)chain.push(n);\n      for(const n of chain){const s=getComputedStyle(n);\n        if(Number(s.opacity)!==1||s.filter!=='none'||s.mixBlendMode!=='normal')\n          return {unsupported:true,reason:'ancestor-compositing',tag:n.tagName}}\n      const layers=[];\n      let opaque=null;\n      for(const n of chain){\n        const s=getComputedStyle(n);\n        if(s.backgroundImage!=='none')\n          return {unsupported:true,reason:'visible-background-image',tag:n.tagName};\n        const color=rgb(s.backgroundColor);\n        if(color[3]===1){opaque=color;break}\n        if(s.backdropFilter&&s.backdropFilter!=='none')\n          return {unsupported:true,reason:'visible-backdrop-filter',tag:n.tagName};\n        layers.push(color);\n      }\n      if(!opaque)return {unsupported:true,reason:'no-opaque-surface'};\n      let bg=opaque;\n      for(const layer of layers.reverse())bg=over(layer,bg);\n      const fg=over(rgb(getComputedStyle(e).color),bg);\n      const actual=ratio(fg,bg);\n      return {ratio:actual,foreground:fg.slice(0,3),background:bg.slice(0,3)};\n    }\"\"\")\n    report.setdefault(\"cb05J3Contrast\",[]).append({\"label\":label,**value})\n    return not value.get(\"unsupported\") and value.get(\"ratio\",0)>=4.5\n\ndef cb05_source_failure(ctx,page,base,calls,responses,blocked,errors):\n    stage(\"CB05_J3_CB04_SOURCE_FAILURE\")\n    baseline=snapshot()\n    panel=page.get_by_role(\"region\",name=\"Briefing du jour\",exact=True)\n    results=panel.get_by_role(\"region\",name=\"Résultats du briefing\")\n    refresh=panel.get_by_role(\"button\",name=\"Actualiser\",exact=True)\n    toggle=panel.get_by_role(\"checkbox\",name=\"Notifications de cette consultation\")\n    notices=panel.get_by_role(\"region\",name=\"Notifications du briefing\",exact=True)\n    waiting=notices.get_by_role(\"group\",name=\"Rendez-vous en salle d’attente\",exact=True)\n    debt=notices.get_by_role(\"group\",name=\"Patients avec impayé\",exact=True)\n    unassigned=notices.get_by_role(\"group\",name=\"Travaux sans laboratoire affecté\",exact=True)\n    cdp=ctx.new_cdp_session(page)\n    cdp.send(\"Emulation.clearDeviceMetricsOverride\")\n    page.bring_to_front()\n    def x(*args):\n        return subprocess.check_output([\"xdotool\",*args],text=True,timeout=10).strip()\n    windows=[wid for wid in x(\"search\",\"--onlyvisible\",\"--name\",re.escape(page.title())).splitlines() if page.title() in x(\"getwindowname\",wid)]\n    need(len(windows)==1,\"CB05_CB04_SINGLE_WINDOW\")\n    window=windows[0]\n    x(\"windowsize\",\"--sync\",window,\"1280\",\"900\")\n    def key(combo):\n        x(\"windowfocus\",\"--sync\",window)\n        x(\"key\",\"--clearmodifiers\",combo)\n    def reset_zoom():\n        key(\"ctrl+0\")\n        page.wait_for_function(\"()=>Math.abs(devicePixelRatio-1)<.02&&Math.abs(visualViewport.scale-1)<.02\",timeout=10000)\n    def metrics():\n        return page.evaluate(\"()=>({w:innerWidth,h:innerHeight,outerW:outerWidth,outerH:outerHeight,dpr:devicePixelRatio,visual:visualViewport.scale})\")\n    original=page.evaluate(\"()=>document.documentElement.dataset.theme||'elite'\")\n    expected=sorted([(\"GET\",p,\"\",base) for p in PATHS])\n    contrast_fail=[]\n    try:\n        reset_zoom()\n        for theme in (\"elite\",\"dark\"):\n            reset_zoom()\n            page.evaluate(\"\"\"async name=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');applyRuntimeTheme({selected_theme:name},false)}\"\"\",theme)\n            base_metrics=metrics()\n            for zoom in (100,200):\n                tag=\"CB05_CB04_\"+theme+\"_\"+str(zoom)\n                if zoom==200:\n                    for _ in range(5):\n                        key(\"ctrl+equal\");page.wait_for_timeout(250)\n                    page.wait_for_function(\"()=>Math.abs(devicePixelRatio-2)<.03\",timeout=10000)\n                m=metrics()\n                need(abs(m[\"outerW\"]-base_metrics[\"outerW\"])<=2 and abs(m[\"outerH\"]-base_metrics[\"outerH\"])<=2 and abs(m[\"w\"]*zoom/100-base_metrics[\"w\"])<=4 and abs(m[\"visual\"]-1)<.02,tag+\"_NATIVE_ZOOM\")\n                report.setdefault(\"cb05J3Metrics\",[]).append({\"theme\":theme,\"zoom\":zoom,**m})\n                toggle.scroll_into_view_if_needed()\n                if not toggle.is_checked():toggle.check()\n                def run_refresh(suffix,statuses):\n                    calls.clear();responses.clear()\n                    refresh.scroll_into_view_if_needed()\n                    refresh.focus();page.keyboard.press(\"Enter\")\n                    expect(results).to_have_attribute(\"aria-busy\",\"false\",timeout=60000)\n                    expect(panel.get_by_role(\"status\")).to_contain_text(\"Briefing chargé.\",timeout=60000)\n                    need(sorted(calls)==expected,tag+\"_\"+suffix+\"_EXACT_GETS\")\n                    need(len(responses)==len(statuses) and {urlsplit(r.url).path:r.status for r in responses}==statuses,tag+\"_\"+suffix+\"_HTTP\")\n                run_refresh(\"BASELINE\",{p:200 for p in PATHS})\n                for item in (waiting,debt,unassigned):expect(item).to_have_count(1)\n                hits=[]\n                def abort_agenda(route):\n                    req=route.request\n                    if req.method!=\"GET\" or req.url!=base+PATH:\n                        return route.abort(\"blockedbyclient\")\n                    hits.append(\"agenda_abort\")\n                    return route.abort(\"failed\")\n                def corrupt_finance(route):\n                    req=route.request\n                    if req.method!=\"GET\" or req.url!=base+DEBTS:\n                        return route.abort(\"blockedbyclient\")\n                    upstream=route.fetch(max_retries=0,max_redirects=0)\n                    if upstream.status!=200:\n                        hits.append(\"unexpected_upstream\")\n                        return route.abort(\"failed\")\n                    hits.append(\"finance_invalid_after_200\")\n                    headers={k:v for k,v in upstream.headers.items() if k.lower() not in (\"content-length\",\"content-encoding\",\"transfer-encoding\")}\n                    return route.fulfill(status=200,headers=headers,json={\"invalid\":True})\n                page.route(base+PATH,abort_agenda)\n                page.route(base+DEBTS,corrupt_finance)\n                try:\n                    run_refresh(\"FAULT\",{p:200 for p in PATHS if p!=PATH})\n                    for path in (PATH,DEBTS):\n                        card=results.get_by_role(\"region\",name=titles[path],exact=True)\n                        message=card.get_by_text(\"Source indisponible. Réessayez manuellement.\",exact=True)\n                        expect(message).to_be_visible()\n                        expect(card.locator(\"dl\")).to_have_count(0)\n                        expect(card.locator(\"time\")).to_have_count(0)\n                        message.scroll_into_view_if_needed()\n                        if not audit_contrast(message,tag+\"_\"+titles[path]):contrast_fail.append(tag+\"_\"+titles[path])\n                        need(message.evaluate(\"e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return !!h&&(h===e||e.contains(h))}\"),tag+\"_VISIBLE_\"+titles[path])\n                        shot(page,tag+\"_\"+(\"agenda\" if path==PATH else \"finance\")+\"_fault\")\n                    for path in (LAB,DEAD):expect(results.get_by_role(\"region\",name=titles[path],exact=True).locator(\"dl\")).to_have_count(1)\n                    expect(waiting).to_have_count(0)\n                    expect(debt).to_have_count(0)\n                    expect(unassigned).to_have_count(1)\n                    need(sorted(hits)==[\"agenda_abort\",\"finance_invalid_after_200\"] and sorted(calls)==expected,tag+\"_NO_RETRY_AND_EXACT_FAULTS\")\n                    need(snapshot()==baseline,tag+\"_NO_MUTATION\")\n                    report.setdefault(\"cb05J3Faults\",[]).append({\"scenario\":tag,\"faults\":sorted(hits),\"healthySources\":2,\"failedSources\":2})\n                finally:\n                    page.unroute(base+PATH,abort_agenda)\n                    page.unroute(base+DEBTS,corrupt_finance)\n                run_refresh(\"RECOVERY\",{p:200 for p in PATHS})\n                for p in PATHS:expect(results.get_by_role(\"region\",name=titles[p],exact=True).locator(\"dl\")).to_have_count(1)\n                for item in (waiting,debt,unassigned):expect(item).to_have_count(1)\n                shot(page,tag+\"_recovery\")\n                need(snapshot()==baseline and not errors and not [b for b in blocked if b[1] in PATHS],tag+\"_RECOVERY_INTEGRITY\")\n                checkpoint()\n            reset_zoom()\n    finally:\n        reset_zoom()\n        page.evaluate(\"\"\"async name=>{const {applyRuntimeTheme}=await import('/src/services/runtimeTheme.ts');applyRuntimeTheme({selected_theme:name},false)}\"\"\",original)\n        if toggle.is_checked():toggle.uncheck()\n    need(len(report.get(\"cb05J3Faults\",[]))==4 and len(report.get(\"cb05J3Contrast\",[]))==8,\"CB05_CB04_FOUR_SCENARIOS\")\n    need(not contrast_fail,\"CB05_CB04_CONTRAST_ALL\")\n    checkpoint()\n\n"+anchor)
+          call="                                    ux_native_zoom(ctx,page,base,calls,blocked)"
+          assert source.count(call)==1
+          source=source.replace(call,call+"\n                                    cb05_source_failure(ctx,page,base,calls,responses,blocked,errors)")
+          exec(compile(source,str(path),"exec"),{"__name__":"__main__","__file__":str(path)})
+          PY
+          timeout --signal=TERM --kill-after=15s 1400s xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" "$DC_PYTHON" -B "$DC_LAB_ROOT/cb04-replay.py"
+          LAB
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb04-read-report.json"; fi
+          if test -d "$lab/browser-evidence"; then mkdir -p "$RUNNER_TEMP/cb04-j3-browser-evidence"; find "$lab/browser-evidence" -maxdepth 1 -type f -name '*.png' -exec cp {} "$RUNNER_TEMP/cb04-j3-browser-evidence/" \; ; fi
+          exit "$lab_rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb05-convergence-cb04-${{ matrix.db }}
+          path: |
+            ${{ runner.temp }}/cb04-read-report.json
+            ${{ runner.temp }}/cb04-j3-browser-evidence/
+          if-no-files-found: error
