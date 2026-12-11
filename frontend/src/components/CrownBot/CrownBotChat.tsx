@@ -11,6 +11,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { cn } from '../../utils/cn';
 import { CrownBotWorkflowPreview } from './CrownBotWorkflowPreview';
 import { CrownBotGuidedConversationG5 } from './CrownBotGuidedConversationG5';
+import { CrownBotDailyBriefingCB04 } from './CrownBotDailyBriefingCB04';
 
 interface Message {
   id: string;
@@ -133,6 +134,9 @@ export function CrownBotChat({
     && import.meta.env.VITE_CROWN_BOT_CB03_G3_ENABLED === 'true'
     && import.meta.env.VITE_CROWN_BOT_CB03_CHAT_ENABLED === 'true';
 
+  const dailyBriefingEnabled = import.meta.env.VITE_CROWN_BOT_CB04_READONLY_ENABLED === 'true';
+  const [briefingExpanded, setBriefingExpanded] = useState(false);
+
   // Chat state
   const [messages, setMessages] = useState<Message[]>([{
     id: 'welcome', sender: 'bot', text: pageCtx.desc, suggestions: pageCtx.suggestions,
@@ -149,6 +153,12 @@ export function CrownBotChat({
   const historyCloseRef = useRef<HTMLButtonElement>(null);
   const brainTabRef = useRef<HTMLButtonElement>(null);
   const chatTabRef = useRef<HTMLButtonElement>(null);
+  // At high zoom the floating overlay does not have the desktop dock's
+  // reducer focus target. Enter the selected tab when this opt-in opens.
+  // MainLayout retains its existing dock/sidecar focus handling.
+  useEffect(() => {
+    if (dailyBriefingEnabled) chatTabRef.current?.focus({ preventScroll: true });
+  }, [dailyBriefingEnabled]);
   const selectTabFromKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>, current: Tab) => {
     let next: Tab;
     switch (event.key) {
@@ -178,7 +188,7 @@ export function CrownBotChat({
   // First value in one click when experimental preview is explicitly ON:
   // display the three useful read-only actions immediately after opening.
   // Flag OFF preserves the legacy contextual memory tab unchanged.
-  const [activeTab, setActiveTab] = useState<Tab>(guidedChatEnabled || zeroLlmPreviewEnabled ? 'chat' : 'brain');
+  const [activeTab, setActiveTab] = useState<Tab>(dailyBriefingEnabled || guidedChatEnabled || zeroLlmPreviewEnabled ? 'chat' : 'brain');
   // One atomic server snapshot; never decrement the unread badge without
   // removing the corresponding insight from the same authoritative version.
   const [ghostState, setGhostState] = useState<{
@@ -449,16 +459,16 @@ export function CrownBotChat({
       </div>
 
       {/* Header + tabs */}
-      <div className="flex flex-col bg-primary text-white shrink-0">
-        <div className="flex items-center justify-between px-4 pt-4 pb-2">
-          <div className="flex items-center gap-3">
-            <button type="button" ref={historyToggleRef} aria-label="Ouvrir l'historique Crown Bot" aria-expanded={isSidebarOpen} onClick={() => setIsSidebarOpen(true)} className="min-h-11 min-w-11 p-2 -ml-2 hover:bg-white/10 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+      <div data-cb04-compact-header={briefingExpanded ? true : undefined} className={cn("flex bg-primary text-white shrink-0", briefingExpanded ? "flex-wrap items-center gap-x-1 px-2 py-1" : "flex-col")}>
+        <div className={cn("flex items-center justify-between", briefingExpanded ? "min-w-0 flex-[1_1_auto] gap-2" : "px-4 pt-4 pb-2")}>
+          <div className={cn("flex items-center", briefingExpanded ? "min-w-0 gap-2" : "gap-3")}>
+            <button type="button" ref={historyToggleRef} aria-label="Ouvrir l'historique Crown Bot" aria-expanded={isSidebarOpen} onClick={() => setIsSidebarOpen(true)} className={cn("min-h-11 min-w-11 p-2 hover:bg-white/10 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white", briefingExpanded ? "shrink-0" : "-ml-2")}>
               <Menu size={18} />
             </button>
-            <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
+            {!briefingExpanded && <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center">
               <Bot size={18} />
-            </div>
-            <div>
+            </div>}
+            <div className={briefingExpanded ? "min-w-0 break-words" : undefined}>
               <h3 className="font-bold font-outfit text-sm leading-tight">Crown Bot</h3>
               <p className="text-xs text-white/90">{pageCtx.title}</p>
             </div>
@@ -471,7 +481,7 @@ export function CrownBotChat({
         </div>
 
         {/* Two keyboard-operable tabs: Arrow keys/Home/End select and focus. */}
-        <div className="flex px-4 gap-1" role="tablist" aria-label="Vues de Crown Bot">
+        <div className={cn("flex gap-1", briefingExpanded ? "max-w-full flex-wrap" : "px-4")} role="tablist" aria-label="Vues de Crown Bot">
           <button type="button" ref={brainTabRef} role="tab"
             id="cb01-tab-brain" aria-controls={activeTab === 'brain' ? 'cb01-panel-brain' : undefined}
             aria-selected={activeTab === 'brain'} tabIndex={activeTab === 'brain' ? 0 : -1}
@@ -500,6 +510,16 @@ export function CrownBotChat({
           </button>
         </div>
       </div>
+
+      {dailyBriefingEnabled && user && activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && (
+        <div role={briefingExpanded ? 'tabpanel' : undefined}
+          id={briefingExpanded ? 'cb01-panel-chat' : undefined}
+          aria-labelledby={briefingExpanded ? 'cb01-tab-chat' : undefined}
+          className={briefingExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'shrink-0'}>
+          <CrownBotDailyBriefingCB04 key={JSON.stringify([ghostScopeKey, user.role, user.permissions, location.pathname])}
+            onExpandedChange={setBriefingExpanded} />
+        </div>
+      )}
 
       {/* ── TAB: CHAT — Bientôt disponible ── */}
       {activeTab === 'chat' && (historyBusy || !!historyError || !!currentSessionId) && (
@@ -538,7 +558,9 @@ export function CrownBotChat({
       {activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && guidedChatEnabled && (
         // This is the genuine bottom-right CrownBotChat instance mounted by
         // MainLayout, not a standalone G3 test form or a forged chat history.
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex min-h-0 min-w-0 flex-1 flex-col">
           <CrownBotGuidedConversationG5
             key={`${user?.id ?? 'unknown'}:${employerId ?? 'unknown'}:${location.pathname}`}
@@ -555,7 +577,9 @@ export function CrownBotChat({
         // Clinical safety: route or staff identity changes invalidate a prior
         // patient's scoped read/proposal. A responsive 200% reflow leaves the
         // key unchanged and therefore preserves the unfinished draft.
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex min-h-0 min-w-0 flex-1 flex-col">
           <CrownBotWorkflowPreview
             key={`${user?.id ?? 'unknown'}:${employerId ?? 'unknown'}:${location.pathname}`}
@@ -565,7 +589,9 @@ export function CrownBotChat({
         </div>
       )}
       {activeTab === 'chat' && !historyBusy && !historyError && !currentSessionId && !guidedChatEnabled && !zeroLlmPreviewEnabled && (
-        <div role="tabpanel" id="cb01-panel-chat" aria-labelledby="cb01-tab-chat"
+        <div role="tabpanel" id={briefingExpanded ? undefined : 'cb01-panel-chat'} aria-labelledby="cb01-tab-chat"
+          style={briefingExpanded ? { display: 'none' } : undefined}
+          aria-hidden={briefingExpanded || undefined} inert={briefingExpanded || undefined}
           className="flex-1 flex flex-col items-center justify-center gap-6 p-8 bg-slate-50/50">
           <div className="relative">
             <div className="w-20 h-20 rounded-[2rem] bg-gradient-to-tr from-primary/20 to-secondary/20 flex items-center justify-center shadow-inner border border-white/60">

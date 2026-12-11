@@ -1,0 +1,65 @@
+name: CB04 J2-B/C finance and lab contracts
+on:
+  push:
+    branches:
+      - review/cb04-j2a-agenda-20261209
+    paths:
+      - "backend/services/bot/daily_debts_cb04.py"
+      - "lab/test_cb04_j2b_contract.py"
+      - "lab/cb04_j2b_real_http.py"
+      - "backend/routers/intelligence_cb04.py"
+      - "backend/services/bot/daily_lab_cb04.py"
+      - "lab/test_cb04_j2c_contract.py"
+      - "backend/services/bot/lab_deadline_contract_cb04.py"
+      - "lab/test_cb04_lab_deadline_contract.py"
+      - ".github/workflows/cb04-j2b-contract.yml"
+permissions:
+  contents: read
+jobs:
+  synthetic-finance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Verify source and test blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object backend/services/bot/daily_debts_cb04.py)" = 97b42d9c945b1415548cf6849a115a0cd8c599fd
+          test "$(git hash-object lab/test_cb04_j2b_contract.py)" = 2019c8cf63d8129ec9f9854c5cfd50fa276ff27b
+          test "$(git hash-object backend/models.py)" = 893b83ffb5936b554c3d1875e5fd0ce2a511096c
+          test "$(git hash-object backend/models_base.py)" = 07467e1fb394b1702e37469656dbf1859a7a0e26
+          test "$(git hash-object backend/models_bot_settings.py)" = 782e0af0922999a07ed42ac6491add6c83d6bd6e
+          test "$(git hash-object backend/models_operations.py)" = a78f0640248cd89508c24187e19d2fbdecf0a8e9
+          test "$(git hash-object backend/models_ortho_journey.py)" = ecb3785a3444f5e52d474073891e5b8d9908381b
+          test "$(git hash-object backend/models_platform.py)" = ea7ada99ae673a129f98d15470108943d78ddfc1
+          test "$(git hash-object backend/services/accounting_service.py)" = b3b355b355c2162258157279622ee6248e2d0ab2
+          test "$(git hash-object backend/utils/accounting_utils.py)" = b084f0111765dbbf8ff09620c6906dfc907e60ff
+      - name: Minimal isolated dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/cb04-j2b-venv"
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip install SQLAlchemy==2.0.50 pytest==9.0.2
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pip check
+      - name: Execute finance and lab contract tests (model-only sandbox)
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Match the local model-only sandbox; deliberately do not import backend startup.
+          root="$RUNNER_TEMP/cb04-j2b-model-only"
+          mkdir -p "$root/backend/services/bot" "$root/backend/utils" "$root/lab"
+          cp backend/models.py backend/models_base.py backend/models_bot_settings.py backend/models_operations.py backend/models_ortho_journey.py backend/models_platform.py "$root/backend/"
+          cp backend/services/bot/daily_debts_cb04.py backend/services/bot/daily_lab_cb04.py backend/services/bot/lab_deadline_contract_cb04.py "$root/backend/services/bot/"
+          cp backend/services/accounting_service.py "$root/backend/services/"
+          cp backend/utils/accounting_utils.py "$root/backend/utils/"
+          cp lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py lab/test_cb04_lab_deadline_contract.py "$root/lab/"
+          cd "$root"
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -c 'from datetime import datetime, timezone; from zoneinfo import TZPATH, ZoneInfo; from pathlib import Path; print("CB04_TZ_DIAGNOSTIC", TZPATH); print("CB04_CASABLANCA_BOUNDARY", [(datetime(2026,12,10,h,tzinfo=timezone.utc).isoformat(),datetime(2026,12,10,h,tzinfo=timezone.utc).astimezone(ZoneInfo("Africa/Casablanca")).isoformat()) for h in (22,23)]); print("CB04_TZDATA",[(str(Path(p)/"tzdata.zi"),(Path(p)/"tzdata.zi").read_text().splitlines()[0]) for p in TZPATH if (Path(p)/"tzdata.zi").is_file()])'
+          "$RUNNER_TEMP/cb04-j2b-venv/bin/python" -m pytest -vv lab/test_cb04_j2b_contract.py lab/test_cb04_j2c_contract.py lab/test_cb04_lab_deadline_contract.py

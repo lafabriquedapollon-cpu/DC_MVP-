@@ -599,3 +599,8 @@ def get_distribution_assurances(
         }
         for k, v in assurance_map.items()
     ]
+
+
+# CB04: independently gated read-only briefing; preserve legacy routes.
+from backend.routers.intelligence_cb04 import router as _cb04_router
+router.include_router(_cb04_router)
