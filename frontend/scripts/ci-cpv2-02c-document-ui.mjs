@@ -32,6 +32,44 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  }
  await pocket.evaluate(t=>t===null?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),originalTheme);
  await sheet.getByRole('button',{name:'Retour aux types'}).click();
+
+ // R5: actual Chrome browser zoom, not CSS zoom, text-only zoom or CDP pinch.
+ // The runner uses an isolated Xvfb display and a headed Chrome process.
+ const {execFileSync}=await import('node:child_process');
+ const cdp=await pocket.context().newCDPSession(pocket);
+ const key=(...args)=>execFileSync('xdotool',['key','--clearmodifiers',...args],{timeout:5000,stdio:'pipe'});
+ const metrics=()=>pocket.evaluate(()=>({width:innerWidth,dpr:devicePixelRatio,scale:visualViewport.scale,focus:document.hasFocus()}));
+ const fits=()=>sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button,input,textarea,select')].every(b=>{const r=b.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;});});
+ const win=await cdp.send('Browser.getWindowForTarget');
+ const oldBounds=win.bounds;
+ try {
+  await pocket.bringToFront();
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await cdp.send('Browser.setWindowBounds',{windowId:win.windowId,bounds:{width:860,height:900}});
+  await pocket.waitForFunction(()=>document.hasFocus()&&innerWidth>=800&&innerWidth<=900,{},{timeout:10000});
+  key('ctrl+0');
+  await pocket.waitForTimeout(500);
+  const before=await metrics();
+  check('CPV2 R5 native browser 100 baseline',before.focus&&Math.abs(before.scale-1)<.01,before);
+  await shot(pocket,'cpv2-r5-native100-types');
+  for(let i=0;i<5;i++){key('ctrl+plus');await pocket.waitForTimeout(200);}
+  await pocket.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-2)<.03&&Math.abs(innerWidth/base.width-.5)<.03&&Math.abs(visualViewport.scale-1)<.01,before,{timeout:10000});
+  const after=await metrics();
+  check('CPV2 R5 native browser 200 verified',after.focus&&Math.abs(after.dpr/before.dpr-2)<.03&&Math.abs(after.width/before.width-.5)<.03&&Math.abs(after.scale-1)<.01,{before,after});
+  check('CPV2 R5 native 200 types fit',await fits());
+  await shot(pocket,'cpv2-r5-native200-types');
+  await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
+  await themeAction.waitFor();
+  check('CPV2 R5 native 200 editor fit',await fits());
+  await shot(pocket,'cpv2-r5-native200-editor');
+  await sheet.getByRole('button',{name:'Retour aux types'}).click();
+ } finally {
+  key('ctrl+0');
+  await pocket.waitForTimeout(300);
+  await cdp.send('Browser.setWindowBounds',{windowId:win.windowId,bounds:{width:oldBounds.width,height:oldBounds.height}});
+  await cdp.detach();
+  await pocket.setViewportSize({width:390,height:844});
+ }
  await pocket.setViewportSize({width:320,height:844});
  const oldSize=await pocket.evaluate(()=>{const old=document.documentElement.style.fontSize;document.documentElement.style.fontSize='200%';return old;});
  check('CPV2 R2 200 percent text reflow',await sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)}));
