@@ -5,6 +5,8 @@ on:
     paths:
       - 'frontend/tests/lot07/**'
       - '.github/workflows/lot07-d1-d3-fue0.yml'
+      - '.github/workflows/lot07-j5-cross-02.yml'
+      - '.github/workflows/lot07-j5-preview-render.yml'
       - 'frontend/src/features/multiview/**'
       - 'backend/routers/r5_preferences.py'
       - 'frontend/src/index.css'
