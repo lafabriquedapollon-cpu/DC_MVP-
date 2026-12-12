@@ -68,6 +68,8 @@ def provision(admin, url, password):
     from backend import models
     from backend.models_document_layout import attach_document_layout_columns
     from backend.models_media_core import ClinicalAsset
+    # Register the actual read-only practitioner context table before creating the disposable baseline.
+    from backend.models_clinic_p2 import PatientPractitionerAssignment
     from backend.models_document_provenance_p3 import install_document_provenance_p3
     from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
     from backend.core.postgresql_alembic_baseline import bootstrap_empty_postgresql_to_head
@@ -83,6 +85,7 @@ def provision(admin, url, password):
                 and not inspect(c).get_table_names(), "G4_RUNTIME_FRESH_DB")
         check("BASELINE", bootstrap_empty_postgresql_to_head(c, models.Base.metadata, [CURRENT_ALEMBIC_HEAD]))
         check("LAYOUT_SCHEMA", "content_offset_y" in {col["name"] for col in inspect(c).get_columns("cabinet_configs")})
+        check("B06_PRACTITIONER_SCHEMA", inspect(c).has_table(PatientPractitionerAssignment.__tablename__))
     assert_database_at_current_head(admin)
     with Session(admin) as db:
         owners = []
@@ -362,6 +365,9 @@ def run(root, port, admin_pw):
             check("B06_CABINET_MODE", mode.status_code == 200 and mode.json()["defaultExperience"] == "cabinet")
             state = a.get("/api/workstation/bootstrap")
             check("B06_CABINET_READBACK", state.status_code == 200 and state.json()["defaultExperience"] == "cabinet")
+            practitioner = a.get(f"/api/patients/{pa}/practitioner")
+            check("B06_PRACTITIONER_HTTP", practitioner.status_code == 200 and practitioner.json() == {"patient_id":pa,"practitioner":None})
+            check("B06_PRACTITIONER_CROSS_TENANT", b.get(f"/api/patients/{pa}/practitioner").status_code == 403)
             pending = a.get(review_path)
             if pending.status_code != 200:
                 # Only emit status and a known symbolic error, never response data.

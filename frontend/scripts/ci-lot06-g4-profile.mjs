@@ -50,7 +50,10 @@ try{
  assert.equal(mode.status(),200);assert.equal((await mode.json()).defaultExperience,'cabinet');
  const state=await ctx.request.get(api+'/api/workstation/bootstrap',{headers});assert.equal(state.status(),200);assert.equal((await state.json()).defaultExperience,'cabinet');
  console.log('B06_DESKTOP_EXPLICIT_CABINET_PASS');
+ const practitionerResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/patients/'+patient+'/practitioner'&&r.request().method()==='GET'&&r.status()===200,{timeout:30000});
  await page.goto(origin+'/patients/'+patient+'?tab=radiology');
+ assert.deepEqual(await (await practitionerResponse).json(),{patient_id:patient,practitioner:null});
+ console.log('B06_UX_PRACTITIONER_HTTP_PASS');
  const review=page.locator('[data-b06-review]');await review.waitFor({timeout:30000});
  const image=review.getByRole('img',{name:'Capture de test non attribuée'});await image.waitFor({timeout:15000});
  await page.waitForFunction(()=>{const e=document.querySelector('[data-b06-review] img');return e&&e.complete&&e.naturalWidth>0;});
@@ -65,6 +68,14 @@ try{
  await page.setViewportSize({width:1440,height:900});
  await page.waitForFunction(()=>innerWidth===1440);
  console.log('B06_UX_REFLOW_1440_768_PASS');
+ // 720 CSS pixels is a responsive reflow probe, not proof of native browser zoom.
+ await page.setViewportSize({width:720,height:900});
+ await page.waitForFunction(()=>innerWidth===720);
+ assert(await panelFits(),'B06 panel 720 overflow');
+ if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-720.png')});}
+ await page.setViewportSize({width:1440,height:900});
+ await page.waitForFunction(()=>innerWidth===1440);
+ console.log('B06_UX_REFLOW_720_PASS');
  await review.getByLabel('Numéro de dossier').fill('B06-TEST-a');
  await review.getByLabel('Date de naissance (JJ/MM/AAAA)').fill('01012000');
  await review.getByRole('checkbox').check();assert(await confirm.isEnabled());
@@ -91,6 +102,9 @@ try{
  await review.locator('[data-b06-transfer-receipt]').waitFor();
  assert.equal(await review.getByRole('alert').count(),0,'B06 stale local error after successful retry');
  console.log('B06_UX_LOCAL_ERROR_CLEARED_PASS');
+ // Do not dismiss or suppress unrelated toasts; report actual observed UI state.
+ const networkToast=await page.getByText('Serveur injoignable',{exact:true}).count();
+ console.log('B06_UX_NETWORK_TOAST_COUNT',networkToast);
  const retry=await ctx.request.post(api+'/api/imaging/acquisition/synthetic-review/'+patient+'/transfer',{headers,data:{capture:receipt.capture,sha256:receipt.sha256}});
  assert.equal(retry.status(),200);assert.deepEqual(await retry.json(),receipt);
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-media-after.png')});
