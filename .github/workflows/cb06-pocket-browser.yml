@@ -65,7 +65,7 @@ jobs:
       - name: Native dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
+          sudo apt-get install -y --no-install-recommends libnss3-tools openssl libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
           python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
           python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           python -m pip check
@@ -96,7 +96,7 @@ jobs:
           export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
           export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
           export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
-          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173,https://digitalcrown.local:8005
           if test "$DC_DB_KIND" = postgresql; then
             export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb04_lab
             mkdir "$DC_LAB_ROOT/socket"

@@ -248,15 +248,20 @@ try:
             env["DC_API_ORIGIN"]=str(primary.base_url).rstrip("/")
             # Browser test uses a fixture identifier, not a real patient.
             env["DC_SYNTH_PATIENT_ID"]=str(pa)
+            env["DC_SYNTH_OWNER_ID"]=str(owner_id)
             env["DC_EXPECTED_DAY"]=day.isoformat()
             # Reuse the actual enrolled workstation cookie; protected Desktop routes
             # must not accept a bearer token alone. Keep both synthetic credentials
             # in stdin only, never copy to Pocket or evidence.
             need(bool(desktop.cookies.get("dc_workstation")),"THEME_WORKSTATION_ENROLLED")
             need(desktop.get("/api/clinics/me").status_code==200,"THEME_DESKTOP_AUTHORIZED")
+            def clinical_snapshot():
+                return {k:v for k,v in snapshot().items() if "audit" not in k.lower() and "bot_" not in k.lower()}
+            clinical_before=clinical_snapshot()
             result=subprocess.run(["node","frontend/scripts/cb06-pocket-browser.mjs"],
                 input=json.dumps({"token":token,"themeOwnerToken":desktop.headers["Authorization"].removeprefix("Bearer "),"themeWorkstationCookie":desktop.cookies.get("dc_workstation")}),text=True,env=env,timeout=480)
             need(result.returncode==0,"BROWSER_FUE")
+            need(clinical_snapshot()==clinical_before,"CLINICAL_FINANCIAL_ROWS_UNCHANGED")
         need(report.get("apiStopped") is not True,"API_STILL_RUNNING_BEFORE_CLEANUP")
     need(report.get("apiStopped") is True,"API_STOPPED")
     report["verdict"]="GREEN"

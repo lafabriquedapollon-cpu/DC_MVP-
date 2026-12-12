@@ -1,6 +1,8 @@
 // Actual paired Pocket route; no mocked API, token minting or storage credential injection.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawn, execFileSync } from 'node:child_process';
@@ -16,7 +18,7 @@ const engine=process.env.DC_BROWSER_ENGINE;
 assert(['chromium','webkit'].includes(engine));
 const pw=req('playwright-core');
 const evidence=path.join(root,'evidence');fs.mkdirSync(evidence,{recursive:true});
-const rows=[];let browser,ctx,page,vite;
+const rows=[];let browser,ctx,page,vite,tlsProxy;
 const mark=(label,extra={})=>{rows.push({label,pass:true,...extra});console.log('CB06_UI_PASS '+label)};
 const stop=async()=>{if(vite){const child=vite;vite=undefined;if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(5000)]);if(child.exitCode===null)child.kill('SIGKILL');}}};
 async function start(cwd){
@@ -155,6 +157,153 @@ async function qualifyReflowAndNav(){
   await page.setViewportSize({width:390,height:844});
 }
 
+const stableOrigin='https://digitalcrown.local:8005';
+async function closeTls(){
+  if(!tlsProxy)return;
+  const server=tlsProxy;tlsProxy=undefined;
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+}
+async function startTrustedTls(){
+  assert(engine==='chromium'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='1');
+  assert.equal(new URL(api).hostname,'127.0.0.1');
+  const dir=path.join(root,'cb06-ephemeral-tls');fs.mkdirSync(dir,{mode:0o700});
+  const openssl=args=>execFileSync('openssl',args,{cwd:dir,stdio:'ignore'});
+  openssl(['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=CB06 ephemeral laboratory CA','-addext','basicConstraints=critical,CA:TRUE,pathlen:0','-addext','keyUsage=critical,keyCertSign,cRLSign','-keyout','ca.key','-out','ca.pem']);
+  openssl(['req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=digitalcrown.local','-keyout','leaf.key','-out','leaf.csr']);
+  fs.writeFileSync(path.join(dir,'leaf.ext'),'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:digitalcrown.local\n');
+  openssl(['x509','-req','-in','leaf.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','1','-extfile','leaf.ext','-out','leaf.pem']);
+  openssl(['verify','-CAfile','ca.pem','-verify_hostname','digitalcrown.local','leaf.pem']);
+  // Both known Chromium NSS locations are inside the disposable HOME. Never
+  // import into the runner's system or real user's trust store.
+  assert(path.resolve(process.env.HOME).startsWith(path.resolve(root)+path.sep));
+  for(const db of [path.join(process.env.HOME,'.pki/nssdb'),path.join(process.env.HOME,'.local/share/pki/nssdb')]){
+    fs.mkdirSync(db,{recursive:true,mode:0o700});
+    const nss='sql:'+db;
+    if(!fs.existsSync(path.join(db,'cert9.db')))execFileSync('certutil',['-N','-d',nss,'--empty-password'],{stdio:'ignore'});
+    execFileSync('certutil',['-A','-d',nss,'-n','CB06 ephemeral laboratory CA','-t','C,,','-i',path.join(dir,'ca.pem')],{stdio:'ignore'});
+  }
+  // Test-only HTTPS termination on loopback. The frontend/API processes,
+  // Origin, cookies, request bodies and Authorization are not mocked.
+  tlsProxy=https.createServer({key:fs.readFileSync(path.join(dir,'leaf.key')),cert:fs.readFileSync(path.join(dir,'leaf.pem')),minVersion:'TLSv1.2'},(req,res)=>{
+    if(req.headers.host!=='digitalcrown.local:8005'||!req.url?.startsWith('/')||req.url.startsWith('//')){res.writeHead(400);res.end();return;}
+    const isApi=req.url.startsWith('/api/');
+    const upstream=new URL(isApi?api:origin);
+    const headers={...req.headers};
+    // Vite's host restriction remains intact; no changes to product config.
+    if(!isApi)headers.host=upstream.host;
+    delete headers['proxy-authorization'];
+    const forward=http.request({hostname:'127.0.0.1',port:Number(upstream.port),path:req.url,method:req.method,headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res);});
+    forward.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});
+    req.on('aborted',()=>forward.destroy());req.pipe(forward);
+  });
+  await new Promise((resolve,reject)=>{tlsProxy.once('error',reject);tlsProxy.listen(8005,'127.0.0.1',resolve);});
+  // Independent native TLS handshake, verifying hostname and private CA.
+  await new Promise((resolve,reject)=>{
+    const req=https.get({hostname:'127.0.0.1',port:8005,servername:'digitalcrown.local',path:'/',headers:{Host:'digitalcrown.local:8005'},ca:fs.readFileSync(path.join(dir,'ca.pem')),rejectUnauthorized:true},r=>{
+      if(!r.socket.authorized||r.statusCode!==200){r.resume();reject(Error('TLS trust/route failed'));return;}
+      r.resume();r.on('end',resolve);
+    });req.on('error',reject);
+  });
+  mark('native TLS chain and hostname verified');
+}
+async function qualifyBiometric(){
+  await ctx.close();ctx=undefined;await browser.close();browser=undefined;
+  await startTrustedTls();
+  const owner=Number(process.env.DC_SYNTH_OWNER_ID);assert(Number.isSafeInteger(owner)&&owner>0);
+  const issue=await fetch(api+'/api/mobile/bridge-pairing',{method:'POST',headers:{Authorization:'Bearer '+themeOwnerToken,Cookie:'dc_workstation='+themeWorkstationCookie,'Content-Type':'application/json'},body:JSON.stringify({target_user_id:owner,destination:'agenda'})});
+  assert.equal(issue.status,200,'second isolated real pairing issue');
+  const code=(await issue.json()).token_code;assert(typeof code==='string'&&code.length>0);
+  browser=await pw.chromium.launch({headless:true,args:['--host-resolver-rules=MAP digitalcrown.local 127.0.0.1','--no-proxy-server']});
+  ctx=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1,serviceWorkers:'block',ignoreHTTPSErrors:false});
+  page=await ctx.newPage();
+  const cdp=await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const {authenticatorId}=await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',ctap2Version:'ctap2_1',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true,hasPrf:true,hasHmacSecret:true}});
+  const tls=await page.goto(stableOrigin+'/mobile/onboarding');
+  assert(tls?.ok());const details=await tls.securityDetails();
+  assert(details&&/TLS/.test(details.protocol)&&await page.evaluate(()=>isSecureContext&&location.origin==='https://digitalcrown.local:8005'));
+  mark('Chromium trusted stable HTTPS origin',{protocol:details.protocol});
+  const paired=await page.evaluate(async token=>{
+    const {generateClientKeyPair,deriveMasterKey}=await import('/src/services/zka/ecdhPairing.ts');
+    const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');
+    const {privateKey,publicKeyHex}=await generateClientKeyPair();
+    const r=await fetch('/api/mobile/claim-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,client_public_key_hex:publicKeyHex})});
+    if(!r.ok)return false;const d=await r.json();
+    const masterKey=await deriveMasterKey(privateKey,d.server_public_key_hex,d.encrypted_master_key_hex);
+    await MobileStorage.saveCredentials({publicId:d.publicId,masterKey,access_token:d.access_token,refresh_token:d.refresh_token,device_id:d.device_id,api_base_url:location.origin});
+    return MobileStorage.isPaired();
+  },code);
+  assert(paired);mark('second actual ECDH pairing on stable HTTPS');
+  await page.goto(stableOrigin+'/mobile/dashboard?tab=securite');
+  const security=page.locator('[data-m6i-biometric]');
+  await security.waitFor({timeout:60000});
+  const activate=security.locator('[data-m6i-activate]');
+  await activate.waitFor({timeout:30000});
+  await page.waitForFunction(()=>{const b=document.querySelector('[data-m6i-activate]');return b&&!b.disabled;},{},{timeout:30000});
+  assert(await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()),'native virtual platform UV unavailable');
+  const enabled=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/passkey/enable'&&r.request().method()==='POST',{timeout:90000});
+  await activate.click();
+  const en=await enabled;assert.equal(en.status(),200);
+  await security.getByText('Activé',{exact:true}).waitFor({timeout:15000});
+  const vault=()=>page.evaluate(async()=>{
+    const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');
+    const {getMobilePasskeyStatus}=await import('/src/services/zka/mobilePasskey.ts');
+    const [status,env,creds]=await Promise.all([getMobilePasskeyStatus(),MobileStorage.getBiometricVaultEnvelope(),MobileStorage.getCredentials()]);
+    return {state:status.state,serverGate:status.server_gate,hasEnvelope:!!env,unlocked:await MobileStorage.isBiometricVaultUnlocked(),keyPresent:!!creds?.masterKey,uvPresent:!!MobileStorage.getBiometricAccessToken()};
+  });
+  assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:true,keyPresent:true,uvPresent:true});
+  mark('real WebAuthn registration authentication PRF vault and server enable');await shot('biometric-enabled');
+  // Navigate inside the mounted gate, not a full reload that discards the UV key.
+  await page.locator('[data-mobile-nav-item="more"]').click();
+  await page.locator('[data-mobile-more-item="bot"]').click();
+  const ready=()=>page.waitForFunction(()=>document.querySelector('[data-cb06-state="ready"]'),{},{timeout:60000});
+  await ready();
+  let previews=0;page.on('request',r=>{if(new URL(r.url()).pathname==='/api/mobile/bot/workflows/preview')previews++;});
+  const requestAgenda=async()=>{
+    const result=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/bot/workflows/preview');
+    await shell().getByRole('button',{name:'Agenda du jour',exact:true}).click();
+    const r=await result;assert.equal(r.status(),200);assert.deepEqual(Object.keys(await r.json()),['payload']);
+    await visible().getByText('Résumé de l’agenda').waitFor();assert.match(await visible().innerText(),/4 rendez-vous/);
+  };
+  await requestAgenda();mark('biometric UV protected encrypted agenda');await shot('biometric-result-before-lock');
+  // Reload the actual protected route: the memory key and UV token must disappear.
+  await page.goto(stableOrigin+'/mobile/dashboard?tab=bot');
+  const unlock=page.getByRole('button',{name:'Déverrouiller',exact:true});
+  await unlock.waitFor({timeout:60000});assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
+  assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:false,keyPresent:false,uvPresent:false});
+  mark('native reload locks vault and removes CB06 result');await shot('biometric-locked');
+  // The same durable device token really reaches the protected API. No token
+  // is forged, no event dispatched, and no body or secret is logged.
+  const denied=await page.evaluate(async()=>{
+    const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
+    const r=await mobileApiFetch('/bot/workflows/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utterance:"agenda aujourd'hui"})});
+    const d=await r.json();return {status:r.status,code:d.detail?.code,hasPayload:'payload' in d};
+  });
+  assert.deepEqual(denied,{status:423,code:'MOBILE_BIOMETRIC_LOCKED',hasPayload:false});
+  assert.equal(await shell().count(),0);mark('real durable request refused explicit biometric 423 without payload');
+  const before=previews;
+  await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:false});
+  await unlock.click();
+  await page.getByRole('alert').waitFor({timeout:85000});
+  assert.equal(await shell().count(),0);
+  assert.equal((await vault()).unlocked,false);assert.equal((await vault()).uvPresent,false);
+  assert.equal(previews,before);mark('virtual authenticator UV denied remains locked');await shot('biometric-uv-refused');
+  await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:true});
+  const verified=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/passkey/authentication/verify',{timeout:90000});
+  await unlock.click();assert.equal((await verified).status(),200);
+  await ready();
+  assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:true,keyPresent:true,uvPresent:true});
+  assert.equal(await visible().count(),0);await delay(750);assert.equal(previews,before);
+  mark('real UV PRF unlock no stale result or automatic replay');await shot('biometric-unlocked-no-replay');
+  await requestAgenda();assert.equal(previews,before+1);mark('manual new encrypted agenda after biometric unlock');
+  await page.evaluate(async()=>{const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');const r=await mobileApiFetch('/revoke-device',{method:'POST'});if(!r.ok)throw Error('synthetic biometric device revoke failed');});
+  await shell().getByRole('button',{name:'Effacer le résultat'}).click();
+  await shell().getByRole('button',{name:'Agenda du jour',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('[data-cb06-result]')&&(!document.querySelector('[data-mobile-assistant]')||document.querySelector('[data-cb06-state="blocked"]')),{},{timeout:30000});
+  mark('revoked biometric device blocked without result');
+}
+
 try {
   const before=path.join(root,'before');fs.mkdirSync(before);
   execFileSync('bash',['-c','git archive "$1" frontend | tar -x -C "$2"','_', '27211019f60419817d02432702cacff05ca0e99d',before]);
@@ -221,7 +370,8 @@ try {
   await shell().getByRole('button',{name:'Effacer le résultat'}).click();
   await agenda.click();await page.waitForFunction(()=>!document.querySelector('[data-cb06-result]')&&(document.querySelector('[data-cb06-state="blocked"]')||location.pathname!='/mobile/dashboard'),{},{timeout:30000});
   mark('revoked device blocked without result');
+  if(engine==='chromium')await qualifyBiometric();
 } finally {
-  if(ctx)await ctx.close();if(browser)await browser.close();await stop();
+  if(ctx)await ctx.close();if(browser)await browser.close();await closeTls();await stop();
   fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),engine,checks:rows},null,2));
 }
