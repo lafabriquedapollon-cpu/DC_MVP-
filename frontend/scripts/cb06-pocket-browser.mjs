@@ -18,7 +18,7 @@ const engine=process.env.DC_BROWSER_ENGINE;
 assert(['chromium','webkit'].includes(engine));
 const pw=req('playwright-core');
 const evidence=path.join(root,'evidence');fs.mkdirSync(evidence,{recursive:true});
-const rows=[];let browser,ctx,page,vite,tlsProxy;
+const rows=[],phaseFailures=[],contrastObservations=[];let browser,ctx,page,vite,tlsProxy;
 const mark=(label,extra={})=>{rows.push({label,pass:true,...extra});console.log('CB06_UI_PASS '+label)};
 const stop=async()=>{if(vite){const child=vite;vite=undefined;if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(5000)]);if(child.exitCode===null)child.kill('SIGKILL');}}};
 async function start(cwd){
@@ -69,7 +69,7 @@ async function verifyContrast(label) {
   // Rendered CSS colors, including alpha/color-mix, normalized by a real canvas.
   // Only opaque text on resolved backgrounds; disabled UI excluded per WCAG.
   await settled();
-  const details=await shell().evaluate(root=>{
+  const measure=()=>shell().evaluate(root=>{
     const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
     const cx=canvas.getContext('2d',{willReadFrequently:true});
     if(!cx)throw Error('canvas unavailable');
@@ -97,9 +97,22 @@ async function verifyContrast(label) {
     }
     return {checked,lowest:Number(lowest.toFixed(3)),failures};
   });
-  console.log('CB06_CONTRAST '+JSON.stringify({label,...details}));
-  if(!details.checked||details.failures.length){await shot('contrast-failed-'+label);assert.fail(JSON.stringify(details));}
-  mark('contrast '+label,details);
+  // Always collect both samples, not a retry-until-pass. Global theme CSS
+  // animates color/background for 400-500 ms; record transient failures too.
+  const initial=await measure();
+  const started=Date.now();
+  if(initial.failures.length)await page.screenshot({path:path.join(evidence,'contrast-early-'+label+'.png'),animations:'allow'});
+  await delay(Math.max(0,650-(Date.now()-started)));
+  const details=await measure();
+  contrastObservations.push({label,initial,settled:details});
+  console.log('CB06_CONTRAST_SAMPLES '+JSON.stringify({label,initial,settled:details}));
+  if(!details.checked||details.failures.length){
+    await shot('contrast-failed-'+label);
+    phaseFailures.push({phase:'steady-theme-contrast',label,details});
+    return;
+  }
+  if(initial.failures.length)console.log('CB06_CONTRAST_TRANSIENT_REVIEW '+label);
+  mark('contrast settled '+label,details);
 }
 async function qualifyThemes(){
   const presets=[['elite','#003380'],['emerald','#059669'],['rose','#db2777'],['prestige','#3b82f6'],['ocean','#0284c7'],['graphite','#475569'],['dark','#4f46e5'],['high-contrast','#000000']];
@@ -389,8 +402,16 @@ try {
   await shell().getByRole('button',{name:'Effacer le résultat'}).click();
   await agenda.click();await page.waitForFunction(()=>!document.querySelector('[data-cb06-result]')&&(document.querySelector('[data-cb06-state="blocked"]')||location.pathname!='/mobile/dashboard'),{},{timeout:30000});
   mark('revoked device blocked without result');
-  if(engine==='chromium')await qualifyBiometric();
+  // A recorded contrast failure cannot prevent collection of the independent
+  // biometric evidence, nor can a passing biometric phase erase that failure.
+  if(engine==='chromium'){
+    try{await qualifyBiometric();}catch(error){
+      phaseFailures.push({phase:'biometric',message:String(error?.message||error).slice(0,500)});
+      console.log('CB06_BIOMETRIC_PHASE_FAILED '+JSON.stringify(phaseFailures.at(-1)));
+    }
+  }
+  assert.equal(phaseFailures.length,0,JSON.stringify(phaseFailures));
 } finally {
   if(ctx)await ctx.close();if(browser)await browser.close();await closeTls();await stop();
-  fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),engine,checks:rows},null,2));
+  fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),engine,checks:rows,phaseFailures,contrastObservations},null,2));
 }

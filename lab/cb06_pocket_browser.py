@@ -260,8 +260,8 @@ try:
             clinical_before=clinical_snapshot()
             result=subprocess.run(["node","frontend/scripts/cb06-pocket-browser.mjs"],
                 input=json.dumps({"token":token,"themeOwnerToken":desktop.headers["Authorization"].removeprefix("Bearer "),"themeWorkstationCookie":desktop.cookies.get("dc_workstation")}),text=True,env=env,timeout=480)
-            need(result.returncode==0,"BROWSER_FUE")
             need(clinical_snapshot()==clinical_before,"CLINICAL_FINANCIAL_ROWS_UNCHANGED")
+            need(result.returncode==0,"BROWSER_FUE")
         need(report.get("apiStopped") is not True,"API_STILL_RUNNING_BEFORE_CLEANUP")
     need(report.get("apiStopped") is True,"API_STOPPED")
     report["verdict"]="GREEN"
