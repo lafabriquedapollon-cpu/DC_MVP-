@@ -1,4 +1,4 @@
-name: CPV2-02C R5 - Actual Chrome zoom and converged Pocket document UX
+name: CPV2-02C R5.1 - Actual Chrome zoom and converged Pocket document UX
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "67a4578c56b79f22ce9f838bb6448664c709a42f"
+          test "$(git rev-parse HEAD^)" = "eaf45f1ab2f06c76fadc58b57f124acbc787624d"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           test "$(git diff --name-only 0896b9d73dde44d37dd2b59ecab51e73d8b2a0f1 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' | sort)"
           echo CPV2_02C_R2_SCOPE_EXACT_PASS
@@ -77,7 +77,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool openbox x11-utils
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -95,7 +95,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02c-r5-synthetic
+          name: cpv2-02c-r51-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
