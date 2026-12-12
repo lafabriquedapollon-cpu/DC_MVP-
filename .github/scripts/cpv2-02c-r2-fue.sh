@@ -16,7 +16,7 @@ export DC_PYTHON="$(command -v python)"
 export DC_CHECKOUT="$GITHUB_WORKSPACE"
 export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
 mkdir -p "$DC_EVIDENCE"
-sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="ui-before" DC_UI_TARGET="https" bash -s <<'LAB'
+sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="ui-before" DC_UI_TARGET="https" DC_R5_MODE="${DC_R5_MODE:?required}" bash -s <<'LAB'
 set -euo pipefail
 umask 077
 cd "$DC_CHECKOUT"
@@ -297,8 +297,17 @@ def part(a,b):
 prefix=part("// Real Chromium/WebAuthn PRF", "try {\n stage='api-baseline';")
 boot=part(" stage='browser-start';", " desktop=await browser.newContext")
 assert boot.count('headless:true')==1
-boot=boot.replace('headless:true','headless:false')
+native=os.environ['DC_R5_MODE']=='native'
+assert os.environ['DC_R5_MODE'] in ('mobile','native')
+if native:
+    boot=boot.replace('headless:true','headless:false')
 pocket=part(" stage='pocket-photo-ui-baseline';", "  const listAvatar=result.locator")
+if native:
+    old="viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1"
+    assert pocket.count(old)==1
+    pocket=pocket.replace(old,"viewport:null,hasTouch:true")
+    assert pocket.count("await nav.tap({timeout:30000});")==1
+    pocket=pocket.replace("await nav.tap({timeout:30000});","await nav.click({timeout:30000});").replace("Pocket patients navigation selected by real touch","Pocket patients navigation selected by real mouse")
 cockpit=part("  stage='pocket-ui-cockpit';", "  const avatar=cockpit.locator")
 # Reuse only the exact previously failing PREMIUM agenda UI segment.
 agenda_api=part(" stage='agenda-multi-premium-api';", " await read('GOLD tenant cannot read PREMIUM neighbor'")
@@ -343,7 +352,7 @@ with database.SessionLocal() as db:
 """+agenda+"""
  assert(rows.every(x=>x.pass));
  assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===48);
- assert(rows.filter(x=>x.label.startsWith('CPV2 R5 ')).length===4);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R5 ')).length===(process.env.DC_R5_MODE==='native'?4:0));
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});
@@ -354,6 +363,7 @@ finally{
 Path(os.environ['DC_LAB_ROOT'],'cpv2-02c-driver.mjs').write_text(driver)
 PY
 node --check "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
+if [ "$DC_R5_MODE" = native ]; then
 timeout --kill-after=10s 360s xvfb-run -a -s "-screen 0 1440x1080x24" bash -c '
   set -euo pipefail
   openbox --sm-disable >"$DC_LAB_ROOT/r5-window-manager.log" 2>&1 &
@@ -366,6 +376,9 @@ timeout --kill-after=10s 360s xvfb-run -a -s "-screen 0 1440x1080x24" bash -c '
   xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"
   node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
 '
+else
+  timeout --kill-after=10s 360s node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
+fi
 "$DC_PYTHON" - <<'PY'
 import sqlalchemy as sa
 from backend import database,models
