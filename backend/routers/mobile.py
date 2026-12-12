@@ -7,7 +7,7 @@ import os
 import secrets
 import uuid
 
-from fastapi import Depends, HTTPException, Header
+from fastapi import Depends, HTTPException, Header, Query, Response
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
@@ -616,14 +616,69 @@ def mobile_update_stock_item(
     return _stock.update_stock_item(item_id, payload, db, mobile_user)
 
 
-@router.get('/lab-jobs', summary='Labo Pocket — travaux actifs')
+@router.get('/lab-jobs', summary='Labo Pocket — travaux contextualisés')
 def mobile_lab_jobs(
+    response: Response,
+    patient_id: int | None = Query(default=None, gt=0),
+    practitioner_id: int | None = Query(default=None, gt=0),
+    authorization: str | None = Header(default=None),
     db: Session = Depends(database.get_db),
-    mobile_user: models.User = Depends(_legacy.require_mobile_permission("patients")),
 ):
-    _require_mobile_roles(mobile_user, {"DENTISTE", "ADMIN"})
-    from backend.routers import lab_jobs as _lab
-    return _lab.get_lab_jobs(db, mobile_user)
+    # Pocket only: preserve the desktop route and existing canonical identity
+    # decoder (including its dynamically installed biometric gate).
+    from backend.services.zka_crypto import encrypt_payload
+    from backend.routers.auth import require_elite_license
+    no_store = {"Cache-Control": "no-store"}
+    response.headers.update(no_store)
+    try:
+        if not authorization:
+            raise HTTPException(status_code=401, detail="Session mobile requise.")
+        user, tenant, _ = _legacy._decode_mobile_identity(authorization, db)
+        _require_mobile_roles(user, {"DENTISTE", "ADMIN"})
+        if is_superadmin_user(user) or tenant != user.get_employer_id() or not has_permission(user, "patients"):
+            raise HTTPException(status_code=403, detail="Accès mobile refusé.")
+        require_elite_license(current_user=user, db=db)
+        if patient_id is not None and not db.query(models.Patient.id).filter(
+            models.Patient.id == patient_id, models.Patient.employer_id == tenant,
+            models.Patient.deleted_at.is_(None),
+        ).first():
+            raise HTTPException(status_code=404, detail="Patient introuvable.")
+        practitioner_scope = or_(models.User.id == tenant, models.User.employer_id == tenant)
+        if practitioner_id is not None and not db.query(models.User.id).filter(
+            models.User.id == practitioner_id, practitioner_scope,
+            models.User.role.in_([models.UserRole.DENTISTE, models.UserRole.ADMIN]),
+        ).first():
+            raise HTTPException(status_code=404, detail="Praticien introuvable.")
+        # Exact job -> act -> patient -> practitioner links; never infer a
+        # practitioner from the requester or accept a client-supplied tenant.
+        query = (db.query(models.LabJob, models.Patient, models.User)
+            .join(models.Patient, models.LabJob.patient_id == models.Patient.id)
+            .join(models.Acte, (models.LabJob.act_id == models.Acte.id) &
+                  (models.Acte.patient_id == models.Patient.id))
+            .join(models.User, models.Acte.praticien_id == models.User.id)
+            .filter(models.Patient.employer_id == tenant,
+                    models.Patient.deleted_at.is_(None), practitioner_scope,
+                    models.User.role.in_([models.UserRole.DENTISTE, models.UserRole.ADMIN])))
+        if patient_id is not None:
+            query = query.filter(models.Patient.id == patient_id)
+        if practitioner_id is not None:
+            query = query.filter(models.User.id == practitioner_id)
+        rows = []
+        for job, patient, practitioner in query.order_by(models.LabJob.deadline, models.LabJob.id).all():
+            rows.append({
+                "id": job.id, "patient_id": patient.id, "act_id": job.act_id,
+                "patient_name": f"{patient.prenom or ''} {patient.nom or ''}".strip(),
+                "practitioner_id": practitioner.id, "practitioner_name": practitioner.nom_complet,
+                "lab_id": job.lab_id, "material": job.material, "shade": job.shade,
+                "type": job.type, "tooth_number": job.tooth_number,
+                "deadline": job.deadline.isoformat() if job.deadline else None,
+                "status": job.status.value if job.status else None,
+                "is_remake": job.is_remake, "is_late": job.is_late,
+            })
+        return encrypt_payload({"data": rows})
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers={**(exc.headers or {}), **no_store}) from None
 
 
 @router.patch('/lab-jobs/{job_id}', summary='Labo Pocket — mise à jour courte')
