@@ -60,10 +60,13 @@ try {
   await route();await shell().getByText('En cours de construction').waitFor({timeout:60000});
   for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await shot('before-'+width);}
   await page.goto('about:blank');await stop();await start(path.resolve('frontend'));
-  await page.setViewportSize({width:390,height:844});await route();
+  await page.setViewportSize({width:390,height:844});await route();await page.bringToFront();
   const agenda=shell().getByRole('button',{name:'Agenda du jour',exact:true});
   await agenda.waitFor({timeout:60000});
-  await page.waitForFunction(()=>[...document.querySelectorAll('[data-mobile-assistant] button')].some(b=>b.textContent.includes('Agenda du jour')&&!b.disabled),{},{timeout:60000});
+  const diagnostic=()=>page.evaluate(()=>({online:navigator.onLine,visibility:document.visibilityState,rights:document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status'),state:document.querySelector('[data-mobile-assistant]')?.getAttribute('data-cb06-state'),block:document.querySelector('[data-mobile-assistant]')?.getAttribute('data-cb06-block-reason')}));
+  console.log('CB06_READY_DIAGNOSTIC '+JSON.stringify(await diagnostic()));
+  try { await page.waitForFunction(()=>[...document.querySelectorAll('[data-mobile-assistant] button')].some(b=>b.textContent.includes('Agenda du jour')&&!b.disabled),{},{timeout:60000}); } catch(e) { console.log('CB06_BLOCK_DIAGNOSTIC '+JSON.stringify(await diagnostic())); await shot('after-blocked-390'); throw e; }
+  assert.equal((await diagnostic()).online,true,'native browser must be online in isolated LAN');
   mark('real Pocket Assistant ready');
   for(const width of [320,390,430,768]){
     await page.setViewportSize({width,height:844});await layout('layout idle '+width);await shot('after-'+width);

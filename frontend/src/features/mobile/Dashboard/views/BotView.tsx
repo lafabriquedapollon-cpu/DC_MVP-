@@ -59,7 +59,8 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
   const controller = useRef<AbortController | null>(null);
   const expiry = useRef<number | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
-  const usable = ready && isOnline && !hidden && !locked && !unavailable && (agenda || patients);
+  const blockReason = !isOnline ? 'offline' : hidden ? 'hidden' : locked ? 'locked' : unavailable ? 'inactive' : !ready ? 'rights-pending' : !agenda && !patients ? 'no-grants' : null;
+  const usable = blockReason === null;
 
   function clear() {
     generation.current += 1;
@@ -137,7 +138,7 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
   const onSubmit = (e: FormEvent) => { e.preventDefault(); void submit(query); };
   const visible = usable && result && ((result.intent === 'AGENDA_READ' && agenda) || (result.intent === 'PATIENT_LOOKUP' && patients) || result.status === 'refused') ? result : null;
   return (
-    <section data-mobile-assistant data-cb06-state={busy ? 'loading' : !usable ? 'blocked' : visible?.status ?? 'ready'} aria-labelledby="cb06-title" className="min-w-0 space-y-4 pb-8 pt-2">
+    <section data-mobile-assistant data-cb06-state={busy ? 'loading' : !usable ? 'blocked' : visible?.status ?? 'ready'} data-cb06-block-reason={blockReason ?? undefined} aria-labelledby="cb06-title" className="min-w-0 space-y-4 pb-8 pt-2">
       <header className="rounded-[26px] border border-glass-border bg-card p-5 shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Bot size={25} aria-hidden="true" /></div>
@@ -163,7 +164,7 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
           <button type="submit" disabled={!usable || busy || !query.trim()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-bold text-on-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50">{busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />} {busy ? 'Consultation…' : 'Consulter'}</button>
         </form>
       </div>
-      {!usable && <div className="flex items-start gap-3 rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main" role="status">{isOnline ? <LockKeyhole size={20} className="shrink-0" aria-hidden="true" /> : <WifiOff size={20} className="shrink-0" aria-hidden="true" />}<span>{!isOnline ? 'Hors ligne. Aucun résultat conservé ni demande mise en attente.' : locked ? 'Session verrouillée ou expirée. Réouvrez Pocket.' : unavailable ? 'Assistant non activé dans ce cabinet.' : !ready ? 'Vérification des droits en cours ou indisponible.' : 'Aucune consultation autorisée.'}</span></div>}
+      {!usable && <div className="flex items-start gap-3 rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main" role="status">{isOnline ? <LockKeyhole size={20} className="shrink-0" aria-hidden="true" /> : <WifiOff size={20} className="shrink-0" aria-hidden="true" />}<span>{!isOnline ? 'Hors ligne. Aucun résultat conservé ni demande mise en attente.' : hidden ? 'Consultation suspendue tant que Pocket est en arrière-plan.' : locked ? 'Session verrouillée ou expirée. Réouvrez Pocket.' : unavailable ? 'Assistant non activé dans ce cabinet.' : !ready ? 'Vérification des droits en cours ou indisponible.' : 'Aucune consultation autorisée.'}</span></div>}
       <div aria-live="polite" aria-atomic="true">
         {message && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">{message}</p>}
         {busy && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">Lecture sécurisée en cours…</p>}

@@ -8,7 +8,10 @@ from zoneinfo import ZoneInfo
 BASE="27211019f60419817d02432702cacff05ca0e99d"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
-assert [n for _,n in socket.if_nameindex()]==["lo"]
+assert {n for _,n in socket.if_nameindex()}=={"lo","dc-lab0","dc-lab1"}
+assert not subprocess.check_output(["ip","-4","route","show","default"],text=True).strip()
+assert not subprocess.check_output(["ip","-6","route","show","default"],text=True).strip()
+assert subprocess.run(["ip","-4","route","get","1.1.1.1"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
 assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)

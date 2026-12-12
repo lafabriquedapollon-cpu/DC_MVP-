@@ -63,6 +63,15 @@ jobs:
           trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
+          # Both endpoints remain INSIDE the isolated namespace (LOT01 proven topology).
+          sudo ip netns exec "$ns" ip link add dc-lab0 type veth peer name dc-lab1
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/32 dev dc-lab0
+          sudo ip netns exec "$ns" ip link set dc-lab0 up
+          sudo ip netns exec "$ns" ip link set dc-lab1 up
+          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
+          if sudo ip netns exec "$ns" ip -4 route get 1.1.1.1 >/dev/null 2>&1; then exit 1; fi
+          echo CB06_NETWORK_ISOLATED_VETH
           lab_rc=0
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" bash -s <<'LAB' || lab_rc=$?
           set -euo pipefail
