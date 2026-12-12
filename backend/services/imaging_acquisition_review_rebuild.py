@@ -195,7 +195,7 @@ class ReviewQueue:
         from sqlalchemy.orm import Session
         from backend import database, models
         from backend.models_media_core import ClinicalAsset
-        from backend.services.g4_profile_runtime import _verify_writer, _target
+        from backend.services.g4_profile_rehearsal_scope import _verify_writer, _target
         from backend.services.clinical_asset_service import create_clinical_asset
         from backend.services.clinical_asset_storage import store_clinical_asset_bytes, read_clinical_asset_bytes
 

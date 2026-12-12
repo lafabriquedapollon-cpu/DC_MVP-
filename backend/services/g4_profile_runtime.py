@@ -10,16 +10,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from backend import database
-from backend.services.g4_profile_rehearsal_scope import FLAG, _allowed
+from backend.services.g4_profile_rehearsal_scope import FLAG, TABLES, _allowed, _target, _verify_writer
 from backend.routers.auth import require_permission
 from backend.utils.access_control import assert_patient_access
 
-TABLES = ("users", "patients", "clinical_assets", "audit_logs")
 patient_permission = require_permission("patients")
-
-
-def _target(url):
-    return (url.get_backend_name(), url.host, url.port, url.database)
 
 
 class ProfileWriterBindings:
@@ -43,23 +38,6 @@ class ProfileWriterBindings:
     def dispose(self):
         for engine in self.engines.values():
             engine.dispose()
-
-
-def _verify_writer(db, engine):
-    role = db.execute(text(
-        "SELECT current_user, session_user, NOT (rolsuper OR rolbypassrls "
-        "OR rolcreaterole OR rolcreatedb OR rolinherit) "
-        "FROM pg_roles WHERE rolname=current_user")).one()
-    if tuple(role) != (engine.url.username, engine.url.username, True):
-        raise HTTPException(503, "G4_PROFILE_ROLE_INVALID")
-    count = db.execute(text(
-        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-        "WHERE n.nspname='public' AND c.relname IN "
-        "('users','patients','clinical_assets','audit_logs') "
-        "AND c.relrowsecurity AND c.relforcerowsecurity "
-        "AND NOT pg_has_role(current_user,c.relowner,'MEMBER')")).scalar_one()
-    if count != len(TABLES):
-        raise HTTPException(503, "G4_PROFILE_RLS_INVALID")
 
 
 def profile_photo_db(request: Request, patient_id: int,
