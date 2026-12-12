@@ -329,34 +329,70 @@ async function qualifyBiometric(){
   await proveUnlock('normal-reload',firstBefore);
   await requestAgenda();assert.equal(previews,firstBefore+1);
   mark('manual new encrypted agenda after normal biometric unlock');
-  // Test refusal only after normal positive recovery was actually proven.
+  // A user who does not complete the prompt is different from a CTAP2
+  // authenticator whose internal UV retry budget has been exhausted.
+  // Prove recoverable absence of presence first, without changing UV policy.
   await page.reload({waitUntil:'domcontentloaded'});
   await unlock.waitFor({timeout:60000});
   assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
   assert.equal((await vault()).unlocked,false);
-  const before=previews;
+  const cancelBefore=previews;
+  await cdp.send('WebAuthn.setAutomaticPresenceSimulation',{authenticatorId,enabled:false});
+  try{
+    await unlock.click();
+    await page.getByRole('alert').waitFor({timeout:85000});
+    assert.equal(await shell().count(),0);
+    assert.equal((await vault()).unlocked,false);assert.equal((await vault()).uvPresent,false);
+    assert.equal(previews,cancelBefore);
+    mark('native presence timeout remains locked without replay');
+    await shot('biometric-presence-timeout');
+  }finally{
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation',{authenticatorId,enabled:true});
+  }
+  await page.reload({waitUntil:'domcontentloaded'});
+  await unlock.waitFor({timeout:60000});
+  assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
+  await proveUnlock('after-presence-timeout',cancelBefore);
+  await requestAgenda();assert.equal(previews,cancelBefore+1);
+  mark('manual new encrypted agenda after presence timeout recovery');
+  // Terminal negative scenario: virtual CTAP2 can consume the internal UV
+  // retry budget on repeated failed verification within one ceremony.
+  // Do not require a locked-out authenticator to grant access. Recovery
+  // here is revocation, not clearing credentials or changing server policy.
+  await page.reload({waitUntil:'domcontentloaded'});
+  await unlock.waitFor({timeout:60000});
+  assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
+  const negativeBefore=previews;
   await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:false});
   await unlock.click();
   await page.getByRole('alert').waitFor({timeout:85000});
   assert.equal(await shell().count(),0);
   assert.equal((await vault()).unlocked,false);assert.equal((await vault()).uvPresent,false);
-  assert.equal(previews,before);mark('virtual authenticator UV denied remains locked');await shot('biometric-uv-refused');
-  // A fresh normal reopen, same enrolled virtual authenticator and vault.
-  await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:true});
-  await cdp.send('WebAuthn.setAutomaticPresenceSimulation',{authenticatorId,enabled:true});
-  await page.reload({waitUntil:'domcontentloaded'});
-  await unlock.waitFor({timeout:60000});
+  assert.equal(previews,negativeBefore);mark('virtual authenticator UV denied remains locked');
+  await shot('biometric-uv-refused');
+  const deniedAfterFailure=await page.evaluate(async()=>{
+    const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
+    const r=await mobileApiFetch('/bot/workflows/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utterance:"agenda aujourd'hui"})});
+    const d=await r.json();return {status:r.status,code:d.detail?.code,hasPayload:'payload' in d};
+  });
+  assert.deepEqual(deniedAfterFailure,{status:423,code:'MOBILE_BIOMETRIC_LOCKED',hasPayload:false});
+  mark('locked device remains denied by real server after failed UV');
+  // Revocation of this paired device is explicitly allowed by its durable
+  // identity; use that existing endpoint while the vault remains locked.
+  const revoke=await page.evaluate(async()=>{
+    const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
+    const r=await mobileApiFetch('/revoke-device',{method:'POST'});
+    const body=await r.json();return {status:r.status,revoked:body.revoked===true};
+  });
+  assert.deepEqual(revoke,{status:200,revoked:true});
+  const revoked=await page.evaluate(async()=>{
+    const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
+    const r=await mobileApiFetch('/bot/workflows/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utterance:"agenda aujourd'hui"})});
+    const d=await r.json();return {status:r.status,hasPayload:'payload' in d};
+  });
+  assert.equal(revoked.status,401);assert.equal(revoked.hasPayload,false);
   assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
-  assert.equal((await vault()).unlocked,false);
-  assert(await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()),'native platform UV unavailable after refusal');
-  mark('normal reopen preserves locked vault after denied UV');
-  await proveUnlock('after-denial',before);
-  await requestAgenda();assert.equal(previews,before+1);mark('manual new encrypted agenda after refused UV recovery');
-  await page.evaluate(async()=>{const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');const r=await mobileApiFetch('/revoke-device',{method:'POST'});if(!r.ok)throw Error('synthetic biometric device revoke failed');});
-  await shell().getByRole('button',{name:'Effacer le résultat'}).click();
-  await shell().getByRole('button',{name:'Agenda du jour',exact:true}).click();
-  await page.waitForFunction(()=>!document.querySelector('[data-cb06-result]')&&(!document.querySelector('[data-mobile-assistant]')||document.querySelector('[data-cb06-state="blocked"]')),{},{timeout:30000});
-  mark('revoked biometric device blocked without result');
+  mark('revoked biometric locked device refused without result');
 }
 
 try {
