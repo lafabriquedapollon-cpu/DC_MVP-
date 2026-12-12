@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../../node_modules/.tmp/tsconfig.lot07-j3.tsbuildinfo"
+  },
+  "include": [
+    "browser.tsx",
+    "../../src/features/multiview/R3SplitWorkspace.tsx",
+    "../../src/features/multiview/studioGeometry.ts",
+    "../../src/features/multiview/studioLayouts.ts",
+    "../../src/features/multiview/StudioLayoutFrame.tsx",
+    "j4c-restart.tsx",
+    "../../src/features/desktop-experience/R5SignaturePreferencesPanel.tsx",
+    "../../src/features/multiview/R5PreferencesPolicy.ts"
+  ]
+}

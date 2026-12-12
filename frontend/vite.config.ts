@@ -3,6 +3,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 import { VitePWA } from 'vite-plugin-pwa'
 
@@ -33,6 +34,9 @@ function getVendorChunk(id: string): string | undefined {
 export default defineConfig({
   plugins: [
     react(),
+    { name: 'dc-ui-font-integrity', apply: 'build', buildStart() {
+      execFileSync(process.execPath, [path.resolve(__dirname, 'scripts/verify-ui-fonts.mjs')], { stdio: 'inherit' })
+    } },
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
@@ -49,7 +53,7 @@ export default defineConfig({
         type: 'classic',
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,ttf}'],
         importScripts: ['push-sw.js'],
         // Les navigations API doivent toujours atteindre FastAPI. Sans cette denylist,
         // Workbox peut servir index.html pour /api/auth/google/authorize et court-circuiter OAuth.

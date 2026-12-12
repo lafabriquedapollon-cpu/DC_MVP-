@@ -351,3 +351,8 @@
   [data-testid="multiview-schematic-preview"] {
   display: none;
 }
+
+@media (min-width:1280px) {
+  :root[data-r5-density="compact"] [data-v15-071-real-cabinet-lab] .dc-mv-commandbar {padding-block:.5rem;}
+  :root[data-r5-density="compact"] [data-v15-071-real-cabinet-lab] [data-testid="r5-multiview-prefs"] {margin-block-end:.25rem;}
+}

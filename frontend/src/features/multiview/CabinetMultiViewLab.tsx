@@ -8,7 +8,7 @@ import { api } from '../../services/api';
 import { PatientMediaTimeline } from '../patients/components/PatientMediaTimeline';
 import { OrthoLongitudinalComparePanel } from '../ortho/OrthoLongitudinalComparePanel';
 import { StudioLayoutFrame } from './StudioLayoutFrame';
-import { R3SplitWorkspace } from './R3SplitWorkspace';
+import { R3SplitWorkspace, R3ThreeWorkspace } from './R3SplitWorkspace';
 import { HistoricBilanReadonlyPanel } from './HistoricBilanReadonlyPanel';
 import { authorizeLayout, PRESETS, type Layout, type ModuleKey, type WorkspaceContext } from './studioLayouts';
 import { geometryGridStyle, geometrySlotStyle } from './studioGeometry';
@@ -222,7 +222,7 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
               {trustedPatient.prenom.slice(0,1)}{trustedPatient.nom.slice(0,1)}
             </span>
             <div className="min-w-0">
-              <p className="truncate text-lg font-extrabold leading-tight">{trustedPatient.prenom} {trustedPatient.nom}</p>
+              <p className="break-words text-lg font-extrabold leading-tight" style={{overflowWrap:'anywhere'}}>{trustedPatient.prenom} {trustedPatient.nom}</p>
               <p className="mt-1 font-mono text-xs text-on-primary/85">{trustedPatient.numero_dossier}</p>
             </div>
           </div>
@@ -251,6 +251,7 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
             key={String(user?.id)+':'+workstationId}
             context={{...context,workstationVerified:true}}
             layouts={possible} ratio={ratio}
+            onReset={()=>{setAppliedId(PILOT_LAYOUTS[0].id);setDraftId(PILOT_LAYOUTS[0].id);setRatio(50);setExchanged(false);setSplitResetEpoch(n=>n+1);}}
             onApply={(layout,nextRatio)=>{
               if(authorizeLayout(layout,context,nextRatio).ok){
                 setAppliedId(layout.id);setDraftId(layout.id);setRatio(nextRatio);
@@ -441,7 +442,9 @@ export function CabinetMultiViewLab({patient, routePatientId, user, enableR3Spli
             className="min-w-0 rounded-xl border border-border-main bg-card-bg p-2">
             <PatientMediaTimeline patientId={trustedPatient.id} readOnly/>
           </section>
-        : (enableR3Split && import.meta.env.DEV &&
+        : (enableR3Split && import.meta.env.DEV && mounted.geometry==='three-columns'
+          ? <R3ThreeWorkspace key={mounted.id + ':' + splitResetEpoch} layout={mounted} context={context} renderSlot={renderSlot}/>
+          : enableR3Split && import.meta.env.DEV &&
             (mounted.geometry==='two-columns' || mounted.geometry==='two-rows')
           ? <R3SplitWorkspace key={mounted.id + ':' + splitResetEpoch} layout={mounted} context={context} renderSlot={renderSlot}/>
           : <StudioLayoutFrame layout={mounted} context={context} primaryRatio={ratio}

@@ -1,4 +1,5 @@
-import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, useLayoutEffect, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { threeSplit, moveThreeSeparator, restoreThreeFocus, type ThreeSplit, type FocusScope, type FocusControl } from './studioGeometry';
 import { authorizeLayout, type Layout, type Slot, type WorkspaceContext } from './studioLayouts';
 
 /**
@@ -140,5 +141,94 @@ export function R3SplitWorkspace({ layout, context, renderSlot, initialRatio = 5
       {strict ? 'Partage ajustable : flèches, Début/Fin ou glisser le séparateur.' : 'Hauteur du premier panneau adaptée à son contenu.'}
       {' '}Lecture seule · sans enregistrement.
     </p>
+  </section>;
+}
+
+/** J3-b DEV three-column candidate. No storage, no clinical request, no authority grant. */
+export function R3ThreeWorkspace({layout,context,renderSlot}:{
+  layout:Layout;context:WorkspaceContext;renderSlot:(slot:Slot)=>ReactNode;
+}) {
+  const uid=useId();
+  const admitted=threeSplit(layout,context);
+  if (!admitted) return <p role="alert" data-testid="r3-three-denied">Vues partagées indisponibles.</p>;
+  // Unmount all clinical children and volatile UI state on any identity or slot change.
+  const scope:FocusScope={tenantId:context.tenantId!,userId:context.userId!,workstationId:context.workstationId!,patientId:context.patientId!};
+  if (!Number.isSafeInteger(scope.patientId)||scope.patientId<=0) return <p role="alert">Patient non vérifié.</p>;
+  const key=JSON.stringify([scope.tenantId,scope.userId,scope.workstationId,scope.patientId,layout.id,layout.slots.map(s=>[s.id,s.module])]);
+  return <ThreeWorkspaceInner key={key} uid={uid} layout={layout} context={context} scope={scope} initial={admitted} renderSlot={renderSlot}/>;
+}
+
+function ThreeWorkspaceInner({uid,layout,context,scope,initial,renderSlot}:{
+  uid:string;layout:Layout;context:WorkspaceContext;scope:FocusScope;initial:ThreeSplit;renderSlot:(slot:Slot)=>ReactNode;
+}) {
+  const [saved,setSaved]=useState(initial);
+  const split=saved.available===initial.available?saved:threeSplit(layout,context,saved.widths)??initial;
+  const drag=useRef<{id:number;separator:0|1;x:number;start:ThreeSplit}|null>(null);
+  const grid=useRef<HTMLDivElement>(null);
+  const reset=useRef<HTMLButtonElement>(null);
+  const separators=useRef<Array<HTMLDivElement|null>>([null,null]);
+  const focus=useRef<{scope:FocusScope;control:FocusControl}|null>(null);
+  const ids=[uid+'-a',uid+'-b',uid+'-c'];
+  useLayoutEffect(()=>{
+    drag.current=null;
+    if(saved.available!==split.available)setSaved(split);
+    const prior=focus.current;
+    // Do not steal focus from an unrelated control. Restore only a lost local focus.
+    if(prior && document.activeElement===document.body){
+      const target=restoreThreeFocus(prior.scope,scope,prior.control,['separator-1','separator-2','layout-control']);
+      (target==='separator-1'?separators.current[0]:target==='separator-2'?separators.current[1]:target==='layout-control'?reset.current:null)?.focus();
+    }
+  },[initial.available]);
+  const move=(separator:0|1,delta:number)=>{
+    setSaved(current=>{
+      const base=current.available===initial.available?current:threeSplit(layout,context,current.widths)??initial;
+      return moveThreeSeparator(base,separator,delta)??base;
+    });
+  };
+  const clearDrag=()=>{drag.current=null;};
+  const pane=(index:number)=><section key={layout.slots[index].id} id={ids[index]} aria-label={'Panneau '+(index+1)}
+    data-v15-071-viewslot={layout.slots[index].module} data-testid={'r3-three-pane-'+index}
+    className="min-w-0 min-h-0 overflow-auto overscroll-contain rounded-lg border border-border-main bg-card">{renderSlot(layout.slots[index])}</section>;
+  const separator=(index:0|1)=>{
+    const min=split.minima[index],max=split.widths[index]+split.widths[index+1]-split.minima[index+1];
+    const control:FocusControl=index===0?'separator-1':'separator-2';
+    return <div ref={el=>{separators.current[index]=el;}} role="separator" tabIndex={0}
+      aria-label={'Séparateur '+(index+1)} aria-orientation="vertical" aria-controls={ids[index]+' '+ids[index+1]}
+      aria-valuemin={min} aria-valuemax={max} aria-valuenow={split.widths[index]} aria-valuetext={split.widths[index]+' pixels'}
+      data-testid={'r3-three-separator-'+index}
+      onFocus={()=>{focus.current={scope,control};}}
+      onKeyDown={event=>{
+        const delta=event.key==='ArrowLeft'?-12:event.key==='ArrowRight'?12:event.key==='Home'?-split.available:event.key==='End'?split.available:null;
+        if(delta!==null){event.preventDefault();move(index,delta);}
+      }}
+      onPointerDown={event=>{
+        if(event.button!==0)return;
+        event.currentTarget.focus();
+        drag.current={id:event.pointerId,separator:index,x:event.clientX,start:split};
+        event.currentTarget.setPointerCapture?.(event.pointerId);event.preventDefault();
+      }}
+      onPointerMove={event=>{
+        const d=drag.current;
+        if(!d||d.id!==event.pointerId||d.separator!==index||d.start.available!==split.available)return;
+        const next=moveThreeSeparator(d.start,index,event.clientX-d.x);
+        if(next)setSaved(next);
+      }}
+      onPointerUp={clearDrag} onPointerCancel={clearDrag} onLostPointerCapture={clearDrag}
+      style={{touchAction:'none',cursor:'col-resize',background:'var(--color-border-hover, #a3a3a3)',outlineOffset:2}}
+      className="relative rounded-sm focus-visible:outline-2 focus-visible:outline-primary"/>;
+  };
+  return <section aria-label="R3 — trois volets" data-testid="r3-three-workspace"
+    onFocusCapture={event=>{if(event.target!==reset.current&&!separators.current.includes(event.target as HTMLDivElement))focus.current=null;}}
+    onBlur={event=>{if(event.relatedTarget instanceof Node&&!event.currentTarget.contains(event.relatedTarget))focus.current=null;}}
+    className="min-w-0 text-text-main">
+    <div className="mb-2 flex items-center justify-between gap-2">
+      <h2 className="text-sm font-semibold">{layout.label} · R3</h2>
+      <button ref={reset} type="button" onFocus={()=>{focus.current={scope,control:'layout-control'};}}
+        onClick={()=>{clearDrag();setSaved(initial);}} className="rounded-md border px-3 py-2 text-xs">Réinitialiser les largeurs</button>
+    </div>
+    <div ref={grid} data-testid="r3-three-grid" style={{display:'grid',gridTemplateColumns:split.widths[0]+'px 12px '+split.widths[1]+'px 12px '+split.widths[2]+'px',height:'min(70vh,760px)',minHeight:520,width:'100%'}}>
+      {pane(0)}{separator(0)}{pane(1)}{separator(1)}{pane(2)}
+    </div>
+    <p className="mt-2 text-xs text-text-muted">Lecture seule · réglage temporaire · flèches, Début/Fin ou glisser.</p>
   </section>;
 }
