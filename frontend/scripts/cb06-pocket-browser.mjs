@@ -289,10 +289,29 @@ async function qualifyBiometric(){
   assert.equal(await shell().count(),0);
   assert.equal((await vault()).unlocked,false);assert.equal((await vault()).uvPresent,false);
   assert.equal(previews,before);mark('virtual authenticator UV denied remains locked');await shot('biometric-uv-refused');
+  // Test the normal reopen path after a deliberately refused verification.
+  // Preserve the same authenticator and sealed vault, without re-enrollment.
   await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:true});
-  const verified=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/passkey/authentication/verify',{timeout:90000});
-  await unlock.click();assert.equal((await verified).status(),200);
-  await ready();
+  await cdp.send('WebAuthn.setAutomaticPresenceSimulation',{authenticatorId,enabled:true});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await unlock.waitFor({timeout:60000});
+  assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
+  assert.equal((await vault()).unlocked,false);
+  assert(await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()),'native platform UV unavailable after refusal');
+  mark('normal reopen preserves locked vault after denied UV');
+  let verificationStatus=null;
+  const observeVerification=r=>{if(new URL(r.url()).pathname==='/api/mobile/passkey/authentication/verify')verificationStatus=r.status();};
+  page.on('response',observeVerification);
+  try{
+    await unlock.click();
+    await page.waitForFunction(()=>document.querySelector('[data-cb06-state="ready"]')||document.querySelector('[role="alert"]'),{},{timeout:85000});
+    if(await page.getByRole('alert').count()){
+      const alert=(await page.getByRole('alert').first().innerText()).slice(0,300);
+      console.log('CB06_UV_REOPEN_DIAGNOSTIC '+JSON.stringify({alert,verificationStatus,platformUV:await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())}));
+      await shot('biometric-reopen-refused');assert.fail('native UV recovery did not unlock');
+    }
+    await ready();assert.equal(verificationStatus,200,'real server verification');
+  }finally{page.off('response',observeVerification);}
   assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:true,keyPresent:true,uvPresent:true});
   assert.equal(await visible().count(),0);await delay(750);assert.equal(previews,before);
   mark('real UV PRF unlock no stale result or automatic replay');await shot('biometric-unlocked-no-replay');
