@@ -1,4 +1,4 @@
-name: CPV2-02C R4 - Existing Desktop receipt schema regression
+name: CPV2-02C R4.1 - Existing Desktop receipt schema regression
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "f8fa6d13d784af30b58e7acbfcc10d96c8dd1156"
+          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "f8fa6d13d784af30b58e7acbfcc10d96c8dd1156"
+          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -187,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "f8fa6d13d784af30b58e7acbfcc10d96c8dd1156"
+          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -248,9 +248,7 @@ jobs:
           export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
           cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4_http | tee "$DC_LAB_ROOT/j4http.log"
-          test "$(grep -c '^J4HTTP_.*_PASS
-          LAB
- "$DC_LAB_ROOT/j4http.log")" -eq 20
+          test "$(grep -c '^J4HTTP_.*_PASS$' "$DC_LAB_ROOT/j4http.log")" -eq 20
           "$DC_PYTHON" - <<'PY'
           from backend.main import app
           from backend.routers.mobile_documents_v15 import PREFIX
