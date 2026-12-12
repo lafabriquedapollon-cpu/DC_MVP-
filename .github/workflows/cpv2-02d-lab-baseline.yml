@@ -1,0 +1,170 @@
+name: CPV2-02D existing Pocket lab baseline
+on:
+  push:
+    branches: [qualification/cpv2-02d-20261212]
+    paths: ['.github/workflows/cpv2-02d-lab-baseline.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check exact source and isolated workflow scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "d7df8c00f90da1c4b81897e56d4c19131d515b4f"
+          test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD)" = ".github/workflows/cpv2-02d-lab-baseline.yml"
+          test "$(git rev-parse HEAD:lab/cb06_mobile_http.py)" = "00b24ee721fa1cdd005f189f2e054ec260cd71ec"
+          test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "d7a2ba4526843e4f482a3a6efe1d483bbbf10c25"
+          test "$(git rev-parse HEAD:backend/routers/lab_jobs.py)" = "a5e7e034ec24eb89c5798251213e53c90de61a47"
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Dedicated disposable DB and real HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-read.XXXXXXXX")
+          ns="cb04-read-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" bash -s <<'LAB' || lab_rc=$?
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb04_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb04_read_lab
+            export DATABASE_URL="postgresql://cb04_lab:$PGPASSWORD@127.0.0.1:5432/cb04_read_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          # Reuse the exact real-login, enrollment, ECDH, server, SQLCipher
+          # bootstrap and independent DB oracle from the proven CB06 harness.
+          # Adapt only the scope guard; no product code or mock identity.
+          "$DC_PYTHON" -B - <<'PY'
+          from pathlib import Path
+          import os
+          source=Path("lab/cb06_mobile_http.py").read_text()
+          prefix,sep,_=source.partition('report["verdict"]="RED"')
+          assert sep
+          lines=prefix.splitlines()
+          guard=[i for i,l in enumerate(lines) if l.startswith("assert set(subprocess.check_output(")]
+          assert len(guard)==1
+          lines[guard[0]]='assert set(subprocess.check_output(["git","diff","--name-only","d7df8c00f90da1c4b81897e56d4c19131d515b4f","HEAD"],text=True).splitlines())=={".github/workflows/cpv2-02d-lab-baseline.yml"}'
+          prefix="\n".join(lines)+"\n"
+          tail=r'''
+          report["verdict"]="RED"
+          # Fixtures only; each lab order has canonical patient + act + practitioner.
+          with oracle_session() as db:
+              def order(pid,uid,label):
+                  act=models.Acte(patient_id=pid,praticien_id=uid,type_acte=models.ActeType.PROTHESE,libelle="Synthetic "+label,montant=0)
+                  db.add(act);db.flush()
+                  job=models.LabJob(patient_id=pid,act_id=act.id,type="Synthetic "+label,material="SYNTH",deadline=start+timedelta(days=1),status=models.LabJobStatus.PRESCRIPTION)
+                  db.add(job);db.flush()
+                  return job.id
+              ja=order(pa,owner_id,"A")
+              jb=order(pb,foreign_id,"B")
+              jd=order(pd,owner_id,"DELETED")
+              db.commit()
+          def observe(ok,label):
+              report["checks"].append({"label":label,"pass":bool(ok)})
+              print("CPV2_02D_CASE "+json.dumps(report["checks"][-1]),flush=True)
+          path="/api/mobile/lab-jobs"
+          try:
+              with server() as (primary,service), ExitStack() as stack:
+                  owners={label:stack.enter_context(httpx.Client(base_url=primary.base_url,trust_env=False,timeout=45)) for label in ("owner","foreign")}
+                  for label,c in owners.items(): connect(c,label)
+                  owner,foreign=owners["owner"],owners["foreign"]
+                  tokens={label:pair(desktop,uid,label) for label,desktop,uid in (("owner",owner,owner_id),("secretary",owner,secretary_id),("foreign",foreign,foreign_id))}
+                  mobiles={label:stack.enter_context(httpx.Client(base_url=primary.base_url,trust_env=False,timeout=45,headers={"Authorization":"Bearer "+token["access_token"]})) for label,token in tokens.items()}
+                  a,s,b=mobiles["owner"],mobiles["secretary"],mobiles["foreign"]
+                  before=snapshot()
+                  observe(primary.get(path).status_code==401,"ANONYMOUS_REFUSED")
+                  observe(owner.get(path).status_code==401,"DESKTOP_TOKEN_REFUSED")
+                  observe(s.get(path).status_code==403,"SECRETARY_REFUSED")
+                  ra,rb=a.get(path),b.get(path)
+                  observe(ra.status_code==200 and rb.status_code==200,"PAIRED_DENTISTS_HTTP")
+                  def rows(r):
+                      if r.status_code!=200:return []
+                      body=r.json()
+                      if isinstance(body,dict) and set(body)=={"payload"}:body=decrypt_payload(body["payload"])
+                      return body if isinstance(body,list) else []
+                  aa,bb=rows(ra),rows(rb)
+                  aid={x.get("id") for x in aa}
+                  bid={x.get("id") for x in bb}
+                  observe(ja in aid and jb not in aid and ja not in bid and jb in bid,"TENANT_ISOLATION")
+                  observe(jd not in aid,"DELETED_PATIENT_EXCLUDED")
+                  observe({x.get("id") for x in aa if x.get("patient_id")==pa}=={ja},"PATIENT_ORDER_BINDING")
+                  observe(ra.headers.get("cache-control")=="no-store","NO_STORE")
+                  observe(isinstance(ra.json(),dict) and set(ra.json())=={"payload"},"ENCRYPTED_PROJECTION")
+                  # Patient context is a required target contract: query must not
+                  # silently return an unfiltered tenant-wide list.
+                  selected=a.get(path,params={"patient_id":pa})
+                  observe(selected.status_code==200 and {x.get("id") for x in rows(selected)}=={ja},"PATIENT_CONTEXT_FILTER")
+                  foreign_query=a.get(path,params={"patient_id":pb})
+                  observe(foreign_query.status_code in (403,404),"FOREIGN_PATIENT_CONTEXT_REFUSED")
+                  observe(snapshot()==before,"READ_ONLY_DB_INVARIANTS")
+              observe(report.get("apiStopped") is True,"API_STOPPED")
+              cases=[r for r in report["checks"] if r["label"] in {"ANONYMOUS_REFUSED","DESKTOP_TOKEN_REFUSED","SECRETARY_REFUSED","PAIRED_DENTISTS_HTTP","TENANT_ISOLATION","DELETED_PATIENT_EXCLUDED","PATIENT_ORDER_BINDING","NO_STORE","ENCRYPTED_PROJECTION","PATIENT_CONTEXT_FILTER","FOREIGN_PATIENT_CONTEXT_REFUSED","READ_ONLY_DB_INVARIANTS","API_STOPPED"}]
+              assert len(cases)==13
+              report["verdict"]="GREEN" if all(r["pass"] for r in report["checks"]) else "RED"
+              assert report["verdict"]=="GREEN","CPV2-02D required baseline gaps"
+          finally:
+              engine.dispose()
+              (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+          '''
+          Path(os.environ["DC_LAB_ROOT"],"cpv2_02d_probe.py").write_text(prefix+tail)
+          PY
+          "$DC_PYTHON" -B "$DC_LAB_ROOT/cpv2_02d_probe.py"
+          LAB
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cpv2-02d-baseline.json"; fi
+          exit "$lab_rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpv2-02d-baseline-${{ matrix.db }}
+          path: ${{ runner.temp }}/cpv2-02d-baseline.json
+          if-no-files-found: error
