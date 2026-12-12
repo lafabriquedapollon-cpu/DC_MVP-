@@ -1,0 +1,60 @@
+name: CPV2-02C - exact merged source delta backup export
+on:
+  push:
+    branches: [backup/cpv2-02c-20261212]
+    paths: ['.github/workflows/cpv2-02c-backup-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bd6882fc2e307d922bbf5540196af674d68532cc
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export only exact authorized tracked source delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "bd6882fc2e307d922bbf5540196af674d68532cc"
+          test "$(git rev-parse HEAD^{tree})" = "33f6de0f169c0ae0dae642f06e84efc33b6b2893"
+          test "$(git rev-parse HEAD^1)" = "9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7"
+          python - <<'PY'
+          import subprocess, pathlib, hashlib, zipfile, json, ast, re, os
+          base='9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7'
+          head='bd6882fc2e307d922bbf5540196af674d68532cc'
+          tree='33f6de0f169c0ae0dae642f06e84efc33b6b2893'
+          allowed=[".github/scripts/cpv2-02c-r2-fue.sh",".github/workflows/cpv2-02c-product-gap.yml",".github/workflows/cpv2-02c-r1a.yml",".github/workflows/cpv2-02c-r1b.yml",".github/workflows/cpv2-02c-r2.yml",".github/workflows/cpv2-02c-r4-legacy-desktop.yml","backend/routers/mobile_documents_v15.py","backend/scripts/ci_cpv2_02c_mobile_documents.py","backend/scripts/ci_cpv2_02c_mobile_issue.py","backend/scripts/cpv2_02c_receipt_schema.py","backend/services/document_issue_persistence_v15.py","backend/services/document_issue_receipts_v15.py","frontend/scripts/ci-cpv2-02c-document-ui.mjs","frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx","frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx"]
+          def git(*args): return subprocess.check_output(['git',*args])
+          paths=git('diff','--name-only','-z',base,head).decode().strip('\0').split('\0')
+          assert sorted(paths)==sorted(allowed)
+          rows=[]
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'cpv2-02c-source-delta.zip'
+          with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(paths):
+                  line=git('ls-tree',head,'--',p).decode().strip()
+                  meta,name=line.split('\t')
+                  mode,kind,blob=meta.split()
+                  assert name==p and kind=='blob' and mode in ('100644','100755')
+                  b=git('cat-file','blob',blob)
+                  text=b.decode('utf-8')
+                  assert len(b)<500000 and b'\0' not in b
+                  assert not re.search(r'-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|AKIA[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}',text)
+                  if p.endswith('.py'): ast.parse(text,filename=p)
+                  assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==blob
+                  z.writestr(p,b)
+                  rows.append(dict(path=p,mode=mode,git_blob=blob,bytes=len(b),sha256=hashlib.sha256(b).hexdigest()))
+              z.writestr('manifest.json',json.dumps(dict(base=base,head=head,tree=tree,files=rows),indent=2))
+              z.writestr('tree.txt',git('ls-tree','-r',head).decode())
+          with zipfile.ZipFile(out) as z: assert z.testzip() is None
+          print('CPV2_BACKUP_DELTA_EXACT_PASS',len(rows),hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpv2-02c-source-delta
+          path: ${{ runner.temp }}/cpv2-02c-source-delta.zip
+          if-no-files-found: error
+          retention-days: 3
