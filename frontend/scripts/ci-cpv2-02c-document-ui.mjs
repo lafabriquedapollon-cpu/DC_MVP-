@@ -33,20 +33,17 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await pocket.evaluate(t=>t===null?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),originalTheme);
  await sheet.getByRole('button',{name:'Retour aux types'}).click();
 
+ if(process.env.DC_R5_MODE==='native'){
  // R5: actual Chrome browser zoom, not CSS zoom, text-only zoom or CDP pinch.
  // The runner uses an isolated Xvfb display and a headed Chrome process.
  const {execFileSync}=await import('node:child_process');
- const cdp=await pocket.context().newCDPSession(pocket);
  const xdo=(...args)=>execFileSync('xdotool',args,{timeout:8000,encoding:'utf8',stdio:'pipe'}).trim();
  const key=(...args)=>xdo('key','--clearmodifiers',...args);
  const metrics=()=>pocket.evaluate(()=>({width:innerWidth,outerWidth,outerHeight,dpr:devicePixelRatio,scale:visualViewport.scale,focus:document.hasFocus()}));
  const fits=()=>sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button,input,textarea,select')].every(b=>{const r=b.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;});});
- const win=await cdp.send('Browser.getWindowForTarget');
- const oldBounds=win.bounds;
  const oldTitle=await pocket.evaluate(()=>{const title=document.title;document.title='DC_R5_NATIVE_ZOOM_PROBE';return title;});
  try {
   await pocket.bringToFront();
-  await cdp.send('Emulation.clearDeviceMetricsOverride');
   const ids=xdo('search','--sync','--onlyvisible','--name','DC_R5_NATIVE_ZOOM_PROBE').split(/\s+/);
   if(ids.length!==1)throw new Error('Native zoom window not unique');
   const windowId=ids[0];
@@ -58,6 +55,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   console.log('CPV2_R5_NATIVE_PREFLIGHT '+JSON.stringify(await metrics()));
   await pocket.waitForFunction(()=>document.hasFocus()&&innerWidth>=800&&innerWidth<=900,null,{timeout:10000});
   const before=await metrics();
+  if(pocket.viewportSize()!==null)throw new Error('Native zoom requires non-emulated viewport');
   check('CPV2 R5 native browser 100 baseline',before.focus&&Math.abs(before.scale-1)<.01,before);
   await shot(pocket,'cpv2-r5-native100-types');
   for(let i=0;i<5;i++){key('ctrl+equal');await pocket.waitForTimeout(250);}
@@ -75,10 +73,9 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  } finally {
   key('ctrl+0');
   await pocket.waitForTimeout(300);
-  await cdp.send('Browser.setWindowBounds',{windowId:win.windowId,bounds:{width:oldBounds.width,height:oldBounds.height}});
-  await cdp.detach();
   await pocket.evaluate(t=>{document.title=t;},oldTitle);
   await pocket.setViewportSize({width:390,height:844});
+ }
  }
  await pocket.setViewportSize({width:320,height:844});
  const oldSize=await pocket.evaluate(()=>{const old=document.documentElement.style.fontSize;document.documentElement.style.fontSize='200%';return old;});
