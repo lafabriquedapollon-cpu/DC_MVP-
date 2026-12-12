@@ -170,7 +170,7 @@ def provision(admin, url, password):
                "AND resource_type='ClinicalAsset'")
         c.exec_driver_sql(f"CREATE POLICY b06_writer_audit_read ON audit_logs FOR SELECT TO {role} USING ({audit})")
         c.exec_driver_sql(f"CREATE POLICY b06_writer_audit_insert ON audit_logs FOR INSERT TO {role} WITH CHECK ({audit})")
-        c.exec_driver_sql("CREATE UNIQUE INDEX b06_synthetic_capture_unique ON clinical_assets(employer_id,patient_id,source_ref) WHERE source_kind='IMPORT' AND asset_type='RADIOGRAPH' AND source_ref LIKE 'B06_SYNTHETIC_REVIEW:%'")
+        c.exec_driver_sql("CREATE UNIQUE INDEX b06_synthetic_capture_unique ON clinical_assets(employer_id,patient_id,source_ref) WHERE source_kind='IMPORT' AND asset_type='RADIOGRAPH' AND source_ref ~ '^B06_SYNTHETIC_REVIEW:[0-9a-f]{32}$'")
     return owners,patients,url("dc_g4_iam",iam_pw),role_urls,url(role,pw)
 
 
