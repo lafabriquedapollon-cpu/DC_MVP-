@@ -1,4 +1,4 @@
-name: CPV2-02C R1A - Scoped document validation and delivery
+name: CPV2-02C R1A.1 - Real signer and document validation
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -24,7 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "e8a6af26e9285d6faa81793b25b57101c0cf4ffe"
+          test "$(git rev-parse HEAD^)" = "36edeffcac219bb669c02c456facc42ed0489c7f"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' | sort)"
           git diff --exit-code
           echo CPV2_02C_R1A_EXACT_PASS
@@ -77,7 +77,7 @@ jobs:
           export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
           cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           "$DC_PYTHON" -m backend.scripts.ci_cpv2_02c_mobile_documents | tee "$DC_LAB_ROOT/check.log"
-          test "$(grep -c '^CPV2_02C_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 22
+          test "$(grep -c '^CPV2_02C_.*_PASS$' "$DC_LAB_ROOT/check.log")" -eq 23
           git diff --exit-code
           echo "QUALIFICATION_SCOPE_PASS $DC_SCOPE"
           LAB

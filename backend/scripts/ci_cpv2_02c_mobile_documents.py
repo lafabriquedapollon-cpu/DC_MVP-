@@ -56,6 +56,19 @@ def main():
             assert response(client.get(p+"/draft", headers=auth), 200)["draft"] == result
             response(client.put(p+"/draft", headers=auth, json=body), 409)
             mark("DRAFT_" + kind.upper())
+            if kind == "certificat":
+                # Keep the real clinical signer policy. The existing J4 seed
+                # intentionally omits the name because it used fixture PDFs.
+                before_signer = state()
+                with database.SessionLocal() as db:
+                    actor = db.get(models.User, ids["actor"])
+                    assert not (actor.nom_complet or "").strip()
+                response(client.post(p+"/preview", headers=auth, json={"expected_revision": 1}), 422)
+                assert state() == before_signer
+                with database.SessionLocal() as db:
+                    db.get(models.User, ids["actor"]).nom_complet = "SYNTHETIC MOBILE PRACTITIONER"
+                    db.commit()
+                mark("MISSING_SIGNER_REFUSED")
             proof = response(client.post(p+"/preview", headers=auth, json={"expected_revision": 1}), 200)
             assert proof["issuance_authorized"] is False and "pdf_url" not in proof
             assert proof["revision"] == 1 and proof["preview_size"] > 100
@@ -65,6 +78,9 @@ def main():
             for page in review["pages"]:
                 png = base64.b64decode(page["png"], validate=True)
                 assert png.startswith(b"\x89PNG\r\n\x1a\n") and sha256(png).hexdigest() == page["sha256"]
+            if kind == "certificat":
+                text = " ".join(" ".join(page["text"].split()) for page in review["pages"]).upper()
+                assert "SYNTHETIC MOBILE PRACTITIONER" in text
             mark("ACTUAL_PDF_" + kind.upper())
             payload = dict(proof_id=proof["proof_id"], expected_revision=1,
                            preview_sha256=proof["preview_sha256"], confirm=True)

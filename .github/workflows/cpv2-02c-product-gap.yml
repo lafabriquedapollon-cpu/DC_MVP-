@@ -1,7 +1,6 @@
 name: CPV2-02C R0 - Product document boundary and existing entry
 on:
-  push:
-    branches: [qualification/cpv2-02c-20261212]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
