@@ -7,6 +7,7 @@ on:
       - 'lab/test_lot06_b06_boundary.py'
       - '.github/workflows/lot06-b06-boundary.yml'
       - 'scripts/lot06_b06_native_authority.py'
+      - 'scripts/lot06_b06_native_rpc.py'
       - 'scripts/ci_lot06_b06_native_authority.py'
       - 'backend/routers/imaging_acquisition_unassigned_v15.py'
       - 'scripts/lot06_b06_desktop_lab.py'
@@ -35,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/routers/auth.py)" = 65b5cfc4a426a426419e92b97ed546500aa90b79
@@ -98,6 +99,7 @@ jobs:
           test "$(git rev-parse HEAD:scripts/ci_j5_04c_native_broker.py)" = 1023d85a81cf90362b641c0b3f13161dea868530
           test "$(git rev-parse HEAD:backend/services/imaging_acquisition_denial_proof_v15.py)" = 726a6e39fd5165df042835d05fc1b1827696d462
           python -m py_compile scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py scripts/lot06_b06_anchor_lab.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py backend/services/imaging_acquisition_native_client_v15.py
+          python -B -c "import sys; import scripts.lot06_b06_native_authority; assert 'backend' not in sys.modules; print('B06_NATIVE_IMPORT_ISOLATION_PASS')"
       - name: Isolated native service and two standard-user tokens
         run: |
           $lab = Join-Path $env:RUNNER_TEMP ('dc-b06-build-' + [guid]::NewGuid().ToString('N'))

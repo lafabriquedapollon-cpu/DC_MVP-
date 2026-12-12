@@ -34,7 +34,7 @@ from scripts.lot06_b06_desktop_lab import (DesktopProof,SignedDesktopPolicy,veri
 from scripts.lot06_b06_anchor_lab import (Client as AnchorClient,Service as AnchorService,
     protected_create,protected_read,raw_public,raw_private,durable_write)
 
-from backend.services.imaging_acquisition_native_client_v15 import OPERATIONS,signed_response
+from scripts.lot06_b06_native_rpc import OPERATIONS,signed_response
 
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
