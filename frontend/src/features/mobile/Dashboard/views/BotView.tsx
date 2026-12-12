@@ -5,12 +5,14 @@ import { MobileStorage } from '../../../../services/zka/MobileStorage';
 import { CryptoService } from '../../../../services/zka/CryptoService';
 
 type Props = { isOnline: boolean; agenda: boolean; patients: boolean; ready: boolean };
-type Agenda = { date: string; total_appointments: number; status_counts: Record<string, number> };
+type Agenda = { date: string; as_of: string; total_appointments: number; status_counts: Record<string, number> };
 type Patient = { id: number; nom: string; prenom: string; numero_dossier: string | null };
 type Result = { status: 'read' | 'clarification' | 'refused'; intent: string | null; executable: false; agenda?: Agenda; patient?: Patient };
 const labels: Record<string, string> = {
   'PRÉVU': 'Prévus', 'CONFIRMÉ': 'Confirmés', 'EN_S_ATTENTE': 'En attente',
   'EN_FAUTEUIL': 'En cours', 'TERMINÉ': 'Terminés', 'ANNULÉ': 'Annulés',
+  'EN_ATTENTE_DEMANDE': 'Demandes en attente', 'EN_ATTENTE_CONFIRM': 'À confirmer',
+  'REFUSÉ': 'Refusés', 'EXPIRÉ': 'Expirés', 'ABSENT': 'Absents',
 };
 const dateLabel = (day: string) => new Intl.DateTimeFormat('fr-FR', {
   dateStyle: 'full', timeZone: 'UTC',
@@ -29,8 +31,9 @@ function decodeResult(raw: unknown): Result {
   if (p.intent === 'AGENDA_READ' && p.agenda && !p.patient) {
     const a = p.agenda;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(a.date) || !Number.isFinite(Date.parse(a.date))
+        || typeof a.as_of !== 'string' || !Number.isFinite(Date.parse(a.as_of))
         || !countValid(a.total_appointments) || !a.status_counts || typeof a.status_counts !== 'object'
-        || Object.values(a.status_counts).some(n => !countValid(n))
+        || Object.entries(a.status_counts).some(([key,n]) => !Object.hasOwn(labels,key) || !countValid(n))
         || Object.values(a.status_counts).reduce((sum,n) => sum+n,0) !== a.total_appointments) throw Error('invalid');
     return p;
   }
@@ -151,13 +154,13 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit("agenda aujourd'hui")} className={actionClass}><span className="flex items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda du jour</span></button>}
           {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit('agenda demain')} className={actionClass}><span className="flex items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda de demain</span></button>}
-          {patients && <button type="button" disabled={!usable || busy} onClick={() => { setQuery('dossier '); inputRef.current?.focus(); }} className={actionClass}><span className="flex items-center gap-2"><Search size={18} className="shrink-0 text-primary" aria-hidden="true" /> Rechercher un dossier</span></button>}
+          {patients && <button type="button" disabled={!usable || busy} onClick={() => { clear(); setQuery('dossier '); inputRef.current?.focus(); }} className={actionClass}><span className="flex items-center gap-2"><Search size={18} className="shrink-0 text-primary" aria-hidden="true" /> Rechercher un dossier</span></button>}
         </div>
         <form onSubmit={onSubmit} className="mt-4 space-y-2">
           <label htmlFor="cb06-query" className="text-sm font-semibold text-text-main">Votre demande</label>
-          <input ref={inputRef} id="cb06-query" value={query} onChange={e => setQuery(e.target.value)} maxLength={160} disabled={!usable || busy} autoComplete="off" spellCheck={false} aria-describedby="cb06-help" placeholder={agenda ? 'Ex. : agenda demain' : 'Ex. : dossier 123'} className="w-full min-w-0 min-h-12 rounded-xl border border-glass-border bg-background p-3 text-base text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50" />
+          <input ref={inputRef} id="cb06-query" value={query} onChange={e => { const value = e.target.value; clear(); setQuery(value); }} maxLength={160} disabled={!usable || busy} autoComplete="off" spellCheck={false} aria-describedby="cb06-help" placeholder={agenda ? 'Ex. : agenda demain' : 'Ex. : dossier 123'} className="w-full min-w-0 min-h-12 rounded-xl border border-glass-border bg-background p-3 text-base text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50" />
           <p id="cb06-help" className="text-xs leading-relaxed text-text-muted">Demandes guidées uniquement. Aucun historique conservé.</p>
-          <button type="submit" disabled={!usable || busy || !query.trim()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-bold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50">{busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />} {busy ? 'Consultation…' : 'Consulter'}</button>
+          <button type="submit" disabled={!usable || busy || !query.trim()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-bold text-on-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50">{busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />} {busy ? 'Consultation…' : 'Consulter'}</button>
         </form>
       </div>
       {!usable && <div className="flex items-start gap-3 rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main" role="status">{isOnline ? <LockKeyhole size={20} className="shrink-0" aria-hidden="true" /> : <WifiOff size={20} className="shrink-0" aria-hidden="true" />}<span>{!isOnline ? 'Hors ligne. Aucun résultat conservé ni demande mise en attente.' : locked ? 'Session verrouillée ou expirée. Réouvrez Pocket.' : unavailable ? 'Assistant non activé dans ce cabinet.' : !ready ? 'Vérification des droits en cours ou indisponible.' : 'Aucune consultation autorisée.'}</span></div>}
@@ -165,12 +168,12 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
         {message && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">{message}</p>}
         {busy && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">Lecture sécurisée en cours…</p>}
         {visible && <article data-cb06-result className="rounded-[22px] border border-glass-border bg-card p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-3"><h2 className="text-base font-bold text-text-main">{visible.agenda ? 'Résumé de l’agenda' : visible.patient ? 'Dossier identifié' : 'Demande à préciser'}</h2><button type="button" aria-label="Effacer le résultat" onClick={clear} className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-glass-border text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><X size={18} aria-hidden="true" /></button></div>
-          {visible.agenda && <div className="mt-3 space-y-3"><p className="text-sm capitalize text-text-main">{dateLabel(visible.agenda.date)}</p><p className="text-3xl font-black tabular-nums text-text-main">{visible.agenda.total_appointments} <span className="text-base font-semibold">rendez-vous</span></p><dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">{Object.entries(visible.agenda.status_counts).map(([key, n]) => <div key={key} className="flex justify-between gap-2 rounded-xl bg-background p-3 text-sm text-text-main"><dt className="break-words">{labels[key] ?? key}</dt><dd className="font-bold tabular-nums">{n}</dd></div>)}</dl></div>}
+          <div className="flex items-center justify-between gap-3"><h2 className="text-base font-bold text-text-main">{visible.agenda ? 'Résumé de l’agenda' : visible.patient ? 'Dossier identifié' : visible.status === 'refused' ? 'Demande non prise en charge' : 'Demande à préciser'}</h2><button type="button" aria-label="Effacer le résultat" onClick={clear} className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-xl border border-glass-border text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><X size={18} aria-hidden="true" /></button></div>
+          {visible.agenda && <div className="mt-3 space-y-3"><p className="text-sm capitalize text-text-main">{dateLabel(visible.agenda.date)}</p><p className="text-3xl font-black tabular-nums text-text-main">{visible.agenda.total_appointments} <span className="text-base font-semibold">rendez-vous</span></p><dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">{Object.entries(visible.agenda.status_counts).map(([key, n]) => <div key={key} className="flex justify-between gap-2 rounded-xl bg-background p-3 text-sm text-text-main"><dt className="break-words">{labels[key]}</dt><dd className="font-bold tabular-nums">{n}</dd></div>)}</dl></div>}
           {visible.patient && <div className="mt-3 space-y-2 break-words text-text-main"><p className="text-xl font-bold">{visible.patient.prenom} {visible.patient.nom}</p><p className="text-sm">Dossier : {visible.patient.numero_dossier ?? 'Non renseigné'}</p></div>}
           {visible.status === 'clarification' && <p className="mt-3 text-sm text-text-main">{visible.intent === 'AGENDA_READ' ? 'Précisez aujourd’hui, demain ou une date AAAA-MM-JJ.' : 'Précisez un numéro de dossier unique.'}</p>}
           {visible.status === 'refused' && <p className="mt-3 text-sm text-text-main">Cette demande sort du périmètre de consultation. Aucun changement effectué.</p>}
-          <p className="mt-4 border-t border-glass-border pt-3 text-xs text-text-muted">Résultat temporaire · Effacé automatiquement après 30 secondes.</p>
+          <p className="mt-4 border-t border-glass-border pt-3 text-xs text-text-muted">Résultat temporaire · Effacé après 30 secondes ou à la perte de connexion.</p>
         </article>}
       </div>
     </section>
