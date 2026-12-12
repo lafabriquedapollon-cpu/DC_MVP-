@@ -295,6 +295,45 @@ async function qualifyBiometric(){
   });
   assert.deepEqual(denied,{status:423,code:'MOBILE_BIOMETRIC_LOCKED',hasPayload:false});
   assert.equal(await shell().count(),0);mark('real durable request refused explicit biometric 423 without payload');
+  // Positive recovery FIRST, before changing the virtual UV setting. This
+  // distinguishes reload/credential recovery from a failure after denied UV.
+  async function proveUnlock(label,expectedPreviews){
+    let verificationStatus=null,assertions=0,optionsShape=null;
+    const observeAssertion=()=>{assertions++;};
+    const observeResponse=async r=>{
+      const p=new URL(r.url()).pathname;
+      if(p==='/api/mobile/passkey/authentication/verify')verificationStatus=r.status();
+      if(p==='/api/mobile/passkey/authentication/options'){
+        const body=await r.json().catch(()=>null);
+        optionsShape={status:r.status(),rpMatches:body?.rpId==='digitalcrown.local',uvRequired:body?.userVerification==='required',allowCount:body?.allowCredentials?.length??0};
+      }
+    };
+    cdp.on('WebAuthn.credentialAsserted',observeAssertion);
+    page.on('response',observeResponse);
+    try{
+      await unlock.click();
+      await page.waitForFunction(()=>document.querySelector('[data-cb06-state="ready"]')||document.querySelector('[role="alert"]'),{},{timeout:85000});
+      if(await page.getByRole('alert').count()){
+        const alert=(await page.getByRole('alert').first().innerText()).slice(0,300);
+        console.log('CB06_UV_DIAGNOSTIC '+JSON.stringify({label,alert,verificationStatus,assertions,optionsShape,platformUV:await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())}));
+        await shot('biometric-'+label+'-refused');assert.fail(label+' native UV did not unlock');
+      }
+      await ready();assert.equal(verificationStatus,200,'real server verification');
+      assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:true,keyPresent:true,uvPresent:true});
+      assert.equal(await visible().count(),0);await delay(750);assert.equal(previews,expectedPreviews);
+      mark(label+' real UV PRF unlock without stale result or replay',{assertions,optionsShape});
+      await shot('biometric-'+label+'-no-replay');
+    }finally{page.off('response',observeResponse);cdp.off('WebAuthn.credentialAsserted',observeAssertion);}
+  }
+  const firstBefore=previews;
+  await proveUnlock('normal-reload',firstBefore);
+  await requestAgenda();assert.equal(previews,firstBefore+1);
+  mark('manual new encrypted agenda after normal biometric unlock');
+  // Test refusal only after normal positive recovery was actually proven.
+  await page.reload({waitUntil:'domcontentloaded'});
+  await unlock.waitFor({timeout:60000});
+  assert.equal(await shell().count(),0);assert.equal(await visible().count(),0);
+  assert.equal((await vault()).unlocked,false);
   const before=previews;
   await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:false});
   await unlock.click();
@@ -302,8 +341,7 @@ async function qualifyBiometric(){
   assert.equal(await shell().count(),0);
   assert.equal((await vault()).unlocked,false);assert.equal((await vault()).uvPresent,false);
   assert.equal(previews,before);mark('virtual authenticator UV denied remains locked');await shot('biometric-uv-refused');
-  // Test the normal reopen path after a deliberately refused verification.
-  // Preserve the same authenticator and sealed vault, without re-enrollment.
+  // A fresh normal reopen, same enrolled virtual authenticator and vault.
   await cdp.send('WebAuthn.setUserVerified',{authenticatorId,isUserVerified:true});
   await cdp.send('WebAuthn.setAutomaticPresenceSimulation',{authenticatorId,enabled:true});
   await page.reload({waitUntil:'domcontentloaded'});
@@ -312,23 +350,8 @@ async function qualifyBiometric(){
   assert.equal((await vault()).unlocked,false);
   assert(await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()),'native platform UV unavailable after refusal');
   mark('normal reopen preserves locked vault after denied UV');
-  let verificationStatus=null;
-  const observeVerification=r=>{if(new URL(r.url()).pathname==='/api/mobile/passkey/authentication/verify')verificationStatus=r.status();};
-  page.on('response',observeVerification);
-  try{
-    await unlock.click();
-    await page.waitForFunction(()=>document.querySelector('[data-cb06-state="ready"]')||document.querySelector('[role="alert"]'),{},{timeout:85000});
-    if(await page.getByRole('alert').count()){
-      const alert=(await page.getByRole('alert').first().innerText()).slice(0,300);
-      console.log('CB06_UV_REOPEN_DIAGNOSTIC '+JSON.stringify({alert,verificationStatus,platformUV:await page.evaluate(()=>PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())}));
-      await shot('biometric-reopen-refused');assert.fail('native UV recovery did not unlock');
-    }
-    await ready();assert.equal(verificationStatus,200,'real server verification');
-  }finally{page.off('response',observeVerification);}
-  assert.deepEqual(await vault(),{state:'enabled',serverGate:true,hasEnvelope:true,unlocked:true,keyPresent:true,uvPresent:true});
-  assert.equal(await visible().count(),0);await delay(750);assert.equal(previews,before);
-  mark('real UV PRF unlock no stale result or automatic replay');await shot('biometric-unlocked-no-replay');
-  await requestAgenda();assert.equal(previews,before+1);mark('manual new encrypted agenda after biometric unlock');
+  await proveUnlock('after-denial',before);
+  await requestAgenda();assert.equal(previews,before+1);mark('manual new encrypted agenda after refused UV recovery');
   await page.evaluate(async()=>{const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');const r=await mobileApiFetch('/revoke-device',{method:'POST'});if(!r.ok)throw Error('synthetic biometric device revoke failed');});
   await shell().getByRole('button',{name:'Effacer le résultat'}).click();
   await shell().getByRole('button',{name:'Agenda du jour',exact:true}).click();
