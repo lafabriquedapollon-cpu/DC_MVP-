@@ -118,7 +118,7 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
     {row?.status === 'SYNTHETIC_REVIEWED' ? <>
       <p role="status" className="text-sm font-semibold text-success">Revue synthétique enregistrée. Acquisition clinique non autorisée.</p>
       {receipt ? <p ref={receiptRef} data-b06-transfer-receipt role="status" tabIndex={-1} className="text-sm font-semibold text-success focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Stockage de test Media Core vérifié. Aucun rattachement clinique autorisé.</p> :
-      <button ref={transferRef} type="button" aria-describedby={error ? errorId : undefined} disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Stocker dans Media Core (test)</button>}
+      <button ref={transferRef} type="button" aria-describedby={error ? errorId : undefined} disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg px-4 py-2 font-semibold disabled:opacity-50" style={{backgroundColor: 'var(--primary)', color: 'var(--text-on-primary)', transition: 'none'}}>Stocker dans Media Core (test)</button>}
     </> :
     <>
       <div data-b06-review-grid className="grid min-w-0 gap-4 xl:grid-cols-2">
@@ -136,7 +136,7 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
         <label className="text-sm">Date de naissance (JJ/MM/AAAA)<input className="mt-1 w-full min-h-11 rounded-lg border border-border-main bg-background p-2" value={birth} maxLength={10} placeholder="JJ/MM/AAAA" inputMode="numeric" onChange={e=>{const v=e.target.value.replace(/\D/g,'').slice(0,8);setBirth(v.replace(/^(\d{2})(\d)/,'$1/$2').replace(/^(\d{2}\/\d{2})(\d)/,'$1/$2'));}} /></label>
       </div>
       <label className="flex items-start gap-2 rounded-xl border border-border-main bg-background p-3 text-sm"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>Je confirme les deux identifiants et la capture synthétique affichée.</label>
-      <button type="button" disabled={!ready} onClick={()=>void confirm()} className="min-h-11 w-full rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Confirmer la revue synthétique</button>
+      <button type="button" disabled={!ready} onClick={()=>void confirm()} className="min-h-11 w-full rounded-lg px-4 py-2 font-semibold disabled:opacity-50" style={{backgroundColor: 'var(--primary)', color: 'var(--text-on-primary)', transition: 'none'}}>Confirmer la revue synthétique</button>
       </div>
       </div>
     </>}
