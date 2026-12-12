@@ -1,0 +1,28 @@
+name: CB06 read-only policy FUE-0
+on:
+  push:
+    branches: [qualification/cb06-readonly-20261212, main]
+    paths:
+      - '.github/workflows/cb06-read-policy.yml'
+      - 'backend/services/bot/pocket_read_preview_cb06.py'
+      - 'lab/test_cb06_read_policy.py'
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify scope and test actual deterministic parser
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
+          diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml .github/workflows/cb06-pocket-browser.yml .github/workflows/cb06-read-policy.yml backend/routers/__init__.py backend/routers/mobile_bot_cb06.py backend/services/bot/pocket_read_preview_cb06.py frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_mobile_http.py lab/cb06_network.sh lab/cb06_pocket_browser.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
+          python -m unittest discover -s lab -p test_cb06_read_policy.py -v
