@@ -5,6 +5,10 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await button.click();
  const sheet=pocket.locator('[data-cpv2-document-sheet]');
  await sheet.waitFor();
+ check('CPV2 R2 modal covers viewport and isolates app',await sheet.evaluate(e=>{const b=e.getBoundingClientRect();return e.parentElement===document.body&&Math.abs(b.left)<2&&Math.abs(b.top)<2&&Math.abs(b.width-innerWidth)<2&&Math.abs(b.height-innerHeight)<2&&[...document.body.children].filter(x=>x!==e&&x instanceof HTMLElement).every(x=>x.inert)}));
+ await sheet.getByRole('button',{name:'Fermer',exact:true}).focus();await pocket.keyboard.press('Shift+Tab');
+ check('CPV2 R2 keyboard focus trapped',await sheet.evaluate(e=>e.contains(document.activeElement)));
+ const hashes={};
  for(const [kind,label] of [['libre','Document libre'],['certificat','Certificat'],['ordonnance','Ordonnance'],['devis','Devis'],['honoraires','Note d’honoraires']]){
   await sheet.getByRole('button',{name:label,exact:true}).click();
   const save=sheet.getByRole('button',{name:'Enregistrer et prévisualiser'});
@@ -15,7 +19,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   if(kind==='devis'||kind==='honoraires'){await sheet.getByLabel('Acte 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Montant MAD').fill('100');}
   await save.click();
   const preview=sheet.locator('[data-cpv2-preview-hash]');await preview.waitFor({timeout:30000});
-  const expected=await preview.getAttribute('data-cpv2-preview-hash');
+  const expected=await preview.getAttribute('data-cpv2-preview-hash');hashes[kind]=expected;
   await pocket.waitForFunction(()=>{const imgs=[...document.querySelectorAll('[data-cpv2-preview-hash] img')];return imgs.length>0&&imgs.every(i=>i.complete&&i.naturalWidth>0);});
   check('CPV2 R2 '+kind+' PDF page real',await preview.locator('img').count()>0);
   const confirm=sheet.getByRole('button',{name:'Confirmer le contenu'});
@@ -35,6 +39,15 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   await shot(pocket,'cpv2-r2-types-'+width);
  }
  await pocket.setViewportSize({width:390,height:844});
+ await sheet.getByRole('button',{name:'Fermer',exact:true}).click();
+ check('CPV2 R2 return focus',await button.evaluate(e=>e===document.activeElement));
+ await button.click();await sheet.waitFor();
+ await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
+ const stored=sheet.getByRole('button',{name:'Vérifier et télécharger la version 1'});
+ await stored.waitFor({timeout:30000});const pending=pocket.waitForEvent('download');await stored.click();const recovered=await pending;
+ const fs=await import('node:fs');const crypto=await import('node:crypto');
+ check('CPV2 R2 archived PDF reopened',crypto.createHash('sha256').update(fs.readFileSync(await recovered.path())).digest('hex')===hashes.libre);
+ await shot(pocket,'cpv2-r2-reopened-archive');
  await sheet.getByRole('button',{name:'Fermer',exact:true}).click();
  mark('CPV2 R2 actual Pocket five-document flow complete');
 }

@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
 import {FileText,X,Plus,Trash2} from 'lucide-react';
 import {MobileStorage,resolveMobileApiBaseUrl} from '../../../../services/zka/MobileStorage';
 import {DELIVERY_KINDS,type DeliveryKind} from '../../../documents/FinalizedDeliveryLab';
@@ -15,7 +16,7 @@ const sha=/^[0-9a-f]{64}$/;
 const good='VERIFIED_COMPLETED_SNAPSHOT';
 const field='mt-1 min-h-11 w-full min-w-0 rounded-xl border border-border-main bg-background px-3 py-2 text-sm text-text-main';
 const button='min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
-const primary=button+' bg-primary text-primary-foreground';
+const primary='min-h-11 rounded-xl border border-transparent bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
 const blank=(id:number):Line=>({id,label:'',detail:'',amount:'',form:'',directions:''});
 const digest=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes).buffer)),b=>b.toString(16).padStart(2,'0')).join('');
 async function session():Promise<Session>{
@@ -61,19 +62,29 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
   const [lines,setLines]=useState<Line[]>([blank(1)]);
   const [proof,setProof]=useState<Proof|null>(null);const [pages,setPages]=useState<Page[]>([]);
   const [reviewed,setReviewed]=useState(false);const [confirmed,setConfirmed]=useState(false);
-  const [issued,setIssued]=useState<Receipt|null>(null);const [hold,setHold]=useState(false);
+  const [issued,setIssued]=useState<Receipt|null>(null);const [receipts,setReceipts]=useState<Receipt[]>([]);const [hold,setHold]=useState(false);
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');const [error,setError]=useState(false);
   const [existing,setExisting]=useState<{revision:number;payload:{data:unknown}}|null>(null);
   const [revision,setRevision]=useState<number|null>(null);
   const sessionRef=useRef<Session|null>(null);const active=useRef<AbortController|null>(null);
-  const urls=useRef<string[]>([]);const alive=useRef(true);const closeRef=useRef<HTMLButtonElement>(null);
+  const urls=useRef<string[]>([]);const alive=useRef(true);const closeRef=useRef<HTMLButtonElement>(null);const dialogRef=useRef<HTMLElement>(null);
   const prefix='/api/mobile/documents-v15/'+patientId;
   const clear=()=>{for(const u of urls.current)URL.revokeObjectURL(u);urls.current=[];};
   useEffect(()=>{
-    alive.current=true;closeRef.current?.focus();
+    alive.current=true;
+    const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const overlay=dialogRef.current?.parentElement;
+    const siblings=Array.from(document.body.children).filter((e):e is HTMLElement=>e instanceof HTMLElement&&e!==overlay);
+    const oldInert=siblings.map(e=>[e,e.inert] as const);
+    const oldOverflow=document.body.style.overflow;
+    siblings.forEach(e=>e.inert=true);document.body.style.overflow='hidden';
+    closeRef.current?.focus();
     const invalidate=()=>{alive.current=false;active.current?.abort();clear();sessionRef.current=null;onClose();};
     window.addEventListener('offline',invalidate);window.addEventListener('digitalcrown:mobile-biometric-locked',invalidate);window.addEventListener('storage',invalidate);
-    return ()=>{alive.current=false;active.current?.abort();clear();sessionRef.current=null;window.removeEventListener('offline',invalidate);window.removeEventListener('digitalcrown:mobile-biometric-locked',invalidate);window.removeEventListener('storage',invalidate);};
+    return ()=>{alive.current=false;active.current?.abort();clear();sessionRef.current=null;window.removeEventListener('offline',invalidate);window.removeEventListener('digitalcrown:mobile-biometric-locked',invalidate);window.removeEventListener('storage',invalidate);
+      oldInert.forEach(([e,old])=>e.inert=old);document.body.style.overflow=oldOverflow;
+      if(previous?.isConnected)previous.focus();
+    };
   },[]);
   async function run(fn:(s:Session,signal:AbortSignal)=>Promise<void>){
     if(active.current||!alive.current)return;
@@ -85,7 +96,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
   }
   const api=async(s:Session,signal:AbortSignal,k:DeliveryKind,suffix:string,method='GET',data?:unknown,extra:Record<string,string>={})=>
     (await request(s,prefix+'/'+k+suffix,{method,headers:extra,...(data===undefined?{}:{body:JSON.stringify(data)})},signal)).json();
-  const reset=()=>{clear();setProof(null);setPages([]);setReviewed(false);setConfirmed(false);setIssued(null);setHold(false);setExisting(null);setRevision(null);setTitle('');setContent('');setNature('Certificat de Présence');setDays('1');setLines([blank(1)]);setMessage('');setError(false);};
+  const reset=()=>{clear();setProof(null);setPages([]);setReviewed(false);setConfirmed(false);setIssued(null);setReceipts([]);setHold(false);setExisting(null);setRevision(null);setTitle('');setContent('');setNature('Certificat de Présence');setDays('1');setLines([blank(1)]);setMessage('');setError(false);};
   const select=(k:DeliveryKind)=>{reset();setKind(k);void run(async(s,signal)=>{
     const result=await api(s,signal,k,'/draft');
     if(signal.aborted)return;
@@ -93,6 +104,9 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
     else if(Number.isSafeInteger(result.draft?.revision)&&result.draft.revision>0&&result.draft.payload?.data){
       setExisting(result.draft);setRevision(result.draft.revision);
     }else throw Error('draft');
+    const resultRefs=await api(s,signal,k,'/receipts');
+    if(!Array.isArray(resultRefs.receipts))throw Error('receipts');
+    if(!signal.aborted)setReceipts(resultRefs.receipts.filter((r:Receipt)=>uuid.test(r.receipt_id)&&Number.isSafeInteger(r.revision)&&r.revision>0&&sha.test(r.sha256)&&Number.isSafeInteger(r.size)&&r.size>0&&r.size<=20*1024*1024));
   });};
   function data(k:DeliveryKind){
     const doc_date=new Date().toLocaleDateString('en-CA');
@@ -142,22 +156,30 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
     if(!ref||ref.revision!==proof.revision||ref.sha256!==proof.preview_sha256||ref.size!==proof.preview_size)throw Error('receipt');
     setIssued(ref);setMessage('Archive synthétique vérifiée. PDF disponible.');
   });};
-  const download=()=>{if(!kind||!issued)return;void run(async(s,signal)=>{
-    const res=await request(s,prefix+'/'+kind+'/receipts/'+issued.receipt_id+'/pdf',{},signal);
+  const download=(receipt:Receipt|null=issued)=>{if(!kind||!receipt)return;void run(async(s,signal)=>{
+    const res=await request(s,prefix+'/'+kind+'/receipts/'+receipt.receipt_id+'/pdf',{},signal);
     if(res.headers.get('content-type')!=='application/pdf')throw Error('mime');
     const bytes=new Uint8Array(await res.arrayBuffer());
-    if(bytes.length!==issued.size||new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-'||await digest(bytes)!==issued.sha256)throw Error('hash');
+    if(bytes.length!==receipt.size||new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-'||await digest(bytes)!==receipt.sha256)throw Error('hash');
     const now=await session();if(signal.aborted||now.token!==s.token||now.base!==s.base)throw Error('session');
     const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));urls.current.push(url);
     const a=document.createElement('a');a.href=url;a.download='document-synthetique.pdf';document.body.appendChild(a);a.click();a.remove();
     setMessage('PDF exact vérifié. Téléchargement demandé.');
   });};
   const patch=(id:number,x:Partial<Line>)=>setLines(old=>old.map(l=>l.id===id?{...l,...x}:l));
-  return <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 sm:items-center" data-cpv2-document-sheet>
-    <section role="dialog" aria-modal="true" aria-label="Document Pocket synthétique" onKeyDown={e=>{if(e.key==='Escape'&&!busy)onClose();}} className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl space-y-3">
-      <header className="sticky top-0 z-10 flex items-start justify-between gap-3 bg-card py-2"><div className="min-w-0"><p className="text-xs font-bold text-primary">DOCUMENTS · QUALIFICATION SYNTHÉTIQUE</p><h2 className="break-words text-lg font-bold text-text-main">{patientName}</h2></div><button ref={closeRef} className={button} aria-label="Fermer" onClick={onClose}><X size={18}/></button></header>
+  return createPortal(<div className="fixed inset-0 z-[10000] flex items-end justify-center bg-black/60 sm:items-center" data-cpv2-document-sheet>
+    <section ref={dialogRef} role="dialog" aria-modal="true" aria-label="Document Pocket synthétique" onKeyDown={e=>{
+      if(e.key==='Escape'&&!busy){e.preventDefault();onClose();}
+      if(e.key==='Tab'){
+        const items=Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')).filter(el=>el.getClientRects().length>0&&!el.closest('fieldset:disabled'));
+        const first=items[0],last=items[items.length-1];
+        if(first&&last&&((e.shiftKey&&document.activeElement===first)||(!e.shiftKey&&document.activeElement===last))){e.preventDefault();(e.shiftKey?last:first).focus();}
+      }
+    }} style={{background:'var(--card-bg)',color:'var(--text-main)'}} className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl space-y-3">
+      <header style={{background:'var(--card-bg)'}} className="sticky top-0 z-10 flex items-start justify-between gap-3 py-2"><div className="min-w-0"><p className="text-xs font-bold text-primary">DOCUMENTS · QUALIFICATION SYNTHÉTIQUE</p><h2 className="break-words text-lg font-bold text-text-main">{patientName}</h2></div><button ref={closeRef} className={button} aria-label="Fermer" onClick={onClose}><X size={18}/></button></header>
       {!kind?<div className="space-y-2">{DELIVERY_KINDS.filter(x=>kinds.includes(x.kind)).map(x=><button key={x.kind} className={button+' w-full text-left'} onClick={()=>select(x.kind)}>{x.label}</button>)}</div>:<>
         <h3 className="text-base font-bold text-text-main">{DELIVERY_KINDS.find(x=>x.kind===kind)?.label}</h3>
+        {!issued&&receipts.length>0&&<section className="rounded-xl border border-border-main p-3 space-y-2" aria-label="Versions archivées"><h4 className="text-sm font-bold">Versions archivées</h4>{receipts.map(r=><button key={r.receipt_id} className={button+' w-full'} disabled={busy} onClick={()=>download(r)}>Vérifier et télécharger la version {r.revision}</button>)}</section>}
         {!proof&&!hold&&<><fieldset disabled={busy||revision===null||!!existing} className="space-y-3 min-w-0">
           {kind==='ordonnance'&&medicalAlert&&<p role="alert" className="rounded-xl border border-amber-500 p-3 text-sm text-text-main">{medicalAlert}</p>}
           {kind==='libre'&&<><label className="block text-sm">Titre<input className={field} value={title} onChange={e=>setTitle(e.target.value)}/></label><label className="block text-sm">Contenu<textarea className={field} rows={4} value={content} onChange={e=>setContent(e.target.value)}/></label></>}
@@ -176,11 +198,11 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
           {!confirmed&&!hold&&<><label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> J’ai relu toutes les pages pour ce patient.</label><button className={primary+' w-full'} disabled={!reviewed||busy} onClick={confirm}>Confirmer le contenu</button></>}
           {confirmed&&!hold&&<button className={primary+' w-full'} disabled={busy} onClick={issue}>Émettre et archiver (LAB)</button>}
         </div>}
-        {issued&&<button className={primary+' w-full'} disabled={busy} onClick={download}>Vérifier et télécharger le PDF</button>}
+        {issued&&<button className={primary+' w-full'} disabled={busy} onClick={()=>download()}>Vérifier et télécharger le PDF</button>}
         {hold&&!issued&&<p role="alert" className="text-sm">Émission réservée ou incertaine. Ne pas relancer ; contrôle manuel requis.</p>}
         <button className={button+' w-full'} disabled={busy} onClick={()=>{reset();setKind(null);}}>Retour aux types</button>
       </>}
       {busy&&<p role="status" className="text-sm">Opération sécurisée en cours…</p>}
       {message&&<p role={error?'alert':'status'} className="text-sm break-words text-text-main">{message}</p>}
-    </section></div>;
+    </section></div>,document.body);
 }

@@ -306,7 +306,7 @@ try {
   throw e;
  }finally{await pocketContext.close();}
  assert(rows.every(x=>x.pass));
- assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===18);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===22);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});
