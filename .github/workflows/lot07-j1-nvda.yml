@@ -72,6 +72,8 @@ jobs:
           [general]
               language = en
               showWelcomeDialog = False
+          [virtualBuffers]
+              passThroughAudioIndication = False
           [update]
               autoCheck = False
               startupNotification = False

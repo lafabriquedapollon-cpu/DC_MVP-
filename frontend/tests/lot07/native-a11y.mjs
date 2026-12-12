@@ -31,14 +31,14 @@ try {
   const page=ctx.pages()[0]||await ctx.newPage();
   await page.addInitScript(()=>{
     // Diagnostic only: never synthesize events, change focus or record typed text.
-    const trace=[];
+    const trace=[]; let sequence=0;
     Object.defineProperty(window,'__cb03NativeTrace',{value:trace});
     const target=e=>({tag:e?.tagName||'',id:e?.id||'',type:e?.getAttribute?.('type')||'',
       marker:e?.getAttribute?.('data-cb03-focus')||'',
       checked:e?.type==='checkbox'?e.checked:undefined});
     for(const name of ['keydown','keyup','focusin','change'])document.addEventListener(name,e=>{
       if((name==='keydown'||name==='keyup')&&!['Tab','Enter',' ','Shift','ArrowRight','ArrowLeft','Home','End'].includes(e.key))return;
-      trace.push({event:name,key:e.key,shift:e.shiftKey,trusted:e.isTrusted,target:target(e.target),active:target(document.activeElement)});
+      trace.push({sequence:++sequence,event:name,key:e.key,shift:e.shiftKey,trusted:e.isTrusted,target:target(e.target),active:target(document.activeElement)});
       if(trace.length>100)trace.shift();
     },true);
   });
@@ -106,28 +106,29 @@ public static class CB03NativeInput {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int v);
  static void Edge(ushort vk,bool up) {
-   INPUT i=new INPUT(); i.type=1; i.u.ki.wVk=vk; i.u.ki.dwFlags=up?2u:0u;
+   INPUT i=new INPUT(); i.type=1; i.u.ki.wVk=vk; i.u.ki.dwFlags=(up?2u:0u)|((vk==0x25||vk==0x27||vk==0x23||vk==0x24||vk==0x2D)?1u:0u);
    if(SendInput(1,new INPUT[]{i},Marshal.SizeOf(typeof(INPUT)))!=1)
      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"SendInput");
  }
- public static void Tap(ushort vk,bool shift) {
+ public static void Tap(ushort vk,bool shift,bool nvdaModifier) {
    if((GetAsyncKeyState(0x10)&0x8000)!=0||(GetAsyncKeyState(0x11)&0x8000)!=0||(GetAsyncKeyState(0x12)&0x8000)!=0)
      throw new InvalidOperationException("Unexpected held modifier");
    if(shift)Edge(0x10,false);
+   if(nvdaModifier)Edge(0x2D,false);
    try {Edge(vk,false);Thread.Sleep(90);Edge(vk,true);}
-   finally {if(shift)Edge(0x10,true);}
+   finally {if(nvdaModifier)Edge(0x2D,true);if(shift)Edge(0x10,true);}
  }
 }`;
   const keyTrace = async()=>page.evaluate(()=>window.__cb03NativeTrace?.slice(-24)||[]);
   async function send(keys) {
-    const codes={'{TAB}':9,'+{TAB}':9,'{ENTER}':13,' ':32,'{RIGHT}':39,'{LEFT}':37,'{HOME}':36,'{END}':35};
+    const codes={'{TAB}':9,'+{TAB}':9,'{ENTER}':13,' ':32,'{RIGHT}':39,'{LEFT}':37,'{HOME}':36,'{END}':35,'{NVDA+SPACE}':32};
     assert(Object.hasOwn(codes,keys),'Unknown native key');
     const beforeFocus=await focus();
     const beforeTrace=await keyTrace();
     const raw=ps("$ErrorActionPreference='Stop'; Add-Type -TypeDefinition @'\n"+nativeSource+"\n'@\n"+
       "function IsLabForeground { $h=[CB03NativeInput]::GetForegroundWindow(); [uint32]$id=0; [CB03NativeInput]::GetWindowThreadProcessId($h,[ref]$id)|Out-Null; $t=New-Object System.Text.StringBuilder 512; [CB03NativeInput]::GetWindowText($h,$t,512)|Out-Null; $p=Get-Process -Id $id -ErrorAction SilentlyContinue; return [bool]($p.ProcessName -eq 'chrome' -and $t.ToString().Contains('LOT07 J1 Windows LAB')) }; "+
       "if(-not (IsLabForeground)){throw 'LAB not foreground before SendInput'}; "+
-      "[CB03NativeInput]::Tap("+codes[keys]+","+(keys==='+{TAB}'?'$true':'$false')+"); "+
+      "[CB03NativeInput]::Tap("+codes[keys]+","+(keys==='+{TAB}'?'$true':'$false')+","+(keys==='{NVDA+SPACE}'?'$true':'$false')+"); "+
       "if(-not (IsLabForeground)){throw 'LAB lost foreground after SendInput'}; @{pre=$true;after=$true;sent=$true;transport='Win32 SendInput'}|ConvertTo-Json -Compress");
     const native=JSON.parse(raw.trim());
     await sleep(450);
@@ -135,6 +136,7 @@ public static class CB03NativeInput {
     report.diagnostics.push(diag);
     console.log('LOT07_NVDA_FOCUS_NATIVE='+JSON.stringify(diag));
     assert.equal(native.sent,true);
+    return diag;
   }
 
   const logPath=process.env.CB02_NVDA_LOG;
@@ -142,16 +144,43 @@ public static class CB03NativeInput {
   assert(ps("if(-not (Get-Process -Name nvda -ErrorAction SilentlyContinue)){throw 'NVDA absent'}; 'NVDA_RUNNING'").includes('NVDA_RUNNING'));
   const readLog=()=>fs.readFileSync(logPath,'utf8');
   const normalized=s=>s.normalize('NFC').replace(/[’‘]/g,"'").toLowerCase();
-  async function announced(checkpoint,phrase,label){
+  async function announced(checkpoint,phrase,label,collection=report.speech){
     for(let i=0;i<75;i++){
       const all=readLog();assert(all.length>=checkpoint,'NVDA log reset');
       const lines=all.slice(checkpoint).split(/\r?\n/).filter(l=>/\bSpeaking\s*[:\[]/i.test(l));
       const n=lines.filter(l=>normalized(l).includes(normalized(phrase))).length;
-      if(n){report.speech.push({label,phrase,matchingLineCount:n,source:'NVDA speech log'});console.log('LOT07_NVDA_NVDA_PASS '+label);return;}
+      if(n){collection.push({label,phrase,matchingLineCount:n,source:'NVDA speech log'});console.log('LOT07_NVDA_NVDA_PASS '+label);return;}
       await sleep(200);
     }
     report.diagnostics.push({label,freshChars:readLog().length-checkpoint});
     throw Error('Missing fresh NVDA speech: '+label);
+  }
+  // First test corrected native extended-key transport with the default NVDA mode.
+  // Only if the trusted DOM key is absent and state is unchanged, use the documented
+  // user keyboard command to enter focus mode and require a fresh NVDA mode announcement.
+  // Mode announcements are separate evidence, never counted toward the 24 target labels.
+  report.modeSpeech=[];
+  report.keyDelivery=[];
+  async function focusedKey(keys,domKey,loc,snapshot,label){
+    assert(await active(loc),'Unexpected focus before '+label);
+    const before=await snapshot();
+    const delivered=d=>d.afterTrace.some(e=>e.sequence>(d.beforeTrace.at(-1)?.sequence||0)&&e.event==='keydown'&&e.key===domKey&&e.trusted===true);
+    let d=await send(keys);
+    let method='extended-key/default-mode';
+    if(!delivered(d)){
+      assert.deepEqual(await snapshot(),before,'Unobserved key changed state: '+label);
+      assert(await active(loc),'Focus changed before mode switch: '+label);
+      const checkpoint=readLog().length;
+      await send('{NVDA+SPACE}');
+      await announced(checkpoint,'focus mode',label+' NVDA mode',report.modeSpeech);
+      assert(await active(loc),'Focus changed during NVDA mode switch: '+label);
+      d=await send(keys);
+      method='extended-key/confirmed-focus-mode';
+    }
+    assert(delivered(d),'No fresh trusted '+domKey+' on '+label);
+    assert(await active(loc),'Focus lost after '+label);
+    report.keyDelivery.push({label,method,key:domKey,trusted:true});
+    console.log('LOT07_NVDA_KEY_DELIVERY '+JSON.stringify(report.keyDelivery.at(-1)));
   }
   const nativeShot=async(name,expectedZoom,control)=>{
     assert.equal(await zoom(null),expectedZoom);
@@ -258,12 +287,12 @@ public static class CB03NativeInput {
     check('no overflow 100 '+theme,await noOverflow());
     const s0=page.getByTestId('r3-three-separator-0'),s1=page.getByTestId('r3-three-separator-1');
     await reachSpeech(s0,'R3 separator 1 '+theme,'Séparateur 1');
-    const before=await panes();await send('{RIGHT}');
+    const before=await panes();await focusedKey('{RIGHT}','ArrowRight',s0,panes,'R3 first separator '+theme);
     await page.waitForFunction(w=>Math.round(document.querySelector('[data-testid="r3-three-pane-0"]').getBoundingClientRect().width)===w,before[0]+12);
     const after=await panes();check('native arrow adjacent only '+theme,after[0]===before[0]+12&&after[1]===before[1]-12&&after[2]===before[2]);
     check('separator focus retained '+theme,await focusVisible(s0));
     await reachSpeech(s1,'R3 separator 2 '+theme,'Séparateur 2');
-    const old=await panes();await send('{LEFT}');
+    const old=await panes();await focusedKey('{LEFT}','ArrowLeft',s1,panes,'R3 second separator '+theme);
     await page.waitForFunction(w=>Math.round(document.querySelector('[data-testid="r3-three-pane-1"]').getBoundingClientRect().width)===w,old[1]-12);
     const moved=await panes();check('second native arrow adjacent only '+theme,moved[0]===old[0]&&moved[1]===old[1]-12&&moved[2]===old[2]+12);
     await nativeShot('r3-'+theme+'-100',1,s1);
@@ -302,7 +331,7 @@ public static class CB03NativeInput {
       await reachSpeech(th,'theme selector '+stage,'Thème R5');
       await reachSpeech(density,'density selector '+stage,'Densité R5');
       check('density focus visible '+stage,await focusVisible(density));
-      await send('{END}');await page.waitForFunction(()=>document.querySelector('[aria-label="Densité R5"]').value==='compact');
+      await focusedKey('{END}','End',density,()=>density.inputValue(),'R5 density '+stage);await page.waitForFunction(()=>document.querySelector('[aria-label="Densité R5"]').value==='compact');
       check('native density choice '+stage,await density.inputValue()==='compact');
       await page.waitForFunction(()=>document.querySelector('[data-testid="r5-appearance-status"]')?.textContent==='Sélection non enregistrée.');
       const preview=page.getByRole('button',{name:'Aperçu',exact:true});
