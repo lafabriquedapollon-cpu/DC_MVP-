@@ -53,12 +53,15 @@ def provision(admin, url, password):
     from sqlalchemy import inspect
     from sqlalchemy.orm import Session
     from backend import models
+    from backend.models_document_layout import attach_document_layout_columns
     from backend.models_media_core import ClinicalAsset
     from backend.models_document_provenance_p3 import install_document_provenance_p3
     from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
     from backend.core.postgresql_alembic_baseline import bootstrap_empty_postgresql_to_head
     from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
     from backend.security import get_password_hash
+    # Match the additive ORM registration performed by backend.database.
+    attach_document_layout_columns()
     install_document_provenance_p3()
     register_operator_baseline_metadata(models.Base.metadata)
     with admin.begin() as c:
@@ -66,6 +69,7 @@ def provision(admin, url, password):
         require(c.exec_driver_sql("SELECT current_database()").scalar_one() == DB
                 and not inspect(c).get_table_names(), "G4_RUNTIME_FRESH_DB")
         check("BASELINE", bootstrap_empty_postgresql_to_head(c, models.Base.metadata, [CURRENT_ALEMBIC_HEAD]))
+        check("LAYOUT_SCHEMA", "content_offset_y" in {col["name"] for col in inspect(c).get_columns("cabinet_configs")})
     assert_database_at_current_head(admin)
     with Session(admin) as db:
         owners = []
@@ -191,6 +195,12 @@ def run(root, port, admin_pw):
         c.headers["Authorization"]="Bearer "+r.json()["access_token"]
         if enroll:
             r=c.post("/api/workstation/enroll",json={"accountPassword":password})
+            if r.status_code != 200 or not c.cookies.get("dc_workstation"):
+                print("G4_RUNTIME_ENROLL_STATUS", r.status_code, "cookie_present", bool(c.cookies.get("dc_workstation")), flush=True)
+                # Bounded diagnostic only; never print a response body, SQL or credentials.
+                import re
+                for code in sorted(set(re.findall(r"psycopg2\.errors\.([A-Za-z]+)", (root/"api.log").read_text(errors="replace")))):
+                    print("G4_RUNTIME_DB_ERROR_TYPE", code, flush=True)
             check("ENROLL_"+label.upper(),r.status_code==200 and bool(c.cookies.get("dc_workstation")))
     def path(p):return f"/api/patients/{p}/photo"
     def image(color):
@@ -265,7 +275,9 @@ def run(root, port, admin_pw):
             subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)
             check("DESKTOP_HTTP_READBACK",get(a,pa).status_code==200 and get(a,pa).content!=old.content and get(b,pb).content==other.content)
             check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
-            check("REVOKE",a.post("/api/auth/logout").status_code==200 and get(a,pa).status_code==401)
+            # The real logout schema requires an explicit refresh_token.
+            refresh_token=a.cookies.get("refresh_token")
+            check("REVOKE",bool(refresh_token) and a.post("/api/auth/logout",json={"refresh_token":refresh_token}).status_code==200 and get(a,pa).status_code==401)
             with admin.connect() as c:
                 check("FINAL_AUDIT",c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REPLACED'").scalar_one()==3
                       and c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REMOVED'").scalar_one()==1)
