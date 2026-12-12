@@ -161,6 +161,18 @@ try{
  });
  const checkContrast=async label=>{const c=await contrast();console.log('B06_UX_TEXT_CONTRAST',label,JSON.stringify(c));assert(c.tested>0);assert.deepEqual(c.issues,[],'B06 text contrast '+label);};
  const focusIs=loc=>loc.evaluate(e=>document.activeElement===e&&e.matches(':focus-visible'));
+ const expectFocus=async(loc,label)=>{
+   await loc.waitFor();
+   for(let i=0;i<40;i++){if(await focusIs(loc)){await checkControl(loc,label);console.log('B06_UX_TRANSITION_FOCUS_PASS',label);return;}await sleep(50);}
+   throw Error('B06 missing visible logical focus: '+label);
+ };
+ const transitionContrast=async label=>{
+   const previous=await page.evaluate(()=>[document.documentElement.dataset.theme??null,document.body.dataset.theme??null]);
+   try{for(const theme of ['elite','dark']){
+     await setTheme(theme==='elite'?['','']:['dark','dark']);await settle();
+     await checkContrast(label+'-'+theme);await checkViewport(label+'-'+theme);
+   }}finally{await setTheme(previous);await settle();}
+ };
  const dossier=review.getByLabel('Numéro de dossier'),dob=review.getByLabel('Date de naissance (JJ/MM/AAAA)'),consent=review.getByRole('checkbox');
  assert.equal(await zoom(1),1);const initial=await metrics();
  try{
@@ -220,15 +232,23 @@ try{
  await page.keyboard.press('Space');assert(await confirm.isDisabled(),'Unchecked consent enabled confirmation');
  await page.keyboard.press('Space');assert(await confirm.isEnabled());await page.keyboard.press('Tab');assert(await focusIs(confirm));
  console.log('B06_UX_KEYBOARD_NEGATIVE_AND_FOCUS_PASS');
+ await transitionContrast('confirm-enabled');assert(await focusIs(confirm));
  const reviewed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/imaging/acquisition/synthetic-review/'+patient&&r.request().method()==='POST');
  await page.keyboard.press('Enter');const rr=await reviewed;assert.equal(rr.status(),200);const result=await rr.json();assert.equal(result.status,'SYNTHETIC_REVIEWED');assert.equal(result.clinical_enabled,false);assert.equal(result.server_confirmed,false);
  await review.getByRole('status').waitFor();
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-after.png')});
  console.log('B06_ACTUAL_DESKTOP_SYNTHETIC_REVIEW_PASS');
  const transfer=review.getByRole('button',{name:'Stocker dans Media Core (test)'});
+ await expectFocus(transfer,'review-to-transfer');
+ await transitionContrast('reviewed');
  const isTransfer=r=>new URL(r.url()).pathname==='/api/imaging/acquisition/synthetic-review/'+patient+'/transfer'&&r.request().method()==='POST';
- const refused=page.waitForResponse(isTransfer);await transfer.click();assert.equal((await refused).status(),503);
- await review.getByRole('alert').filter({hasText:'Stockage synthétique non confirmé'}).waitFor();
+ const refused=page.waitForResponse(isTransfer);await page.keyboard.press('Enter');assert.equal((await refused).status(),503);
+ const alert=review.getByRole('alert').filter({hasText:'Stockage synthétique non confirmé'});
+ await alert.waitFor();
+ await expectFocus(transfer,'transfer-refused-retry');
+ assert(await transfer.isEnabled());
+ assert.equal(await transfer.getAttribute('aria-describedby'),await alert.getAttribute('id'));
+ await transitionContrast('transfer-refused');
  assert.equal(await review.locator('[data-b06-transfer-receipt]').count(),0);
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-media-refused.png')});
  fs.writeFileSync(path.join(root,'b06-ui-transfer-refused'),'refused',{flag:'wx'});
@@ -236,11 +256,18 @@ try{
  const deadline=Date.now()+45000;
  while(!fs.existsSync(path.join(root,'b06-ui-transfer-retry'))&&Date.now()<deadline)await sleep(100);
  assert(fs.existsSync(path.join(root,'b06-ui-transfer-retry')),'B06 rollback verification timeout');
- const stored=page.waitForResponse(isTransfer);await transfer.click();const sr=await stored;assert.equal(sr.status(),200);
+ assert(await focusIs(transfer));
+ const stored=page.waitForResponse(isTransfer);await page.keyboard.press('Enter');const sr=await stored;assert.equal(sr.status(),200);
  const receipt=await sr.json();assert.equal(receipt.status,'SYNTHETIC_MEDIA_STORED');
  assert.equal(receipt.capture,result.capture);assert.equal(receipt.sha256,result.sha256);
  assert.equal(receipt.server_confirmed,false);assert.equal(receipt.clinical_enabled,false);
- await review.locator('[data-b06-transfer-receipt]').waitFor();
+ const receiptStatus=review.locator('[data-b06-transfer-receipt]');
+ await receiptStatus.waitFor();
+ await expectFocus(receiptStatus,'transfer-success-receipt');
+ await transitionContrast('transfer-stored');
+ await page.keyboard.press('Tab');
+ const refresh=review.getByRole('button',{name:'Actualiser la revue'});
+ await expectFocus(refresh,'receipt-to-refresh');
  assert.equal(await review.getByRole('alert').count(),0,'B06 stale local error after successful retry');
  console.log('B06_UX_LOCAL_ERROR_CLEARED_PASS');
  // Do not dismiss or suppress unrelated toasts; report actual observed UI state.

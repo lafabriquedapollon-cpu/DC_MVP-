@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../../services/api';
 
 type Review = {
@@ -33,6 +33,23 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
   const [error, setError] = useState('');
   const [generation, setGeneration] = useState(0);
   const [receipt, setReceipt] = useState<TransferReceipt | null>(null);
+  const errorId = useId();
+  const transferRef = useRef<HTMLButtonElement>(null);
+  const refreshRef = useRef<HTMLButtonElement>(null);
+  const receiptRef = useRef<HTMLParagraphElement>(null);
+  const pendingFocus = useRef<{ target: 'transfer' | 'refresh' | 'receipt'; origin: Element | null } | null>(null);
+
+  // Restore logical focus after a user-triggered request removes or disables its control.
+  // Do not steal focus if the user has moved to another control while waiting.
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    const { target, origin } = pendingFocus.current;
+    pendingFocus.current = null;
+    const active = document.activeElement;
+    if (active !== origin && active !== document.body && active !== document.documentElement) return;
+    const next = target === 'transfer' ? transferRef.current : target === 'refresh' ? refreshRef.current : receiptRef.current;
+    next?.focus();
+  }, [busy, row, receipt, error]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,18 +82,21 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
   const ready = row?.status === 'PENDING' && !!preview && loaded && number === patient.numero_dossier && dateISO(birth) === expectedDate && checked && !busy && !error;
   const confirm = async () => {
     if (!ready || !row?.challenge) return;
+    const origin = document.activeElement;
     setBusy(true); setError('');
     try {
       const {data} = await api.post<Review>(route, {challenge: row.challenge, capture: row.capture,
         sha256: row.sha256, numero_dossier: number, date_naissance: dateISO(birth), confirmed: true});
       if (!valid(data) || data.status !== 'SYNTHETIC_REVIEWED' || data.capture !== row.capture || data.sha256 !== row.sha256) throw Error('receipt');
       if (preview) URL.revokeObjectURL(preview);
+      pendingFocus.current = {target: 'transfer', origin};
       setPreview(''); setLoaded(false); setChecked(false); setNumber(''); setBirth(''); setRow(data);
-    } catch {setError('Confirmation non obtenue. Actualisez avant toute nouvelle tentative.');}
+    } catch {pendingFocus.current = {target: 'refresh', origin}; setError('Confirmation non obtenue. Actualisez avant toute nouvelle tentative.');}
     finally {setBusy(false);}
   };
   const transfer = async () => {
     if (busy || row?.status !== 'SYNTHETIC_REVIEWED' || receipt) return;
+    const origin = document.activeElement;
     setBusy(true); setError('');
     try {
       // A known 503 is handled in this panel, not by the generic server-error toast.
@@ -87,8 +107,9 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
       const {data} = response;
       if (data.status !== 'SYNTHETIC_MEDIA_STORED' || data.clinical_enabled !== false || data.server_confirmed !== false ||
           !Number.isSafeInteger(data.asset_id) || data.asset_id <= 0 || data.capture !== row.capture || data.sha256 !== row.sha256) throw Error('receipt');
+      pendingFocus.current = {target: 'receipt', origin};
       setReceipt(data);
-    } catch {setError('Stockage synthétique non confirmé. Vous pouvez réessayer dans cette session.');}
+    } catch {pendingFocus.current = {target: 'transfer', origin}; setError('Stockage synthétique non confirmé. Vous pouvez réessayer dans cette session.');}
     finally {setBusy(false);}
   };
   return <section data-b06-review aria-label="Revue acquisition synthétique" className="min-w-0 space-y-3 rounded-xl border border-border-main bg-card p-3 text-text-main">
@@ -96,8 +117,8 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
     <p className="text-sm text-text-muted">Démonstration isolée. Aucun rattachement clinique ni accusé serveur clinique.</p>
     {row?.status === 'SYNTHETIC_REVIEWED' ? <>
       <p role="status" className="text-sm font-semibold text-success">Revue synthétique enregistrée. Acquisition clinique non autorisée.</p>
-      {receipt ? <p data-b06-transfer-receipt role="status" className="text-sm font-semibold text-success">Stockage de test Media Core vérifié. Aucun rattachement clinique autorisé.</p> :
-      <button type="button" disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Stocker dans Media Core (test)</button>}
+      {receipt ? <p ref={receiptRef} data-b06-transfer-receipt role="status" tabIndex={-1} className="text-sm font-semibold text-success focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Stockage de test Media Core vérifié. Aucun rattachement clinique autorisé.</p> :
+      <button ref={transferRef} type="button" aria-describedby={error ? errorId : undefined} disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Stocker dans Media Core (test)</button>}
     </> :
     <>
       <div data-b06-review-grid className="grid min-w-0 gap-4 xl:grid-cols-2">
@@ -119,7 +140,7 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
       </div>
       </div>
     </>}
-    {error && <p role="alert" className="rounded-lg border border-border-main bg-background p-3 text-sm font-medium text-danger">{error}</p>}
-    <button type="button" disabled={busy} onClick={()=>setGeneration(v=>v+1)} className="min-h-11 rounded-lg border border-border-main px-3 text-sm">Actualiser la revue</button>
+    {error && <p id={errorId} role="alert" className="rounded-lg border border-border-main bg-background p-3 text-sm font-medium text-danger">{error}</p>}
+    <button ref={refreshRef} type="button" aria-describedby={error ? errorId : undefined} disabled={busy} onClick={()=>setGeneration(v=>v+1)} className="min-h-11 rounded-lg border border-border-main px-3 text-sm">Actualiser la revue</button>
   </section>;
 }
