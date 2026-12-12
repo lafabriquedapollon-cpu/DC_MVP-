@@ -1,5 +1,6 @@
 """Native hosted Windows CI fixture, using the existing J5 SCM utilities."""
 import dataclasses
+from contextlib import ExitStack
 import json
 import os
 import pathlib
@@ -143,8 +144,12 @@ def main():
     created=False
     anchor_created=False
     checks=[]
-    revoked="--desktop-revocation" in sys.argv[2:]
-    integrated="--desktop-http" in sys.argv[2:] or revoked
+    product_http="--product-http" in sys.argv[2:]
+    product_revocation="--product-revocation" in sys.argv[2:]
+    product=product_http or product_revocation
+    require(not (product_http and product_revocation),"PRODUCT_SCENARIO")
+    revoked="--desktop-revocation" in sys.argv[2:] or product_revocation
+    integrated="--desktop-http" in sys.argv[2:] or revoked or product
     if integrated:
         from scripts.ci_j5_02c_recovery_lab import fixture
         from scripts.lot06_b06_desktop_lab import encode,policy_bytes,POLICY_SOURCE,PROVENANCE,revocation_body,revocation_bytes
@@ -155,7 +160,7 @@ def main():
         checks.append(name)
         print("B06_NATIVE_"+name+"_PASS",flush=True)
     b=load_boundary()
-    with tempfile.TemporaryDirectory(prefix="dc-b06-native-",dir=runner) as tmp:
+    with tempfile.TemporaryDirectory(prefix="dc-b06-native-",dir=runner) as tmp, ExitStack() as product_stack:
         root=pathlib.Path(tmp)
         state=root/"state"
         state.mkdir()
@@ -188,9 +193,14 @@ def main():
             pipe=r"\\.\pipe\dc-b06-lab-"+secrets.token_hex(16)
             config={"mode":MODE,"client_sid":client,"service_sid":service,"pipe":pipe,"context":FIXTURE_CONTEXT}
             if integrated:
-                context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,
-                         "patient":secrets.randbelow(1000)+100,"station":"lab-"+secrets.token_hex(8),
-                         "session_hash":secrets.token_hex(32),"nonce":secrets.token_hex(32),"route":"/lab/denial"}
+                if product:
+                    from scripts.ci_lot06_b06_product import product_session
+                    product_app=product_stack.enter_context(product_session(runner))
+                    context=product_app.context
+                else:
+                    context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,
+                             "patient":secrets.randbelow(1000)+100,"station":"lab-"+secrets.token_hex(8),
+                             "session_hash":secrets.token_hex(32),"nonce":secrets.token_hex(32),"route":"/lab/denial"}
                 now=int(time.time())
                 body={"source":POLICY_SOURCE,"provenance":PROVENANCE,"sid":client,
                     "context":context,"credential":{"cid":f[0],"cose":encode(f[1])},
@@ -219,6 +229,8 @@ def main():
                 pin=(anchor_state/"anchor.pub").read_bytes()
                 require(len(pin)==32,"ANCHOR_PIN")
                 config["anchor"]={"pipe":anchor_pipe,"public_key":pin.hex()}
+                if product:
+                    config["policy"]["profile"]="PRODUCT_REHEARSAL"
                 config["startup"]="initialize"
             (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
             sc("start",NAME)
@@ -261,7 +273,11 @@ def main():
             # Out-of-band pin from service-owned file, not from the untrusted request.
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
-            if integrated:
+            if product:
+                # The actual FastAPI app and real IAM supply the context; the separately
+                # pinned SCM service and observer carry out issue and consume. No fake auth.
+                product_app.exercise(call,reject,key,check,f,revoke if revoked else None)
+            elif integrated:
                 # Controller closes the explicit provisioning phase outside the restored stores.
                 config["startup"]="resume"
                 anchor_config["startup"]="resume"

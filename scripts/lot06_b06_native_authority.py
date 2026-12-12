@@ -29,7 +29,8 @@ from scripts.j5_owner_broker import (
     MAX,FIRST,REJECT_REMOTE,pipe_acl,read,write,encode,sid,sid_text,user_sid,require,unique
 )
 
-from scripts.lot06_b06_desktop_lab import DesktopProof,SignedDesktopPolicy,verify_revocation
+from scripts.lot06_b06_desktop_lab import (DesktopProof,SignedDesktopPolicy,verify_revocation,
+    LAB_ROUTE,PRODUCT_REHEARSAL_ROUTE)
 from scripts.lot06_b06_anchor_lab import (Client as AnchorClient,Service as AnchorService,
     protected_create,protected_read,raw_public,raw_private,durable_write)
 
@@ -54,7 +55,9 @@ def config(path):
     c=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
     require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","policy","anchor","startup"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
     if "policy" in c:
-        require(type(c["policy"]) is dict and set(c["policy"])=={"public_key"} and type(c["anchor"]) is dict and c["startup"] in ("initialize","resume"),"INTEGRATED_CONFIG")
+        require(type(c["policy"]) is dict and (set(c["policy"])=={"public_key"} or
+                (set(c["policy"])=={"public_key","profile"} and c["policy"]["profile"]=="PRODUCT_REHEARSAL"))
+                and type(c["anchor"]) is dict and c["startup"] in ("initialize","resume"),"INTEGRATED_CONFIG")
     else:
         require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
     require(re.fullmatch(r"\\\\\.\\pipe\\dc-b06-lab-[a-f0-9]{32}",c["pipe"]) is not None,"PIPE_NAME")
@@ -73,7 +76,9 @@ class FixtureAuthority:
     """
     def __init__(self,root,context=None,anchor=None,policy_config=None,client_sid=None,startup="initialize",service_sid=None):
         self.b=load_boundary()
-        self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b) if policy_config is not None else None
+        # Profile is selected by the isolated SCM controller, never by an HTTP/pipe caller.
+        route=PRODUCT_REHEARSAL_ROUTE if policy_config is not None and policy_config.get("profile")=="PRODUCT_REHEARSAL" else LAB_ROUTE
+        self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b,expected_route=route) if policy_config is not None else None
         self.expected=self.policy.context if self.policy is not None else self.b.Context(**context)
         self.desktop=DesktopProof(self.expected,self.policy.credential) if self.policy is not None else None
         self.anchor=AnchorClient(anchor,self.b) if anchor is not None else None

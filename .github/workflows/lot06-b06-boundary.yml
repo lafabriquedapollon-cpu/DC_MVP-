@@ -13,6 +13,8 @@ on:
       - 'scripts/lot06_b06_http_lab.py'
       - 'scripts/lot06_b06_anchor_lab.py'
       - 'lab/test_lot06_b06_http.py'
+      - 'scripts/ci_lot06_b06_product.py'
+      - 'backend/routers/imaging_acquisition_b06.py'
 permissions:
   contents: read
 jobs:
@@ -31,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py backend/routers/imaging_acquisition_unassigned_v15.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py lab/test_lot06_b06_http.py scripts/lot06_b06_anchor_lab.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/lot06-b06-boundary.yml backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py backend/routers/imaging_acquisition_unassigned_v15.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py lab/test_lot06_b06_http.py scripts/lot06_b06_anchor_lab.py .github/workflows/dc-mvp-desktop-integration.yml backend/main.py backend/routers/imaging_acquisition_b06.py frontend/scripts/ci-desktop-integration.mjs scripts/ci_lot06_b06_product.py | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/routers/auth.py)" = 65b5cfc4a426a426419e92b97ed546500aa90b79
@@ -64,7 +66,7 @@ jobs:
 
   native-authority:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -100,4 +102,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_HTTP_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --desktop-revocation
             if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_REVOCATION_FAILED' }
+            # Same service pair, actual backend and IAM instead of another lab HTTP app.
+            python -m pip install --disable-pip-version-check -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_DEPENDENCIES_FAILED' }
+            python -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_DEPENDENCY_CHECK_FAILED' }
+            python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_FONTS_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-http
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_HTTP_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-revocation
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_REVOCATION_FAILED' }
           } finally { Remove-Item -LiteralPath $lab -Recurse -Force }

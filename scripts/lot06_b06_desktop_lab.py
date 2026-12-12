@@ -103,6 +103,8 @@ POLICY_DOMAIN=b"DC/B06/DESKTOP-POLICY/LAB/v1\x00"
 POLICY_SOURCE="SYNTHETIC_CONTROLLER"
 PROVENANCE="SOFTWARE_FIXTURE"
 MAX_POLICY=8192
+LAB_ROUTE="/lab/denial"
+PRODUCT_REHEARSAL_ROUTE="/api/imaging/acquisition/denial"
 
 
 def policy_bytes(body):
@@ -120,7 +122,7 @@ def _unique(pairs):
 
 
 class SignedDesktopPolicy:
-    def __init__(self,path,public_key,client_sid,boundary,*,clock=time.time):
+    def __init__(self,path,public_key,client_sid,boundary,*,clock=time.time,expected_route=LAB_ROUTE):
         from pathlib import Path
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         self.path=Path(path)
@@ -129,6 +131,9 @@ class SignedDesktopPolicy:
         self.pin=Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key))
         self.client_sid=client_sid
         self.b=boundary
+        if expected_route not in (LAB_ROUTE,PRODUCT_REHEARSAL_ROUTE):
+            raise ValueError("B06_POLICY_PROFILE")
+        self.expected_route=expected_route
         self.clock=clock
         self.closed=False
         self.high=0
@@ -164,7 +169,7 @@ class SignedDesktopPolicy:
             or not body["issued"]<=now<body["expires"] or not 0<body["expires"]-body["issued"]<=300):
             raise ValueError("B06_POLICY_INVALID")
         ctx=self.b.Context(**body["context"])
-        if not self.b._context_valid(ctx) or ctx.route!="/lab/denial":
+        if not self.b._context_valid(ctx) or ctx.route!=self.expected_route:
             raise ValueError("B06_POLICY_CONTEXT")
         cred=body["credential"]
         if type(cred) is not dict or set(cred)!={"cid","cose"}:
