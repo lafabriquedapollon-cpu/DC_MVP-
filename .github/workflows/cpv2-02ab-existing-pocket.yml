@@ -1,4 +1,4 @@
-name: CPV2-02A-B R1 - Pocket patient and appointment writes
+name: CPV2-02A-B R1.1 - Pocket writes readiness
 on:
   push:
     branches: [qualification/cpv2-02ab-20261212]
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "954d71a5aaeb5f85e88b34976155486b561012f1"
+          test "$(git rev-parse HEAD^)" = "5842e75b3ad57318e17852fa50b6159affc8a5c7"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
           echo CPV2_02AB_SCOPE_EXACT_PASS
       - uses: actions/setup-python@v5
@@ -443,7 +443,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02ab-r1-synthetic
+          name: cpv2-02ab-r1-1-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3

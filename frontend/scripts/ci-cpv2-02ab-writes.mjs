@@ -10,7 +10,26 @@ export async function qualifyPocketWrites({pocket, shell, c, b, C, restricted, d
  const endpoint=(r,path)=>new URL(r.url()).pathname===path&&r.request().method()==='POST';
  const launcher=pocket.getByRole('button',{name:'Ouvrir les actions rapides',exact:true});
  const hub=pocket.locator('[data-mobile-quick-action-hub]');
- const open=async(name)=>{await launcher.click({timeout:30000});await hub.getByRole('button',{name,exact:true}).click({timeout:30000});};
+ // Capability refresh deliberately denies all until the new snapshot is checked.
+ // Use the same continuous-ready criterion as the existing real browser FUE.
+ const waitReady=async()=>{
+  await pocket.evaluate(()=>{window.__cpv2WriteReadySince=0;});
+  await pocket.waitForFunction(()=>{
+   const shell=document.querySelector('[data-dc-mobile-shell]');
+   const launcher=document.querySelector('button[aria-label="Ouvrir les actions rapides"]');
+   const ready=document.visibilityState==='visible'&&document.hasFocus()&&shell?.getAttribute('data-pocket-read-status')==='ready'&&launcher instanceof HTMLButtonElement&&!launcher.disabled;
+   if(!ready){window.__cpv2WriteReadySince=0;return false;}
+   const now=performance.now();if(!window.__cpv2WriteReadySince)window.__cpv2WriteReadySince=now;
+   return now-window.__cpv2WriteReadySince>=750;
+  },{},{timeout:20000,polling:'raf'});
+ };
+ const open=async(name)=>{
+  await waitReady();
+  await launcher.click({timeout:30000});
+  await hub.getByRole('button',{name,exact:true}).waitFor({state:'visible',timeout:10000});
+  mark('CPV2 R1 quick hub action visible '+name);
+  await hub.getByRole('button',{name,exact:true}).click({timeout:10000});
+ };
  await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
  const agenda=pocket.locator('[data-dc-pocket-agenda]');
  await agenda.waitFor({timeout:30000});
@@ -24,22 +43,26 @@ export async function qualifyPocketWrites({pocket, shell, c, b, C, restricted, d
  await form.getByRole('button',{name:'Masculin',exact:true}).click();
  await shot(pocket,'cpv2-r1-patient-before');
  const patientReply=pocket.waitForResponse(r=>endpoint(r,'/api/mobile/patients'),{timeout:30000});
+ const refreshed=pocket.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==='/api/mobile/snapshot'&&u.searchParams.get('target_date')===date&&r.status()===200},{timeout:30000});
  await form.getByRole('button',{name:'Créer le patient',exact:true}).click();
  const pr=await patientReply;assert.equal(pr.status(),200);
  const created=await pr.json();assert(Number.isInteger(created.id)&&created.id>0);
  await form.waitFor({state:'hidden',timeout:30000});mark('CPV2 R1 actual Pocket patient creation 200');
  const desktop=await (await httpCall('CPV2 R1 Desktop patient read','/api/patients/'+created.id,{headers:C,status:200})).json();
  assert.equal(desktop.id,created.id);assert.equal(desktop.employer_id,c.employer_id);mark('CPV2 R1 canonical Desktop patient identity and tenant');
+ await refreshed;await waitReady();mark('CPV2 R1 post-create snapshot and permissions stable');
  await open('Nouveau RDV');
- const modal=pocket.getByRole('heading',{name:'Nouveau rendez-vous',exact:true}).locator('../..');
+ const modal=pocket.getByRole('heading',{name:'Nouveau rendez-vous',exact:true}).locator('xpath=../..');
+ await modal.waitFor({state:'visible',timeout:10000});mark('CPV2 R1 appointment modal visible');
  const select=modal.locator('select').first();
- await select.locator('option[value="'+created.id+'"]').waitFor({state:'attached',timeout:30000});
+ await select.locator('option[value="'+created.id+'"]').waitFor({state:'attached',timeout:15000});
+ mark('CPV2 R1 new patient available in canonical appointment selector');
  await select.selectOption(String(created.id));
  await modal.locator('input[type=time]').fill('14:00');
  await modal.locator('input[type=number]').fill('30');
  await shot(pocket,'cpv2-r1-appointment-before');
  const appointmentReply=pocket.waitForResponse(r=>endpoint(r,'/api/mobile/appointments'),{timeout:30000});
- await modal.getByRole('button',{name:'Créer le RDV',exact:true}).click();
+ await modal.getByRole('button',{name:'Créer le RDV',exact:true}).click();mark('CPV2 R1 appointment submit clicked');
  const ar=await appointmentReply;assert.equal(ar.status(),200);
  const appt=await ar.json();assert(Number.isInteger(appt.id)&&appt.id>0);assert.equal(appt.patient_id,created.id);
  await modal.waitFor({state:'hidden',timeout:30000});
@@ -63,7 +86,7 @@ export async function qualifyPocketWrites({pocket, shell, c, b, C, restricted, d
  ' assert db.query(models.Appointment).filter_by(patient_id=pid).count()==1',
  ' assert db.query(models.AuditLog).filter_by(employer_id=tenant,action="CREATE",resource_type="Appointment",resource_id=str(aid)).count()==1',
  ' print(json.dumps({"patient_count":db.query(models.Patient).count(),"appointment_count":db.query(models.Appointment).count()}))'
- ].join('\n'),String(created.id),String(appt.id),String(c.employer_id),date],{encoding:'utf8',timeout:30000}).trim());
+ ].join('\n'),String(created.id),String(appt.id),String(c.employer_id),date],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
  const before=audit();mark('CPV2 R1 independent SQLCipher identity date practitioner and audit');
  const body={patient_id:created.id,patient_name:'Pocketwrite CPV2-SYNTHETIC',datetime_start:date+'T14:00:00',duration_minutes:30,motif:'Consultation',scheduling_type:'EXACT_TIME'};
  const owner=await paired('CPV2 R1 owner API',C,c.employer_id);
