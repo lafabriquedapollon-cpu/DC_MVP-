@@ -195,7 +195,7 @@ def main():
             if integrated:
                 if product:
                     from scripts.ci_lot06_b06_product import product_session
-                    product_app=product_stack.enter_context(product_session(runner))
+                    product_app=product_stack.enter_context(product_session(runner, tokens[0], admin, split=product_http))
                     context=product_app.context
                 else:
                     context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,
@@ -276,7 +276,7 @@ def main():
             if product:
                 # The actual FastAPI app and real IAM supply the context; the separately
                 # pinned SCM service and observer carry out issue and consume. No fake auth.
-                product_app.exercise(call,reject,key,check,f,revoke if revoked else None)
+                product_app.exercise(call,reject,key,check,f,revoke if revoked else None,pipe)
             elif integrated:
                 # Controller closes the explicit provisioning phase outside the restored stores.
                 config["startup"]="resume"

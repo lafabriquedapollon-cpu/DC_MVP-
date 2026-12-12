@@ -43,6 +43,14 @@ class R9Binding:
     public_key: Ed25519PublicKey
     authority: object
 
+    @classmethod
+    def from_native_rehearsal(cls, expected, public_key, pipe):
+        """Explicit server-side binding; never infer trust from HTTP."""
+        from backend.services.imaging_acquisition_native_client_v15 import NativeAuthority
+        if not development_allowed() or not boundary._context_valid(expected) or expected.route != ROUTE:
+            raise ValueError("B06_NATIVE_REHEARSAL_SCOPE")
+        return cls(expected, public_key, NativeAuthority(pipe, public_key))
+
 
 def _answer(status):
     return JSONResponse(

@@ -1,10 +1,9 @@
-"""Hosted Windows synthetic rehearsal of the actual B06 route and real SCM pair.
+"""Actual B06 rehearsal, Windows SCM/observer and signed native RPC.
 
-The trusted CI controller sets the one-use admission out of band. TestClient
-exercises backend.main with real SQLCipher and IAM, not an auth replacement.
-The controller and ASGI app share a process; the native services and pipe
-principals are real, but this is not backend-process separation or FUE-G.
-No clinical activation, production binding, or hardware UV claim.
+Nominal scenario: real loopback HTTP and separate standard-user backend.
+The deterministic revoke-after-issue regression retains P2 TestClient.
+Independent controller provisions only synthetic one-use admissions.
+No clinical activation, production binding or hardware UV claim.
 """
 from contextlib import contextmanager, ExitStack
 import hashlib
@@ -25,31 +24,41 @@ def checked(response, status, label):
 
 
 class ProductSession:
-    def __init__(self, app, owner, other, context, refresh):
+    def __init__(self, app, owner, other, context, refresh, token, backend=None):
         self.app=app
         self.owner=owner
         self.other=other
         self.context=context
         self.refresh=refresh
+        self.token=token
+        self.backend=backend
 
-    def exercise(self,call,reject,key,check,fixture,revoke):
+    def exercise(self,call,reject,key,check,fixture,revoke,pipe):
         from backend.routers.imaging_acquisition_b06 import R9Binding
         from backend.services import imaging_acquisition_denial_proof_v15 as boundary
         from scripts.ci_j5_02c_recovery_lab import assertion
         ctx=boundary.Context(**self.context)
         path=PRODUCT_REHEARSAL_ROUTE
         challenge=path+"/challenge?patient_id="+str(ctx.patient)
+        import win32security
+        from cryptography.exceptions import InvalidSignature
+        from backend.services.imaging_acquisition_native_client_v15 import NativeAuthority,verify_response
+        native=NativeAuthority(pipe,key)
+        def invoke(fn,*args):
+            win32security.ImpersonateLoggedOnUser(self.token)
+            try:return fn(*args)
+            finally:win32security.RevertToSelf()
         class Remote:
             def challenge(self):
-                return call("challenge")
+                return invoke(native.challenge)
             def issue_desktop(self,patient_id,credential):
-                result=call("issue_desktop",patient_id=patient_id,credential=credential)
+                result=invoke(native.issue_desktop,patient_id,credential)
                 if revoke is not None:
                     ack=call("revoke",envelope=revoke())
                     check("PRODUCT_REVOCATION_ACK",ack["revoked"] is True and ack["anchor_seq"]==2)
                 return result
             def consume(self,payload,signature):
-                return call("consume",payload=payload.hex(),signature=signature.hex())["accepted"] is True
+                return invoke(native.consume,payload,signature)
 
         def inert(response,status):
             body=checked(response,status,"PRODUCT_DENIAL")
@@ -57,10 +66,28 @@ class ProductSession:
                           "server_confirmed":False,"clinical_enabled":False}
 
         check("PRODUCT_NO_BINDING_503",inert(self.owner.get(challenge),503))
-        binding=R9Binding(ctx,key,Remote())
-        self.app.state.b06_denial_authority=binding
+        if self.backend is not None:
+            require(revoke is None,"PRODUCT_SPLIT_NOMINAL_ONLY")
+            self.backend.bind(self.context,key,pipe)
+            check("PRODUCT_SEPARATE_BACKEND_SID",self.backend.verified)
+        else:
+            self.app.state.b06_denial_authority=R9Binding(ctx,key,Remote())
         try:
             check("PRODUCT_RAW_ISSUE_DENIED",reject("issue",context=self.context))
+            check("PRODUCT_UNSIGNED_CHALLENGE_DENIED",reject("challenge"))
+            check("PRODUCT_UNSIGNED_CONSUME_DENIED",reject("consume",payload="",signature=""))
+            # Independently verify a real signed service reply; changing the
+            # result or request nonce must invalidate it before use.
+            envelope=call("product_exchange",operation="challenge",payload={})
+            frame=envelope["request"]
+            check("PRODUCT_SIGNED_RPC",verify_response(frame,envelope,key)["rp_id"]==RP)
+            for label,req,reply in (
+                ("PRODUCT_RPC_FORGERY_DENIED",frame,{**envelope,"result":{"accepted":True}}),
+                ("PRODUCT_RPC_REPLAY_DENIED",{**frame,"request_id":secrets.token_hex(16)},envelope),
+            ):
+                try:verify_response(req,reply,key)
+                except (ValueError,InvalidSignature):check(label,True)
+                else:raise RuntimeError(label)
             check("PRODUCT_CROSS_TENANT",self.other.get(challenge).status_code==403)
             check("PRODUCT_CALLER_CONTEXT_DENIED",self.owner.post(path,json={
                 "patient_id":ctx.patient,"credential":{},"tenant":ctx.tenant}).status_code==422)
@@ -92,13 +119,15 @@ class ProductSession:
             check("PRODUCT_IAM_REVOKED",self.owner.get(challenge,headers={
                 "Authorization":"Bearer "+token}).status_code==401)
             check("PRODUCT_NO_CLINICAL",call("status")["clinical_enabled"] is False)
-            print("B06_PRODUCT_REHEARSAL_PASS software_uv_only=true controller_process_shared=true",flush=True)
+            print("B06_PRODUCT_REHEARSAL_PASS software_uv_only=true controller_process_shared="+
+                  str(self.backend is None).lower(),flush=True)
         finally:
-            del self.app.state.b06_denial_authority
+            if self.backend is None:
+                del self.app.state.b06_denial_authority
 
 
 @contextmanager
-def product_session(runner):
+def product_session(runner,token,admin,*,split=False):
     require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
             os.getenv("RUNNER_ENVIRONMENT")=="github-hosted","PRODUCT_HOSTED_WINDOWS_ONLY")
     with tempfile.TemporaryDirectory(prefix="dc-b06-product-",dir=runner) as tmp, ExitStack() as stack:
@@ -124,18 +153,29 @@ def product_session(runner):
         require(not (lab/"fresh-rehearsal.db").exists(),"PRODUCT_NONFRESH")
         subprocess.run([sys.executable,"-B","-m","backend.scripts.ci_fresh_backend_rehearsal"],check=True,timeout=180)
         subprocess.run([sys.executable,"-B","-m","backend.scripts.ci_desktop_integration","seed"],check=True,timeout=120)
-        from backend.main import app
-        from backend import database
         from backend.config import settings
-        from backend.routers.imaging_acquisition_b06 import development_allowed
-        from fastapi.testclient import TestClient
         from jose import jwt
-        require(development_allowed() and settings.ENVIRONMENT=="e2e_install_rehearsal" and
-                database.engine.dialect.driver=="pysqlcipher","PRODUCT_RUNTIME")
-        stack.callback(database.engine.dispose)
-        owner=stack.enter_context(TestClient(app,base_url="http://127.0.0.1"))
-        other=TestClient(app,base_url="http://127.0.0.1")
-        stack.callback(other.close)
+        app=None
+        backend=None
+        if split:
+            from scripts.ci_lot06_b06_product_backend import ProcessBackend
+            import httpx
+            backend=stack.enter_context(ProcessBackend(runner,lab,token,admin))
+            owner=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
+                                                   headers={"Connection":"close"}))
+            other=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
+                                                   headers={"Connection":"close"}))
+        else:
+            from backend.main import app
+            from backend import database
+            from backend.routers.imaging_acquisition_b06 import development_allowed
+            from fastapi.testclient import TestClient
+            require(development_allowed() and settings.ENVIRONMENT=="e2e_install_rehearsal" and
+                    database.engine.dialect.driver=="pysqlcipher","PRODUCT_RUNTIME")
+            stack.callback(database.engine.dispose)
+            owner=stack.enter_context(TestClient(app,base_url="http://127.0.0.1"))
+            other=TestClient(app,base_url="http://127.0.0.1")
+            stack.callback(other.close)
         checked(owner.get("/health"),200,"PRODUCT_HEALTH")
         password=os.environ["DC_SYNTH_PASSWORD"]
         def enroll(client,email):
@@ -163,4 +203,4 @@ def product_session(runner):
              "station":str(station["workstationId"]),
              "session_hash":hashlib.sha256(b"DC/B06/IAM/ACCESS-JTI/v1\x00"+jti.encode("utf-8")).hexdigest(),
              "nonce":secrets.token_hex(32),"route":PRODUCT_REHEARSAL_ROUTE}
-        yield ProductSession(app,owner,other,ctx,auth["refresh_token"])
+        yield ProductSession(app,owner,other,ctx,auth["refresh_token"],token,backend)

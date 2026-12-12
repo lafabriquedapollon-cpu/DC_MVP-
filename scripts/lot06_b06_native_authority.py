@@ -34,6 +34,8 @@ from scripts.lot06_b06_desktop_lab import (DesktopProof,SignedDesktopPolicy,veri
 from scripts.lot06_b06_anchor_lab import (Client as AnchorClient,Service as AnchorService,
     protected_create,protected_read,raw_public,raw_private,durable_write)
 
+from backend.services.imaging_acquisition_native_client_v15 import OPERATIONS,signed_response
+
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
 FIXTURE_CONTEXT={"tenant":1,"staff":2,"patient":3,"station":"lab-station",
@@ -78,6 +80,7 @@ class FixtureAuthority:
         self.b=load_boundary()
         # Profile is selected by the isolated SCM controller, never by an HTTP/pipe caller.
         route=PRODUCT_REHEARSAL_ROUTE if policy_config is not None and policy_config.get("profile")=="PRODUCT_REHEARSAL" else LAB_ROUTE
+        self.product=route==PRODUCT_REHEARSAL_ROUTE
         self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b,expected_route=route) if policy_config is not None else None
         self.expected=self.policy.context if self.policy is not None else self.b.Context(**context)
         self.desktop=DesktopProof(self.expected,self.policy.credential) if self.policy is not None else None
@@ -353,8 +356,15 @@ class Service(win32serviceutil.ServiceFramework):
                         type(req["request_id"]) is str and re.fullmatch("[a-f0-9]{32}",req["request_id"]),
                         "REQUEST_SCHEMA")
                     try:
-                        result={"ok":True,"request_id":req["request_id"],
-                                "result":store.dispatch(req["operation"],req["payload"])}
+                        if req["operation"]=="product_exchange":
+                            inner=req["payload"]
+                            require(store.product and type(inner) is dict and set(inner)=={"operation","payload"}
+                                    and inner["operation"] in OPERATIONS,"PRODUCT_EXCHANGE_SCOPE")
+                            outcome=signed_response(req,store.dispatch(inner["operation"],inner["payload"]),store.signer)
+                        else:
+                            require(not store.product or req["operation"] in ("status","revoke"),"PRODUCT_SIGNED_EXCHANGE_REQUIRED")
+                            outcome=store.dispatch(req["operation"],req["payload"])
+                        result={"ok":True,"request_id":req["request_id"],"result":outcome}
                     except Exception:
                         result={"ok":False,"request_id":req["request_id"],"error":"DENIED"}
                     write(h,encode(result))

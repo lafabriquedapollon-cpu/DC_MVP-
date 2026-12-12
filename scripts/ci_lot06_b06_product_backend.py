@@ -1,0 +1,203 @@
+"""Hosted Windows only: independently started real backend under the SCM client SID.
+
+Controller retains the read-only startup config outside the writable app DB root.
+No HTTP provisioning endpoint, no inherited GitHub credentials, no live access.
+"""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import redirect_stdout,redirect_stderr
+
+from scripts.j5_owner_broker import require,user_sid
+
+
+def hosted():
+    return (os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true"
+            and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted")
+
+
+class ProcessBackend:
+    def __init__(self,runner,lab,token,admin):
+        require(hosted() and lab.parent==runner,"PRODUCT_PROCESS_SCOPE")
+        self.runner,self.lab,self.token,self.admin=runner,lab,token,admin
+        self.client=user_sid(token)
+        require(self.client!=admin,"PRODUCT_PROCESS_SID")
+        self.process=None
+        self.control=None
+        self.verified=False
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            self.port=sock.getsockname()[1]
+        self.url="http://127.0.0.1:"+str(self.port)
+
+    def __enter__(self):
+        from scripts.ci_j5_04c_native_broker import acl
+        self.temp=tempfile.TemporaryDirectory(prefix="dc-b06-process-",dir=self.runner)
+        self.control=Path(self.temp.name)
+        try:
+            full,rx=0x1f01ff,0x1200a9
+            acl(self.control,[(self.admin,full),("S-1-5-18",full),(self.client,rx)])
+            acl(self.lab,[(self.admin,full),("S-1-5-18",full),(self.client,full)])
+            # Grant RX only on the disposable checkout and the job's isolated venv.
+            workspace=Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+            prefix=Path(sys.prefix).resolve(strict=True)
+            require(prefix.is_relative_to(self.runner) and sys.prefix!=sys.base_prefix,"PRODUCT_PROCESS_VENV")
+            for path in (workspace,prefix):
+                cmd=["icacls",str(path),"/grant","*"+self.client+":(OI)(CI)(RX)"]
+                require(subprocess.run(cmd,capture_output=True,timeout=60).returncode==0,"PRODUCT_PROCESS_RX")
+            self.workspace=workspace
+            self.start(None)
+            return self
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
+
+    def start(self,binding):
+        import win32api
+        import win32con
+        import win32process
+        import win32security
+        import win32event
+        import httpx
+        require(self.process is None,"PRODUCT_PROCESS_ALREADY_RUNNING")
+        stop=self.control/"stop"
+        stop.unlink(missing_ok=True)
+        cfg=self.control/"startup.json"
+        cfg.write_text(json.dumps({"sid":self.client,"port":self.port,"lab":str(self.lab),
+                                   "binding":binding}),encoding="utf-8")
+        # Pass only runtime settings and the ephemeral rehearsal keys; never CI
+        # job tokens, cloud credentials or the independent authority private key.
+        names=("SystemRoot","WINDIR","COMSPEC","PATH","PATHEXT","OS","PROCESSOR_ARCHITECTURE",
+               "GITHUB_ACTIONS","RUNNER_ENVIRONMENT","RUNNER_TEMP","DC_LAB_ROOT",
+               "HOME","USERPROFILE","APPDATA","LOCALAPPDATA","ENVIRONMENT","ALLOWED_ORIGINS",
+               "DATABASE_URL","MEDIA_ROOT","SECRET_KEY","CABINET_MASTER_KEY_HEX","SQLCIPHER_KEY_HEX",
+               "MOBILE_PAIRING_KEY_HEX","DIGITALCROWN_ISOLATED_RUNTIME","DIGITALCROWN_ISOLATION_DB_FINGERPRINT",
+               "TELEMETRY_ENABLED","GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","SMTP_HOST",
+               "PATIENT_COMPANION_RELAY_URL","PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET")
+        env={k:os.environ[k] for k in names if k in os.environ}
+        env.update(TEMP=str(self.lab),TMP=str(self.lab),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1")
+        command=subprocess.list2cmdline([sys.executable,"-B","-m","scripts.ci_lot06_b06_product_backend",str(cfg)])
+        current=win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                               win32con.TOKEN_ADJUST_PRIVILEGES|win32con.TOKEN_QUERY)
+        try:
+            privileges=[(win32security.LookupPrivilegeValue(None,n),win32con.SE_PRIVILEGE_ENABLED)
+                        for n in ("SeIncreaseQuotaPrivilege","SeAssignPrimaryTokenPrivilege")]
+            previous=win32security.AdjustTokenPrivileges(current,False,privileges)
+            try:
+                process,thread,pid,_=win32process.CreateProcessAsUser(
+                    self.token,sys.executable,command,None,None,False,
+                    win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,
+                    env,str(self.workspace),win32process.STARTUPINFO())
+            finally:
+                win32security.AdjustTokenPrivileges(current,False,previous)
+        finally:current.Close()
+        self.process=process
+        thread.Close()
+        actual=win32security.OpenProcessToken(process,win32con.TOKEN_QUERY)
+        try:
+            require(user_sid(actual)==self.client and pid!=os.getpid(),"PRODUCT_PROCESS_IDENTITY")
+        finally:actual.Close()
+        with httpx.Client(trust_env=False,timeout=2) as probe:
+            deadline=time.monotonic()+90
+            while time.monotonic()<deadline:
+                require(win32event.WaitForSingleObject(process,0)==win32con.WAIT_TIMEOUT,
+                        "PRODUCT_PROCESS_EXIT_"+str(win32process.GetExitCodeProcess(process)))
+                try:
+                    r=probe.get(self.url+"/api/health")
+                    if r.status_code==200 and r.json().get("environment")=="e2e_install_rehearsal":
+                        self.verified=True
+                        print("B06_PRODUCT_REAL_HTTP_PROCESS_SID_PASS",flush=True)
+                        return
+                except (httpx.HTTPError,ValueError):pass
+                time.sleep(.25)
+        raise RuntimeError("PRODUCT_PROCESS_HEALTH_TIMEOUT")
+
+    def bind(self,context,key,pipe):
+        from cryptography.hazmat.primitives import serialization
+        self.stop()
+        self.start({"context":context,"public_key":key.public_bytes(
+            serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex(),"pipe":pipe})
+
+    def stop(self):
+        if self.process is None:return
+        import win32con
+        import win32event
+        import win32process
+        process,self.process=self.process,None
+        try:
+            (self.control/"stop").touch()
+            if win32event.WaitForSingleObject(process,20000)!=win32con.WAIT_OBJECT_0:
+                win32process.TerminateProcess(process,1)
+                win32event.WaitForSingleObject(process,5000)
+                raise RuntimeError("PRODUCT_PROCESS_GRACEFUL_STOP_TIMEOUT")
+            require(win32process.GetExitCodeProcess(process)==0,"PRODUCT_PROCESS_STOP_RC")
+            print("B06_PRODUCT_PROCESS_STOP_PASS",flush=True)
+        finally:process.Close()
+
+    def __exit__(self,*exc):
+        try:self.stop()
+        finally:self.temp.cleanup()
+
+
+def child():
+    import win32api
+    import win32con
+    import win32security
+    require(hosted() and len(sys.argv)==2,"PRODUCT_PROCESS_CHILD_SCOPE")
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    cfg=Path(sys.argv[1]).resolve(strict=True)
+    require(cfg.parent.parent==runner and cfg.name=="startup.json","PRODUCT_PROCESS_CONFIG")
+    config=json.loads(cfg.read_text(encoding="utf-8"))
+    require(set(config)=={"sid","port","lab","binding"},"PRODUCT_PROCESS_SCHEMA")
+    lab=Path(config["lab"]).resolve(strict=True)
+    require(lab.parent==runner and lab==Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True),
+            "PRODUCT_PROCESS_LAB")
+    tok=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY)
+    try:require(user_sid(tok)==config["sid"],"PRODUCT_PROCESS_CHILD_SID")
+    finally:tok.Close()
+    # The controller directory is read-only to this process; test that no
+    # writable handle can be obtained (do not truncate or modify anything).
+    try:
+        fd=os.open(cfg,os.O_WRONLY)
+    except PermissionError:pass
+    else:
+        os.close(fd)
+        raise RuntimeError("PRODUCT_PROCESS_CONFIG_WRITABLE")
+    with (lab/"product-process.log").open("a",encoding="utf-8") as log, redirect_stdout(log),redirect_stderr(log):
+        from backend.main import app
+        from backend import database
+        from backend.config import settings
+        from backend.routers.imaging_acquisition_b06 import development_allowed,R9Binding
+        from backend.services import imaging_acquisition_denial_proof_v15 as boundary
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        import uvicorn
+        require(development_allowed() and settings.ENVIRONMENT=="e2e_install_rehearsal"
+                and database.engine.dialect.driver=="pysqlcipher","PRODUCT_PROCESS_RUNTIME")
+        if config["binding"] is not None:
+            b=config["binding"]
+            require(type(b) is dict and set(b)=={"context","public_key","pipe"},"PRODUCT_PROCESS_BINDING")
+            app.state.b06_denial_authority=R9Binding.from_native_rehearsal(
+                boundary.Context(**b["context"]),Ed25519PublicKey.from_public_bytes(bytes.fromhex(b["public_key"])),b["pipe"])
+        server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=config["port"],
+                                             access_log=False,log_level="warning"))
+        def watch():
+            while not server.should_exit:
+                if (cfg.parent/"stop").is_file():
+                    server.should_exit=True
+                    return
+                time.sleep(.1)
+        threading.Thread(target=watch,daemon=True).start()
+        try:
+            server.run()
+            require(server.started,"PRODUCT_PROCESS_NOT_STARTED")
+        finally:database.engine.dispose()
+
+
+if __name__=="__main__":
+    child()
