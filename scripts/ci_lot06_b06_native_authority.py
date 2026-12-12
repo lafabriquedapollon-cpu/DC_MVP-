@@ -165,7 +165,16 @@ def main():
         state=root/"state"
         state.mkdir()
         try:
-            for name in names:tokens.append(account(name))
+            process_credentials=None
+            for index,name in enumerate(names):
+                if product_http and index==0:
+                    from scripts.ci_lot06_b06_product_backend import process_account
+                    token,password=process_account(name)
+                    tokens.append(token)
+                    process_credentials=(name,password)
+                    del password
+                else:
+                    tokens.append(account(name))
             client,other=map(user_sid,tokens)
             check("DISTINCT_USERS",client!=other and client!=admin and other!=admin)
             command='"'+str(exe)+'" --service "'+str(root/"config.json")+'"'
@@ -195,7 +204,7 @@ def main():
             if integrated:
                 if product:
                     from scripts.ci_lot06_b06_product import product_session
-                    product_app=product_stack.enter_context(product_session(runner, tokens[0], admin, split=product_http))
+                    product_app=product_stack.enter_context(product_session(runner, tokens[0], admin, split=product_http, credentials=process_credentials))
                     context=product_app.context
                 else:
                     context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,

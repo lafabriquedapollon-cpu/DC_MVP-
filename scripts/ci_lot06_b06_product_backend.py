@@ -22,10 +22,76 @@ def hosted():
             and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted")
 
 
+def process_account(name):
+    """Same disposable standard-user contract as the existing R9 account helper."""
+    import secrets
+    import win32con
+    import win32net
+    import win32netcon
+    import win32security
+    require(hosted() and name.startswith("dcb06a"),"PRODUCT_ACCOUNT_SCOPE")
+    password="Aa9!"+secrets.token_hex(20)
+    win32net.NetUserAdd(None,1,{"name":name,"password":password,"priv":win32netcon.USER_PRIV_USER,
+        "flags":win32netcon.UF_SCRIPT|win32netcon.UF_DONT_EXPIRE_PASSWD})
+    try:
+        token=win32security.LogonUser(name,".",password,win32con.LOGON32_LOGON_INTERACTIVE,
+                                      win32con.LOGON32_PROVIDER_DEFAULT)
+        return token,password
+    except BaseException:
+        win32net.NetUserDel(None,name)
+        raise
+
+
+def launch_local_user(credentials,executable,command,env,cwd):
+    """CreateProcessWithLogonW: interactive local account, no privilege grant.
+
+    Ephemeral password stays in controller memory; not argv, env or files.
+    No LOGON_NETCREDENTIALS_ONLY (that would retain the controller's local SID).
+    """
+    import ctypes
+    from ctypes import wintypes as w
+    import win32api
+    import win32con
+    import pywintypes
+
+    class STARTUPINFO(ctypes.Structure):
+        _fields_=[("cb",w.DWORD),("lpReserved",w.LPWSTR),("lpDesktop",w.LPWSTR),("lpTitle",w.LPWSTR),
+                  ("dwX",w.DWORD),("dwY",w.DWORD),("dwXSize",w.DWORD),("dwYSize",w.DWORD),
+                  ("dwXCountChars",w.DWORD),("dwYCountChars",w.DWORD),("dwFillAttribute",w.DWORD),
+                  ("dwFlags",w.DWORD),("wShowWindow",w.WORD),("cbReserved2",w.WORD),
+                  ("lpReserved2",ctypes.POINTER(ctypes.c_ubyte)),("hStdInput",w.HANDLE),
+                  ("hStdOutput",w.HANDLE),("hStdError",w.HANDLE)]
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_=[("hProcess",w.HANDLE),("hThread",w.HANDLE),("dwProcessId",w.DWORD),("dwThreadId",w.DWORD)]
+    api=ctypes.WinDLL("advapi32",use_last_error=True).CreateProcessWithLogonW
+    api.argtypes=[w.LPCWSTR,w.LPCWSTR,w.LPCWSTR,w.DWORD,w.LPCWSTR,w.LPWSTR,w.DWORD,
+                  ctypes.c_void_p,w.LPCWSTR,ctypes.POINTER(STARTUPINFO),ctypes.POINTER(PROCESS_INFORMATION)]
+    api.restype=w.BOOL
+    info=STARTUPINFO()
+    info.cb=ctypes.sizeof(info)
+    result=PROCESS_INFORMATION()
+    name,password=credentials
+    pw=ctypes.create_unicode_buffer(password)
+    block=ctypes.create_unicode_buffer("\0".join(k+"="+v for k,v in sorted(env.items(),key=lambda x:x[0].upper()))+"\0\0")
+    cmd=ctypes.create_unicode_buffer(command)
+    try:
+        ok=api(name,".",pw,0,executable,cmd,
+               win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,
+               ctypes.cast(block,ctypes.c_void_p),cwd,ctypes.byref(info),ctypes.byref(result))
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        ctypes.memset(ctypes.addressof(pw),0,ctypes.sizeof(pw))
+        ctypes.memset(ctypes.addressof(block),0,ctypes.sizeof(block))
+    return pywintypes.HANDLE(result.hProcess),pywintypes.HANDLE(result.hThread),result.dwProcessId
+
+
 class ProcessBackend:
-    def __init__(self,runner,lab,token,admin):
+    def __init__(self,runner,lab,token,admin,credentials):
         require(hosted() and lab.parent==runner,"PRODUCT_PROCESS_SCOPE")
         self.runner,self.lab,self.token,self.admin=runner,lab,token,admin
+        require(type(credentials) is tuple and len(credentials)==2,"PRODUCT_PROCESS_CREDENTIALS")
+        self.credentials=credentials
         self.client=user_sid(token)
         require(self.client!=admin,"PRODUCT_PROCESS_SID")
         self.process=None
@@ -83,20 +149,8 @@ class ProcessBackend:
         env={k:os.environ[k] for k in names if k in os.environ}
         env.update(TEMP=str(self.lab),TMP=str(self.lab),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1")
         command=subprocess.list2cmdline([sys.executable,"-B","-m","scripts.ci_lot06_b06_product_backend",str(cfg)])
-        current=win32security.OpenProcessToken(win32api.GetCurrentProcess(),
-                                               win32con.TOKEN_ADJUST_PRIVILEGES|win32con.TOKEN_QUERY)
-        try:
-            privileges=[(win32security.LookupPrivilegeValue(None,n),win32con.SE_PRIVILEGE_ENABLED)
-                        for n in ("SeIncreaseQuotaPrivilege","SeAssignPrimaryTokenPrivilege")]
-            previous=win32security.AdjustTokenPrivileges(current,False,privileges)
-            try:
-                process,thread,pid,_=win32process.CreateProcessAsUser(
-                    self.token,sys.executable,command,None,None,False,
-                    win32con.CREATE_NO_WINDOW|win32con.CREATE_UNICODE_ENVIRONMENT,
-                    env,str(self.workspace),win32process.STARTUPINFO())
-            finally:
-                win32security.AdjustTokenPrivileges(current,False,previous)
-        finally:current.Close()
+        process,thread,pid=launch_local_user(self.credentials,sys.executable,command,env,str(self.workspace))
+        print("B06_PRODUCT_LOCAL_LOGON_LAUNCH_PASS",flush=True)
         self.process=process
         thread.Close()
         actual=win32security.OpenProcessToken(process,win32con.TOKEN_QUERY)
@@ -142,7 +196,9 @@ class ProcessBackend:
 
     def __exit__(self,*exc):
         try:self.stop()
-        finally:self.temp.cleanup()
+        finally:
+            self.credentials=None
+            self.temp.cleanup()
 
 
 def child():

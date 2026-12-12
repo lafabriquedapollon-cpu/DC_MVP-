@@ -127,7 +127,7 @@ class ProductSession:
 
 
 @contextmanager
-def product_session(runner,token,admin,*,split=False):
+def product_session(runner,token,admin,*,split=False,credentials=None):
     require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
             os.getenv("RUNNER_ENVIRONMENT")=="github-hosted","PRODUCT_HOSTED_WINDOWS_ONLY")
     with tempfile.TemporaryDirectory(prefix="dc-b06-product-",dir=runner) as tmp, ExitStack() as stack:
@@ -160,7 +160,7 @@ def product_session(runner,token,admin,*,split=False):
         if split:
             from scripts.ci_lot06_b06_product_backend import ProcessBackend
             import httpx
-            backend=stack.enter_context(ProcessBackend(runner,lab,token,admin))
+            backend=stack.enter_context(ProcessBackend(runner,lab,token,admin,credentials))
             owner=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
                                                    headers={"Connection":"close"}))
             other=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
