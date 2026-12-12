@@ -1,0 +1,108 @@
+name: CB06 J3 paired Pocket browser BEFORE AFTER
+on:
+  push:
+    branches: [qualification/cb06-readonly-20261212]
+    paths:
+      - 'frontend/src/features/mobile/Dashboard/views/BotView.tsx'
+      - 'frontend/src/features/mobile/Dashboard/MobileDashboard.tsx'
+      - 'frontend/scripts/cb06-pocket-browser.mjs'
+      - 'lab/cb06_pocket_browser.py'
+      - '.github/workflows/cb06-pocket-browser.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlcipher]
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Frontend and browser prerequisites
+        run: |
+          cd frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --check scripts/cb06-pocket-browser.mjs
+          npx --no-install tsc --noEmit -p tsconfig.app.json
+          npm install --prefix "$RUNNER_TEMP/cb06-tools" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" node "$RUNNER_TEMP/cb06-tools/node_modules/playwright-core/cli.js" install --with-deps ${{ matrix.engine }}
+      - name: Check exact base and syntax
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "27211019f60419817d02432702cacff05ca0e99d" HEAD
+          diff -u <(printf '%s\n' .github/workflows/cb06-pocket-browser.yml frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_pocket_browser.py) <(git diff --name-only 27211019f60419817d02432702cacff05ca0e99d HEAD)
+          python -m py_compile lab/cb06_pocket_browser.py
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core postgresql-16
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Dedicated disposable DB and real HTTP
+        shell: bash
+        env:
+          DC_DB_KIND: ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/cb04-read.XXXXXXXX")
+          ns="cb04-read-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          lab_rc=0
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" bash -s <<'LAB' || lab_rc=$?
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home" XDG_CONFIG_HOME="$DC_LAB_ROOT/home/config" XDG_RUNTIME_DIR="$DC_LAB_ROOT/home/runtime" XDG_DATA_HOME="$DC_LAB_ROOT/home/data"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media" TMPDIR="$DC_LAB_ROOT/tmp"
+          mkdir -p "$HOME" "$MEDIA_ROOT" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+          export PYTHONPATH="$DC_CHECKOUT" ENVIRONMENT=rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.test
+          export DIGITALCROWN_ISOLATED_RUNTIME=1 TELEMETRY_ENABLED=false CLOUD_AI_ENABLED=false
+          export CROWN_BOT_DETERMINISTIC_WORKFLOWS_ENABLED=false CROWN_BOT_GUIDED_NLU_ENABLED=false CROWN_BOT_CB03_PREPARATION_ENABLED=false CROWN_BOT_CB03_STATUS_PREPARATION_ENABLED=false CROWN_BOT_CB03_CONFIRMATION_ENABLED=false
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          if test "$DC_DB_KIND" = postgresql; then
+            export PGDATA="$DC_LAB_ROOT/pgdata" PGHOST=127.0.0.1 PGPORT=5432 PGUSER=cb04_lab
+            mkdir "$DC_LAB_ROOT/socket"
+            "$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))' > "$DC_LAB_ROOT/pw"
+            export PGPASSWORD="$(cat "$DC_LAB_ROOT/pw")"
+            initdb -D "$PGDATA" --username="$PGUSER" --pwfile="$DC_LAB_ROOT/pw" --auth=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+            trap 'pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null' EXIT
+            pg_ctl -D "$PGDATA" -l "$DC_LAB_ROOT/pg.log" -o "-h 127.0.0.1 -p 5432 -k $DC_LAB_ROOT/socket" -w start
+            createdb cb04_read_lab
+            export DATABASE_URL="postgresql://cb04_lab:$PGPASSWORD@127.0.0.1:5432/cb04_read_lab"
+          else
+            export DATABASE_URL="sqlite:///$DC_LAB_ROOT/race.db"
+          fi
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -B -m lab.cb06_pocket_browser
+          LAB
+          mkdir -p "$RUNNER_TEMP/cb06-evidence"
+          if test -f "$lab/report.json"; then cp "$lab/report.json" "$RUNNER_TEMP/cb06-evidence/report.json"; fi
+          if test -d "$lab/evidence"; then cp -a "$lab/evidence/." "$RUNNER_TEMP/cb06-evidence/"; fi
+          exit "$lab_rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cb06-pocket-${{ matrix.engine }}
+          path: ${{ runner.temp }}/cb06-evidence/
+          if-no-files-found: error
