@@ -134,6 +134,14 @@ async function qualifyReflowAndNav(){
     await layout('text-200-percent');
     await shot('text-200-percent');
     const nav=page.locator('[data-mobile-bottom-nav]');
+    // Inspect all five labels, including their wrapped line boxes, not just Plus.
+    const labels=await nav.evaluate(root=>[...root.querySelectorAll('[data-mobile-nav-item]')].map(button=>{
+      const label=button.lastElementChild,b=button.getBoundingClientRect(),r=document.createRange();
+      r.selectNodeContents(label);const lines=[...r.getClientRects()].filter(x=>x.width>0&&x.height>0);
+      const n=root.getBoundingClientRect();
+      return {item:button.getAttribute('data-mobile-nav-item'),lines:lines.length,contained:lines.length>0&&lines.every(x=>x.left>=b.left+1&&x.right<=b.right-1&&x.top>=n.top&&x.bottom<=n.bottom)};
+    }));
+    assert.equal(labels.length,5);assert(labels.every(l=>l.contained),JSON.stringify(labels));mark('five navigation labels contained at text 200%',{labels});
     const more=nav.locator('[data-mobile-nav-item="more"]');
     await more.focus();await settled();
     const reachable=await more.evaluate(el=>{const r=el.getBoundingClientRect(),n=el.closest('nav').getBoundingClientRect();return r.x>=n.x-2&&r.right<=n.right+2&&r.width>=44&&r.height>=44});
@@ -191,6 +199,10 @@ try {
   assert(await visible().evaluate(el=>el===document.activeElement),'fresh result focus');mark('agenda result receives focus');
   for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await layout('layout result '+width);await visible().evaluate(el=>el.scrollIntoView({block:'start',behavior:'auto'}));await resultVisible('agenda '+width);await shot('result-'+width);}
   await page.setViewportSize({width:390,height:844});
+  const cta=shell().getByRole('button',{name:'Consulter',exact:true});
+  await cta.evaluate(el=>el.scrollIntoView({block:'center',behavior:'auto'}));await settled();
+  const unobscured=await cta.evaluate(el=>{const r=el.getBoundingClientRect(),n=document.querySelector('[data-mobile-bottom-nav]').getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {visible:r.top>=0&&r.bottom<=n.top&&!!hit&&el.contains(hit),bottom:r.bottom,navTop:n.top};});
+  assert(unobscured.visible,JSON.stringify(unobscured));mark('result CTA reachable above fixed navigation 390',unobscured);await shot('result-cta-390');
   await shell().getByRole('button',{name:'Effacer le résultat'}).click();assert.equal(await visible().count(),0);mark('manual clear');
   const input=shell().getByLabel('Votre demande');
   await shell().getByRole('button',{name:'Rechercher un dossier'}).click();assert.equal(await input.inputValue(),'dossier ');
