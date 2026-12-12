@@ -1,0 +1,50 @@
+name: CB06 J4 source delta export
+on:
+  push:
+    branches: [backup/cb06-j4-20261212]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and export only exact CB06 tracked source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7"
+          test "$(git rev-parse HEAD^{tree})" = "0b78af8dde1ba935bb401b1fec2a209972f2d025"
+          python - <<'PY'
+          import hashlib, json, subprocess, zipfile, pathlib, os, re
+          base = "89249d04f65257c5b9ff14698c3cf2fc0840aade"
+          head = "9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7"
+          allowed = [".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"]
+          actual = subprocess.check_output(['git','diff','--name-only',base,head],text=True).splitlines()
+          assert actual == allowed, actual
+          rows=[]
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'CB06_POSTMERGE_SOURCE_DELTA.zip'
+          with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
+              for p in allowed:
+                  mode,kind,blob=subprocess.check_output(['git','ls-tree',head,'--',p],text=True).split('\t')[0].split()
+                  assert kind=='blob' and mode in {'100644','100755'}
+                  raw=subprocess.check_output(['git','cat-file','blob',blob])
+                  assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob
+                  assert b'\0' not in raw
+                  assert not re.search(rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[A-Z0-9]{16}',raw),p
+                  rows.append({'path':p,'mode':mode,'git_blob':blob,'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()})
+                  z.writestr('files/'+p,raw)
+              z.writestr('manifest.json',json.dumps({'base':base,'head':head,'tree':'0b78af8dde1ba935bb401b1fec2a209972f2d025','files':rows},indent=2))
+          with zipfile.ZipFile(out) as z: assert z.testzip() is None
+          print('CB06_SOURCE_DELTA_PASS',len(rows),hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cb06-j4-source-delta
+          path: ${{ runner.temp }}/CB06_POSTMERGE_SOURCE_DELTA.zip
+          if-no-files-found: error
