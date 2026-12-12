@@ -275,9 +275,25 @@ def run(root, port, admin_pw):
             subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)
             check("DESKTOP_HTTP_READBACK",get(a,pa).status_code==200 and get(a,pa).content!=old.content and get(b,pb).content==other.content)
             check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
-            # The real logout schema requires an explicit refresh_token.
+            # Canonical logout contract: HTTP 204, not 200. Test persistence
+            # independently of cookie clearing and the process-local blacklist.
+            from jose import jwt
             refresh_token=a.cookies.get("refresh_token")
-            check("REVOKE",bool(refresh_token) and a.post("/api/auth/logout",json={"refresh_token":refresh_token}).status_code==200 and get(a,pa).status_code==401)
+            access_token=a.headers["Authorization"].split(" ",1)[1]
+            check("LOGOUT_TOKENS_PRESENT",bool(refresh_token and access_token))
+            jtis={jwt.get_unverified_claims(t)["jti"] for t in (access_token,refresh_token)}
+            check("LOGOUT_DISTINCT_JTIS",len(jtis)==2)
+            result=a.post("/api/auth/logout",json={"refresh_token":refresh_token})
+            print("G4_RUNTIME_LOGOUT_STATUS",result.status_code,flush=True)
+            check("LOGOUT_204",result.status_code==204 and not result.content)
+            with admin.connect() as c:
+                stored=set(c.execute(text("SELECT jti FROM revoked_tokens WHERE jti IN (:a,:b)"),
+                                     dict(zip(("a","b"),sorted(jtis)))).scalars())
+                check("REVOKE_DURABLE",stored==jtis)
+            check("REVOKE",get(a,pa).status_code==401 and upload(a,pa,green).status_code==401)
+            stop(proc);proc=child()
+            check("REVOKE_RESTART",get(a,pa).status_code==401 and upload(a,pa,green).status_code==401
+                  and get(b,pb).content==other.content)
             with admin.connect() as c:
                 check("FINAL_AUDIT",c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REPLACED'").scalar_one()==3
                       and c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REMOVED'").scalar_one()==1)
