@@ -80,7 +80,86 @@ try{
  const setTheme=theme=>page.evaluate(value=>{for(const [i,e] of [document.documentElement,document.body].entries()){const v=value[i];if(v===null)delete e.dataset.theme;else e.dataset.theme=v;}},theme);
  const metrics=()=>page.evaluate(()=>({width:innerWidth,dpr:devicePixelRatio}));
  const palette=()=>review.evaluate(e=>({background:getComputedStyle(e).backgroundColor,foreground:getComputedStyle(e).color}));
- const shot=async name=>{if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,name+'.png'),scale:'device'});}};
+ // Use the physical Chromium surface, not Playwright's CSS-sized screenshot at native zoom.
+ const cdp=await ctx.newCDPSession(page);
+ const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const shot=async (name,anchor=review)=>{
+   await anchor.evaluate(e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+   await settle();
+   if(!process.env.DC_EVIDENCE)return;
+   const {data}=await cdp.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false});
+   const png=Buffer.from(data,'base64');
+   const m=await page.evaluate(()=>({w:innerWidth,h:innerHeight,dpr:devicePixelRatio}));
+   const w=png.readUInt32BE(16),h=png.readUInt32BE(20);
+   assert(Math.abs(w-m.w*m.dpr)<=2&&Math.abs(h-m.h*m.dpr)<=2,'B06 native screenshot surface size '+JSON.stringify({w,h,...m}));
+   fs.writeFileSync(path.join(process.env.DC_EVIDENCE,name+'.png'),png);
+   console.log('B06_UX_NATIVE_SURFACE_PASS',name,w,h);
+ };
+ // Horizontal geometry must include the viewport, clipping ancestors and actual text ranges.
+ const viewportFit=()=>review.evaluate(root=>{
+   const width=document.documentElement.clientWidth;
+   const issues=[];
+   const add=(kind,e)=>{if(issues.length<20)issues.push(kind+':'+e.tagName);};
+   if(document.documentElement.scrollWidth>width+2)add('document-overflow',document.documentElement);
+   const bounds=e=>{
+     let left=0,right=width;
+     for(let p=e.parentElement;p;p=p.parentElement){
+       if(['hidden','clip','auto','scroll'].includes(getComputedStyle(p).overflowX)){
+         const r=p.getBoundingClientRect();left=Math.max(left,r.left+p.clientLeft);right=Math.min(right,r.left+p.clientLeft+p.clientWidth);
+       }
+     }
+     return {left,right};
+   };
+   const fits=(r,b)=>r.left>=b.left-2&&r.right<=b.right+2;
+   for(const e of [root,...root.querySelectorAll('h2,h3,p,label,input,button,img')]){
+     const r=e.getBoundingClientRect();
+     if(r.width&&r.height&&!fits(r,bounds(e)))add('element-clipped',e);
+   }
+   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+   while(walker.nextNode()){
+     const n=walker.currentNode,e=n.parentElement;
+     if(!e||!n.textContent.trim()||!e.getClientRects().length)continue;
+     const range=document.createRange();range.selectNodeContents(n);
+     for(const r of range.getClientRects())if(r.width&&r.height&&!fits(r,bounds(e)))add('text-clipped',e);
+   }
+   return {width,scrollWidth:document.documentElement.scrollWidth,issues};
+ });
+ const checkViewport=async label=>{
+   const g=await viewportFit();console.log('B06_UX_VIEWPORT_GEOMETRY',label,JSON.stringify(g));
+   assert.deepEqual(g.issues,[],'B06 viewport clipping '+label);
+ };
+ const checkControl=async (loc,label)=>{
+   await loc.evaluate(e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));await settle();
+   const result=await loc.evaluate(e=>{
+     const r=e.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+     return r.left>=-2&&r.right<=innerWidth+2&&r.top>=-2&&r.bottom<=innerHeight+2&&!!hit&&(e===hit||e.contains(hit));
+   });
+   assert(result,'B06 control clipped or obscured '+label);
+ };
+ // Resolve actual computed text/background colors in Chromium, including CSS color spaces.
+ const contrast=()=>review.evaluate(root=>{
+   const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+   const ctx=canvas.getContext('2d',{willReadFrequently:true});
+   const color=v=>{ctx.clearRect(0,0,1,1);ctx.fillStyle='#000';ctx.fillStyle=v;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].map(x=>x/255);};
+   const over=(fg,bg)=>fg.slice(0,3).map((v,i)=>v*fg[3]+bg[i]*(1-fg[3])).concat(1);
+   const luminance=c=>c.slice(0,3).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+   const ratio=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
+   const issues=[];let tested=0,min=Infinity;
+   for(const e of root.querySelectorAll('h2,h3,p,label,button,input:not([type=checkbox])')){
+     if(e.matches(':disabled')||!e.getClientRects().length)continue;
+     const style=getComputedStyle(e);
+     if(style.visibility==='hidden'||style.display==='none')continue;
+     const ancestors=[];for(let p=e;p;p=p.parentElement)ancestors.unshift(p);
+     let bg=[1,1,1,1];
+     for(const p of ancestors)bg=over(color(getComputedStyle(p).backgroundColor),bg);
+     const v=ratio(over(color(style.color),bg),bg),size=parseFloat(style.fontSize),weight=parseInt(style.fontWeight,10);
+     const threshold=size>=24||(size>=18.666&&weight>=700)?3:4.5;
+     tested++;min=Math.min(min,v);
+     if(v+0.01<threshold)issues.push({tag:e.tagName,ratio:Number(v.toFixed(2)),threshold});
+   }
+   return {tested,min:Number(min.toFixed(2)),issues};
+ });
+ const checkContrast=async label=>{const c=await contrast();console.log('B06_UX_TEXT_CONTRAST',label,JSON.stringify(c));assert(c.tested>0);assert.deepEqual(c.issues,[],'B06 text contrast '+label);};
  const focusIs=loc=>loc.evaluate(e=>document.activeElement===e&&e.matches(':focus-visible'));
  const dossier=review.getByLabel('Numéro de dossier'),dob=review.getByLabel('Date de naissance (JJ/MM/AAAA)'),consent=review.getByRole('checkbox');
  assert.equal(await zoom(1),1);const initial=await metrics();
@@ -90,14 +169,21 @@ try{
      await setTheme(theme==='elite'?['','']:['dark','dark']);
      assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme==='elite'?'':'dark');
      if(theme==='dark')assert.notDeepEqual(await palette(),light,'Theme tokens unchanged');
+     await checkViewport(theme+'-100');
      await shot('b06-'+theme+'-native100');
      assert.equal(await zoom(2),2);
      await page.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-2)<0.03&&Math.abs(innerWidth/base.width-0.5)<0.03,initial,{timeout:10000});
+     await settle();
      assert(await panelFits(),'B06 panel overflow at native 200');
+     await checkViewport(theme+'-200');
+     await checkContrast(theme+'-200');
      await dossier.focus();await page.keyboard.press('Tab');assert(await focusIs(dob),'B06 date keyboard focus');
      await page.keyboard.press('Tab');assert(await focusIs(consent),'B06 consent keyboard focus');
      await page.keyboard.press('Shift+Tab');assert(await focusIs(dob),'B06 reverse keyboard focus');
-     await shot('b06-'+theme+'-native200');
+     for(const [control,name] of [[dossier,'dossier'],[dob,'birth'],[consent,'consent'],[confirm,'confirm'],[review.getByRole('button',{name:'Actualiser la revue'}),'refresh']])await checkControl(control,theme+'-'+name);
+     await shot('b06-'+theme+'-native200',review.getByRole('heading',{name:'1. Contrôler l’image'}));
+     await shot('b06-'+theme+'-native200-identity',dossier);
+     await shot('b06-'+theme+'-native200-actions',confirm);
      assert.equal(await zoom(null),2);
      console.log('B06_UX_NATIVE_ZOOM_THEME_PASS',theme,JSON.stringify(await metrics()));
      assert.equal(await zoom(1),1);
@@ -110,6 +196,7 @@ try{
  await page.setViewportSize({width:768,height:900});
  await page.waitForFunction(()=>innerWidth===768);
  assert(await panelFits(),'B06 panel 768 overflow');
+ await checkViewport('768-css');
  if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-768.png')});}
  await page.setViewportSize({width:1440,height:900});
  await page.waitForFunction(()=>innerWidth===1440);
@@ -118,6 +205,7 @@ try{
  await page.setViewportSize({width:720,height:900});
  await page.waitForFunction(()=>innerWidth===720);
  assert(await panelFits(),'B06 panel 720 overflow');
+ await checkViewport('720-css');
  if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-720.png')});}
  await page.setViewportSize({width:1440,height:900});
  await page.waitForFunction(()=>innerWidth===1440);
