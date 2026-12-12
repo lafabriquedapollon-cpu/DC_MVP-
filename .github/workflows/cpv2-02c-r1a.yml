@@ -1,8 +1,6 @@
 name: CPV2-02C R1A.1 - Real signer and document validation
 on:
-  push:
-    branches: [qualification/cpv2-02c-20261212]
-    paths: ['.github/workflows/cpv2-02c-r1a.yml', 'backend/routers/mobile_documents_v15.py', 'backend/scripts/ci_cpv2_02c_mobile_documents.py']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
