@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import path from 'node:path';
+import fs from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 const root=process.env.DC_G4_ROOT;
 const patient=Number(process.env.DC_G4_PATIENT);
@@ -54,6 +55,25 @@ try{
  await review.getByRole('status').waitFor();
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-after.png')});
  console.log('B06_ACTUAL_DESKTOP_SYNTHETIC_REVIEW_PASS');
+ const transfer=review.getByRole('button',{name:'Stocker dans Media Core (test)'});
+ const isTransfer=r=>new URL(r.url()).pathname==='/api/imaging/acquisition/synthetic-review/'+patient+'/transfer'&&r.request().method()==='POST';
+ const refused=page.waitForResponse(isTransfer);await transfer.click();assert.equal((await refused).status(),503);
+ await review.getByRole('alert').filter({hasText:'Stockage synthétique non confirmé'}).waitFor();
+ assert.equal(await review.locator('[data-b06-transfer-receipt]').count(),0);
+ fs.writeFileSync(path.join(root,'b06-ui-transfer-refused'),'refused',{flag:'wx'});
+ // The parent verifies rollback in real PG, then restores only its test fault.
+ const deadline=Date.now()+45000;
+ while(!fs.existsSync(path.join(root,'b06-ui-transfer-retry'))&&Date.now()<deadline)await sleep(100);
+ assert(fs.existsSync(path.join(root,'b06-ui-transfer-retry')),'B06 rollback verification timeout');
+ const stored=page.waitForResponse(isTransfer);await transfer.click();const sr=await stored;assert.equal(sr.status(),200);
+ const receipt=await sr.json();assert.equal(receipt.status,'SYNTHETIC_MEDIA_STORED');
+ assert.equal(receipt.capture,result.capture);assert.equal(receipt.sha256,result.sha256);
+ assert.equal(receipt.server_confirmed,false);assert.equal(receipt.clinical_enabled,false);
+ await review.locator('[data-b06-transfer-receipt]').waitFor();
+ const retry=await ctx.request.post(api+'/api/imaging/acquisition/synthetic-review/'+patient+'/transfer',{headers,data:{capture:receipt.capture,sha256:receipt.sha256}});
+ assert.equal(retry.status(),200);assert.deepEqual(await retry.json(),receipt);
+ if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-media-after.png')});
+ console.log('B06_ACTUAL_DESKTOP_SYNTHETIC_TRANSFER_PASS');
  await page.goto(origin+'/patients/'+patient+'/edit');
  const editor=page.locator('[data-patient-photo-editor]');await editor.waitFor({timeout:30000});
  await editor.getByLabel('Importer une photo du patient').setInputFiles(path.join(root,'green.png'));

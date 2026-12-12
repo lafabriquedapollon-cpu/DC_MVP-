@@ -38,11 +38,17 @@ def serve():
     import uvicorn
     urls = {int(k): v for k, v in json.loads(os.environ.pop("DC_G4_WRITER_URLS")).items()}
     bindings = None
+    transfer_engine = None
     if os.getenv("DC_B06_REVIEW_REHEARSAL") == "1":
         from backend.services.imaging_acquisition_review_rebuild import ReviewQueue
         queue = ReviewQueue(os.environ["DC_B06_ROOT"], *json.loads(os.environ["DC_B06_SCOPE"]))
         queue._read()  # no automatic reseed on restart
         app.state.b06_review_queue = queue
+        if os.getenv("DC_G4_BIND") == "1":
+            from sqlalchemy import create_engine
+            from sqlalchemy.pool import NullPool
+            transfer_engine = create_engine(os.environ.pop("DC_B06_WRITER_URL"), poolclass=NullPool, hide_parameters=True)
+            app.state.b06_synthetic_writer = transfer_engine
     if os.getenv("DC_G4_BIND") == "1":
         bindings = ProfileWriterBindings(urls)
         app.state.g4_profile_writers = bindings
@@ -52,6 +58,8 @@ def serve():
     finally:
         if bindings:
             bindings.dispose()
+        if transfer_engine:
+            transfer_engine.dispose()
 
 
 def provision(admin, url, password):
@@ -236,7 +244,7 @@ def run(root, port, admin_pw):
     original=queue.path.read_bytes()
     check("B06_COLLECT_DUPLICATE",queue.collect_ready()=="DUPLICATE" and queue.path.read_bytes()==original)
     check("B06_COLLECT_RESTART_DUPLICATE",ReviewQueue(root,*scope).collect_ready()=="DUPLICATE" and queue.path.read_bytes()==original)
-    env.update(DC_B06_REVIEW_REHEARSAL="1", DC_B06_ROOT=str(root), DC_B06_SCOPE=json.dumps(scope))
+    env.update(DC_B06_REVIEW_REHEARSAL="1", DC_B06_ROOT=str(root), DC_B06_SCOPE=json.dumps(scope), DC_B06_WRITER_URL=transfer_url.render_as_string(hide_password=False))
     def child(bind=True):
         child_env = dict(env,DC_G4_BIND="1" if bind else "0")
         log = (root/"api.log").open("wb")
@@ -379,11 +387,40 @@ def run(root, port, admin_pw):
             try:queue.transfer_reviewed_synthetic(transfer_engine)
             except ValueError as exc:check("B06_TRANSFER_BEFORE_REVIEW_DENIED",str(exc)=="B06_TRANSFER_NOT_REVIEWED" and snapshot()==before)
             else:raise RuntimeError("G4_RUNTIME_B06_TRANSFER_EARLY_ACCEPTED")
+            transfer_path=review_path+"/transfer"
+            payload={"capture":p["capture"],"sha256":p["sha256"]}
+            check("B06_TRANSFER_HTTP_ANON",anon.post(transfer_path,json=payload).status_code==401)
+            check("B06_TRANSFER_HTTP_TENANT",b.post(transfer_path,json=payload).status_code==403)
+            check("B06_TRANSFER_HTTP_RBAC",r.post(transfer_path,json=payload).status_code==403)
+            check("B06_TRANSFER_HTTP_EARLY",a.post(transfer_path,json=payload).status_code==409 and snapshot()==before)
             # Real built Desktop editor, independent browser login/enrollment and crop.
             browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_B06_SYNTH_PIN=pin,DC_G4_PATIENT=str(pa),
                              DC_G4_FOREIGN_PATIENT=str(pb),DC_G4_ROOT=str(root))
             vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","preview","--outDir","dist-rehearsal","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=browser_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)
+            # Verify the UI's actual failed transfer before permitting its retry.
+            pretransfer=snapshot()
+            with admin.begin() as c:c.exec_driver_sql("REVOKE INSERT ON audit_logs FROM dc_b06_synthetic_writer")
+            browser_proc=None
+            try:
+                browser_proc=subprocess.Popen(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env)
+                deadline=time.monotonic()+120
+                while not (root/"b06-ui-transfer-refused").exists():
+                    require(browser_proc.poll() is None and time.monotonic()<deadline,"G4_RUNTIME_B06_UI_REFUSAL_MISSING")
+                    time.sleep(.1)
+                check("B06_TRANSFER_AUDIT_ROLLBACK",snapshot()==pretransfer)
+                with admin.begin() as c:
+                    check("B06_TRANSFER_NO_FALSE_AUDIT",c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='B06_SYNTHETIC_MEDIA_STORED'").scalar_one()==0)
+                    c.exec_driver_sql("GRANT INSERT ON audit_logs TO dc_b06_synthetic_writer")
+                _atomic_write(root/"b06-ui-transfer-retry",b"retry")
+                require(browser_proc.wait(timeout=120)==0,"G4_RUNTIME_B06_UI_TRANSFER_FAILED")
+            finally:
+                if browser_proc is not None and browser_proc.poll() is None:stop(browser_proc)
+                with admin.begin() as c:c.exec_driver_sql("GRANT INSERT ON audit_logs TO dc_b06_synthetic_writer")
+            after_browser=snapshot()
+            imports=[x for x in after_browser if x[5]=="IMPORT"]
+            check("B06_TRANSFER_SINGLE_ASSET",len(imports)==1 and set(pretransfer).issubset(set(after_browser)))
+            check("B06_TRANSFER_HTTP_OTHER_SESSION",a.post(transfer_path,json=payload).status_code==409)
+            check("B06_TRANSFER_HTTP_CONTEXT_FORBIDDEN",a.post(transfer_path,json={**payload,"tenant":owners[0]}).status_code==422)
             check("DESKTOP_HTTP_READBACK",get(a,pa).status_code==200 and get(a,pa).content!=old.content and get(b,pb).content==other.content)
             after_review = a.get(review_path)
             check("B06_REVIEW_READBACK", after_review.status_code == 200 and after_review.json()["status"] == "SYNTHETIC_REVIEWED" and after_review.json()["server_confirmed"] is False)
@@ -405,21 +442,14 @@ def run(root, port, admin_pw):
             check("B06_RESTORE_READBACK",a.get(review_path).json()==after_review.json())
             check("B06_COLLECT_REVIEW_PRESERVED",queue.collect_ready()=="DUPLICATE" and queue.path.read_bytes()==encrypted and ready.read_bytes()==raw)
             print("B06_SYNTHETIC_REVIEW_ONLY_PASS clinical=false server_confirmed=false",flush=True)
-            pretransfer=snapshot()
             check("B06_TRANSFER_ROLE_NO_PROFILE_WRITE",denied(transfer_engine,"UPDATE patients SET photo_url=NULL"))
             check("B06_TRANSFER_ROLE_NO_DELETE",denied(transfer_engine,"DELETE FROM clinical_assets"))
             check("B06_TRANSFER_ROLE_NO_OTHER_PATIENT",denied(transfer_engine,f"INSERT INTO clinical_assets(employer_id,patient_id,created_by,asset_type,source_kind,source_ref) VALUES({owners[1]},{pb},{owners[1]},'RADIOGRAPH','IMPORT','B06_SYNTHETIC_REVIEW:'||repeat('a',32))"))
-            with admin.begin() as c:c.exec_driver_sql("REVOKE INSERT ON audit_logs FROM dc_b06_synthetic_writer")
-            try:
-                try:queue.transfer_reviewed_synthetic(transfer_engine)
-                except DBAPIError:check("B06_TRANSFER_AUDIT_ROLLBACK",snapshot()==pretransfer)
-                else:raise RuntimeError("G4_RUNTIME_B06_TRANSFER_AUDIT_BYPASS")
-            finally:
-                with admin.begin() as c:c.exec_driver_sql("GRANT INSERT ON audit_logs TO dc_b06_synthetic_writer")
+            pretransfer=snapshot()
             receipt=queue.transfer_reviewed_synthetic(transfer_engine)
             check("B06_TRANSFER_RECEIPT",receipt["status"]=="SYNTHETIC_MEDIA_STORED" and receipt["clinical_enabled"] is False and receipt["server_confirmed"] is False and receipt["sha256"]==p["sha256"])
             posttransfer=snapshot()
-            check("B06_TRANSFER_SINGLE_ASSET",len(posttransfer)==len(pretransfer)+1 and set(pretransfer).issubset(set(posttransfer)))
+            check("B06_TRANSFER_ALREADY_COMMITTED",posttransfer==pretransfer and receipt["asset_id"]==imports[0][0])
             check("B06_TRANSFER_RETRY",queue.transfer_reviewed_synthetic(transfer_engine)==receipt and snapshot()==posttransfer)
             check("B06_TRANSFER_RESTART_READBACK",ReviewQueue(root,*scope).transfer_reviewed_synthetic(transfer_engine)==receipt and snapshot()==posttransfer)
             check("B06_TRANSFER_QUEUE_RETAINED",queue.path.read_bytes()==encrypted and ready.read_bytes()==raw)
@@ -442,6 +472,7 @@ def run(root, port, admin_pw):
                 check("REVOKE_DURABLE",stored==jtis)
             check("REVOKE",get(a,pa).status_code==401 and upload(a,pa,green).status_code==401)
             stop(proc);proc=child()
+            check("B06_TRANSFER_REVOKED",a.post(transfer_path,json=payload).status_code==401)
             check("REVOKE_RESTART",get(a,pa).status_code==401 and upload(a,pa,green).status_code==401
                   and get(b,pb).content==other.content)
             with admin.connect() as c:

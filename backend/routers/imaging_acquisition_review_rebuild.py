@@ -77,3 +77,28 @@ def confirm(patient_id: int, data: Confirmation, request: Request,
         return JSONResponse(queue.review(data.challenge, context, data.capture, data.sha256), headers=HEADERS)
     except Exception:
         raise HTTPException(503, "B06_REVIEW_NOT_CONFIRMED") from None
+
+
+class SyntheticTransfer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    capture: str = Field(pattern=r"^[0-9a-f]{32}$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/synthetic-review/{patient_id}/transfer")
+def transfer(patient_id: int, data: SyntheticTransfer, request: Request,
+             db: Session = Depends(database.get_db),
+             user: models.User = Depends(get_current_user)):
+    queue, context, _ = scope(request, db, user, patient_id)
+    engine = getattr(request.app.state, "b06_synthetic_writer", None)
+    if engine is None:
+        raise HTTPException(503, "B06_TRANSFER_UNAVAILABLE")
+    try:
+        return JSONResponse(queue.transfer_reviewed_synthetic(engine, context=context,
+            capture=data.capture, digest=data.sha256), headers=HEADERS)
+    except ValueError as exc:
+        if str(exc) in {"B06_TRANSFER_NOT_REVIEWED", "B06_TRANSFER_CONTEXT"}:
+            raise HTTPException(409, "B06_TRANSFER_REFUSED") from None
+        raise HTTPException(503, "B06_TRANSFER_NOT_CONFIRMED") from None
+    except Exception:
+        raise HTTPException(503, "B06_TRANSFER_NOT_CONFIRMED") from None

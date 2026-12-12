@@ -189,8 +189,8 @@ class ReviewQueue:
             return self._projection(reread)
 
 
-    def transfer_reviewed_synthetic(self, engine):
-        """Trusted CI caller only: real C1/C2 storage, no HTTP or clinical ACK."""
+    def transfer_reviewed_synthetic(self, engine, *, context=None, capture=None, digest=None):
+        """Isolated rehearsal only: actual C1/C2; no clinical ACK."""
         from sqlalchemy import text
         from sqlalchemy.orm import Session
         from backend import database, models
@@ -209,6 +209,9 @@ class ReviewQueue:
             if (not isinstance(review, dict) or review.get("kind") != "SYNTHETIC_REVIEW_ONLY"
                     or (review.get("tenant"), review.get("patient"), review.get("staff")) != self.scope):
                 raise ValueError("B06_TRANSFER_NOT_REVIEWED")
+            if context is not None and ((review.get("station"), review.get("session")) != context
+                    or (capture, digest) != (row["capture"], row["sha256"])):
+                raise ValueError("B06_TRANSFER_CONTEXT")
             validated = validate_clinical_import_payload(raw, claimed_mime_type="image/png",
                                                         original_filename="synthetic.png")
             if validated.content != fixture_png():

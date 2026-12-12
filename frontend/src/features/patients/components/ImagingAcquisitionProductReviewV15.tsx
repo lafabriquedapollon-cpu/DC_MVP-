@@ -5,6 +5,7 @@ type Review = {
   capture: string; sha256: string; status: 'PENDING' | 'SYNTHETIC_REVIEWED';
   clinical_enabled: false; server_confirmed: false; challenge?: string; byte_size?: number;
 };
+type TransferReceipt = {asset_id: number; capture: string; sha256: string; status: 'SYNTHETIC_MEDIA_STORED'; clinical_enabled: false; server_confirmed: false};
 const valid = (r: Review) => r.clinical_enabled === false && r.server_confirmed === false &&
   /^[0-9a-f]{32}$/.test(r.capture) && /^[0-9a-f]{64}$/.test(r.sha256);
 const dateISO = (v: string) => {
@@ -31,12 +32,13 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [generation, setGeneration] = useState(0);
+  const [receipt, setReceipt] = useState<TransferReceipt | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     let url = '';
     let current = true;
-    setRow(null); setPreview(''); setLoaded(false); setChecked(false); setNumber(''); setBirth(''); setError('');
+    setRow(null); setReceipt(null); setPreview(''); setLoaded(false); setChecked(false); setNumber(''); setBirth(''); setError('');
     void (async () => {
       try {
         const {data} = await api.get<Review>(route, {signal: controller.signal});
@@ -73,10 +75,25 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
     } catch {setError('Confirmation non obtenue. Actualisez avant toute nouvelle tentative.');}
     finally {setBusy(false);}
   };
+  const transfer = async () => {
+    if (busy || row?.status !== 'SYNTHETIC_REVIEWED' || receipt) return;
+    setBusy(true); setError('');
+    try {
+      const {data} = await api.post<TransferReceipt>(route + '/transfer', {capture: row.capture, sha256: row.sha256});
+      if (data.status !== 'SYNTHETIC_MEDIA_STORED' || data.clinical_enabled !== false || data.server_confirmed !== false ||
+          !Number.isSafeInteger(data.asset_id) || data.asset_id <= 0 || data.capture !== row.capture || data.sha256 !== row.sha256) throw Error('receipt');
+      setReceipt(data);
+    } catch {setError('Stockage synthétique non confirmé. Vous pouvez réessayer dans cette session.');}
+    finally {setBusy(false);}
+  };
   return <section data-b06-review aria-label="Revue acquisition synthétique" className="min-w-0 space-y-3 rounded-xl border border-border-main bg-card p-3 text-text-main">
     <h2 className="text-lg font-bold">{row?.status === 'SYNTHETIC_REVIEWED' ? 'Revue synthétique terminée' : 'Capture en attente de vérification'}</h2>
     <p className="text-sm text-text-muted">Démonstration isolée. Aucun rattachement clinique ni accusé serveur clinique.</p>
-    {row?.status === 'SYNTHETIC_REVIEWED' ? <p role="status" className="text-sm font-semibold text-success">Revue synthétique enregistrée. Acquisition clinique non autorisée.</p> :
+    {row?.status === 'SYNTHETIC_REVIEWED' ? <>
+      <p role="status" className="text-sm font-semibold text-success">Revue synthétique enregistrée. Acquisition clinique non autorisée.</p>
+      {receipt ? <p data-b06-transfer-receipt role="status" className="text-sm font-semibold text-success">Stockage de test Media Core vérifié. Aucun rattachement clinique autorisé.</p> :
+      <button type="button" disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Stocker dans Media Core (test)</button>}
+    </> :
     <>
       <h3 className="font-semibold">1. Contrôler l’image</h3>
       {preview && <div className="rounded-xl border border-border-main bg-background p-3"><img src={preview} alt="Capture de test non attribuée" onLoad={()=>setLoaded(true)} onError={()=>{setLoaded(false);setError('Aperçu invalide.');}} className="mx-auto max-h-64 w-full object-contain rounded-lg"/></div>}
