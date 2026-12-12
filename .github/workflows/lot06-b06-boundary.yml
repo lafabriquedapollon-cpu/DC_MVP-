@@ -16,6 +16,11 @@ on:
       - 'lab/test_lot06_b06_http.py'
       - 'scripts/ci_lot06_b06_product.py'
       - 'scripts/ci_lot06_g4_postgres.py'
+      - 'backend/services/g4_profile_runtime.py'
+      - 'backend/services/clinical_asset_service.py'
+      - 'backend/routers/patients.py'
+      - 'scripts/ci_lot06_g4_runtime.py'
+      - 'frontend/scripts/ci-lot06-g4-profile.mjs'
       - 'scripts/ci_lot06_b06_product_backend.py'
       - 'backend/services/imaging_acquisition_native_client_v15.py'
       - 'backend/routers/imaging_acquisition_b06.py'
@@ -37,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py | sort)"
+          test "$(git diff --name-only af22ee2939980f99510c84981ab88ef414300c40 HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py backend/routers/patients.py backend/services/clinical_asset_service.py backend/services/g4_profile_runtime.py scripts/ci_lot06_g4_runtime.py frontend/scripts/ci-lot06-g4-profile.mjs | sort)"
           test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
           test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
           test "$(git rev-parse HEAD:backend/routers/auth.py)" = 65b5cfc4a426a426419e92b97ed546500aa90b79

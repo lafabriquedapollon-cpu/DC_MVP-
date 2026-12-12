@@ -1,0 +1,329 @@
+"""G4 runtime: actual profile-photo routes, real IAM and disposable PostgreSQL 18.
+No product provisioning, migrations on existing DB, or cabinet activation.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from contextlib import ExitStack
+from datetime import datetime
+
+from scripts.ci_lot06_g4_postgres import docker, require
+
+DB = "dc_g4_profile_rehearsal"
+FLAG = "DC_G4_PROFILE_REHEARSAL"
+
+
+def check(label, value):
+    require(value, "G4_RUNTIME_" + label)
+    print("G4_RUNTIME_" + label + "_PASS", flush=True)
+
+
+def guard():
+    require(os.name == "posix" and os.getenv("GITHUB_ACTIONS") == "true"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted", "G4_RUNTIME_HOSTED_ONLY")
+
+
+def serve():
+    guard()
+    from backend.main import app
+    from backend.services.g4_profile_runtime import ProfileWriterBindings
+    import uvicorn
+    urls = {int(k): v for k, v in json.loads(os.environ.pop("DC_G4_WRITER_URLS")).items()}
+    bindings = None
+    if os.getenv("DC_G4_BIND") == "1":
+        bindings = ProfileWriterBindings(urls)
+        app.state.g4_profile_writers = bindings
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=8008, lifespan="off",
+                    access_log=False, log_level="warning", proxy_headers=False)
+    finally:
+        if bindings:
+            bindings.dispose()
+
+
+def provision(admin, url, password):
+    from sqlalchemy import inspect
+    from sqlalchemy.orm import Session
+    from backend import models
+    from backend.models_media_core import ClinicalAsset
+    from backend.models_document_provenance_p3 import install_document_provenance_p3
+    from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+    from backend.core.postgresql_alembic_baseline import bootstrap_empty_postgresql_to_head
+    from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
+    from backend.security import get_password_hash
+    install_document_provenance_p3()
+    register_operator_baseline_metadata(models.Base.metadata)
+    with admin.begin() as c:
+        check("POSTGRES18", 180000 <= int(c.exec_driver_sql("SHOW server_version_num").scalar_one()) < 190000)
+        require(c.exec_driver_sql("SELECT current_database()").scalar_one() == DB
+                and not inspect(c).get_table_names(), "G4_RUNTIME_FRESH_DB")
+        check("BASELINE", bootstrap_empty_postgresql_to_head(c, models.Base.metadata, [CURRENT_ALEMBIC_HEAD]))
+    assert_database_at_current_head(admin)
+    with Session(admin) as db:
+        owners = []
+        patients = []
+        for label in ("a", "b"):
+            owner = models.User(email=f"g4-{label}@example.com", hashed_password=get_password_hash(password),
+                                role=models.UserRole.DENTISTE, is_active=True, is_licensed=True,
+                                nom_complet="G4 Synthetic", approval_status=models.ApprovalStatus.APPROVED.value)
+            db.add(owner); db.flush()
+            owners.append(owner.id)
+            p = models.Patient(employer_id=owner.id, nom="CI-SYNTHETIC", prenom="Fixture",
+                               date_naissance=datetime(2000,1,1), sexe="F")
+            db.add(p); db.flush(); patients.append(p.id)
+            db.add(models.DossierClinique(patient_id=p.id))
+            db.add(models.CabinetConfig(owner_id=owner.id, nom_cabinet="Synthetic G4",
+                                        nom_praticien="Synthetic", is_initialized=True))
+        db.add(models.User(email="g4-restricted@example.com", hashed_password=get_password_hash(password),
+                           role=models.UserRole.SECRETAIRE, employer_id=owners[0],
+                           is_active=True, is_licensed=True, permissions={"patients": False},
+                           approval_status=models.ApprovalStatus.APPROVED.value))
+        db.commit()
+    iam_pw = secrets.token_hex(32)
+    role_urls = {}
+    with admin.begin() as c:
+        def newrole(role, pw):
+            c.exec_driver_sql(f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD %s", (pw,))
+            c.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {role}")
+        c.exec_driver_sql("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+        c.exec_driver_sql("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC")
+        c.exec_driver_sql("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC")
+        newrole("dc_g4_iam", iam_pw)
+        # Existing auth and read-only Desktop bootstrap use this distinct role.
+        # It has no direct clinical_assets access or membership in either writer.
+        c.exec_driver_sql("GRANT SELECT ON ALL TABLES IN SCHEMA public TO dc_g4_iam")
+        c.exec_driver_sql("REVOKE ALL ON clinical_assets FROM dc_g4_iam")
+        c.exec_driver_sql("GRANT INSERT,UPDATE ON audit_logs,workstation_modes,workstation_security_policies,workstation_pairing_codes,revoked_tokens TO dc_g4_iam")
+        c.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO dc_g4_iam")
+        for table in ("users","patients","clinical_assets","audit_logs"):
+            c.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            c.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+        for table in ("users","patients","audit_logs"):
+            c.exec_driver_sql(f"CREATE POLICY g4_iam_read ON {table} FOR SELECT TO dc_g4_iam USING (true)")
+        c.exec_driver_sql("CREATE POLICY g4_iam_audit ON audit_logs FOR INSERT TO dc_g4_iam WITH CHECK (true)")
+        # Enforce parent tenant/patient even if a restricted writer executes direct SQL.
+        # Additive constraints only on this disposable baseline, not product migrations.
+        c.exec_driver_sql("ALTER TABLE clinical_assets ADD CONSTRAINT g4_parent_scope_key UNIQUE (id,employer_id,patient_id)")
+        c.exec_driver_sql("ALTER TABLE clinical_assets ADD CONSTRAINT g4_parent_scope_fk FOREIGN KEY (parent_asset_id,employer_id,patient_id) REFERENCES clinical_assets(id,employer_id,patient_id)")
+        cols = ",".join(col.name for col in ClinicalAsset.__table__.columns if col.name != "id")
+        for idx,tenant in enumerate(owners):
+            role = ("dc_g4_profile_a","dc_g4_profile_b")[idx]
+            pw = secrets.token_hex(32); newrole(role,pw)
+            role_urls[tenant] = url(role,pw)
+            c.exec_driver_sql(f"GRANT SELECT (id,employer_id) ON users TO {role}")
+            c.exec_driver_sql(f"GRANT SELECT ON patients,clinical_assets TO {role}")
+            c.exec_driver_sql(f"GRANT UPDATE (photo_url) ON patients TO {role}")
+            c.exec_driver_sql(f"GRANT INSERT ({cols}) ON clinical_assets TO {role}")
+            c.exec_driver_sql(f"GRANT UPDATE (sha256,byte_size,storage_key,storage_format,stored_at,updated_at) ON clinical_assets TO {role}")
+            c.exec_driver_sql(f"GRANT INSERT ON audit_logs TO {role}")
+            c.exec_driver_sql(f"GRANT SELECT (id,timestamp) ON audit_logs TO {role}")
+            c.exec_driver_sql(f"GRANT USAGE ON SEQUENCE clinical_assets_id_seq,audit_logs_id_seq TO {role}")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_users ON users FOR SELECT TO {role} USING (coalesce(employer_id,id)={tenant})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_patients ON patients FOR SELECT TO {role} USING (employer_id={tenant})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_photo ON patients FOR UPDATE TO {role} USING (employer_id={tenant}) WITH CHECK (employer_id={tenant} AND (photo_url IS NULL OR photo_url='/api/patients/'||id||'/photo'))")
+            shape = "(asset_type='PHOTO' AND ((source_kind='UPLOAD' AND source_ref='PATIENT_PROFILE_PHOTO' AND parent_asset_id IS NULL) OR (source_kind='DERIVED' AND source_ref='C3_THUMBNAIL_V1' AND parent_asset_id IS NOT NULL)))"
+            own = f"employer_id={tenant} AND {shape}"
+            predicate = (own + f" AND created_by IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id=clinical_assets.created_by AND coalesce(u.employer_id,u.id)={tenant})"
+                         + f" AND EXISTS (SELECT 1 FROM patients p WHERE p.id=clinical_assets.patient_id AND p.employer_id={tenant} AND p.deleted_at IS NULL)")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_asset_read ON clinical_assets FOR SELECT TO {role} USING ({own})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_asset_insert ON clinical_assets FOR INSERT TO {role} WITH CHECK ({predicate})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_asset_update ON clinical_assets FOR UPDATE TO {role} USING ({own}) WITH CHECK ({predicate})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_audit_read ON audit_logs FOR SELECT TO {role} USING (employer_id={tenant})")
+            c.exec_driver_sql(f"CREATE POLICY g4_{idx}_audit_insert ON audit_logs FOR INSERT TO {role} WITH CHECK (employer_id={tenant} AND action IN ('PATIENT_PROFILE_PHOTO_REPLACED','PATIENT_PROFILE_PHOTO_REMOVED') AND resource_type='Patient' AND EXISTS (SELECT 1 FROM users u WHERE u.id=audit_logs.user_id AND coalesce(u.employer_id,u.id)={tenant}))")
+    return owners,patients,url("dc_g4_iam",iam_pw),role_urls
+
+
+def run(root, port, admin_pw):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import URL
+    from sqlalchemy.exc import DBAPIError
+    from PIL import Image
+    import httpx
+    def url(role,pw):
+        return URL.create("postgresql+psycopg2",username=role,password=pw,host="127.0.0.1",port=port,database=DB)
+    admin_url = url("postgres",admin_pw)
+    os.environ["DATABASE_URL"] = admin_url.render_as_string(hide_password=False)
+    from backend.core.runtime_safety import database_target_fingerprint
+    os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(os.environ["DATABASE_URL"])
+    admin = create_engine(admin_url, hide_parameters=True, pool_pre_ping=True)
+    password = secrets.token_urlsafe(24)
+    owners,patients,iam_url,urls = provision(admin,url,password)
+    env = dict(os.environ, DATABASE_URL=iam_url.render_as_string(hide_password=False),
+               DC_G4_WRITER_URLS=json.dumps({k:v.render_as_string(hide_password=False) for k,v in urls.items()}),
+               DC_SYNTH_PASSWORD=password)
+    env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(env["DATABASE_URL"])
+    def child(bind=True):
+        child_env = dict(env,DC_G4_BIND="1" if bind else "0")
+        log = (root/"api.log").open("wb")
+        proc = subprocess.Popen([sys.executable,"-B","-m","scripts.ci_lot06_g4_runtime","--serve"],
+                                env=child_env,stdout=log,stderr=log)
+        log.close()
+        try:
+            for _ in range(120):
+                require(proc.poll() is None,"G4_RUNTIME_API_EXIT")
+                try:
+                    with socket.create_connection(("127.0.0.1",8008),timeout=.5):
+                        return proc
+                except OSError:
+                    time.sleep(.5)
+            raise RuntimeError("G4_RUNTIME_API_START")
+        except BaseException:
+            stop(proc); raise
+    def stop(proc):
+        if proc is not None:
+            proc.terminate()
+            try: proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill();proc.wait(timeout=10)
+    def new_client():
+        return httpx.Client(base_url="http://127.0.0.1:8008",trust_env=False,timeout=30)
+    def login(c,label,enroll=True):
+        r=c.post("/api/auth/login",data={"username":f"g4-{label}@example.com","password":password})
+        check("LOGIN_"+label.upper(),r.status_code==200)
+        c.headers["Authorization"]="Bearer "+r.json()["access_token"]
+        if enroll:
+            r=c.post("/api/workstation/enroll",json={"accountPassword":password})
+            check("ENROLL_"+label.upper(),r.status_code==200 and bool(c.cookies.get("dc_workstation")))
+    def path(p):return f"/api/patients/{p}/photo"
+    def image(color):
+        out=io.BytesIO();Image.new("RGB",(96,96),color).save(out,format="PNG");return out.getvalue()
+    red,blue,green=image("red"),image("blue"),image("green")
+    (root/"green.png").write_bytes(green)
+    def upload(c,p,raw):
+        return c.post(path(p),files={"file":("synthetic.png",raw,"image/png")})
+    def get(c,p):return c.get(path(p))
+    def denied(engine,sql,states=("42501",)):
+        try:
+            with engine.begin() as c:c.exec_driver_sql(sql)
+        except DBAPIError as exc:return getattr(exc.orig,"pgcode",None) in states
+        return False
+    def snapshot():
+        with admin.connect() as c:
+            return tuple(c.exec_driver_sql("SELECT id,employer_id,patient_id,created_by,parent_asset_id,source_kind,sha256,storage_key FROM clinical_assets ORDER BY id").all())
+    proc=None; vite=None; engines=[]
+    try:
+        proc=child()
+        with ExitStack() as stack:
+            a,b,r,anon=(stack.enter_context(new_client()) for _ in range(4))
+            login(a,"a");login(b,"b");login(r,"restricted",False)
+            r.cookies.set("dc_workstation",a.cookies.get("dc_workstation"))
+            pa,pb=patients
+            check("ANON",get(anon,pa).status_code==401)
+            check("RBAC",get(r,pa).status_code==403 and upload(r,pa,red).status_code==403)
+            check("EMPTY",get(a,pa).status_code==404)
+            x,y=upload(a,pa,red),upload(b,pb,blue)
+            check("HTTP_WRITES",x.status_code==200 and y.status_code==200)
+            aa,bb=x.json()["asset_id"],y.json()["asset_id"]
+            old,other=get(a,pa),get(b,pb)
+            check("HTTP_READS",old.status_code==other.status_code==200 and old.content!=other.content
+                  and "no-store" in old.headers.get("cache-control",""))
+            before=snapshot()
+            check("HTTP_CROSS_TENANT",get(a,pb).status_code==403 and upload(a,pb,green).status_code==403
+                  and a.delete(path(pb)).status_code==403 and get(b,pa).status_code==403)
+            check("INVALID_ROLLBACK",upload(a,pa,b"invalid").status_code==422 and snapshot()==before
+                  and get(a,pa).content==old.content)
+            check("CROSS_INVARIANT",get(b,pb).content==other.content and snapshot()==before)
+            for idx,tenant in enumerate(owners):
+                e=create_engine(urls[tenant],hide_parameters=True);engines.append(e)
+                with e.connect() as c:
+                    check("SQL_ROLE_"+str(idx),c.exec_driver_sql("SELECT current_user").scalar_one()==urls[tenant].username)
+                    check("SQL_PATIENT_"+str(idx),tuple(c.exec_driver_sql("SELECT id FROM patients").scalars())==(patients[idx],))
+                    check("SQL_ASSET_"+str(idx),len(list(c.exec_driver_sql("SELECT id FROM clinical_assets")))==2)
+                    check("SQL_ACTOR_"+str(idx),set(c.exec_driver_sql("SELECT created_by FROM clinical_assets").scalars())=={tenant})
+                check("SQL_HASH_DENIED_"+str(idx),denied(e,"SELECT hashed_password FROM users"))
+                check("SQL_OTHER_PATIENT_"+str(idx),denied(e,"UPDATE patients SET nom='forbidden'"))
+                foreign=owners[1-idx]; fp=patients[1-idx]
+                check("SQL_CROSS_INSERT_"+str(idx),denied(e,f"INSERT INTO clinical_assets(employer_id,patient_id,asset_type,source_kind,source_ref,created_by) VALUES({foreign},{fp},'PHOTO','UPLOAD','PATIENT_PROFILE_PHOTO',{foreign})"))
+                check("SQL_CROSS_PARENT_"+str(idx),denied(e,f"INSERT INTO clinical_assets(employer_id,patient_id,asset_type,source_kind,source_ref,created_by,parent_asset_id) VALUES({tenant},{patients[idx]},'PHOTO','DERIVED','C3_THUMBNAIL_V1',{tenant},{(bb,aa)[idx]})",("23503","42501")))
+            iam=create_engine(iam_url,hide_parameters=True);engines.append(iam)
+            check("IAM_NO_MEDIA",denied(iam,"SELECT id FROM clinical_assets") and denied(iam,"UPDATE clinical_assets SET byte_size=1"))
+            check("IAM_NO_ROLE_SWITCH",denied(iam,"SET ROLE dc_g4_profile_a"))
+            with admin.connect() as c:
+                check("AUDIT_COMMITTED",c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REPLACED'").scalar_one()==2)
+            # Inject a genuine database audit failure; no false success or partial row.
+            with admin.begin() as c:c.exec_driver_sql("REVOKE INSERT ON audit_logs FROM dc_g4_profile_a")
+            try:
+                check("AUDIT_FAILURE_CLOSED",upload(a,pa,green).status_code==503 and snapshot()==before and get(a,pa).content==old.content)
+            finally:
+                with admin.begin() as c:c.exec_driver_sql("GRANT INSERT ON audit_logs TO dc_g4_profile_a")
+            stop(proc);proc=child(False)
+            check("NO_BINDING_NO_FALLBACK",get(a,pa).status_code==503 and upload(a,pa,green).status_code==503 and snapshot()==before)
+            stop(proc);proc=child()
+            check("RESTART_PERSISTENCE",get(a,pa).content==old.content and get(b,pb).content==other.content)
+            # Real built Desktop editor, independent browser login/enrollment and crop.
+            browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_G4_PATIENT=str(pa),
+                             DC_G4_FOREIGN_PATIENT=str(pb),DC_G4_ROOT=str(root))
+            vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","preview","--outDir","dist-rehearsal","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=browser_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)
+            check("DESKTOP_HTTP_READBACK",get(a,pa).status_code==200 and get(a,pa).content!=old.content and get(b,pb).content==other.content)
+            check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
+            check("REVOKE",a.post("/api/auth/logout").status_code==200 and get(a,pa).status_code==401)
+            with admin.connect() as c:
+                check("FINAL_AUDIT",c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REPLACED'").scalar_one()==3
+                      and c.exec_driver_sql("SELECT count(*) FROM audit_logs WHERE action='PATIENT_PROFILE_PHOTO_REMOVED'").scalar_one()==1)
+            check("ENCRYPTED_MEDIA",any(p.is_file() for p in (root/"rehearsal-media").rglob("*")))
+        print("G4_RUNTIME_PROFILE_FUE_G_PASS clinical=false cabinet=false",flush=True)
+    finally:
+        stop(vite);stop(proc)
+        for e in engines:e.dispose()
+        admin.dispose()
+
+
+def main():
+    guard()
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    name="dc-g4-profile-"+secrets.token_hex(10)
+    password=secrets.token_hex(32)
+    with tempfile.TemporaryDirectory(prefix="dc-g4-profile-rehearsal-",dir=runner) as tmp:
+        root=Path(tmp)
+        for d in ("home","rehearsal-media","data","runtime","config"): (root/d).mkdir()
+        os.environ.update(ENVIRONMENT="e2e_install_rehearsal",HOME=str(root/"home"),
+                          DIGITALCROWN_USER_DATA_DIR=str(root/"data"),DIGITALCROWN_CONFIG_DIR=str(root/"config"),
+                          DIGITALCROWN_RUNTIME_DIR=str(root/"runtime"),MEDIA_ROOT=str(root/"rehearsal-media"),
+                          DIGITALCROWN_ISOLATED_RUNTIME="true",SECRET_KEY=secrets.token_hex(32),
+                          CABINET_MASTER_KEY_HEX=secrets.token_hex(32),MOBILE_PAIRING_KEY_HEX=secrets.token_hex(32),
+                          ALLOWED_ORIGINS="http://127.0.0.1:5173",TELEMETRY_ENABLED="false",
+                          GOOGLE_CLIENT_ID="",GOOGLE_CLIENT_SECRET="",SMTP_HOST="",
+                          PATIENT_COMPANION_RELAY_URL="",PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET="")
+        os.environ[FLAG]="1"
+        started=False
+        try:
+            docker("run","--detach","--rm","--name",name,"-e","POSTGRES_PASSWORD","-e","POSTGRES_DB",
+                   "-p","127.0.0.1::5432","postgres:18",
+                   env=dict(os.environ,POSTGRES_PASSWORD=password,POSTGRES_DB=DB))
+            started=True
+            endpoint=docker("port",name,"5432/tcp")
+            require(endpoint.startswith("127.0.0.1:"),"G4_RUNTIME_LOOPBACK")
+            # Wait for the actual DB to accept connections before metadata bootstrap.
+            import psycopg2
+            port=int(endpoint.split(":")[-1])
+            for _ in range(60):
+                try:
+                    with psycopg2.connect(host="127.0.0.1",port=port,dbname=DB,user="postgres",password=password,connect_timeout=2) as c: pass
+                    c.close();break
+                except psycopg2.Error:time.sleep(1)
+            else:raise RuntimeError("G4_RUNTIME_DB_START")
+            run(root,port,password)
+        finally:
+            if started:docker("rm","-f",name)
+            print("G4_RUNTIME_CLEANUP_PASS",flush=True)
+
+
+if __name__=="__main__":
+    try:
+        if sys.argv[1:]==["--serve"]:serve()
+        else:main()
+    except Exception as exc:
+        print("G4_RUNTIME_FAILURE",type(exc).__name__,flush=True)
+        for frame in traceback.extract_tb(exc.__traceback__)[-8:]:
+            print("G4_RUNTIME_FRAME",Path(frame.filename).name,frame.lineno,flush=True)
+        if isinstance(exc,RuntimeError) and str(exc).startswith("G4_"):print(str(exc),flush=True)
+        raise SystemExit(1) from None

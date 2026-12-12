@@ -335,6 +335,19 @@ jobs:
           timeout --kill-after=10s 150s node frontend/scripts/ci-desktop-integration.mjs --verify-restart
           echo R02_DRIVER_RESTART_EXIT_PASS
           LAB
+      - name: G4 profile writer runtime and Desktop FUE
+        if: github.ref_name == 'lab/lot06-sec01-sec02-convergence-20261211'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export DC_G4_BROWSER="$RUNNER_TEMP/g4-browser"
+          mkdir -p "$DC_G4_BROWSER"
+          npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          export DC_G4_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
+          node --check frontend/scripts/ci-lot06-g4-profile.mjs
+          env -i PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$RUNNER_TEMP" DC_G4_BROWSER="$DC_G4_BROWSER" DC_G4_CHROME="$DC_G4_CHROME" DC_EVIDENCE="$DC_EVIDENCE" python -B -m scripts.ci_lot06_g4_runtime
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4

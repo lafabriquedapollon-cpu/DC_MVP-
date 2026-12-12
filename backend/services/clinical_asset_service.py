@@ -69,8 +69,8 @@ def _validate_provenance(value: Optional[dict[str, Any]]) -> Optional[dict[str, 
 def _validate_cabinet_user(db: Session, employer_id: int, user_id: Optional[int]) -> None:
     if user_id is None:
         return
-    user = db.query(User).filter(User.id == int(user_id)).first()
-    if user is None or int(user.get_employer_id()) != int(employer_id):
+    user = db.query(User.id, User.employer_id).filter(User.id == int(user_id)).first()
+    if user is None or int(user.employer_id or user.id) != int(employer_id):
         raise ClinicalAssetInvariantError("created_by user does not belong to the asset tenant")
 
 

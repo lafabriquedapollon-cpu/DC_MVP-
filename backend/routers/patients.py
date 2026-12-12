@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from backend import models, schemas, database
 from backend.routers.auth import get_current_user, require_permission, is_superadmin_user
 from backend.utils.access_control import assert_patient_access
+from backend.services.g4_profile_runtime import profile_photo_db
 
 router = APIRouter(tags=["Patients"])
 
@@ -345,7 +346,7 @@ def read_patient(patient_id: int, db: Session = Depends(database.get_db), curren
 @router.get("/{patient_id}/photo")
 def read_patient_profile_photo(
     patient_id: int,
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(profile_photo_db),
     current_user: models.User = Depends(require_permission("patients")),
 ):
     """Serve the current profile photo through authenticated patient scope only."""
@@ -391,7 +392,7 @@ def read_patient_profile_photo(
 async def replace_patient_profile_photo(
     patient_id: int,
     file: UploadFile = File(...),
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(profile_photo_db),
     current_user: models.User = Depends(require_permission("patients")),
 ):
     """Replace the canonical patient profile photo using the encrypted Media Core."""
@@ -430,7 +431,7 @@ async def replace_patient_profile_photo(
         )
 
         patient.photo_url = _patient_profile_photo_url(patient_id)
-        audit_service.log(
+        audit_ok = audit_service.log(
             db=db,
             user_id=current_user.id,
             employer_id=employer_id,
@@ -439,6 +440,8 @@ async def replace_patient_profile_photo(
             resource_id=str(patient_id),
             details=f"profile_asset_id={result.asset.id}",
         )
+        if db.info.get("g4_profile_rehearsal") and not audit_ok:
+            raise HTTPException(503, "G4_PROFILE_AUDIT_UNAVAILABLE")
         db.commit()
         return {
             "photo_url": patient.photo_url,
@@ -460,7 +463,7 @@ async def replace_patient_profile_photo(
 @router.delete("/{patient_id}/photo", status_code=status.HTTP_204_NO_CONTENT)
 def delete_patient_profile_photo(
     patient_id: int,
-    db: Session = Depends(database.get_db),
+    db: Session = Depends(profile_photo_db),
     current_user: models.User = Depends(require_permission("patients")),
 ):
     """Remove the active profile-photo binding; encrypted historical media remains auditable."""
@@ -471,7 +474,7 @@ def delete_patient_profile_photo(
 
     if patient.photo_url:
         patient.photo_url = None
-        audit_service.log(
+        audit_ok = audit_service.log(
             db=db,
             user_id=current_user.id,
             employer_id=current_user.get_employer_id(),
@@ -480,6 +483,8 @@ def delete_patient_profile_photo(
             resource_id=str(patient_id),
             details="Canonical profile-photo binding removed.",
         )
+        if db.info.get("g4_profile_rehearsal") and not audit_ok:
+            raise HTTPException(503, "G4_PROFILE_AUDIT_UNAVAILABLE")
         db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
