@@ -1,4 +1,4 @@
-"""B06 rebuild phase 1: one pinned, generated capture in an isolated rehearsal.
+"""B06 rebuild: collect one pinned synthetic capture from the isolated ready slot.
 
 Not a collector for real images, native authority, clinical receipt or anti-rollback
 anchor. No patient/media DB writes. Reuses the product media envelope and parser.
@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import threading
 import time
 
@@ -65,17 +66,61 @@ class ReviewQueue:
         finally:
             os.close(fd)
 
-    def seed(self):
-        # Only trusted CI setup calls this, never an HTTP endpoint.
-        if self.path.exists() or self.path.is_symlink():
-            raise ValueError("B06_REVIEW_ALREADY_INITIALIZED")
-        raw = fixture_png()
-        parsed = validate_clinical_import_payload(raw, claimed_mime_type="image/png",
-                                                  original_filename="synthetic.png")
-        if parsed.content != raw:
-            raise ValueError("B06_REVIEW_FIXTURE")
-        self._save({"capture": secrets.token_hex(16), "sha256": hashlib.sha256(raw).hexdigest(),
-                    "image": base64.b64encode(raw).decode("ascii"), "review": None})
+    def collect_ready(self):
+        """Single synthetic slot. No arbitrary paths, no real capture or clinical ACK.
+
+        Producer publishes the known fixture by atomic rename from .part to .ready.
+        Keep the input untouched on every outcome; never overwrite an existing review.
+        Only trusted CI orchestration invokes this method, not HTTP.
+        """
+        if not allowed():
+            raise ValueError("B06_COLLECT_DISABLED")
+        with self.lock:
+            rootfd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fd = os.open("b06-synthetic.png.ready",
+                                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                 dir_fd=rootfd)
+                except FileNotFoundError:
+                    return "WAITING"
+                try:
+                    before = os.fstat(fd)
+                    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                            or not 0 < before.st_size <= 8192):
+                        raise ValueError("B06_COLLECT_FILE")
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        raw = stream.read(8193)
+                    after = os.fstat(fd)
+                    named = os.stat("b06-synthetic.png.ready", dir_fd=rootfd,
+                                    follow_symlinks=False)
+                    def identity(s):
+                        return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink,
+                                s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                    if (identity(before) != identity(after) or identity(after) != identity(named)
+                            or len(raw) != before.st_size):
+                        raise ValueError("B06_COLLECT_CHANGED")
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(rootfd)
+            if raw != fixture_png():
+                raise ValueError("B06_COLLECT_NOT_SYNTHETIC")
+            parsed = validate_clinical_import_payload(raw, claimed_mime_type="image/png",
+                                                      original_filename="synthetic.png")
+            if parsed.content != raw:
+                raise ValueError("B06_COLLECT_FIXTURE")
+            if self.path.exists() or self.path.is_symlink():
+                row, stored = self._read()
+                if stored != raw:
+                    raise ValueError("B06_COLLECT_CONFLICT")
+                return "DUPLICATE"
+            self._save({"capture": secrets.token_hex(16), "sha256": hashlib.sha256(raw).hexdigest(),
+                        "image": base64.b64encode(raw).decode("ascii"), "review": None})
+            row, stored = self._read()
+            if stored != raw or row["review"] is not None:
+                raise ValueError("B06_COLLECT_READBACK")
+            return "COLLECTED"
 
     def _read(self):
         if not allowed() or self.path.is_symlink() or not self.path.is_file():

@@ -169,11 +169,49 @@ def run(root, port, admin_pw):
                DC_G4_WRITER_URLS=json.dumps({k:v.render_as_string(hide_password=False) for k,v in urls.items()}),
                DC_SYNTH_PASSWORD=password)
     env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(env["DATABASE_URL"])
-    from backend.services.imaging_acquisition_review_rebuild import ReviewQueue
+    from backend.services.imaging_acquisition_review_rebuild import ReviewQueue, fixture_png
     os.environ["DC_B06_REVIEW_REHEARSAL"] = "1"
     scope = (owners[0], patients[0], owners[0])
     queue = ReviewQueue(root, *scope)
-    queue.seed()
+    # Real filesystem handoff, same product queue, synthetic bytes only.
+    from backend.services.clinical_asset_storage import _atomic_write
+    ready = root/"b06-synthetic.png.ready"
+    partial = root/"b06-synthetic.png.part"
+    raw = fixture_png()
+    _atomic_write(partial, raw)
+    check("B06_COLLECT_PARTIAL_IGNORED", queue.collect_ready()=="WAITING" and not queue.path.exists())
+    def reject_ready(label):
+        try:
+            queue.collect_ready()
+        except (ValueError, OSError):
+            check("B06_COLLECT_"+label, not queue.path.exists())
+        else:
+            raise RuntimeError("G4_RUNTIME_B06_COLLECT_ACCEPTED_"+label)
+    _atomic_write(ready, b"not a generated capture")
+    reject_ready("INVALID_REFUSED")
+    check("B06_COLLECT_INVALID_RETAINED",ready.read_bytes()==b"not a generated capture")
+    # Only the harness removes its own negative fixtures in this disposable root.
+    ready.unlink()
+    _atomic_write(ready,b"x"*8193)
+    reject_ready("OVERSIZE_REFUSED")
+    ready.unlink()
+    ready.symlink_to(partial)
+    reject_ready("SYMLINK_REFUSED")
+    ready.unlink()
+    os.mkfifo(ready,0o600)
+    reject_ready("FIFO_REFUSED")
+    ready.unlink()
+    os.link(partial,ready)
+    reject_ready("HARDLINK_REFUSED")
+    ready.unlink()
+    os.replace(partial,ready)
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    check("B06_COLLECT_READY",queue.collect_ready()=="COLLECTED" and ready.read_bytes()==raw)
+    original=queue.path.read_bytes()
+    check("B06_COLLECT_DUPLICATE",queue.collect_ready()=="DUPLICATE" and queue.path.read_bytes()==original)
+    check("B06_COLLECT_RESTART_DUPLICATE",ReviewQueue(root,*scope).collect_ready()=="DUPLICATE" and queue.path.read_bytes()==original)
     env.update(DC_B06_REVIEW_REHEARSAL="1", DC_B06_ROOT=str(root), DC_B06_SCOPE=json.dumps(scope))
     def child(bind=True):
         child_env = dict(env,DC_G4_BIND="1" if bind else "0")
@@ -337,6 +375,7 @@ def run(root, port, admin_pw):
             finally:_atomic_write(root/"b06-review.bin",encrypted)
             proc=child()
             check("B06_RESTORE_READBACK",a.get(review_path).json()==after_review.json())
+            check("B06_COLLECT_REVIEW_PRESERVED",queue.collect_ready()=="DUPLICATE" and queue.path.read_bytes()==encrypted and ready.read_bytes()==raw)
             print("B06_SYNTHETIC_REVIEW_ONLY_PASS clinical=false server_confirmed=false",flush=True)
             check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
             # Canonical logout contract: HTTP 204, not 200. Test persistence
