@@ -294,6 +294,15 @@ try {
  stage='document-fixtures';
  const C=await login('ci-other@example.com');
  const c=await create(C,'FixtureC');
+ const advanced=await create(C,'Fixtureadvanced');
+ execFileSync(process.env.DC_PYTHON,['-c',`
+import sys
+from backend import database,models
+from backend.services.document_draft_store_v15 import save_draft
+with database.SessionLocal() as db:
+    actor=db.query(models.User).filter_by(email='ci-other@example.com').one()
+    save_draft(db,actor,int(sys.argv[1]),'libre',0,{'data':{'editor_schema':'libre-v1','title':'SYNTHETIC ADVANCED','content':'SYNTHETIC ONLY','custom_patient':'','custom_date':'','doc_date':'2000-01-01','hide_patient_header':False,'page_size':'A5','alignment':'center'}})
+`,String(advanced.id)],{stdio:'pipe',timeout:20000});
 """+boot+pocket+cockpit+"""
   stage='cpv2-r2-documents';
   await qualifyPocketDocuments({pocket,cockpit,check,shot,mark});
@@ -306,7 +315,7 @@ try {
   throw e;
  }finally{await pocketContext.close();}
  assert(rows.every(x=>x.pass));
- assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===32);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===43);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});
@@ -335,6 +344,13 @@ with database.SessionLocal() as db:
         assert r["workstation_id"] is None and r["status"]=="COMPLETED" and r["document_version"]==2
         content=recovery._completed_bytes(db,r)
         assert content and sha256(content).hexdigest()==r["document_sha256"]
+    from backend.services.document_draft_store_v15 import read_draft
+    advanced=db.query(models.Patient).filter_by(nom="CI-SYNTHETIC",prenom="Fixtureadvanced").one()
+    actor=db.query(models.User).filter_by(email="ci-other@example.com").one()
+    draft=read_draft(db,actor,advanced.id,"libre")
+    assert draft["revision"]==1 and draft["payload"]=={"data":{"editor_schema":"libre-v1","title":"SYNTHETIC ADVANCED","content":"SYNTHETIC ONLY","custom_patient":"","custom_date":"","doc_date":"2000-01-01","hide_patient_header":False,"page_size":"A5","alignment":"center"}}
+    assert db.query(models.DocumentArchive).filter_by(patient_id=advanced.id).count()==0
+    print("CPV2_R2_ADVANCED_DRAFT_UNCHANGED_PASS")
     print("CPV2_R2_FIVE_EXACT_ARCHIVES_PASS")
 with database.engine.connect() as conn:
     assert conn.exec_driver_sql("PRAGMA cipher_version").scalar_one()

@@ -9,6 +9,29 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await sheet.getByRole('button',{name:'Fermer',exact:true}).focus();await pocket.keyboard.press('Shift+Tab');
  check('CPV2 R2 keyboard focus trapped',await sheet.evaluate(e=>e.contains(document.activeElement)));
  const hashes={};
+ const originalTheme=await pocket.evaluate(()=>document.documentElement.getAttribute('data-theme'));
+ for(const theme of ['default','emerald','rose','prestige','ocean','graphite','dark','high-contrast']){
+  await pocket.evaluate(t=>document.documentElement.setAttribute('data-theme',t),theme);
+  await pocket.waitForTimeout(500);
+  const contrast=await sheet.evaluate(e=>{
+   const dialog=e.querySelector('[role=dialog]'),btn=e.querySelector('button');
+   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+   function rgb(color){ctx.fillStyle='#000';ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3);}
+   function lum(color){return rgb(color).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);}
+   function ratio(a,b){const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
+   const style=getComputedStyle(dialog),root=getComputedStyle(document.documentElement);
+   return {body:ratio(style.color,style.backgroundColor),action:ratio(root.getPropertyValue('--text-on-primary').trim(),root.getPropertyValue('--primary').trim()),button:ratio(getComputedStyle(btn).color,style.backgroundColor)};
+  });
+  check('CPV2 R2 theme '+theme+' contrast',Object.values(contrast).every(v=>v>=4.5),contrast);
+  await shot(pocket,'cpv2-r27-theme-'+theme);
+ }
+ await pocket.evaluate(t=>t===null?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),originalTheme);
+ await pocket.setViewportSize({width:320,height:844});
+ const oldSize=await pocket.evaluate(()=>{const old=document.documentElement.style.fontSize;document.documentElement.style.fontSize='200%';return old;});
+ check('CPV2 R2 200 percent text reflow',await sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)}));
+ await shot(pocket,'cpv2-r27-text200');
+ await pocket.evaluate(v=>document.documentElement.style.fontSize=v,oldSize);
+ await pocket.setViewportSize({width:390,height:844});
  for(const [kind,label] of [['libre','Document libre'],['certificat','Certificat'],['ordonnance','Ordonnance'],['devis','Devis'],['honoraires','Note d’honoraires']]){
   await sheet.getByRole('button',{name:label,exact:true}).click();
   const save=sheet.getByRole('button',{name:'Enregistrer et prévisualiser'});
@@ -60,4 +83,19 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await shot(pocket,'cpv2-r2-reopened-archive');
  await sheet.getByRole('button',{name:'Fermer',exact:true}).click();
  mark('CPV2 R2 actual Pocket five-document flow complete');
+ await cockpit.getByRole('button',{name:'Tous les patients'}).click();
+ const search=pocket.locator('[data-mobile-patient-search]');
+ await search.getByPlaceholder('Nom, téléphone ou n° dossier').fill('Fixtureadvanced');
+ await search.getByRole('button').filter({hasText:/Fixtureadvanced/i}).first().click();
+ await cockpit.getByRole('heading',{name:/Fixtureadvanced/i}).waitFor();
+ await cockpit.getByRole('button',{name:'Nouveau document',exact:true}).click();
+ await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
+ const readOnly=sheet.getByRole('button',{name:'Relire le brouillon existant'});
+ await readOnly.waitFor();
+ check('CPV2 R2 advanced draft read-only',await sheet.getByText(/Brouillon Desktop avancé v1/).isVisible()&&await sheet.getByRole('textbox').count()===0);
+ await readOnly.click();
+ await sheet.locator('[data-cpv2-preview-hash]').waitFor();
+ check('CPV2 R2 advanced draft exact revision retained',await sheet.getByText('Aperçu exact · version 1',{exact:true}).isVisible());
+ await shot(pocket,'cpv2-r27-advanced-draft');
+ await sheet.getByRole('button',{name:'Fermer',exact:true}).click();
 }

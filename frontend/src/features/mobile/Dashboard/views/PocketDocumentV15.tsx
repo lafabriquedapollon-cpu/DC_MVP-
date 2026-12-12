@@ -16,7 +16,7 @@ const sha=/^[0-9a-f]{64}$/;
 const good='VERIFIED_COMPLETED_SNAPSHOT';
 const field='mt-1 min-h-11 w-full min-w-0 rounded-xl border border-border-main bg-background px-3 py-2 text-sm text-text-main';
 const button='min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
-const primary='min-h-11 rounded-xl border border-transparent bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
+const primary='min-h-11 rounded-xl border border-transparent bg-primary px-3 py-2 text-sm font-bold text-[var(--text-on-primary)] disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
 const blank=(id:number):Line=>({id,label:'',detail:'',amount:'',form:'',directions:''});
 const canonical=(value:unknown):string=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -150,7 +150,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
       if(typeof gate.reserved!=='boolean')throw Error('state');
       if(signal.aborted)return;
       setExisting(result.draft);setRevision(result.draft.revision);setReserved(gate.reserved);
-      const restored=restoreSimple(k,result.draft.payload.data);
+      const restored=record(result.draft.payload)&&exact(result.draft.payload,['data'])?restoreSimple(k,result.draft.payload.data):null;
       if(restored&&!gate.reserved){
         setDocumentDate(restored.date);setTitle(restored.title);setContent(restored.content);setNature(restored.nature);setDays(restored.days);setLines(restored.lines);setEditable(true);
       }
@@ -232,7 +232,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
         if(first&&last&&((e.shiftKey&&document.activeElement===first)||(!e.shiftKey&&document.activeElement===last))){e.preventDefault();(e.shiftKey?last:first).focus();}
       }
     }} style={{background:'var(--card-bg)',color:'var(--text-main)'}} className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-3xl space-y-3">
-      <header style={{background:'var(--card-bg)'}} className="sticky top-0 z-10 flex items-start justify-between gap-3 py-2"><div className="min-w-0"><p className="text-xs font-bold text-primary">DOCUMENTS · QUALIFICATION SYNTHÉTIQUE</p><h2 className="break-words text-lg font-bold text-text-main">{patientName}</h2></div><button ref={closeRef} className={button} aria-label="Fermer" onClick={onClose}><X size={18}/></button></header>
+      <header style={{background:'var(--card-bg)'}} className="sticky top-0 z-10 flex items-start justify-between gap-3 py-2"><div className="min-w-0"><p className="text-xs font-bold text-text-main">DOCUMENTS · QUALIFICATION SYNTHÉTIQUE</p><h2 className="break-words text-lg font-bold text-text-main">{patientName}</h2></div><button ref={closeRef} className={button} aria-label="Fermer" onClick={onClose}><X size={18}/></button></header>
       {!kind?<div className="space-y-2">{DELIVERY_KINDS.filter(x=>kinds.includes(x.kind)).map(x=><button key={x.kind} className={button+' w-full text-left'} onClick={()=>select(x.kind)}>{x.label}</button>)}</div>:<>
         <h3 className="text-base font-bold text-text-main">{DELIVERY_KINDS.find(x=>x.kind===kind)?.label}</h3>
         {!issued&&receipts.length>0&&<section className="rounded-xl border border-border-main p-3 space-y-2" aria-label="Versions archivées"><h4 className="text-sm font-bold">Versions archivées</h4>{receipts.map(r=><button key={r.receipt_id} className={button+' w-full'} disabled={busy} onClick={()=>download(r)}>Vérifier et télécharger la version {r.revision}</button>)}</section>}
