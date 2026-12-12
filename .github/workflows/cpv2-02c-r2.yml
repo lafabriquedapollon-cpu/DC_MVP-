@@ -1,4 +1,4 @@
-name: CPV2-02C R2.7 - Advanced draft guard and theme reflow qualification
+name: CPV2-02C R2.8 - Wait for authoritative draft state before read-only assertion
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "ba73dab6aa8985123586a089ad22d6afe8fa66cf"
+          test "$(git rev-parse HEAD^)" = "af806c47121c7879c99602e3fe9702e09e8373fc"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           echo CPV2_02C_R2_SCOPE_EXACT_PASS
       - uses: actions/setup-python@v5

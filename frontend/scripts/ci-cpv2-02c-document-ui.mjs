@@ -91,8 +91,13 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await cockpit.getByRole('button',{name:'Nouveau document',exact:true}).click();
  await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
  const readOnly=sheet.getByRole('button',{name:'Relire le brouillon existant'});
- await readOnly.waitFor();
- check('CPV2 R2 advanced draft read-only',await sheet.getByText(/Brouillon Desktop avancé v1/).isVisible()&&await sheet.getByRole('textbox').count()===0);
+ await readOnly.waitFor({timeout:30000});
+ const advancedStatus=sheet.getByText(/Brouillon Desktop avancé v1/);
+ await advancedStatus.waitFor({timeout:30000});
+ await pocket.waitForFunction(()=>[...document.querySelectorAll('[data-cpv2-document-sheet] button')].some(b=>b.textContent==='Relire le brouillon existant'&&!b.disabled));
+ const readonlyState={statusVisible:await advancedStatus.isVisible(),textboxes:await sheet.getByRole('textbox').count(),inputs:await sheet.locator('input,textarea,select').count(),saveButtons:await sheet.getByRole('button',{name:'Enregistrer et prévisualiser'}).count(),readEnabled:await readOnly.isEnabled()};
+ check('CPV2 R2 advanced draft read-only',readonlyState.statusVisible&&readonlyState.textboxes===0&&readonlyState.inputs===0&&readonlyState.saveButtons===0&&readonlyState.readEnabled,readonlyState);
+ await shot(pocket,'cpv2-r28-advanced-readonly');
  await readOnly.click();
  await sheet.locator('[data-cpv2-preview-hash]').waitFor();
  check('CPV2 R2 advanced draft exact revision retained',await sheet.getByText('Aperçu exact · version 1',{exact:true}).isVisible());
