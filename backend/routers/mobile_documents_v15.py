@@ -69,6 +69,28 @@ def make_router():
         _require_lab(db)
     router = APIRouter(prefix=PREFIX, include_in_schema=False)
 
+    @router.get("/{patient_id}/availability")
+    def availability(patient_id: int, request: Request, db=Depends(database.get_db)):
+        kinds = []
+        for kind in ("libre", "certificat", "ordonnance", "devis", "honoraires"):
+            try:
+                scope(db, request, patient_id, kind)
+                kinds.append(kind)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+        return json_response({"kinds": kinds})
+
+    @router.get("/{patient_id}/{kind}/issue-state/{revision}")
+    def issue_state(patient_id: int, kind: Kind, revision: int, request: Request, db=Depends(database.get_db)):
+        actor, _ = scope(db, request, patient_id, kind)
+        table = ledger._table(db, ledger.TABLE_NAME)
+        reserved = db.execute(sa.select(table.c.id).where(
+            table.c.employer_id == actor.get_employer_id(), table.c.actor_id == actor.id,
+            table.c.patient_id == patient_id, table.c.document_kind == kind,
+            table.c.document_version == revision)).first() is not None
+        return json_response({"reserved": reserved})
+
     @router.get("/{patient_id}/{kind}/draft")
     def draft(patient_id: int, kind: Kind, request: Request, db=Depends(database.get_db)):
         actor, _ = scope(db, request, patient_id, kind)
