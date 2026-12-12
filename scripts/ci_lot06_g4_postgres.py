@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+import traceback
 from datetime import datetime
 
 
@@ -91,7 +92,7 @@ def run(root,port,password):
             ClinicalAsset.__table__.create(c)
             for tenant,patient,staff in ((101,1001,111),(202,2002,222)):
                 c.execute(User.__table__.insert(),[
-                    dict(id=tenant,email=f"owner-{tenant}@example.invalid",hashed_password="synthetic-unused"),
+                    dict(id=tenant,email=f"owner-{tenant}@example.invalid",hashed_password="synthetic-unused",employer_id=None),
                     dict(id=staff,email=f"staff-{tenant}@example.invalid",hashed_password="synthetic-unused",employer_id=tenant)])
                 c.execute(Patient.__table__.insert().values(
                     id=patient,employer_id=tenant,nom="G4-SYNTHETIC",prenom="Fixture",
@@ -116,7 +117,7 @@ def run(root,port,password):
                 c.exec_driver_sql(f"CREATE POLICY {role}_users ON public.users FOR SELECT TO {role} USING (coalesce(employer_id,id)={tenant})")
                 c.exec_driver_sql(f"CREATE POLICY {role}_patients ON public.patients FOR SELECT TO {role} USING (employer_id={tenant})")
                 c.exec_driver_sql(f"CREATE POLICY {role}_asset_read ON public.clinical_assets FOR SELECT TO {role} USING (employer_id={tenant})")
-                predicate=(f"employer_id={tenant} AND parent_asset_id IS NULL "
+                predicate=(f"employer_id={tenant} AND parent_asset_id IS NULL AND source_kind IN ('UPLOAD','IMPORT','DEVICE_CAPTURE') "
                            f"AND EXISTS (SELECT 1 FROM public.patients p WHERE p.id=clinical_assets.patient_id AND p.employer_id={tenant}) "
                            f"AND (created_by IS NULL OR EXISTS (SELECT 1 FROM public.users u WHERE u.id=clinical_assets.created_by AND coalesce(u.employer_id,u.id)={tenant}))")
                 c.exec_driver_sql(f"CREATE POLICY {role}_asset_insert ON public.clinical_assets FOR INSERT TO {role} WITH CHECK ({predicate})")
@@ -151,6 +152,7 @@ def run(root,port,password):
         check("CROSS_PATIENT_INSERT",denied(a,"INSERT INTO clinical_assets(employer_id,patient_id,asset_type,source_kind) VALUES(101,2002,'PHOTO','UPLOAD')"))
         check("CROSS_STAFF_INSERT",denied(a,"INSERT INTO clinical_assets(employer_id,patient_id,created_by,asset_type,source_kind) VALUES(101,1001,222,'PHOTO','UPLOAD')"))
         check("CROSS_PARENT_INSERT",denied(a,f"INSERT INTO clinical_assets(employer_id,patient_id,parent_asset_id,asset_type,source_kind) VALUES(101,1001,{ids[1]},'PHOTO','UPLOAD')"))
+        check("DERIVED_WITHOUT_PARENT_DENIED",denied(a,"INSERT INTO clinical_assets(employer_id,patient_id,asset_type,source_kind) VALUES(101,1001,'PHOTO','DERIVED')"))
         with a.begin() as c:
             check("CROSS_ASSET_UPDATE_ZERO",c.execute(text(f"UPDATE clinical_assets SET byte_size=99 WHERE id={ids[1]}")).rowcount==0)
         check("REASSIGN_DENIED",denied(a,f"UPDATE clinical_assets SET employer_id=202 WHERE id={ids[0]}"))
@@ -219,6 +221,9 @@ if __name__=="__main__":
     except Exception as exc:
         # Do not dump database credentials, SQL role DDL or environment values.
         print("B06_G4_FAILURE "+type(exc).__name__+" "+str(getattr(getattr(exc,"orig",None),"pgcode","") or ""),flush=True)
+        # Report code locations only: no exception text, SQL, locals or environment.
+        for frame in traceback.extract_tb(exc.__traceback__)[-8:]:
+            print("B06_G4_FRAME", pathlib.Path(frame.filename).name, frame.lineno, flush=True)
         if isinstance(exc,RuntimeError) and str(exc).startswith("G4_"):
             print(str(exc),flush=True)
         raise SystemExit(1) from None
