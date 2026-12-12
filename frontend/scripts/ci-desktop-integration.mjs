@@ -266,6 +266,24 @@ try {
   await denied(b06Challenge,{},401,null,'B06 unauthenticated');
   await denied(b06Challenge,bearer(b06Owner.access_token),423,'WORKSTATION_IDENTITY_REQUIRED','B06 missing station');
   await denied(b06Challenge,withWorkstation(other.access_token,ownerCookie),423,'WORKSTATION_IDENTITY_REQUIRED','B06 cross-tenant station');
+  // An enrolled Hub is not yet an explicitly authorized Cabinet workstation.
+  assert.equal(otherState.body.defaultExperience,null,'B06 other workstation initially Hub');
+  await denied(b06Challenge,otherHeaders,423,'B06_CABINET_WORKSTATION_REQUIRED','B06 Hub must be refused');
+  const configureCabinet=async(headers)=>{
+    const pin=String(crypto.getRandomValues(new Uint32Array(1))[0]%900000+100000);
+    const post=async(path,data)=>api('/api/workstation/'+path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    assert.equal((await post('owner-pin',{accountPassword:password,newPin:pin})).status,200,'B06 synthetic owner PIN setup');
+    const mode=await post('mode',{mode:'cabinet',ownerPin:pin});
+    assert.equal(mode.status,200,'B06 Cabinet mode setup');
+    assert.equal(mode.body.defaultExperience,'cabinet','B06 explicit Cabinet mode');
+    const confirmed=await api('/api/workstation/bootstrap',{headers});
+    assert.equal(confirmed.status,200,'B06 Cabinet mode readback');
+    assert.equal(confirmed.body.defaultExperience,'cabinet','B06 persisted Cabinet mode');
+    assert.equal(confirmed.body.enrollmentRequired,false,'B06 valid enrolled Cabinet');
+  };
+  await configureCabinet(b06OwnerHeaders);
+  await configureCabinet(otherHeaders);
+  console.log('B06_EXPLICIT_CABINET_MODE_PASS tenants=2 hub_denied=true');
   await denied(b06Challenge,otherHeaders,403,'Accès refusé','B06 cross-tenant patient');
   await denied(b06Challenge,restrictedHeaders,403,'B06_PERMISSION_REQUIRED','B06 restricted staff');
   const b06Unavailable=await api(b06Challenge,{headers:b06OwnerHeaders});
@@ -277,7 +295,7 @@ try {
   assert.deepEqual(b06Denied.body,b06Unavailable.body);
   assert.equal((await b06Post(b06OwnerHeaders,{patient_id:id,credential:{},tenant:999})).status,422,'B06 caller identity forbidden');
   assert.equal((await b06Post(otherHeaders,{patient_id:id,credential:{}})).status,403,'B06 write cross-tenant');
-  console.log('B06_PRODUCT_IAM_PASS cases=9 authority=UNAVAILABLE clinical=false');
+  console.log('B06_PRODUCT_IAM_PASS cases=10 authority=UNAVAILABLE clinical=false');
   console.log('API_WORKSTATION_DENIAL_PASS');
   console.log('API_TENANT_AND_PERMISSION_DENIAL_PASS');
   const rotated=await api('/api/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:other.refresh_token})});
