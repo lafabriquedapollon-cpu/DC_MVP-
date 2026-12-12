@@ -296,6 +296,8 @@ def part(a,b):
     return source[source.index(a):source.index(b)]
 prefix=part("// Real Chromium/WebAuthn PRF", "try {\n stage='api-baseline';")
 boot=part(" stage='browser-start';", " desktop=await browser.newContext")
+assert boot.count('headless:true')==1
+boot=boot.replace('headless:true','headless:false')
 pocket=part(" stage='pocket-photo-ui-baseline';", "  const listAvatar=result.locator")
 cockpit=part("  stage='pocket-ui-cockpit';", "  const avatar=cockpit.locator")
 # Reuse only the exact previously failing PREMIUM agenda UI segment.
@@ -341,6 +343,7 @@ with database.SessionLocal() as db:
 """+agenda+"""
  assert(rows.every(x=>x.pass));
  assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===48);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R5 ')).length===4);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});
@@ -351,7 +354,7 @@ finally{
 Path(os.environ['DC_LAB_ROOT'],'cpv2-02c-driver.mjs').write_text(driver)
 PY
 node --check "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
-timeout --kill-after=10s 300s node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
+timeout --kill-after=10s 360s xvfb-run -a -s "-screen 0 1440x1080x24" node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
 "$DC_PYTHON" - <<'PY'
 import sqlalchemy as sa
 from backend import database,models
