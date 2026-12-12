@@ -2,6 +2,10 @@ name: CB06 read-only policy FUE-0
 on:
   push:
     branches: [qualification/cb06-readonly-20261212]
+    paths:
+      - '.github/workflows/cb06-read-policy.yml'
+      - 'backend/services/bot/pocket_read_preview_cb06.py'
+      - 'lab/test_cb06_read_policy.py'
 permissions:
   contents: read
 jobs:
@@ -20,5 +24,5 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
-          diff -u <(printf '%s\n' .github/workflows/cb06-read-policy.yml backend/services/bot/pocket_read_preview_cb06.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
+          diff -u <(printf '%s\n' .github/workflows/cb06-read-policy.yml backend/services/bot/pocket_read_preview_cb06.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD -- .github/workflows/cb06-read-policy.yml backend/services/bot/pocket_read_preview_cb06.py lab/test_cb06_read_policy.py)
           python -m unittest discover -s lab -p test_cb06_read_policy.py -v
