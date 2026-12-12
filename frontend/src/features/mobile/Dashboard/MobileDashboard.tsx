@@ -187,7 +187,7 @@ export const MobileDashboard = () => {
             {state.activeTab === 'marketplace' && (practitionerModuleAllowed
               ? <MarketplaceView />
               : <PocketRestrictedView label="Approvisionnement" />)}
-            {state.activeTab === 'bot' && <BotView />}
+            {state.activeTab === 'bot' && <BotView isOnline={state.isOnline} agenda={readAccess.agenda} patients={readAccess.patients} ready={readStatus === 'ready'} />}
             </>}
           </motion.div>
         </AnimatePresence>
