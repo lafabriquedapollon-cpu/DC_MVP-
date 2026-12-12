@@ -1,5 +1,16 @@
 """Real HTTP qualification of candidate mobile LOT04 validation; no UI or issuance claim."""
 from hashlib import sha256
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import os
+import signal
+import subprocess
+import sys
+import json
+from backend.services.document_issue_persistence_v15 import persist_lab_document
+from backend.core.media_paths import get_media_root
+from jose import jwt
+from backend.security import SECRET_KEY, ALGORITHM
 from uuid import uuid4
 import base64
 import sqlalchemy as sa
@@ -35,6 +46,22 @@ def response(r, code):
     if code == 200:
         assert "no-store" in r.headers.get("cache-control", "")
         return r.json()
+
+def crash_child():
+    j4.d4.prepare_fonts()
+    # Synthetic bearer and parameters are passed only through an anonymous pipe.
+    args = json.load(sys.stdin)
+    authorization = args.pop("authorization")
+    checkpoint = args.pop("checkpoint")
+    with database.SessionLocal() as db:
+        table = validation.table(db)
+        proof = db.execute(sa.select(table).where(table.c.id == args["proof_id"])).mappings().one()
+        content = validation._capture_pdf(get_media_root()/"documents",proof["preview_path"])
+    def kill(stage):
+        if stage == checkpoint:
+            os.kill(os.getpid(),signal.SIGKILL)
+    result = persist_lab_document(**args,content=content,mobile_authorization=authorization,_checkpoint=kill)
+    print(json.dumps(result),flush=True)
 
 def main():
     from alembic.migration import MigrationContext
@@ -190,6 +217,85 @@ def main():
         response(client.get(url, headers=restricted),403)
         assert state() == prior
         mark("EXISTING_DESKTOP_RECEIPT_EXACT")
+        # Isolated patients and real renderer, same current paired session.
+        def fresh_case(label):
+            with database.SessionLocal() as db:
+                actor=db.get(models.User,ids["actor"])
+                patient=j4.fixture._make_patient(db,actor.get_employer_id(),"CPV2-"+label)
+                patient_id=patient.id
+                db.commit()
+            path_=path(patient=patient_id)
+            editor=j4.d4.editor("libre")
+            editor["title"]="Synthetic "+label
+            response(client.put(path_+"/draft",headers=auth,json={"expected_revision":0,"payload":{"data":editor}}),200)
+            proof=response(client.post(path_+"/preview",headers=auth,json={"expected_revision":1}),200)
+            response(client.get(path_+"/review/"+proof["proof_id"],headers=auth),200)
+            response(client.post(path_+"/confirm",headers=auth,json=dict(proof_id=proof["proof_id"],
+                expected_revision=1,preview_sha256=proof["preview_sha256"],confirm=True)),200)
+            body=dict(proof_id=proof["proof_id"],revision=1,intent_id=str(uuid4()),confirm=True)
+            return patient_id,path_,proof,body
+        def receipt_state(pid,intent):
+            with database.SessionLocal() as db:
+                tab=ledger._table(db,ledger.TABLE_NAME)
+                row=db.execute(sa.select(tab).where(tab.c.intent_id==intent)).mappings().one()
+                count=db.query(models.DocumentArchive).filter_by(patient_id=pid).count()
+                return row["id"],row["status"],count
+        def files(pid):
+            return {str(f.relative_to(get_media_root())):sha256(f.read_bytes()).hexdigest()
+                for f in (get_media_root()/"archives"/str(pid)).rglob("*.pdf")}
+        pid,pp,proof,body=fresh_case("concurrent")
+        barrier=Barrier(2)
+        def race():
+            import httpx
+            with httpx.Client(base_url=str(client.base_url),timeout=45,trust_env=False) as worker:
+                barrier.wait(timeout=10)
+                return response(worker.post(pp+"/issue",headers={**auth,"Idempotency-Key":str(uuid4())},json=body),200)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(race) for _ in range(2)]
+            results=[f.result(timeout=60) for f in futures]
+        rid_,status,count=receipt_state(pid,body["intent_id"])
+        assert all(r["receipt_id"]==rid_ for r in results)
+        assert status=="COMPLETED" and count==1 and len(files(pid))==1
+        assert sha256(client.get(pp+"/receipts/"+rid_+"/pdf",headers=auth).content).hexdigest()==proof["preview_sha256"]
+        mark("CONCURRENT_TWO_KEYS_ONE_ARCHIVE")
+        # Reuse the native LOT04 kill checkpoints on the actual mobile writer.
+        # A retry never creates a second archive or adopts an ambiguous file.
+        for stage in ("reserved","file_synced","after_commit"):
+            pid,pp,proof,body=fresh_case(stage)
+            key=str(uuid4())
+            args=dict(actor_id=ids["actor"],workstation_id=phone["device_id"],patient_id=pid,
+                proof_id=proof["proof_id"],version=1,intent_id=body["intent_id"],key=key,
+                session_jti=jwt.decode(phone["access_token"],SECRET_KEY,algorithms=[ALGORITHM])["jti"],
+                kind="libre",authorization=auth["Authorization"],checkpoint=stage)
+            run=subprocess.run([sys.executable,"-m","backend.scripts.ci_cpv2_02c_mobile_issue","--crash-child"],
+                input=json.dumps(args),text=True,capture_output=True,timeout=60)
+            assert run.returncode==-signal.SIGKILL,(stage,run.returncode)
+            rid_,status,count=receipt_state(pid,body["intent_id"])
+            completed=stage=="after_commit"
+            assert status==("COMPLETED" if completed else "PROCESSING") and count==int(completed)
+            snapshot=files(pid)
+            assert len(snapshot)==int(stage!="reserved")
+            result=response(client.post(pp+"/issue",headers={**auth,"Idempotency-Key":key},json=body),200)
+            assert result=={"receipt_id":rid_,"outcome":"VERIFIED_COMPLETED_SNAPSHOT" if completed else "HOLD_MANUAL_REVIEW"}
+            assert receipt_state(pid,body["intent_id"])==(rid_,status,count) and files(pid)==snapshot
+            if completed:
+                pdf=client.get(pp+"/receipts/"+rid_+"/pdf",headers=auth)
+                assert pdf.status_code==200 and sha256(pdf.content).hexdigest()==proof["preview_sha256"]
+            else:
+                response(client.get(pp+"/receipts/"+rid_+"/pdf",headers=auth),409)
+            mark("NATIVE_RESTART_"+stage.upper())
+        # PDF alteration must fail closed; no repair, reissue or deletion.
+        pid,pp,proof,body=fresh_case("tamper")
+        h={**auth,"Idempotency-Key":str(uuid4())}
+        issued_=response(client.post(pp+"/issue",headers=h,json=body),200)
+        rid_=issued_["receipt_id"]
+        f=next((get_media_root()/"archives"/str(pid)).rglob("*.pdf"))
+        f.write_bytes(b"SYNTHETIC ALTERATION")
+        before=state()
+        response(client.get(pp+"/receipts/"+rid_+"/pdf",headers=auth),409)
+        assert response(client.post(pp+"/issue",headers=h,json=body),200)["outcome"]=="HOLD_MANUAL_REVIEW"
+        assert state()==before and f.read_bytes()==b"SYNTHETIC ALTERATION"
+        mark("TAMPER_HOLD_NO_REISSUE")
         j4.check(client.post("/api/mobile/revoke-device",headers=auth),200)
         response(client.get(p+"/draft",headers=auth),401)
         response(client.get(url,headers=auth),401)
@@ -202,4 +308,7 @@ def main():
     mark("SQLCIPHER_INTEGRITY")
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--crash-child"]:
+        crash_child()
+    else:
+        main()
