@@ -1,4 +1,4 @@
-name: CPV2-02A-B R0 - Existing Pocket real browser regression
+name: CPV2-02A-B R1 - Pocket patient and appointment writes
 on:
   push:
     branches: [qualification/cpv2-02ab-20261212]
@@ -27,8 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "89249d04f65257c5b9ff14698c3cf2fc0840aade"
-          test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)" = ".github/workflows/cpv2-02ab-existing-pocket.yml"
+          test "$(git rev-parse HEAD^)" = "954d71a5aaeb5f85e88b34976155486b561012f1"
+          test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
           echo CPV2_02AB_SCOPE_EXACT_PASS
       - uses: actions/setup-python@v5
         with:
@@ -346,7 +346,7 @@ jobs:
           PY
           printf '%s\n' '89249d04f65257c5b9ff14698c3cf2fc0840aade' > "$DC_EVIDENCE/source-head.txt"
           git merge-base --is-ancestor '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD
-          test "$(git diff --name-only '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD)" = '.github/workflows/cpv2-02ab-existing-pocket.yml'
+          test "$(git diff --name-only '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
           # Arrange an occupied public waiting board independently of the runner weekday.
           cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
           import os
@@ -364,8 +364,20 @@ jobs:
               db.commit()
           print('LOT02_WALL_FIXTURE_READY')
           PY
+          # Reuse the exact historical browser driver; inject only the separately versioned R1 test.
+          "$DC_PYTHON" - <<'PY'
+          import os
+          from pathlib import Path
+          source=Path('frontend/scripts/ci-v15-lot02-photo.mjs').read_text()
+          anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});"
+          assert source.count(anchor)==1
+          module=Path('frontend/scripts/ci-cpv2-02ab-writes.mjs').resolve().as_uri()
+          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  await qualifyPocketWrites({pocket,shell,c,b,C,restricted,dateKey,paired,httpCall,jsonHeaders,jsonBody,mark,shot});")
+          Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
+          PY
+          node --check "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           set +e
-          timeout --kill-after=10s 480s node frontend/scripts/ci-v15-lot02-photo.mjs
+          timeout --kill-after=10s 600s node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           test_rc=$?
           set -e
           "$DC_PYTHON" - <<'PY'
@@ -431,7 +443,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02ab-r0-synthetic
+          name: cpv2-02ab-r1-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
