@@ -12,11 +12,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Verify scope and test actual deterministic parser
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "89249d04f65257c5b9ff14698c3cf2fc0840aade"
+          git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
+          diff -u <(printf '%s\n' .github/workflows/cb06-read-policy.yml backend/services/bot/pocket_read_preview_cb06.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
           python -m unittest discover -s lab -p test_cb06_read_policy.py -v
