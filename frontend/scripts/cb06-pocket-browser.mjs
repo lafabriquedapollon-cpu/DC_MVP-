@@ -8,8 +8,9 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 const root=process.env.DC_LAB_ROOT, api=process.env.DC_API_ORIGIN, origin='http://127.0.0.1:5173';
 assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='1'&&root&&api.startsWith('http://127.0.0.1:'));
-const {token,themeOwnerToken}=JSON.parse(fs.readFileSync(0,'utf8'));
+const {token,themeOwnerToken,themeWorkstationCookie}=JSON.parse(fs.readFileSync(0,'utf8'));
 assert(typeof themeOwnerToken==='string'&&themeOwnerToken.length>20);
+assert(typeof themeWorkstationCookie==='string'&&themeWorkstationCookie.length>10);
 const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
 const engine=process.env.DC_BROWSER_ENGINE;
 assert(['chromium','webkit'].includes(engine));
@@ -100,7 +101,7 @@ async function verifyContrast(label) {
 }
 async function qualifyThemes(){
   const presets=[['elite','#003380'],['emerald','#059669'],['rose','#db2777'],['prestige','#3b82f6'],['ocean','#0284c7'],['graphite','#475569'],['dark','#4f46e5'],['high-contrast','#000000']];
-  const headers={Authorization:'Bearer '+themeOwnerToken,'Content-Type':'application/json'};
+  const headers={Authorization:'Bearer '+themeOwnerToken,Cookie:'dc_workstation='+themeWorkstationCookie,'Content-Type':'application/json'};
   const saved=await fetch(api+'/api/clinics/me',{headers});
   assert.equal(saved.status,200);const initial=await saved.json();
   const update=async(theme,primary)=>{
