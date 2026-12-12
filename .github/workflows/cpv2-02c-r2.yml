@@ -1,4 +1,4 @@
-name: CPV2-02C R5.1 - Actual Chrome zoom and converged Pocket document UX
+name: CPV2-02C R5.2 - Separate mobile FUE and native browser zoom
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -10,11 +10,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-integration:
-    name: HTTPS real browser (${{ matrix.target }})
+    name: HTTPS real browser (${{ matrix.scope }})
     strategy:
       fail-fast: false
       matrix:
-        scope: [ui-before]
+        scope: [mobile, native]
         target: [https]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "eaf45f1ab2f06c76fadc58b57f124acbc787624d"
+          test "$(git rev-parse HEAD^)" = "12ed033376826c0239ab8dcfeaafa8e509ff44ec"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           test "$(git diff --name-only 0896b9d73dde44d37dd2b59ecab51e73d8b2a0f1 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' | sort)"
           echo CPV2_02C_R2_SCOPE_EXACT_PASS
@@ -90,12 +90,12 @@ jobs:
       - name: Create fresh encrypted LAB and run actual FastAPI without external network
         shell: bash
         run: |
-          bash .github/scripts/cpv2-02c-r2-fue.sh
+          DC_R5_MODE=${{ matrix.scope }} bash .github/scripts/cpv2-02c-r2-fue.sh
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02c-r51-synthetic
+          name: cpv2-02c-r52-${{ matrix.scope }}-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
