@@ -59,6 +59,7 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
   const controller = useRef<AbortController | null>(null);
   const expiry = useRef<number | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultRef = useRef<HTMLElement>(null);
   const blockReason = !isOnline ? 'offline' : hidden ? 'hidden' : locked ? 'locked' : unavailable ? 'inactive' : !ready ? 'rights-pending' : !agenda && !patients ? 'no-grants' : null;
   const usable = blockReason === null;
 
@@ -137,45 +138,51 @@ export function BotView({ isOnline, agenda, patients, ready }: Props) {
   }
   const onSubmit = (e: FormEvent) => { e.preventDefault(); void submit(query); };
   const visible = usable && result && ((result.intent === 'AGENDA_READ' && agenda) || (result.intent === 'PATIENT_LOOKUP' && patients) || result.status === 'refused') ? result : null;
+  useEffect(() => {
+    if (!visible) return;
+    // Bring the fresh consultation into view without moving focus on unrelated renders.
+    const target = resultRef.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  }, [visible]);
   return (
     <section data-mobile-assistant data-cb06-state={busy ? 'loading' : !usable ? 'blocked' : visible?.status ?? 'ready'} data-cb06-block-reason={blockReason ?? undefined} aria-labelledby="cb06-title" className="box-border w-full max-w-full min-w-0 space-y-4 pb-8 pt-2 [overflow-wrap:anywhere]">
-      <header className="box-border min-w-0 max-w-full rounded-[26px] border border-glass-border bg-card p-4 sm:p-5 shadow-sm">
-        <div className="grid min-w-0 grid-cols-[48px_minmax(0,1fr)] items-center gap-3">
-          <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Bot size={25} aria-hidden="true" /></div>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-text-muted">Digital Crown Pocket</p>
-            <h1 id="cb06-title" className="text-2xl font-black tracking-tight text-text-main">Assistant</h1>
+      <header className="box-border min-w-0 max-w-full rounded-[22px] border border-glass-border bg-card p-4 shadow-sm">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Bot size={23} aria-hidden="true" /></div>
+          <div className="min-w-0 flex-1">
+            <h1 id="cb06-title" className="text-lg font-black tracking-tight text-text-main">Crown Bot</h1>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-muted"><ShieldCheck size={15} aria-hidden="true" /> Lecture seule</span>
           </div>
-          <span className="col-span-full justify-self-start inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-glass-border bg-background px-3 py-2 text-xs font-semibold text-text-main"><ShieldCheck size={15} aria-hidden="true" /> Lecture seule</span>
         </div>
-        <p className="mt-4 text-sm leading-relaxed text-text-main">Consultez votre agenda ou identifiez un dossier du cabinet. Aucun rendez-vous ni dossier n’est modifié.</p>
+        <p className="mt-3 text-sm leading-relaxed text-text-main">Votre agenda et vos dossiers, sans aucune modification.</p>
       </header>
-      <div className="box-border min-w-0 max-w-full rounded-[22px] border border-glass-border bg-card p-4 shadow-sm">
-        <h2 className="text-base font-bold text-text-main">Que souhaitez-vous consulter ?</h2>
-        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit("agenda aujourd'hui")} className={actionClass}><span className="flex min-w-0 items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda du jour</span></button>}
-          {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit('agenda demain')} className={actionClass}><span className="flex min-w-0 items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda de demain</span></button>}
-          {patients && <button type="button" disabled={!usable || busy} onClick={() => { clear(); setQuery('dossier '); inputRef.current?.focus(); }} className={actionClass}><span className="flex min-w-0 items-center gap-2"><Search size={18} className="shrink-0 text-primary" aria-hidden="true" /> Rechercher un dossier</span></button>}
-        </div>
-        <form onSubmit={onSubmit} className="mt-4 space-y-2">
-          <label htmlFor="cb06-query" className="text-sm font-semibold text-text-main">Votre demande</label>
-          <input ref={inputRef} id="cb06-query" value={query} onChange={e => { const value = e.target.value; clear(); setQuery(value); }} maxLength={160} disabled={!usable || busy} autoComplete="off" spellCheck={false} aria-describedby="cb06-help" placeholder={agenda ? 'Ex. : agenda demain' : 'Ex. : dossier 123'} className="box-border block w-full max-w-full min-w-0 min-h-[48px] rounded-xl border border-glass-border bg-background p-3 text-base text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50" />
-          <p id="cb06-help" className="text-xs leading-relaxed text-text-muted">Demandes guidées uniquement. Aucun historique conservé.</p>
-          <button type="submit" disabled={!usable || busy || !query.trim()} className="box-border flex min-h-[48px] min-w-[44px] w-full max-w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-bold text-on-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50">{busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />} {busy ? 'Consultation…' : 'Consulter'}</button>
-        </form>
-      </div>
       {!usable && <div className="flex items-start gap-3 rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main" role="status">{isOnline ? <LockKeyhole size={20} className="shrink-0" aria-hidden="true" /> : <WifiOff size={20} className="shrink-0" aria-hidden="true" />}<span>{!isOnline ? 'Hors ligne. Aucun résultat conservé ni demande mise en attente.' : hidden ? 'Consultation suspendue tant que Pocket est en arrière-plan.' : locked ? 'Session verrouillée ou expirée. Réouvrez Pocket.' : unavailable ? 'Assistant non activé dans ce cabinet.' : !ready ? 'Vérification des droits en cours ou indisponible.' : 'Aucune consultation autorisée.'}</span></div>}
-      <div aria-live="polite" aria-atomic="true">
+      <div aria-live="polite" aria-atomic="true" className={!message && !busy && !visible ? 'hidden' : undefined}>
         {message && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">{message}</p>}
         {busy && <p className="rounded-2xl border border-glass-border bg-card p-4 text-sm text-text-main">Lecture sécurisée en cours…</p>}
-        {visible && <article data-cb06-result className="rounded-[22px] border border-glass-border bg-card p-4 shadow-sm">
-          <div className="flex min-w-0 items-center justify-between gap-3"><h2 className="min-w-0 text-base font-bold text-text-main">{visible.agenda ? 'Résumé de l’agenda' : visible.patient ? 'Dossier identifié' : visible.status === 'refused' ? 'Demande non prise en charge' : 'Demande à préciser'}</h2><button type="button" aria-label="Effacer le résultat" onClick={clear} className="grid min-h-[48px] min-w-[48px] shrink-0 place-items-center rounded-xl border border-glass-border text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><X size={18} aria-hidden="true" /></button></div>
+        {visible && <article ref={resultRef} tabIndex={-1} aria-labelledby="cb06-result-title" data-cb06-result className="scroll-mt-4 rounded-[22px] border border-glass-border bg-card p-4 shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+          <div className="flex min-w-0 items-center justify-between gap-3"><h2 id="cb06-result-title" className="min-w-0 text-base font-bold text-text-main">{visible.agenda ? 'Résumé de l’agenda' : visible.patient ? 'Dossier identifié' : visible.status === 'refused' ? 'Demande non prise en charge' : 'Demande à préciser'}</h2><button type="button" aria-label="Effacer le résultat" onClick={clear} className="grid min-h-[48px] min-w-[48px] shrink-0 place-items-center rounded-xl border border-glass-border text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><X size={18} aria-hidden="true" /></button></div>
           {visible.agenda && <div className="mt-3 space-y-3"><p className="text-sm capitalize text-text-main">{dateLabel(visible.agenda.date)}</p><p className="text-3xl font-black tabular-nums text-text-main">{visible.agenda.total_appointments} <span className="text-base font-semibold">rendez-vous</span></p><dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">{Object.entries(visible.agenda.status_counts).map(([key, n]) => <div key={key} className="flex min-w-0 justify-between gap-2 rounded-xl bg-background p-3 text-sm text-text-main"><dt className="break-words">{labels[key]}</dt><dd className="font-bold tabular-nums">{n}</dd></div>)}</dl></div>}
           {visible.patient && <div className="mt-3 space-y-2 break-words text-text-main"><p className="text-xl font-bold">{visible.patient.prenom} {visible.patient.nom}</p><p className="text-sm">Dossier : {visible.patient.numero_dossier ?? 'Non renseigné'}</p></div>}
           {visible.status === 'clarification' && <p className="mt-3 text-sm text-text-main">{visible.intent === 'AGENDA_READ' ? 'Précisez aujourd’hui, demain ou une date AAAA-MM-JJ.' : 'Précisez un numéro de dossier unique.'}</p>}
           {visible.status === 'refused' && <p className="mt-3 text-sm text-text-main">Cette demande sort du périmètre de consultation. Aucun changement effectué.</p>}
           <p className="mt-4 border-t border-glass-border pt-3 text-xs text-text-muted">Résultat temporaire · Effacé après 30 secondes ou à la perte de connexion.</p>
         </article>}
+      </div>
+      <div className="box-border min-w-0 max-w-full rounded-[22px] border border-glass-border bg-card p-4 shadow-sm">
+        <h2 className="text-base font-bold text-text-main">Consultation rapide</h2>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit("agenda aujourd'hui")} className={actionClass}><span className="flex min-w-0 items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda du jour</span></button>}
+          {agenda && <button type="button" disabled={!usable || busy} onClick={() => void submit('agenda demain')} className={actionClass}><span className="flex min-w-0 items-center gap-2"><CalendarDays size={18} className="shrink-0 text-primary" aria-hidden="true" /> Agenda de demain</span></button>}
+          {patients && <button type="button" disabled={!usable || busy} onClick={() => { clear(); setQuery('dossier '); inputRef.current?.focus(); }} className={actionClass + ' col-span-full'}><span className="flex min-w-0 items-center gap-2"><Search size={18} className="shrink-0 text-primary" aria-hidden="true" /> Rechercher un dossier</span></button>}
+        </div>
+        <form onSubmit={onSubmit} className="mt-4 space-y-2">
+          <label htmlFor="cb06-query" className="text-sm font-semibold text-text-main">Votre demande</label>
+          <input ref={inputRef} id="cb06-query" value={query} onChange={e => { const value = e.target.value; clear(); setQuery(value); }} maxLength={160} disabled={!usable || busy} autoComplete="off" spellCheck={false} aria-describedby="cb06-help" placeholder={agenda ? 'Ex. : agenda demain' : 'Ex. : dossier 123'} className="box-border block w-full max-w-full min-w-0 min-h-[48px] rounded-xl border border-glass-border bg-background p-3 text-base text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50" />
+          <p id="cb06-help" className="text-xs leading-relaxed text-text-muted">Demandes guidées · Aucun historique</p>
+          <button type="submit" disabled={!usable || busy || !query.trim()} className="box-border flex min-h-[48px] min-w-[44px] w-full max-w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-bold text-on-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50">{busy ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />} {busy ? 'Consultation…' : 'Consulter'}</button>
+        </form>
       </div>
     </section>
   );

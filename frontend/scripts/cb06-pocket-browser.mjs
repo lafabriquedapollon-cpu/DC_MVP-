@@ -26,7 +26,7 @@ const shot=async(name)=>{await page.screenshot({path:path.join(evidence,name+'.p
 const shell=()=>page.locator('[data-mobile-assistant]');
 const route=()=>page.goto(origin+'/mobile/dashboard?tab=bot',{waitUntil:'domcontentloaded'});
 const visible=()=>shell().locator('[data-cb06-result]');
-async function layout(label){
+async function settled(){
   // Measure a settled layout, not a transient Framer Motion translation or stale
   // geometry during the browser's asynchronous viewport resize.
   await page.waitForFunction(()=> {
@@ -34,9 +34,12 @@ async function layout(label){
     const parent=el?.parentElement;
     if(!el||!parent)return false;
     const t=getComputedStyle(parent).transform;
-    return t==='none'||(new DOMMatrixReadOnly(t).isIdentity);
+    return Number(getComputedStyle(parent).opacity)>=0.99&&(t==='none'||(new DOMMatrixReadOnly(t).isIdentity));
   },{},{timeout:5000});
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(null)))));
+}
+async function layout(label){
+  await settled();
   const details=await shell().evaluate(el=>{
     const bounds=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right};};
     const rect=bounds(el), width=document.documentElement.clientWidth;
@@ -50,6 +53,12 @@ async function layout(label){
   console.log('CB06_LAYOUT '+JSON.stringify({label,...details}));
   if(!details.horizontal||!details.targets){await shot('layout-failed-'+label.replaceAll(' ','-'));assert.fail(label+': '+JSON.stringify(details));}
   mark(label,details);
+}
+async function resultVisible(label){
+  await settled();
+  const rect=await visible().locator('h2').boundingBox();
+  assert(rect&&rect.y>=0&&rect.y+rect.height<=await page.evaluate(()=>window.innerHeight)-90,label+' heading not in usable viewport');
+  mark('result visible '+label,{headingTop:rect.y,headingBottom:rect.y+rect.height});
 }
 try {
   const before=path.join(root,'before');fs.mkdirSync(before);
@@ -72,7 +81,7 @@ try {
   },{token,api});
   assert(paired);mark('actual ECDH paired device');
   await route();await shell().getByText('En cours de construction').waitFor({timeout:60000});
-  for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await shot('before-'+width);}
+  for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await settled();await shot('before-'+width);}
   await page.goto('about:blank');await stop();await start(path.resolve('frontend'));
   await page.setViewportSize({width:390,height:844});await route();await page.bringToFront();
   const agenda=shell().getByRole('button',{name:'Agenda du jour',exact:true});
@@ -90,7 +99,8 @@ try {
   const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/bot/workflows/preview');
   await agenda.click();const res=await response;assert.equal(res.status(),200);assert.deepEqual(Object.keys(await res.json()),['payload']);
   await visible().getByText('Résumé de l’agenda').waitFor();assert.match(await visible().innerText(),/4 rendez-vous/);mark('encrypted agenda real result');
-  for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await layout('layout result '+width);await shot('result-'+width);}
+  assert(await visible().evaluate(el=>el===document.activeElement),'fresh result focus');mark('agenda result receives focus');
+  for(const width of [320,390,430,768]){await page.setViewportSize({width,height:844});await layout('layout result '+width);await visible().evaluate(el=>el.scrollIntoView({block:'start',behavior:'auto'}));await resultVisible('agenda '+width);await shot('result-'+width);}
   await page.setViewportSize({width:390,height:844});
   await shell().getByRole('button',{name:'Effacer le résultat'}).click();assert.equal(await visible().count(),0);mark('manual clear');
   const input=shell().getByLabel('Votre demande');
@@ -98,6 +108,7 @@ try {
   assert(await input.evaluate(el=>el===document.activeElement));mark('guided patient focus');
   await input.fill('patient '+process.env.DC_SYNTH_PATIENT_ID);await shell().getByRole('button',{name:'Consulter',exact:true}).click();
   await visible().getByText('Dossier identifié').waitFor();assert.match(await visible().innerText(),/CB04-A/);mark('actual scoped patient identity');
+  assert(await visible().evaluate(el=>el===document.activeElement),'patient result focus');await resultVisible('patient 390');
   await shot('patient-390');
   await ctx.setOffline(true);
   await shell().getByText(/Hors ligne/).waitFor({timeout:15000});assert.equal(await visible().count(),0);
