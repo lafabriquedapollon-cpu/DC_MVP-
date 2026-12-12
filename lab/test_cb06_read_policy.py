@@ -2,7 +2,29 @@
 import unittest
 from datetime import date
 
-from backend.services.bot.pocket_read_preview_cb06 import preview_read_request
+# Load the actual pure source files without backend/__init__.py, which initializes
+# unrelated ORM imports. This is deliberately a source-only test, not runtime auth.
+import importlib.util
+import sys
+from pathlib import Path
+
+BOT = Path(__file__).resolve().parents[1] / "backend" / "services" / "bot"
+
+
+def load_actual_source(name, filename):
+    spec = importlib.util.spec_from_file_location(name, BOT / filename)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Cannot load source")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+load_actual_source("backend.services.bot.guided_nlu_cb02", "guided_nlu_cb02.py")
+preview_read_request = load_actual_source(
+    "backend.services.bot.pocket_read_preview_cb06", "pocket_read_preview_cb06.py"
+).preview_read_request
 
 
 class PocketReadPolicyTest(unittest.TestCase):
