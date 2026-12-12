@@ -14,8 +14,8 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   const save=sheet.getByRole('button',{name:'Enregistrer et prévisualiser'});
   await save.waitFor();
   await pocket.waitForFunction(()=>{const b=[...document.querySelectorAll('[data-cpv2-document-sheet] button')].find(x=>x.textContent==='Enregistrer et prévisualiser');return b&&!b.disabled;});
-  if(kind==='libre'){await sheet.getByLabel('Titre',{exact:true}).fill('CI-SYNTHETIC Document');await sheet.getByLabel('Contenu',{exact:true}).fill('Synthetic qualification only');}
-  if(kind==='ordonnance'){await sheet.getByLabel('Médicament 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Dosage').fill('TEST');await sheet.getByLabel('Forme').fill('TEST');await sheet.getByLabel('Posologie').fill('SYNTHETIC ONLY');}
+  if(kind==='libre'){await sheet.getByLabel('Titre',{exact:true}).fill('CI-SYNTHETIC Document');await sheet.getByRole('textbox',{name:'Contenu',exact:true}).fill('Synthetic qualification only');}
+  if(kind==='ordonnance'){await sheet.getByLabel('Médicament 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Dosage').fill('TEST');await sheet.getByLabel('Forme').fill('TEST');await sheet.getByRole('textbox',{name:'Posologie',exact:true}).fill('SYNTHETIC ONLY');}
   if(kind==='devis'||kind==='honoraires'){await sheet.getByLabel('Acte 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Montant MAD').fill('100');}
   await save.click();
   const preview=sheet.locator('[data-cpv2-preview-hash]');await preview.waitFor({timeout:30000});
@@ -23,9 +23,9 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   await sheet.getByRole('button',{name:label,exact:true}).click();
   await save.waitFor();
   await pocket.waitForFunction(()=>{const b=[...document.querySelectorAll('[data-cpv2-document-sheet] button')].find(x=>x.textContent==='Enregistrer et prévisualiser');return b&&!b.disabled;});
-  if(kind==='libre'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Titre',{exact:true}).inputValue()==='CI-SYNTHETIC Document');await sheet.getByLabel('Contenu',{exact:true}).fill('Synthetic qualification revision 2');}
-  if(kind==='certificat'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Nature').inputValue()==='Certificat de Présence');await sheet.getByLabel('Nature').selectOption('Certificat médical');await sheet.getByLabel('Contenu',{exact:true}).fill('SYNTHETIC ONLY revision 2');}
-  if(kind==='ordonnance'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Médicament 1').inputValue()==='SYNTHETIC ONLY');await sheet.getByLabel('Posologie').fill('SYNTHETIC ONLY revision 2');}
+  if(kind==='libre'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Titre',{exact:true}).inputValue()==='CI-SYNTHETIC Document'&&await sheet.getByRole('textbox',{name:'Contenu',exact:true}).inputValue()==='Synthetic qualification only');await sheet.getByRole('textbox',{name:'Contenu',exact:true}).fill('Synthetic qualification revision 2');}
+  if(kind==='certificat'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Nature').inputValue()==='Certificat de Présence');await sheet.getByLabel('Nature').selectOption('Certificat médical');await sheet.getByRole('textbox',{name:'Contenu',exact:true}).fill('SYNTHETIC ONLY revision 2');}
+  if(kind==='ordonnance'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Médicament 1').inputValue()==='SYNTHETIC ONLY');await sheet.getByRole('textbox',{name:'Posologie',exact:true}).fill('SYNTHETIC ONLY revision 2');}
   if(kind==='devis'||kind==='honoraires'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Montant MAD').inputValue()==='100');await sheet.getByLabel('Montant MAD').fill('120');}
   await save.click();await preview.waitFor({timeout:30000});
   check('CPV2 R2 '+kind+' updated revision 2',await preview.getByText('Aperçu exact · version 2',{exact:true}).count()===1);
