@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import { api } from '../../../services/api';
+
+type Review = {
+  capture: string; sha256: string; status: 'PENDING' | 'SYNTHETIC_REVIEWED';
+  clinical_enabled: false; server_confirmed: false; challenge?: string; byte_size?: number;
+};
+const valid = (r: Review) => r.clinical_enabled === false && r.server_confirmed === false &&
+  /^[0-9a-f]{32}$/.test(r.capture) && /^[0-9a-f]{64}$/.test(r.sha256);
+const dateISO = (v: string) => {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(v);
+  if (!m) return '';
+  const iso = m[3] + '-' + m[2] + '-' + m[1];
+  const d = new Date(iso + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0,10) === iso ? iso : '';
+};
+
+type SelectedPatient = {id: number; numero_dossier: string; date_naissance: string; nom: string; prenom: string};
+export function ImagingAcquisitionProductReviewV15({ patient }: {patient: SelectedPatient}) {
+  const patientId = patient.id;
+  const expectedDate = patient.date_naissance.slice(0,10);
+  const displayDate = expectedDate.split('-').reverse().join('/');
+  const route = '/imaging/acquisition/synthetic-review/' + patientId;
+  const [row, setRow] = useState<Review | null>(null);
+  const [preview, setPreview] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [number, setNumber] = useState('');
+  const [birth, setBirth] = useState('');
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [generation, setGeneration] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let url = '';
+    let current = true;
+    setRow(null); setPreview(''); setLoaded(false); setChecked(false); setNumber(''); setBirth(''); setError('');
+    void (async () => {
+      try {
+        const {data} = await api.get<Review>(route, {signal: controller.signal});
+        if (!current || !valid(data)) return;
+        setVisible(true); setRow(data);
+        if (data.status === 'SYNTHETIC_REVIEWED') return;
+        if (data.status !== 'PENDING' || !data.challenge || !data.byte_size) throw Error('review');
+        const result = await api.get<Blob>(route + '/preview', {signal: controller.signal,
+          responseType: 'blob', headers: {'X-DC-Review-Challenge': data.challenge}});
+        if (result.data.type !== 'image/png' || result.data.size !== data.byte_size) throw Error('preview');
+        const hash = await crypto.subtle.digest('SHA-256', await result.data.arrayBuffer());
+        const hex = Array.from(new Uint8Array(hash), v => v.toString(16).padStart(2,'0')).join('');
+        if (hex !== data.sha256) throw Error('integrity');
+        if (!current) return;
+        url = URL.createObjectURL(result.data); setPreview(url);
+      } catch {
+        if (current) setError('Revue indisponible. Aucun rattachement confirmé.');
+      }
+    })();
+    return () => {current = false; controller.abort(); if (url) URL.revokeObjectURL(url);};
+  }, [route, generation]);
+
+  if (!visible) return null;
+  const ready = row?.status === 'PENDING' && !!preview && loaded && number === patient.numero_dossier && dateISO(birth) === expectedDate && checked && !busy && !error;
+  const confirm = async () => {
+    if (!ready || !row?.challenge) return;
+    setBusy(true); setError('');
+    try {
+      const {data} = await api.post<Review>(route, {challenge: row.challenge, capture: row.capture,
+        sha256: row.sha256, numero_dossier: number, date_naissance: dateISO(birth), confirmed: true});
+      if (!valid(data) || data.status !== 'SYNTHETIC_REVIEWED' || data.capture !== row.capture || data.sha256 !== row.sha256) throw Error('receipt');
+      if (preview) URL.revokeObjectURL(preview);
+      setPreview(''); setLoaded(false); setChecked(false); setNumber(''); setBirth(''); setRow(data);
+    } catch {setError('Confirmation non obtenue. Actualisez avant toute nouvelle tentative.');}
+    finally {setBusy(false);}
+  };
+  return <section data-b06-review aria-label="Revue acquisition synthétique" className="min-w-0 space-y-3 rounded-xl border border-border-main bg-card p-3 text-text-main">
+    <h2 className="text-lg font-bold">{row?.status === 'SYNTHETIC_REVIEWED' ? 'Revue synthétique terminée' : 'Capture en attente de vérification'}</h2>
+    <p className="text-sm text-text-muted">Démonstration isolée. Aucun rattachement clinique ni accusé serveur clinique.</p>
+    {row?.status === 'SYNTHETIC_REVIEWED' ? <p role="status" className="text-sm font-semibold text-success">Revue synthétique enregistrée. Acquisition clinique non autorisée.</p> :
+    <>
+      <h3 className="font-semibold">1. Contrôler l’image</h3>
+      {preview && <div className="rounded-xl border border-border-main bg-background p-3"><img src={preview} alt="Capture de test non attribuée" onLoad={()=>setLoaded(true)} onError={()=>{setLoaded(false);setError('Aperçu invalide.');}} className="mx-auto max-h-64 w-full object-contain rounded-lg"/></div>}
+      <p className="text-sm text-text-muted">Vérifiez l’image avant toute revue.</p>
+      <h3 className="font-semibold">2. Vérifier l’identité du patient sélectionné</h3>
+      <div className="rounded-xl border border-border-main bg-background p-3"><p className="font-semibold">{patient.prenom} {patient.nom}</p><p className="text-sm text-text-muted">Dossier : {patient.numero_dossier} — Naissance : {displayDate}</p></div>
+      <p className="text-sm text-text-muted">Ressaisissez les deux identifiants pour éviter une erreur d’attribution.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm">Numéro de dossier<input className="mt-1 w-full min-h-11 rounded-lg border border-border-main bg-background p-2" value={number} maxLength={20} onChange={e=>setNumber(e.target.value)} /></label>
+        <label className="text-sm">Date de naissance (JJ/MM/AAAA)<input className="mt-1 w-full min-h-11 rounded-lg border border-border-main bg-background p-2" value={birth} maxLength={10} placeholder="JJ/MM/AAAA" inputMode="numeric" onChange={e=>{const v=e.target.value.replace(/\D/g,'').slice(0,8);setBirth(v.replace(/^(\d{2})(\d)/,'$1/$2').replace(/^(\d{2}\/\d{2})(\d)/,'$1/$2'));}} /></label>
+      </div>
+      <label className="flex items-start gap-2 rounded-xl border border-border-main bg-background p-3 text-sm"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>Je confirme les deux identifiants et la capture synthétique affichée.</label>
+      <button type="button" disabled={!ready} onClick={()=>void confirm()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Confirmer la revue synthétique</button>
+    </>}
+    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+    <button type="button" disabled={busy} onClick={()=>setGeneration(v=>v+1)} className="min-h-11 rounded-lg border border-border-main px-3 text-sm">Actualiser la revue</button>
+  </section>;
+}

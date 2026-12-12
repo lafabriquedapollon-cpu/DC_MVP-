@@ -736,6 +736,9 @@ if _IMPORT_BOOT_POLICY in (DEV_BOOTSTRAP, REHEARSAL_MIGRATION_ONLY):
     from backend.routers import imaging_acquisition_b06
     if imaging_acquisition_b06.development_allowed():
         app.include_router(imaging_acquisition_b06.router, prefix="/api/imaging/acquisition", tags=["B06 development denial"])
+        from backend.routers import imaging_acquisition_review_rebuild
+        if imaging_acquisition_review_rebuild.allowed():
+            app.include_router(imaging_acquisition_review_rebuild.router, prefix="/api/imaging/acquisition", tags=["B06 synthetic review"])
 # LOT07 B10: public empty shell only; data enters via isolated MessagePort.
 from backend.routers import ortho_presenter_sandbox
 app.include_router(ortho_presenter_sandbox.router, prefix="/api/ortho", tags=["Opaque Patient Presenter"])

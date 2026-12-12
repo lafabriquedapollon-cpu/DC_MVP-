@@ -38,6 +38,11 @@ def serve():
     import uvicorn
     urls = {int(k): v for k, v in json.loads(os.environ.pop("DC_G4_WRITER_URLS")).items()}
     bindings = None
+    if os.getenv("DC_B06_REVIEW_REHEARSAL") == "1":
+        from backend.services.imaging_acquisition_review_rebuild import ReviewQueue
+        queue = ReviewQueue(os.environ["DC_B06_ROOT"], *json.loads(os.environ["DC_B06_SCOPE"]))
+        queue._read()  # no automatic reseed on restart
+        app.state.b06_review_queue = queue
     if os.getenv("DC_G4_BIND") == "1":
         bindings = ProfileWriterBindings(urls)
         app.state.g4_profile_writers = bindings
@@ -80,7 +85,7 @@ def provision(admin, url, password):
                                 nom_complet="G4 Synthetic", approval_status=models.ApprovalStatus.APPROVED.value)
             db.add(owner); db.flush()
             owners.append(owner.id)
-            p = models.Patient(employer_id=owner.id, nom="CI-SYNTHETIC", prenom="Fixture",
+            p = models.Patient(employer_id=owner.id, numero_dossier="B06-TEST-"+label, nom="CI-SYNTHETIC", prenom="Fixture",
                                date_naissance=datetime(2000,1,1), sexe="F")
             db.add(p); db.flush(); patients.append(p.id)
             db.add(models.DossierClinique(patient_id=p.id))
@@ -164,6 +169,12 @@ def run(root, port, admin_pw):
                DC_G4_WRITER_URLS=json.dumps({k:v.render_as_string(hide_password=False) for k,v in urls.items()}),
                DC_SYNTH_PASSWORD=password)
     env["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(env["DATABASE_URL"])
+    from backend.services.imaging_acquisition_review_rebuild import ReviewQueue
+    os.environ["DC_B06_REVIEW_REHEARSAL"] = "1"
+    scope = (owners[0], patients[0], owners[0])
+    queue = ReviewQueue(root, *scope)
+    queue.seed()
+    env.update(DC_B06_REVIEW_REHEARSAL="1", DC_B06_ROOT=str(root), DC_B06_SCOPE=json.dumps(scope))
     def child(bind=True):
         child_env = dict(env,DC_G4_BIND="1" if bind else "0")
         log = (root/"api.log").open("wb")
@@ -268,12 +279,53 @@ def run(root, port, admin_pw):
             check("NO_BINDING_NO_FALLBACK",get(a,pa).status_code==503 and upload(a,pa,green).status_code==503 and snapshot()==before)
             stop(proc);proc=child()
             check("RESTART_PERSISTENCE",get(a,pa).content==old.content and get(b,pb).content==other.content)
+            # B06: actual IAM and persistent synthetic queue, no clinical grant.
+            review_path = f"/api/imaging/acquisition/synthetic-review/{pa}"
+            check("B06_ANON", anon.get(review_path).status_code == 401)
+            check("B06_RBAC", r.get(review_path).status_code == 403)
+            check("B06_TENANT", b.get(review_path).status_code == 403)
+            pending = a.get(review_path)
+            check("B06_PENDING", pending.status_code == 200 and pending.json()["status"] == "PENDING")
+            p = pending.json()
+            check("B06_NO_CLINICAL", p["clinical_enabled"] is False and p["server_confirmed"] is False)
+            preview_path = review_path + "/preview"
+            check("B06_BAD_CHALLENGE", a.get(preview_path, headers={"X-DC-Review-Challenge": "0"*64}).status_code == 409)
+            early = dict(challenge=p["challenge"], capture=p["capture"], sha256=p["sha256"], numero_dossier="B06-TEST-a", date_naissance="2000-01-01", confirmed=True)
+            check("B06_NO_PREVIEW_NO_REVIEW", a.post(review_path,json=early).status_code == 503)
+            preview = a.get(preview_path, headers={"X-DC-Review-Challenge": p["challenge"]})
+            import hashlib
+            check("B06_BYTES", preview.status_code == 200 and hashlib.sha256(preview.content).hexdigest() == p["sha256"])
+            bad = dict(challenge=p["challenge"], capture=p["capture"], sha256=p["sha256"], numero_dossier="WRONG", date_naissance="2000-01-01", confirmed=True)
+            check("B06_WRONG_ID", a.post(review_path,json=bad).status_code == 409)
+            check("B06_NO_CHECK", a.post(review_path,json={**early,"confirmed":False}).status_code == 409)
+            check("B06_WRONG_HASH", a.post(review_path,json={**early,"sha256":"0"*64}).status_code == 503)
+            check("B06_FORBIDDEN_CONTEXT", a.post(review_path,json={**early,"tenant":owners[0]}).status_code == 422)
+            check("B06_NO_ASSET_WRITE", snapshot() == before)
             # Real built Desktop editor, independent browser login/enrollment and crop.
             browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_G4_PATIENT=str(pa),
                              DC_G4_FOREIGN_PATIENT=str(pb),DC_G4_ROOT=str(root))
             vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","preview","--outDir","dist-rehearsal","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=browser_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)
             check("DESKTOP_HTTP_READBACK",get(a,pa).status_code==200 and get(a,pa).content!=old.content and get(b,pb).content==other.content)
+            after_review = a.get(review_path)
+            check("B06_REVIEW_READBACK", after_review.status_code == 200 and after_review.json()["status"] == "SYNTHETIC_REVIEWED" and after_review.json()["server_confirmed"] is False)
+            check("B06_REPLAY", a.post(review_path,json={**bad,"numero_dossier":"B06-TEST-a"}).status_code == 503)
+            check("B06_ENCRYPTED_QUEUE", (root/"b06-review.bin").read_bytes().startswith(b"DCM1") and b"SYNTHETIC_REVIEW_ONLY" not in (root/"b06-review.bin").read_bytes())
+            stop(proc);proc=child()
+            check("B06_RESTART", a.get(review_path).json() == after_review.json())
+            check("B06_RESTART_PREVIEW_DENIED", a.get(preview_path,headers={"X-DC-Review-Challenge":p["challenge"]}).status_code == 409)
+            stop(proc);proc=None
+            encrypted=(root/"b06-review.bin").read_bytes()
+            from backend.services.clinical_asset_storage import _atomic_write
+            try:
+                _atomic_write(root/"b06-review.bin",encrypted[:-1]+bytes([encrypted[-1]^1]))
+                try:queue._read()
+                except Exception:check("B06_TAMPER_REFUSED",True)
+                else:raise RuntimeError("G4_RUNTIME_B06_TAMPER_ACCEPTED")
+            finally:_atomic_write(root/"b06-review.bin",encrypted)
+            proc=child()
+            check("B06_RESTORE_READBACK",a.get(review_path).json()==after_review.json())
+            print("B06_SYNTHETIC_REVIEW_ONLY_PASS clinical=false server_confirmed=false",flush=True)
             check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
             # Canonical logout contract: HTTP 204, not 200. Test persistence
             # independently of cookie clearing and the process-local blacklist.
