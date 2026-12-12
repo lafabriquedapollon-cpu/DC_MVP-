@@ -27,15 +27,29 @@ const shell=()=>page.locator('[data-mobile-assistant]');
 const route=()=>page.goto(origin+'/mobile/dashboard?tab=bot',{waitUntil:'domcontentloaded'});
 const visible=()=>shell().locator('[data-cb06-result]');
 async function layout(label){
+  // Measure a settled layout, not a transient Framer Motion translation or stale
+  // geometry during the browser's asynchronous viewport resize.
+  await page.waitForFunction(()=> {
+    const el=document.querySelector('[data-mobile-assistant]');
+    const parent=el?.parentElement;
+    if(!el||!parent)return false;
+    const t=getComputedStyle(parent).transform;
+    return t==='none'||(new DOMMatrixReadOnly(t).isIdentity);
+  },{},{timeout:5000});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(null)))));
   const details=await shell().evaluate(el=>{
-    const buttons=[...el.querySelectorAll('button:not(:disabled)')];
-    const rect=el.getBoundingClientRect();
-    const width=document.documentElement.clientWidth;
-    return {horizontal:el.scrollWidth<=el.clientWidth+2&&rect.right<=width+2,
-      targets:buttons.every(b=>b.getBoundingClientRect().height>=44&&b.getBoundingClientRect().width>=44),
-      buttons:buttons.length};
+    const bounds=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right};};
+    const rect=bounds(el), width=document.documentElement.clientWidth;
+    const buttons=[...el.querySelectorAll('button:not(:disabled)')].map((b,i)=>({index:i,...bounds(b),minHeight:getComputedStyle(b).minHeight,minWidth:getComputedStyle(b).minWidth}));
+    const outside=[...el.querySelectorAll('*')].filter(n=>n instanceof HTMLElement && n.getBoundingClientRect().width>0 && n.getBoundingClientRect().right>width+2).slice(0,10).map(n=>({tag:n.tagName,...bounds(n)}));
+    return {horizontal:el.scrollWidth<=el.clientWidth+2&&rect.right<=width+2&&rect.x>=-2,
+      targets:buttons.every(b=>b.height>=44&&b.width>=44),width,innerWidth:window.innerWidth,
+      rect,scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,buttons,outside,
+      parentTransform:getComputedStyle(el.parentElement).transform};
   });
-  assert(details.horizontal&&details.targets,label);mark(label,details);
+  console.log('CB06_LAYOUT '+JSON.stringify({label,...details}));
+  if(!details.horizontal||!details.targets){await shot('layout-failed-'+label.replaceAll(' ','-'));assert.fail(label+': '+JSON.stringify(details));}
+  mark(label,details);
 }
 try {
   const before=path.join(root,'before');fs.mkdirSync(before);
