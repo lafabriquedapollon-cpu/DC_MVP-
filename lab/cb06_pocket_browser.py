@@ -9,7 +9,8 @@ BASE="27211019f60419817d02432702cacff05ca0e99d"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert {n for _,n in socket.if_nameindex()}=={"lo","dc-lab0","dc-lab1"}
-assert subprocess.check_output(["ip","-4","route","show","default"],text=True).strip()=="default via 192.0.2.2 dev dc-lab0"
+routes=json.loads(subprocess.check_output(["ip","-j","-4","route","show","default"]))
+assert len(routes)==1 and routes[0].get("gateway")=="192.0.2.2" and routes[0].get("dev")=="dc-lab0",routes
 assert not subprocess.check_output(["ip","-6","route","show","default"],text=True).strip()
 assert Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()=="0"
 # Reserved TEST-NET target. Immediate kernel refusal required, not a timeout:
@@ -21,7 +22,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
     assert rc in (errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EACCES,errno.EPERM),rc
 print("CB06_EGRESS_REJECTED_NATIVE_ROUTE",flush=True)
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py","lab/cb06_network.sh"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
