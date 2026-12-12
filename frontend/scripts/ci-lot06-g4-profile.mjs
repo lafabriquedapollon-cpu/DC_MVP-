@@ -17,6 +17,15 @@ try{
  const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await ctx.route('**/*',r=>[origin,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
  const page=await ctx.newPage();
+ // Bounded synthetic diagnostics: no query strings, bodies, cookies, tokens or external URLs.
+ const classify=req=>{
+   const u=new URL(req.url());
+   if(![origin,api].includes(u.origin))return 'EXTERNAL_BLOCKED';
+   if(!/^\/api\/[a-zA-Z0-9_./-]+$/.test(u.pathname))return 'OTHER_LOCAL';
+   return u.pathname.replace(/\/\d+(?=\/|$)/g,'/:id');
+ };
+ page.on('requestfailed',req=>console.log('B06_UX_REQUEST_FAILED',req.method(),classify(req),req.failure()?.errorText?.match(/^net::ERR_[A-Z_]+$/)?.[0]||'FAILED'));
+ page.on('response',res=>{if(res.status()>=400)console.log('B06_UX_HTTP_ERROR',res.request().method(),classify(res.request()),res.status());});
  await page.goto(origin+'/login');
  await page.locator('input[type=email]').fill('g4-a@example.com');
  await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
@@ -46,7 +55,16 @@ try{
  const image=review.getByRole('img',{name:'Capture de test non attribuée'});await image.waitFor({timeout:15000});
  await page.waitForFunction(()=>{const e=document.querySelector('[data-b06-review] img');return e&&e.complete&&e.naturalWidth>0;});
  const confirm=review.getByRole('button',{name:'Confirmer la revue synthétique'});assert(await confirm.isDisabled());
+ const panelFits=()=>review.evaluate(e=>e.scrollWidth<=e.clientWidth+2&&Array.from(e.querySelectorAll('input,button')).every(x=>x.getBoundingClientRect().width<=e.clientWidth+2));
+ assert(await panelFits(),'B06 panel desktop overflow');
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-before.png')});
+ await page.setViewportSize({width:768,height:900});
+ await page.waitForFunction(()=>innerWidth===768);
+ assert(await panelFits(),'B06 panel 768 overflow');
+ if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-768.png')});}
+ await page.setViewportSize({width:1440,height:900});
+ await page.waitForFunction(()=>innerWidth===1440);
+ console.log('B06_UX_REFLOW_1440_768_PASS');
  await review.getByLabel('Numéro de dossier').fill('B06-TEST-a');
  await review.getByLabel('Date de naissance (JJ/MM/AAAA)').fill('01012000');
  await review.getByRole('checkbox').check();assert(await confirm.isEnabled());
@@ -60,6 +78,7 @@ try{
  const refused=page.waitForResponse(isTransfer);await transfer.click();assert.equal((await refused).status(),503);
  await review.getByRole('alert').filter({hasText:'Stockage synthétique non confirmé'}).waitFor();
  assert.equal(await review.locator('[data-b06-transfer-receipt]').count(),0);
+ if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-media-refused.png')});
  fs.writeFileSync(path.join(root,'b06-ui-transfer-refused'),'refused',{flag:'wx'});
  // The parent verifies rollback in real PG, then restores only its test fault.
  const deadline=Date.now()+45000;
@@ -70,6 +89,8 @@ try{
  assert.equal(receipt.capture,result.capture);assert.equal(receipt.sha256,result.sha256);
  assert.equal(receipt.server_confirmed,false);assert.equal(receipt.clinical_enabled,false);
  await review.locator('[data-b06-transfer-receipt]').waitFor();
+ assert.equal(await review.getByRole('alert').count(),0,'B06 stale local error after successful retry');
+ console.log('B06_UX_LOCAL_ERROR_CLEARED_PASS');
  const retry=await ctx.request.post(api+'/api/imaging/acquisition/synthetic-review/'+patient+'/transfer',{headers,data:{capture:receipt.capture,sha256:receipt.sha256}});
  assert.equal(retry.status(),200);assert.deepEqual(await retry.json(),receipt);
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-media-after.png')});

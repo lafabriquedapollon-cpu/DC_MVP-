@@ -79,7 +79,12 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
     if (busy || row?.status !== 'SYNTHETIC_REVIEWED' || receipt) return;
     setBusy(true); setError('');
     try {
-      const {data} = await api.post<TransferReceipt>(route + '/transfer', {capture: row.capture, sha256: row.sha256});
+      // A known 503 is handled in this panel, not by the generic server-error toast.
+      // Keep every other status, including authentication and licence failures, on the normal API path.
+      const response = await api.post<TransferReceipt>(route + '/transfer', {capture: row.capture, sha256: row.sha256},
+        {validateStatus: status => (status >= 200 && status < 300) || status === 503});
+      if (response.status !== 200) throw Error('transfer-unavailable');
+      const {data} = response;
       if (data.status !== 'SYNTHETIC_MEDIA_STORED' || data.clinical_enabled !== false || data.server_confirmed !== false ||
           !Number.isSafeInteger(data.asset_id) || data.asset_id <= 0 || data.capture !== row.capture || data.sha256 !== row.sha256) throw Error('receipt');
       setReceipt(data);
@@ -95,20 +100,26 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
       <button type="button" disabled={busy} onClick={()=>void transfer()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Stocker dans Media Core (test)</button>}
     </> :
     <>
+      <div data-b06-review-grid className="grid min-w-0 gap-4 xl:grid-cols-2">
+      <div className="min-w-0 space-y-2">
       <h3 className="font-semibold">1. Contrôler l’image</h3>
-      {preview && <div className="rounded-xl border border-border-main bg-background p-3"><img src={preview} alt="Capture de test non attribuée" onLoad={()=>setLoaded(true)} onError={()=>{setLoaded(false);setError('Aperçu invalide.');}} className="mx-auto max-h-64 w-full object-contain rounded-lg"/></div>}
+      {preview && <div className="rounded-xl border border-border-main bg-background p-3"><img src={preview} alt="Capture de test non attribuée" onLoad={()=>setLoaded(true)} onError={()=>{setLoaded(false);setError('Aperçu invalide.');}} className="mx-auto max-h-48 w-full rounded-lg object-contain sm:max-h-56"/></div>}
       <p className="text-sm text-text-muted">Vérifiez l’image avant toute revue.</p>
+      </div>
+      <div className="min-w-0 space-y-3">
       <h3 className="font-semibold">2. Vérifier l’identité du patient sélectionné</h3>
-      <div className="rounded-xl border border-border-main bg-background p-3"><p className="font-semibold">{patient.prenom} {patient.nom}</p><p className="text-sm text-text-muted">Dossier : {patient.numero_dossier} — Naissance : {displayDate}</p></div>
+      <div className="rounded-xl border border-border-main bg-background p-3"><p className="break-words font-semibold">{patient.prenom} {patient.nom}</p><p className="break-words text-sm text-text-muted">Dossier : {patient.numero_dossier} — Naissance : {displayDate}</p></div>
       <p className="text-sm text-text-muted">Ressaisissez les deux identifiants pour éviter une erreur d’attribution.</p>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
         <label className="text-sm">Numéro de dossier<input className="mt-1 w-full min-h-11 rounded-lg border border-border-main bg-background p-2" value={number} maxLength={20} onChange={e=>setNumber(e.target.value)} /></label>
         <label className="text-sm">Date de naissance (JJ/MM/AAAA)<input className="mt-1 w-full min-h-11 rounded-lg border border-border-main bg-background p-2" value={birth} maxLength={10} placeholder="JJ/MM/AAAA" inputMode="numeric" onChange={e=>{const v=e.target.value.replace(/\D/g,'').slice(0,8);setBirth(v.replace(/^(\d{2})(\d)/,'$1/$2').replace(/^(\d{2}\/\d{2})(\d)/,'$1/$2'));}} /></label>
       </div>
       <label className="flex items-start gap-2 rounded-xl border border-border-main bg-background p-3 text-sm"><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>Je confirme les deux identifiants et la capture synthétique affichée.</label>
-      <button type="button" disabled={!ready} onClick={()=>void confirm()} className="min-h-11 rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Confirmer la revue synthétique</button>
+      <button type="button" disabled={!ready} onClick={()=>void confirm()} className="min-h-11 w-full rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">Confirmer la revue synthétique</button>
+      </div>
+      </div>
     </>}
-    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+    {error && <p role="alert" className="rounded-lg border border-border-main bg-background p-3 text-sm font-medium text-danger">{error}</p>}
     <button type="button" disabled={busy} onClick={()=>setGeneration(v=>v+1)} className="min-h-11 rounded-lg border border-border-main px-3 text-sm">Actualiser la revue</button>
   </section>;
 }
