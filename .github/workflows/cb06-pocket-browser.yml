@@ -1,7 +1,7 @@
 name: CB06 J3 paired Pocket browser BEFORE AFTER
 on:
   push:
-    branches: [qualification/cb06-readonly-20261212]
+    branches: [qualification/cb06-readonly-20261212, main]
     paths:
       - 'frontend/src/features/mobile/Dashboard/views/BotView.tsx'
       - 'frontend/src/features/mobile/Dashboard/MobileDashboard.tsx'
@@ -59,8 +59,8 @@ jobs:
       - name: Check exact base and syntax
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "27211019f60419817d02432702cacff05ca0e99d" HEAD
-          diff -u <(printf '%s\n' .github/workflows/cb06-pocket-browser.yml frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_network.sh lab/cb06_pocket_browser.py) <(git diff --name-only 27211019f60419817d02432702cacff05ca0e99d HEAD)
+          git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
+          diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml .github/workflows/cb06-pocket-browser.yml .github/workflows/cb06-read-policy.yml backend/routers/__init__.py backend/routers/mobile_bot_cb06.py backend/services/bot/pocket_read_preview_cb06.py frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_mobile_http.py lab/cb06_network.sh lab/cb06_pocket_browser.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
           python -m py_compile lab/cb06_pocket_browser.py
       - name: Native dependencies
         run: |

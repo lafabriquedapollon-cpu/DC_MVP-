@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
-BASE="27211019f60419817d02432702cacff05ca0e99d"
+BASE="89249d04f65257c5b9ff14698c3cf2fc0840aade"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert {n for _,n in socket.if_nameindex()}=={"lo","dc-lab0","dc-lab1"}
@@ -22,7 +22,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
     assert rc in (errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EACCES,errno.EPERM),rc
 print("CB06_EGRESS_REJECTED_NATIVE_ROUTE",flush=True)
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py","lab/cb06_network.sh","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
