@@ -345,11 +345,13 @@ jobs:
           export DC_G4_BROWSER="$RUNNER_TEMP/g4-browser"
           mkdir -p "$DC_G4_BROWSER"
           npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          export PLAYWRIGHT_BROWSERS_PATH="$DC_G4_BROWSER/browsers"
           "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
+          node -e 'const fs=require("node:fs");const {chromium}=require(process.env.DC_G4_BROWSER+"/node_modules/playwright-core");const p=chromium.executablePath();fs.accessSync(p,fs.constants.X_OK);console.log("B06_PINNED_CHROMIUM_EXECUTABLE_PASS");'
           export DC_G4_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           node --check frontend/scripts/ci-lot06-g4-profile.mjs
-          env -i PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$RUNNER_TEMP" DC_G4_BROWSER="$DC_G4_BROWSER" DC_G4_CHROME="$DC_G4_CHROME" DC_EVIDENCE="$DC_EVIDENCE" python -B -m scripts.ci_lot06_g4_runtime
+          env -i PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$RUNNER_TEMP" DC_G4_BROWSER="$DC_G4_BROWSER" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" DC_G4_CHROME="$DC_G4_CHROME" DC_EVIDENCE="$DC_EVIDENCE" python -B -m scripts.ci_lot06_g4_runtime
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
