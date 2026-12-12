@@ -1,4 +1,4 @@
-name: CPV2-02A-B R1.1 - Pocket writes readiness
+name: CPV2-02A-B R1.2 - Reuse actual browser sessions
 on:
   push:
     branches: [qualification/cpv2-02ab-20261212]
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "5842e75b3ad57318e17852fa50b6159affc8a5c7"
+          test "$(git rev-parse HEAD^)" = "82239ac267e12b34a8e46bfc1547043c6b7ab5e9"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
           echo CPV2_02AB_SCOPE_EXACT_PASS
       - uses: actions/setup-python@v5
@@ -372,7 +372,13 @@ jobs:
           anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});"
           assert source.count(anchor)==1
           module=Path('frontend/scripts/ci-cpv2-02ab-writes.mjs').resolve().as_uri()
-          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  await qualifyPocketWrites({pocket,shell,c,b,C,restricted,dateKey,paired,httpCall,jsonHeaders,jsonBody,mark,shot});")
+          owner_anchor=" let pocket;const pocketResponses=[];"
+          restricted_anchor="  mark('Pocket restricted real browser ECDH claim');"
+          assert source.count(owner_anchor)==1 and source.count(restricted_anchor)==1
+          source=source.replace(owner_anchor,owner_anchor+"\n let verifyRestrictedWrite;")
+          source=source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});")
+          source=source.replace(restricted_anchor,restricted_anchor+"\n  stage='cpv2-r1-restricted-write';\n  assert.equal(typeof verifyRestrictedWrite,'function');\n  await verifyRestrictedWrite(await claim);")
+          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
           Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
           PY
           node --check "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
@@ -443,7 +449,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02ab-r1-1-synthetic
+          name: cpv2-02ab-r1-2-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3

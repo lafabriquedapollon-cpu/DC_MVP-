@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 
 // Runs inside the existing authenticated Pocket browser FUE. No alternate app,
 // credentials injection, mock endpoints or patient data outside the synthetic DB.
-export async function qualifyPocketWrites({pocket, shell, c, b, C, restricted, dateKey, paired, httpCall, jsonHeaders, jsonBody, mark, shot}) {
+export async function qualifyPocketWrites({pocket, shell, c, b, C, dateKey, httpCall, jsonHeaders, jsonBody, mark, shot}) {
  const fixture={nom:'CPV2-SYNTHETIC',prenom:'Pocketwrite',date_naissance:'2001-02-03',sexe:'M'};
  const day=new Date(dateKey+'T12:00:00Z');day.setUTCDate(day.getUTCDate()+7);
  const date=day.toISOString().slice(0,10);
@@ -89,17 +89,23 @@ export async function qualifyPocketWrites({pocket, shell, c, b, C, restricted, d
  ].join('\n'),String(created.id),String(appt.id),String(c.employer_id),date],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
  const before=audit();mark('CPV2 R1 independent SQLCipher identity date practitioner and audit');
  const body={patient_id:created.id,patient_name:'Pocketwrite CPV2-SYNTHETIC',datetime_start:date+'T14:00:00',duration_minutes:30,motif:'Consultation',scheduling_type:'EXACT_TIME'};
- const owner=await paired('CPV2 R1 owner API',C,c.employer_id);
- let denied;
- try{
-  denied=await paired('CPV2 R1 restricted API',C,restricted.id);
-  await httpCall('CPV2 R1 duplicate patient refused','/api/mobile/patients',{method:'POST',headers:jsonHeaders(owner),body:jsonBody(fixture),status:409});
-  await httpCall('CPV2 R1 overlapping appointment refused','/api/mobile/appointments',{method:'POST',headers:jsonHeaders(owner),body:jsonBody(body),status:409});
-  await httpCall('CPV2 R1 cross-tenant appointment refused','/api/mobile/appointments',{method:'POST',headers:jsonHeaders(owner),body:jsonBody({...body,patient_id:b.id}),status:403});
+ // Reuse the exact bearer from the actual successful browser mutation.
+ // Never print the bearer, response body or headers.
+ const authorization=await ar.request().headerValue('authorization');
+ assert(typeof authorization==='string'&&authorization.startsWith('Bearer '),'real Pocket mutation bearer missing');
+ const owner={Authorization:authorization};
+ mark('CPV2 R1 actual owner browser session reused');
+ await httpCall('CPV2 R1 duplicate patient refused','/api/mobile/patients',{method:'POST',headers:jsonHeaders(owner),body:jsonBody(fixture),status:409});
+ await httpCall('CPV2 R1 overlapping appointment refused','/api/mobile/appointments',{method:'POST',headers:jsonHeaders(owner),body:jsonBody(body),status:409});
+ await httpCall('CPV2 R1 cross-tenant appointment refused','/api/mobile/appointments',{method:'POST',headers:jsonHeaders(owner),body:jsonBody({...body,patient_id:b.id}),status:403});
+ assert.deepEqual(audit(),before);mark('CPV2 R1 no patient or appointment delta after owner negatives');
+ // Executed by the existing separate restricted browser after its real claim.
+ return async function verifyRestricted(claimResponse) {
+  assert.equal(claimResponse.status(),200);
+  const claim=await claimResponse.json();
+  assert(typeof claim.access_token==='string'&&claim.access_token.length>0,'restricted browser claim bearer missing');
+  const denied={Authorization:'Bearer '+claim.access_token};
   await httpCall('CPV2 R1 restricted patient mutation refused','/api/mobile/patients',{method:'POST',headers:jsonHeaders(denied),body:jsonBody({...fixture,prenom:'Deniedwrite'}),status:403});
-  assert.deepEqual(audit(),before);mark('CPV2 R1 no patient or appointment delta after negative cases');
- }finally{
-  if(denied)await httpCall('CPV2 R1 restricted device revoke','/api/mobile/revoke-device',{method:'POST',headers:denied,status:200});
-  await httpCall('CPV2 R1 owner device revoke','/api/mobile/revoke-device',{method:'POST',headers:owner,status:200});
- }
+  assert.deepEqual(audit(),before);mark('CPV2 R1 no patient or appointment delta after all negative cases');
+ };
 }
