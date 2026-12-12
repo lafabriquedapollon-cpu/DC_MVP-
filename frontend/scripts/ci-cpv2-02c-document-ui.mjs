@@ -9,6 +9,10 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  await sheet.getByRole('button',{name:'Fermer',exact:true}).focus();await pocket.keyboard.press('Shift+Tab');
  check('CPV2 R2 keyboard focus trapped',await sheet.evaluate(e=>e.contains(document.activeElement)));
  const hashes={};
+ await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
+ const themeAction=sheet.getByRole('button',{name:'Enregistrer et prévisualiser'});
+ await themeAction.waitFor({timeout:30000});
+ await pocket.waitForFunction(()=>[...document.querySelectorAll('[data-cpv2-document-sheet] button')].some(b=>b.textContent==='Enregistrer et prévisualiser'&&!b.disabled));
  const originalTheme=await pocket.evaluate(()=>document.documentElement.getAttribute('data-theme'));
  for(const theme of ['default','emerald','rose','prestige','ocean','graphite','dark','high-contrast']){
   await pocket.evaluate(t=>document.documentElement.setAttribute('data-theme',t),theme);
@@ -19,13 +23,15 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
    function rgb(color){ctx.fillStyle='#000';ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3);}
    function lum(color){return rgb(color).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);}
    function ratio(a,b){const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
-   const style=getComputedStyle(dialog),root=getComputedStyle(document.documentElement);
-   return {body:ratio(style.color,style.backgroundColor),action:ratio(root.getPropertyValue('--text-on-primary').trim(),root.getPropertyValue('--primary').trim()),button:ratio(getComputedStyle(btn).color,style.backgroundColor)};
+   const style=getComputedStyle(dialog),primary=[...e.querySelectorAll('button')].find(b=>b.textContent==='Enregistrer et prévisualiser');
+   const action=getComputedStyle(primary);
+   return {body:ratio(style.color,style.backgroundColor),action:ratio(action.color,action.backgroundColor),button:ratio(getComputedStyle(btn).color,style.backgroundColor)};
   });
   check('CPV2 R2 theme '+theme+' contrast',Object.values(contrast).every(v=>v>=4.5),contrast);
   await shot(pocket,'cpv2-r27-theme-'+theme);
  }
  await pocket.evaluate(t=>t===null?document.documentElement.removeAttribute('data-theme'):document.documentElement.setAttribute('data-theme',t),originalTheme);
+ await sheet.getByRole('button',{name:'Retour aux types'}).click();
  await pocket.setViewportSize({width:320,height:844});
  const oldSize=await pocket.evaluate(()=>{const old=document.documentElement.style.fontSize;document.documentElement.style.fontSize='200%';return old;});
  check('CPV2 R2 200 percent text reflow',await sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)}));
@@ -60,6 +66,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   await sheet.getByRole('checkbox').check();await confirm.click();
   await sheet.getByRole('button',{name:'Émettre et archiver (LAB)'}).click();
   const download=sheet.getByRole('button',{name:'Vérifier et télécharger le PDF'});await download.waitFor({timeout:30000});
+  check('CPV2 R2 '+kind+' issued state accurate',await preview.getByText('Document archivé · version 2',{exact:true}).isVisible()&&await preview.getByText(/aperçu non émis/).count()===0);
   const pending=pocket.waitForEvent('download');await download.click();const file=await pending;
   const fs=await import('node:fs');const crypto=await import('node:crypto');
   check('CPV2 R2 '+kind+' archive exact download',crypto.createHash('sha256').update(fs.readFileSync(await file.path())).digest('hex')===expected);

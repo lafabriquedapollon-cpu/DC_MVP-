@@ -46,6 +46,8 @@ test -z "$(ip -6 route show default)"
 if ip -4 route get 1.1.1.1 >/dev/null 2>&1; then echo LAB_EXTERNAL_ROUTE_BLOCKED; exit 1; fi
 echo LAB_ISOLATED_VETH_NO_EXTERNAL_ROUTE
 printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
+printf '%s\n' "$(git write-tree)" > "$DC_EVIDENCE/tested-tree.txt"
+printf '%s\n' '9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7' > "$DC_EVIDENCE/convergence-main.txt"
 echo LAB_TLS_BACKEND_LOOPBACK_ONLY
 "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
 "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
@@ -66,7 +68,7 @@ with database.engine.begin() as conn:
 with database.SessionLocal() as db:
     actor=db.query(models.User).filter_by(email='ci-other@example.com').one()
     assert actor.role==models.UserRole.DENTISTE
-    actor.nom_complet='CI Synthetic Pocket Practitioner'
+    actor.nom_complet='CI Synthetic Other'
     db.commit()
 PY
 # Deterministic regression of the receive/deadline contract in the LAB.
@@ -275,6 +277,14 @@ export VITE_CB02_NATIVE_A11Y_LAB=true VITE_CPV2_DOCUMENTS_LAB=true
 export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=digitalcrown.local
 (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
 vite_pid=$!
+# Synthetic solid-color images for existing PREMIUM agenda regression.
+"$DC_PYTHON" - <<'PY'
+import os
+from pathlib import Path
+from PIL import Image
+for name,rgb in [('blue',(20,20,240)),('green',(20,240,20))]:
+    Image.new('RGB',(768,768),rgb).save(Path(os.environ["DC_LAB_ROOT"],name+".png"))
+PY
 # Focused real Pocket FUE: retain the proven TLS proxy, desktop login API,
 # real ECDH pairing, foreground readiness and patient cockpit from LOT02.
 "$DC_PYTHON" - <<'PY'
@@ -288,6 +298,14 @@ prefix=part("// Real Chromium/WebAuthn PRF", "try {\n stage='api-baseline';")
 boot=part(" stage='browser-start';", " desktop=await browser.newContext")
 pocket=part(" stage='pocket-photo-ui-baseline';", "  const listAvatar=result.locator")
 cockpit=part("  stage='pocket-ui-cockpit';", "  const avatar=cockpit.locator")
+# Reuse only the exact previously failing PREMIUM agenda UI segment.
+agenda_api=part(" stage='agenda-multi-premium-api';", " await read('GOLD tenant cannot read PREMIUM neighbor'")
+agenda_ui=part(" stage='agenda-multi-premium-ui';", "  // Keep the actual agenda mounted")
+agenda=agenda_api+agenda_ui+"""
+ }catch(e){if(multiPage)await shot(multiPage,'cpv2-convergence-agenda-failure').catch(()=>{});throw e}
+ finally{await premiumContext.close();}
+ mark('CPV2_CONVERGENCE_PREMIUM_AGENDA_PASS');
+"""
 module=Path('frontend/scripts/ci-cpv2-02c-document-ui.mjs').resolve().as_uri()
 driver="import {qualifyPocketDocuments} from "+repr(module)+";\n"+prefix+"""
 try {
@@ -314,8 +332,15 @@ with database.SessionLocal() as db:
   }
   throw e;
  }finally{await pocketContext.close();}
+ const today=new Date();today.setHours(0,0,0,0);
+ const dayOffset=(8-today.getDay())%7||7;
+ const monday=new Date(today);monday.setDate(today.getDate()+dayOffset);
+ const dateKey=[monday.getFullYear(),String(monday.getMonth()+1).padStart(2,'0'),String(monday.getDate()).padStart(2,'0')].join('-');
+ const multiPath='/api/appointments/multi-practitioner';
+ await upload('CPV2 convergence C blue fixture',C,c,fixture('blue'),200);
+"""+agenda+"""
  assert(rows.every(x=>x.pass));
- assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===43);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===48);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});

@@ -1,4 +1,4 @@
-name: CPV2-02C R2.8 - Wait for authoritative draft state before read-only assertion
+name: CPV2-02C R3 - Candidate convergence with current main and targeted PREMIUM agenda
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -28,9 +28,24 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "af806c47121c7879c99602e3fe9702e09e8373fc"
+          test "$(git rev-parse HEAD^)" = "4c69bf462a8b73870fc06c816e1ce5cada587fcd"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           echo CPV2_02C_R2_SCOPE_EXACT_PASS
+      - name: Build disposable convergence tree without updating any ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=89249d04f65257c5b9ff14698c3cf2fc0840aade
+          main=9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
+          git cat-file -e "$main^{commit}"
+          git merge-base --is-ancestor "$base" "$main"
+          test -z "$(comm -12 <(git diff --name-only "$base" "$main" | sort) <(git diff --name-only "$base" "$GITHUB_SHA" | sort))"
+          tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$main")
+          test "$(git cat-file -t "$tree")" = tree
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CPV2_CONVERGENCE_TREE=$tree"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
