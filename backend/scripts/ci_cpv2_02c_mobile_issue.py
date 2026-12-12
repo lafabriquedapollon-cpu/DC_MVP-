@@ -22,6 +22,15 @@ def state():
             db.query(models.DocumentArchive).count(),)
 
 def response(r, code):
+    if r.status_code != code:
+        # Only explicit server rejection categories; never dump a request or PDF.
+        detail = r.json().get("detail") if r.headers.get("content-type","").startswith("application/json") else None
+        allowed = {"Current D4 evidence rejected","Current D4 evidence missing or stale",
+            "Receipt changed","PDF binding mismatch","Conflit d'intention documentaire",
+            "Version documentaire deja reservee","Conflit de reservation documentaire",
+            "Preuve D4 non confirmee, expiree ou incompatible","Version du brouillon incompatible avec la preuve D4"}
+        print("CPV2_02C_UNEXPECTED_STATUS",r.request.method,r.status_code,code,
+              detail if isinstance(detail,str) and detail in allowed else "OTHER_REJECTION",flush=True)
     assert r.status_code == code, (r.request.method, r.status_code, code)
     if code == 200:
         assert "no-store" in r.headers.get("cache-control", "")
@@ -115,6 +124,24 @@ def main():
         response(client.post(p+"/issue", headers=auth, json={}), 422)
         assert state() == before
         mark("BOUNDARY_AND_NEGATIVES")
+        # The certificate fixture changed the actor's signer identity after the
+        # initial Libre proof. D4 must refuse that old context even on its own
+        # device, before reservation. Obtain a new real preview and confirmation.
+        p = path("libre")
+        stale = cases["libre"]
+        prior = state()
+        old_issue = dict(proof_id=stale["proof_id"], revision=1, intent_id=str(uuid4()), confirm=True)
+        response(client.post(p+"/issue",headers={**auth,"Idempotency-Key":str(uuid4())},json=old_issue),409)
+        assert state() == prior
+        fresh = response(client.post(p+"/preview",headers=auth,json={"expected_revision":1}),200)
+        assert fresh["proof_id"] != stale["proof_id"]
+        reviewed = response(client.get(p+"/review/"+fresh["proof_id"],headers=auth),200)
+        assert reviewed["preview_sha256"] == fresh["preview_sha256"] and reviewed["pages"]
+        response(client.post(p+"/confirm",headers=auth,json=dict(proof_id=fresh["proof_id"],
+            expected_revision=1,preview_sha256=fresh["preview_sha256"],confirm=True)),200)
+        assert state() == (prior[0],prior[1]+1,*prior[2:])
+        cases["libre"] = fresh
+        mark("STALE_SIGNER_CONTEXT_REFUSED_AND_REVIEWED")
         for kind, proof in cases.items():
             p = path(kind)
             key = str(uuid4())
