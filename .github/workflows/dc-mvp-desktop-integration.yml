@@ -48,6 +48,8 @@ jobs:
           python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           python -m pip check
           echo PYTHON_DEPENDENCIES_PASS
+      - name: Provision verified immutable PDF fonts (reuse LOT04)
+        run: python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
       - name: Create fresh encrypted LAB and run actual FastAPI without external network
         shell: bash
         run: |
