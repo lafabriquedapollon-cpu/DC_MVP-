@@ -9,9 +9,17 @@ BASE="27211019f60419817d02432702cacff05ca0e99d"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert {n for _,n in socket.if_nameindex()}=={"lo","dc-lab0","dc-lab1"}
-assert not subprocess.check_output(["ip","-4","route","show","default"],text=True).strip()
+assert subprocess.check_output(["ip","-4","route","show","default"],text=True).strip()=="default via 192.0.2.2 dev dc-lab0"
 assert not subprocess.check_output(["ip","-6","route","show","default"],text=True).strip()
-assert subprocess.run(["ip","-4","route","get","1.1.1.1"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode!=0
+assert Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()=="0"
+# Reserved TEST-NET target. Immediate kernel refusal required, not a timeout:
+# the native route must never become an outbound transport.
+import errno
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.settimeout(2)
+    rc=probe.connect_ex(("198.51.100.1",443))
+    assert rc in (errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EACCES,errno.EPERM),rc
+print("CB06_EGRESS_REJECTED_NATIVE_ROUTE",flush=True)
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
 assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)

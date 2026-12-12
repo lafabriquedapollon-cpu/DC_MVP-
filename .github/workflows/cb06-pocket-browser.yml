@@ -65,15 +65,31 @@ jobs:
           sudo ip netns exec "$ns" ip link set lo up
           # Both endpoints remain INSIDE the isolated namespace (LOT01 proven topology).
           sudo ip netns exec "$ns" ip link add dc-lab0 type veth peer name dc-lab1
-          sudo ip netns exec "$ns" ip addr add 192.0.2.1/32 dev dc-lab0
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab0
           sudo ip netns exec "$ns" ip link set dc-lab0 up
           sudo ip netns exec "$ns" ip link set dc-lab1 up
-          test -z "$(sudo ip netns exec "$ns" ip -4 route show default)"
+          # GLib's native Linux network monitor requires an IPv4/IPv6 default
+          # route. Supply a disposable route to an unassigned TEST-NET address
+          # on the internal veth ONLY, after installing loopback-only firewall.
+          # Both veth peers are in this namespace, with no host-facing link.
+          for fw in iptables ip6tables; do
+            sudo ip netns exec "$ns" "$fw" -P OUTPUT DROP
+            sudo ip netns exec "$ns" "$fw" -P INPUT DROP
+            sudo ip netns exec "$ns" "$fw" -P FORWARD DROP
+            sudo ip netns exec "$ns" "$fw" -A OUTPUT -o lo -j ACCEPT
+            sudo ip netns exec "$ns" "$fw" -A INPUT -i lo -j ACCEPT
+            sudo ip netns exec "$ns" "$fw" -A OUTPUT -j REJECT
+            sudo ip netns exec "$ns" "$fw" -C OUTPUT -o lo -j ACCEPT
+            sudo ip netns exec "$ns" "$fw" -C OUTPUT -j REJECT
+            sudo ip netns exec "$ns" "$fw" -S FORWARD | grep -Fx -- '-P FORWARD DROP'
+          done
+          sudo ip netns exec "$ns" sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
+          sudo ip netns exec "$ns" ip route add default via 192.0.2.2 dev dc-lab0
+          sudo ip netns exec "$ns" ip -4 route show default | grep -Fx 'default via 192.0.2.2 dev dc-lab0'
           test -z "$(sudo ip netns exec "$ns" ip -6 route show default)"
-          if sudo ip netns exec "$ns" ip -4 route get 1.1.1.1 >/dev/null 2>&1; then exit 1; fi
-          echo CB06_NETWORK_ISOLATED_VETH
+          echo CB06_NETWORK_NATIVE_ROUTE_LOOPBACK_FIREWALL
           lab_rc=0
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" bash -s <<'LAB' || lab_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" GIO_USE_NETWORK_MONITOR=netlink bash -s <<'LAB' || lab_rc=$?
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
