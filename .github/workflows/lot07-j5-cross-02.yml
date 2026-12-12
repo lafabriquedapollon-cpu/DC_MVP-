@@ -328,7 +328,7 @@ jobs:
             for (const [name,page] of [['desktop-A',ownerA.page],['desktop-B',ownerB.page],['pocket-B',pb]]) {
               const info=await page.evaluate(async()=>{
                 await document.fonts.ready;
-                return {family:getComputedStyle(document.body).fontFamily,selected:getComputedStyle(document.documentElement).getPropertyValue('--app-font-family').trim(),faces:[...document.fonts].map(f=>({family:f.family,status:f.status})),loaded:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),
+                return {resourceCount:performance.getEntriesByType('resource').length,family:getComputedStyle(document.body).fontFamily,selected:getComputedStyle(document.documentElement).getPropertyValue('--app-font-family').trim(),faces:[...document.fonts].map(f=>({family:f.family,status:f.status})),loaded:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),
                   fonts:performance.getEntriesByType('resource').filter(r=>/\\.ttf(?:\\?|$)/i.test(r.name)).map(r=>new URL(r.name).origin)};
               });
               console.log('J5_CROSS_FONT_DIAGNOSTIC '+JSON.stringify({name,...info}));
@@ -342,6 +342,9 @@ jobs:
           """
           # The original 48-row oracle is preserved.
           s=s.replace(anchor,extra+anchor)
+          context_anchor="    await c.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());return c"
+          assert s.count(context_anchor)==1
+          s=s.replace(context_anchor,"    await c.addInitScript(()=>performance.setResourceTimingBufferSize(10000));\n"+context_anchor)
           route="await c.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());return c"
           assert s.count(route)==1
           s=s.replace(route,"await c.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin!==origin&&(r.request().resourceType()==='font'||/fonts\\.(googleapis|gstatic)\\.com$/i.test(u.hostname)))throw Error('REMOTE_FONT_FORBIDDEN');return u.origin===origin?r.continue():r.abort()});return c")
