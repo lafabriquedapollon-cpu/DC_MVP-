@@ -14,7 +14,7 @@ import threading
 import time
 
 from PIL import Image
-from backend.services.g4_profile_runtime import _allowed as g4_allowed
+from backend.services.g4_profile_rehearsal_scope import _allowed as g4_allowed
 from backend.services.clinical_asset_ingestion import validate_clinical_import_payload
 from backend.services.clinical_asset_storage import _encrypt_payload, _decrypt_payload, _atomic_write
 

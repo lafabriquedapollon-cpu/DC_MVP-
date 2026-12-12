@@ -10,31 +10,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from backend import database
-from backend.config import settings
-from backend.core.runtime_safety import is_explicitly_isolated
+from backend.services.g4_profile_rehearsal_scope import FLAG, _allowed
 from backend.routers.auth import require_permission
 from backend.utils.access_control import assert_patient_access
 
-FLAG = "DC_G4_PROFILE_REHEARSAL"
 TABLES = ("users", "patients", "clinical_assets", "audit_logs")
 patient_permission = require_permission("patients")
 
 
 def _target(url):
     return (url.get_backend_name(), url.host, url.port, url.database)
-
-
-def _allowed():
-    return (
-        os.environ.get(FLAG) == "1"
-        and os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        and settings.ENVIRONMENT == "e2e_install_rehearsal"
-        and is_explicitly_isolated(settings.DATABASE_URL)
-        and database.engine.dialect.name == "postgresql"
-        and database.engine.url.host == "127.0.0.1"
-        and database.engine.url.database == "dc_g4_profile_rehearsal"
-    )
 
 
 class ProfileWriterBindings:
