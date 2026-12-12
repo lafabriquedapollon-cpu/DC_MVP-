@@ -9,12 +9,14 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   await sheet.getByRole('button',{name:label,exact:true}).click();
   const save=sheet.getByRole('button',{name:'Enregistrer et prévisualiser'});
   await save.waitFor();
+  await pocket.waitForFunction(()=>{const b=[...document.querySelectorAll('[data-cpv2-document-sheet] button')].find(x=>x.textContent==='Enregistrer et prévisualiser');return b&&!b.disabled;});
   if(kind==='libre'){await sheet.getByLabel('Titre',{exact:true}).fill('CI-SYNTHETIC Document');await sheet.getByLabel('Contenu',{exact:true}).fill('Synthetic qualification only');}
   if(kind==='ordonnance'){await sheet.getByLabel('Médicament 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Dosage').fill('TEST');await sheet.getByLabel('Forme').fill('TEST');await sheet.getByLabel('Posologie').fill('SYNTHETIC ONLY');}
   if(kind==='devis'||kind==='honoraires'){await sheet.getByLabel('Acte 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Montant MAD').fill('100');}
   await save.click();
   const preview=sheet.locator('[data-cpv2-preview-hash]');await preview.waitFor({timeout:30000});
   const expected=await preview.getAttribute('data-cpv2-preview-hash');
+  await pocket.waitForFunction(()=>{const imgs=[...document.querySelectorAll('[data-cpv2-preview-hash] img')];return imgs.length>0&&imgs.every(i=>i.complete&&i.naturalWidth>0);});
   check('CPV2 R2 '+kind+' PDF page real',await preview.locator('img').count()>0);
   const confirm=sheet.getByRole('button',{name:'Confirmer le contenu'});
   check('CPV2 R2 '+kind+' explicit review required',await confirm.isDisabled());

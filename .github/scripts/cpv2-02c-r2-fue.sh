@@ -275,118 +275,73 @@ export VITE_CB02_NATIVE_A11Y_LAB=true VITE_CPV2_DOCUMENTS_LAB=true
 export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=digitalcrown.local
 (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
 vite_pid=$!
-# Only artificial solid-color images, never clinical files.
-"$DC_PYTHON" - <<'PY'
-import os
-from pathlib import Path
-from PIL import Image
-for name, rgb in [('red',(240,20,20)),('green',(20,240,20)),('blue',(20,20,240))]:
-    Image.new('RGB',(768,768),rgb).save(Path(os.environ['DC_LAB_ROOT'],name+'.png'))
-root=Path(os.environ['DC_LAB_ROOT'])
-img=Image.new('RGB',(96,48),(240,20,20))
-img.paste((20,20,240),(48,0,96,48))
-exif=Image.Exif()
-exif[274]=6
-exif[270]='CI-SYNTHETIC metadata'
-img.save(root/'oriented.jpg',format='JPEG',exif=exif,quality=95)
-Image.new('RGBA',(64,64),(20,240,20,0)).save(root/'transparent.webp',format='WEBP',lossless=True)
-Image.new('RGB',(32,32),(20,20,240)).save(root/'unsupported.gif',format='GIF')
-Image.new('1',(8000,6400)).save(root/'oversize-pixels.png',format='PNG')
-
-PY
-printf '%s\n' '89249d04f65257c5b9ff14698c3cf2fc0840aade' > "$DC_EVIDENCE/source-head.txt"
-git merge-base --is-ancestor '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD
-test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
-# Arrange an occupied public waiting board independently of the runner weekday.
-cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
-import os
-from datetime import datetime
-from backend import database, models
-assert os.environ['ENVIRONMENT']=='e2e_install_rehearsal'
-assert os.environ['DC_TEST_SCOPE']=='ui-before'
-with database.SessionLocal() as db:
-    p=db.query(models.Patient).filter_by(nom='CI-SYNTHETIC',prenom='Fixtureb').one()
-    appt=db.query(models.Appointment).filter_by(patient_id=p.id,employer_id=p.employer_id,motif='CI-SYNTHETIC').one()
-    assert p.photo_url==f'/api/patients/{p.id}/photo'
-    appt.datetime_start=datetime.now().replace(hour=10,minute=0,second=0,microsecond=0)
-    appt.status=models.AppointmentStatus.EN_SALLE_ATTENTE
-    appt.ticket_number=731
-    db.commit()
-print('LOT02_WALL_FIXTURE_READY')
-PY
-# Existing real paired-browser driver + the candidate document journey.
+# Focused real Pocket FUE: retain the proven TLS proxy, desktop login API,
+# real ECDH pairing, foreground readiness and patient cockpit from LOT02.
 "$DC_PYTHON" - <<'PY'
 import os
 from pathlib import Path
 source=Path('frontend/scripts/ci-v15-lot02-photo.mjs').read_text()
-anchor="  mark('Pocket real authorized cockpit visible');"
-assert source.count(anchor)==1
-source=source.replace(anchor,anchor+"\n  stage='cpv2-r2-documents'; await qualifyPocketDocuments({pocket,cockpit,check,shot,mark});")
+def part(a,b):
+    assert source.count(a)==1 and source.count(b)==1
+    return source[source.index(a):source.index(b)]
+prefix=part("// Real Chromium/WebAuthn PRF", "try {\n stage='api-baseline';")
+boot=part(" stage='browser-start';", " desktop=await browser.newContext")
+pocket=part(" stage='pocket-photo-ui-baseline';", "  const listAvatar=result.locator")
+cockpit=part("  stage='pocket-ui-cockpit';", "  const avatar=cockpit.locator")
 module=Path('frontend/scripts/ci-cpv2-02c-document-ui.mjs').resolve().as_uri()
-source="import {qualifyPocketDocuments} from "+repr(module)+";\n"+source
-Path(os.environ['DC_LAB_ROOT'],'cpv2-02c-driver.mjs').write_text(source)
+driver="import {qualifyPocketDocuments} from "+repr(module)+";\n"+prefix+"""
+try {
+ stage='document-fixtures';
+ const C=await login('ci-other@example.com');
+ const c=await create(C,'FixtureC');
+"""+boot+pocket+cockpit+"""
+  stage='cpv2-r2-documents';
+  await qualifyPocketDocuments({pocket,cockpit,check,shot,mark});
+ }catch(e){
+  if(pocket){
+   const state=await pocket.evaluate(()=>({sheet:!!document.querySelector('[data-cpv2-document-sheet]'),cockpit:!!document.querySelector('[data-mobile-patient-cockpit]'),ready:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status'),alert:[...document.querySelectorAll('[role=alert]')].map(x=>x.textContent).filter(x=>['Action non confirmée. Aucun nouvel envoi automatique.','Émission réservée ou incertaine. Ne pas relancer ; contrôle manuel requis.'].includes(x))}));
+   fs.writeFileSync(path.join(evidence,'cpv2-ui-diagnostic.json'),JSON.stringify({stage,state,responses:pocketResponses.slice(-30)},null,2));
+   await shot(pocket,'cpv2-ui-failure');
+  }
+  throw e;
+ }finally{await pocketContext.close();}
+ assert(rows.every(x=>x.pass));
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===18);
+} catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
+finally{
+ if(browser)await browser.close().catch(()=>{});
+ await new Promise(resolve=>proxy.close(()=>resolve()));
+ fs.writeFileSync(path.join(evidence,'cpv2-document-results.json'),JSON.stringify(rows,null,2));
+}
+"""
+Path(os.environ['DC_LAB_ROOT'],'cpv2-02c-driver.mjs').write_text(driver)
 PY
 node --check "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
-set +e
-timeout --kill-after=10s 600s node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
-test_rc=$?
-set -e
+timeout --kill-after=10s 300s node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
 "$DC_PYTHON" - <<'PY'
-import os, json, hashlib
-from pathlib import Path
-from backend import database, models
-from backend.models_media_core import ClinicalAsset
-from backend.services.clinical_asset_storage import read_clinical_asset_bytes
-root=Path(os.environ['MEDIA_ROOT']).resolve()
-rows=[]
+import sqlalchemy as sa
+from backend import database,models
+from backend.services import document_issue_receipts_v15 as ledger,document_issue_recovery_v15 as recovery
+from hashlib import sha256
 with database.SessionLocal() as db:
-    patients=db.query(models.Patient).filter(models.Patient.nom=='CI-SYNTHETIC').all()
-    assets=db.query(ClinicalAsset).filter(ClinicalAsset.source_ref=='PATIENT_PROFILE_PHOTO').all()
-    rows.append(dict(label='three independently persisted patients',pass_=len(patients)==3))
-    rows.append(dict(label='SQLCipher driver active',pass_=database.engine.dialect.driver=='pysqlcipher'))
-    rows.append(dict(label='profile media assets exist',pass_=len(assets)>=4))
-    for asset in assets:
-        p=(root/asset.storage_key).resolve()
-        content=read_clinical_asset_bytes(db,employer_id=asset.employer_id,patient_id=asset.patient_id,asset_id=asset.id)
-        raw=p.read_bytes()
-        ok=(p.is_relative_to(root) and asset.storage_format=='AESGCM_V1' and raw!=content and not raw.startswith(b'\xff\xd8') and hashlib.sha256(content).hexdigest()==asset.sha256)
-        rows.append(dict(label='encrypted local asset integrity',pass_=ok))
-    by={p.prenom:p for p in patients}
-    rows.append(dict(label='exact fixture names',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'}))
-    rows.append(dict(label='A removed in independent DB',pass_='Fixturea' in by and by['Fixturea'].photo_url is None))
-    for name in ['Fixtureb','Fixturec']:
-        p=by.get(name)
-        rows.append(dict(label=name+' canonical binding in independent DB',pass_=p is not None and p.photo_url==f'/api/patients/{p.id}/photo'))
-    rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'} and by['Fixturea'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['Fixtureb','Fixturec'])))
-output=[{'label':r['label'],'pass':r['pass_']} for r in rows]
-Path(os.environ['DC_EVIDENCE'],'lot02-db-results.json').write_text(json.dumps(output))
-for row in output: print('LOT02_DB_CASE '+json.dumps(row))
-assert all(r['pass'] for r in output)
+    patient=db.query(models.Patient).filter_by(nom="CI-SYNTHETIC",prenom="Fixturec").one()
+    table=ledger._table(db,ledger.TABLE_NAME)
+    rows=db.execute(sa.select(table)).mappings().all()
+    assert len(rows)==5 and {r["document_kind"] for r in rows}==ledger.KINDS
+    assert len({r["mobile_device_id"] for r in rows})==1
+    assert db.query(models.DocumentArchive).count()==5
+    for r in rows:
+        assert r["patient_id"]==patient.id and r["employer_id"]==patient.employer_id
+        assert r["workstation_id"] is None and r["status"]=="COMPLETED"
+        content=recovery._completed_bytes(db,r)
+        assert content and sha256(content).hexdigest()==r["document_sha256"]
+    print("CPV2_R2_FIVE_EXACT_ARCHIVES_PASS")
+with database.engine.connect() as conn:
+    assert conn.exec_driver_sql("PRAGMA cipher_version").scalar_one()
+    assert conn.exec_driver_sql("PRAGMA integrity_check").scalar_one()=="ok"
+    assert not conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+print("CPV2_R2_SQLCIPHER_INTEGRITY_PASS")
 PY
-test "$test_rc" -eq 0
-"$DC_PYTHON" frontend/scripts/ci-v15-lot02-rollback-check.py
-# J4: compare authenticated delivered bytes on both sides of a real backend restart.
-cp frontend/scripts/ci-v15-lot02-restart-check.py "$DC_LAB_ROOT/photo-restart-check.py"
-"$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" before
-stop_lab_process BACKEND "$pid"
-pid=
-"$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-pid=$!
-"$DC_PYTHON" - <<'PY'
-import json,time,urllib.request
-opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-for attempt in range(60):
-    try:
-        with opener.open('http://127.0.0.1:8008/health',timeout=2) as r:
-            body=json.load(r)
-            assert r.status==200 and body['status']=='ok' and body['db']=='ok'
-        break
-    except (OSError,AssertionError,ValueError,KeyError):
-        time.sleep(1)
-else:
-    raise SystemExit('RESTART_HEALTH_BLOCKED')
-print('LOT02_BACKEND_RESTART_HEALTH_PASS')
-PY
-"$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
-rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
+git diff --exit-code
+
 LAB
