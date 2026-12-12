@@ -37,11 +37,19 @@ try {
   let w3=await panes();check('pointer movement '+width,w3[0]>w2[0]&&w3[2]===w2[2]);
   await s0.focus();await page.keyboard.press('Home');check('minimum clamp '+width,(await panes())[0]===440);
   await page.setViewportSize({width:width+100,height:1000});
-  await page.waitForFunction(w=>document.querySelector('[data-testid="r3-three-grid"]').getBoundingClientRect().width===w,width+100);
+  // Grid CSS width updates before React commits its recalculated tracks.
+  // Wait for the actual pane widths to settle before inducing a separate blur.
+  await page.waitForFunction(w=>Array.from(document.querySelectorAll('[data-testid^="r3-three-pane-"]')).reduce((sum,el)=>sum+Math.round(el.getBoundingClientRect().width),0)===w-24,width+100);
   check('resize focus retained '+width,await s0.evaluate(el=>el===document.activeElement));
   await s1.focus();
-  await s1.evaluate(el=>el.blur());
-  check('focus actually lost '+width,await page.evaluate(()=>document.activeElement===document.body));
+  check('focus actually lost '+width,await s1.evaluate(el=>{
+    if(document.activeElement!==el)return false;
+    el.blur();
+    return document.activeElement===document.body;
+  }));
+  // Remain blurred until the next intentional resize, not a late prior commit.
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  check('focus stays lost before next resize '+width,await page.evaluate(()=>document.activeElement===document.body));
   await page.setViewportSize({width:width+120,height:1000});
   await page.waitForFunction(w=>Array.from(document.querySelectorAll('[data-testid^="r3-three-pane-"]')).reduce((sum,el)=>sum+Math.round(el.getBoundingClientRect().width),0)===w-24,width+120);
   check('forced focus restoration same scope '+width,await s1.evaluate(el=>el===document.activeElement));

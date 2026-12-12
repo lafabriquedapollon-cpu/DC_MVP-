@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/lot07-j5-cross-02.yml'
       - '.github/workflows/lot07-j5-preview-render.yml'
+      - 'frontend/tests/lot07/**'
 permissions:
   contents: read
 jobs:
