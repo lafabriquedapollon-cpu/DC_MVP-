@@ -47,6 +47,11 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   const ids=xdo('search','--sync','--onlyvisible','--name','DC_R5_NATIVE_ZOOM_PROBE').split(/\s+/);
   if(ids.length!==1)throw new Error('Native zoom window not unique');
   const windowId=ids[0];
+  // Capture physical pixels directly from the isolated X display, independent of Playwright clipping.
+  const nativeShot=name=>execFileSync(process.env.DC_PYTHON,['-c',
+    'import os,sys; from PIL import ImageGrab; ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(os.path.join(os.environ["DC_EVIDENCE"],sys.argv[1]+".png"))',name],
+    {timeout:10000,stdio:'pipe'});
+
   xdo('windowactivate','--sync',windowId);
   xdo('windowsize','--sync',windowId,'860','900');
   xdo('windowfocus','--sync',windowId);
@@ -58,6 +63,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   if(pocket.viewportSize()!==null)throw new Error('Native zoom requires non-emulated viewport');
   check('CPV2 R5 native browser 100 baseline',before.focus&&Math.abs(before.scale-1)<.01,before);
   await shot(pocket,'cpv2-r5-native100-types');
+  nativeShot('cpv2-r53-screen-native100-types');
   for(let i=0;i<5;i++){key('ctrl+equal');await pocket.waitForTimeout(250);}
   console.log('CPV2_R5_NATIVE_ZOOM_METRICS '+JSON.stringify(await metrics()));
   await pocket.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-2)<.03&&Math.abs(innerWidth/base.width-.5)<.03&&Math.abs(visualViewport.scale-1)<.01,before,{timeout:10000});
@@ -65,10 +71,12 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   check('CPV2 R5 native browser 200 verified',after.focus&&Math.abs(after.dpr/before.dpr-2)<.03&&Math.abs(after.width/before.width-.5)<.03&&Math.abs(after.scale-1)<.01,{before,after});
   check('CPV2 R5 native 200 types fit',await fits());
   await shot(pocket,'cpv2-r5-native200-types');
+  nativeShot('cpv2-r53-screen-native200-types');
   await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
   await themeAction.waitFor();
   check('CPV2 R5 native 200 editor fit',await fits());
   await shot(pocket,'cpv2-r5-native200-editor');
+  nativeShot('cpv2-r53-screen-native200-editor');
   await sheet.getByRole('button',{name:'Retour aux types'}).click();
  } finally {
   key('ctrl+0');
@@ -79,7 +87,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  }
  await pocket.setViewportSize({width:320,height:844});
  const oldSize=await pocket.evaluate(()=>{const old=document.documentElement.style.fontSize;document.documentElement.style.fontSize='200%';return old;});
- check('CPV2 R2 200 percent text reflow',await sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)}));
+ check('CPV2 R2 200 percent text reflow',await sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]'),h=q.querySelector('header');return q.scrollWidth<=q.clientWidth+1&&h.getBoundingClientRect().height<=q.clientHeight*.4&&[...q.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)}));
  await shot(pocket,'cpv2-r27-text200');
  await pocket.evaluate(v=>document.documentElement.style.fontSize=v,oldSize);
  await pocket.setViewportSize({width:390,height:844});
