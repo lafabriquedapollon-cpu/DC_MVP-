@@ -284,7 +284,19 @@ def run(root, port, admin_pw):
             check("B06_ANON", anon.get(review_path).status_code == 401)
             check("B06_RBAC", r.get(review_path).status_code == 403)
             check("B06_TENANT", b.get(review_path).status_code == 403)
+            check("B06_HUB_DENIED", a.get(review_path).status_code == 423)
+            # Enrolment alone leaves default_experience=None. Use real owner PIN/mode APIs.
+            pin = str(secrets.randbelow(900000) + 100000)
+            check("B06_PIN_SETUP", a.post("/api/workstation/owner-pin", json={"accountPassword":password,"newPin":pin}).status_code == 200)
+            mode = a.post("/api/workstation/mode", json={"mode":"cabinet","ownerPin":pin})
+            check("B06_CABINET_MODE", mode.status_code == 200 and mode.json()["defaultExperience"] == "cabinet")
+            state = a.get("/api/workstation/bootstrap")
+            check("B06_CABINET_READBACK", state.status_code == 200 and state.json()["defaultExperience"] == "cabinet")
             pending = a.get(review_path)
+            if pending.status_code != 200:
+                # Only emit status and a known symbolic error, never response data.
+                detail = pending.json().get("detail") if pending.headers.get("content-type","").startswith("application/json") else None
+                print("G4_RUNTIME_B06_PENDING_STATUS", pending.status_code, detail if isinstance(detail,str) and detail in {"B06_REVIEW_UNAVAILABLE","B06_REVIEW_PERMISSION","B06_REVIEW_SCOPE","B06_REVIEW_STATION","B06_REVIEW_SESSION","B06_REVIEW_PATIENT"} else "OTHER", flush=True)
             check("B06_PENDING", pending.status_code == 200 and pending.json()["status"] == "PENDING")
             p = pending.json()
             check("B06_NO_CLINICAL", p["clinical_enabled"] is False and p["server_confirmed"] is False)
@@ -302,7 +314,7 @@ def run(root, port, admin_pw):
             check("B06_FORBIDDEN_CONTEXT", a.post(review_path,json={**early,"tenant":owners[0]}).status_code == 422)
             check("B06_NO_ASSET_WRITE", snapshot() == before)
             # Real built Desktop editor, independent browser login/enrollment and crop.
-            browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_G4_PATIENT=str(pa),
+            browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_B06_SYNTH_PIN=pin,DC_G4_PATIENT=str(pa),
                              DC_G4_FOREIGN_PATIENT=str(pb),DC_G4_ROOT=str(root))
             vite=subprocess.Popen(["node","node_modules/vite/bin/vite.js","preview","--outDir","dist-rehearsal","--host","127.0.0.1","--port","5173","--strictPort"],cwd="frontend",env=browser_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             subprocess.run(["node","frontend/scripts/ci-lot06-g4-profile.mjs"],env=browser_env,check=True,timeout=180)

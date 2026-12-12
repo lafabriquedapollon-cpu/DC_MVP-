@@ -20,7 +20,8 @@ try{
  await page.locator('input[type=email]').fill('g4-a@example.com');
  await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
  const login=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST');
- await page.locator('button[type=submit]').first().click();assert.equal((await login).status(),200);
+ await page.locator('button[type=submit]').first().click();const loginResponse=await login;assert.equal(loginResponse.status(),200);
+ const access=(await loginResponse.json()).access_token;assert(typeof access==='string'&&access.length>0,'Real login token required');
  await page.goto(origin+'/hub?enroll=1');
  const enrollment=page.locator('[data-workstation-enrollment]');
  await enrollment.waitFor({timeout:45000});
@@ -31,6 +32,14 @@ try{
  assert.equal((await enroll).status(),200);
  await enrollment.waitFor({state:'hidden',timeout:30000});
  console.log('G4_RUNTIME_DESKTOP_LOGIN_ENROLL_PASS');
+ // Real authenticated API on the browser's own enrolled cookie jar. No UI auth override.
+ const headers={Authorization:'Bearer '+access};
+ const hub=await ctx.request.get(api+'/api/workstation/bootstrap',{headers});assert.equal(hub.status(),200);assert.equal((await hub.json()).defaultExperience,null);
+ const pin=process.env.DC_B06_SYNTH_PIN;assert(/^\d{6}$/.test(pin||''));
+ const mode=await ctx.request.post(api+'/api/workstation/mode',{headers,data:{mode:'cabinet',ownerPin:pin}});
+ assert.equal(mode.status(),200);assert.equal((await mode.json()).defaultExperience,'cabinet');
+ const state=await ctx.request.get(api+'/api/workstation/bootstrap',{headers});assert.equal(state.status(),200);assert.equal((await state.json()).defaultExperience,'cabinet');
+ console.log('B06_DESKTOP_EXPLICIT_CABINET_PASS');
  await page.goto(origin+'/patients/'+patient+'?tab=radiology');
  const review=page.locator('[data-b06-review]');await review.waitFor({timeout:30000});
  const image=review.getByRole('img',{name:'Capture de test non attribuée'});await image.waitFor({timeout:15000});
