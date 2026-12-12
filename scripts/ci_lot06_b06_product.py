@@ -33,7 +33,7 @@ class ProductSession:
         self.token=token
         self.backend=backend
 
-    def exercise(self,call,reject,key,check,fixture,revoke,pipe):
+    def exercise(self,call,reject,key,check,fixture,revoke,pipe,*,recovery=None):
         from backend.routers.imaging_acquisition_b06 import R9Binding
         from backend.services import imaging_acquisition_denial_proof_v15 as boundary
         from scripts.ci_j5_02c_recovery_lab import assertion
@@ -109,6 +109,8 @@ class ProductSession:
                   state["anchor_consistent"] is True and state["revoked"] is bool(revoke))
             check("PRODUCT_REPLAY_503",inert(post(proof),503))
             check("PRODUCT_CHALLENGE_TERMINAL",inert(self.owner.get(challenge),503))
+            if recovery is not None:
+                recovery(proof,post,inert,challenge)
             # Retain the exact old access token to demonstrate actual logout invalidation.
             token=self.owner.cookies.get("access_token")
             station=self.owner.cookies.get("dc_workstation")

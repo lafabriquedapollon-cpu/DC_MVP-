@@ -120,6 +120,135 @@ def desktop_http_checks(call,reject,b,key,check,f,root,state,context,revoke=None
     return remote.signed
 
 
+def product_recovery(root,state,anchor_state,config,anchor_config,policy_path,session,key,pipe,call,check,admin):
+    """Reuse the actual P3 backend and R9 cold-copy/observer recovery.
+
+    Only synthetic same-host recovery; retain the independent checkpoint and
+    DPAPI key material. Never restore a real patient database or clinical state.
+    """
+    import hashlib
+    from contextlib import closing
+    from sqlcipher3 import dbapi2 as cipher
+    from backend.core.key_material import sqlcipher_passphrase
+
+    backend=session.backend
+    require(backend is not None and backend.lab.parent==backend.runner and
+            root.parent==backend.runner,"SEC02_ISOLATED_ROOTS")
+    db=backend.lab/"fresh-rehearsal.db"
+    require(os.environ["DATABASE_URL"]==f"sqlite:///{db}","SEC02_DB_TARGET")
+    files=(db,state/"audit.db",anchor_state/"anchor.db",policy_path)
+    protected=(state/"authority.dpapi",state/"authority.pub",
+               anchor_state/"anchor.dpapi",anchor_state/"anchor.pub")
+    pinned=[p.read_bytes() for p in protected]
+    snapshots=root/"product-recovery"
+    snapshots.mkdir()
+    acl(snapshots,[(admin,0x1f01ff),("S-1-5-18",0x1f01ff)])
+    names=("product.db","audit.db","anchor.db","policy.json")
+    def stop_pair():
+        sc("stop",NAME)
+        stopped()
+        sc("stop",ANCHOR_NAME)
+        stopped(ANCHOR_NAME)
+    def start_pair():
+        sc("start",ANCHOR_NAME)
+        sc("start",NAME)
+    def checkpoint():
+        require(backend.process is None and db.is_file() and not db.is_symlink(),"SEC02_COLD_DB")
+        passphrase=sqlcipher_passphrase().replace("'","''")
+        with closing(cipher.connect(str(db))) as conn:
+            conn.execute("PRAGMA key = '"+passphrase+"'")
+            require(bool(conn.execute("PRAGMA cipher_version").fetchone()[0]),"SEC02_CIPHER")
+            require(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]==0,"SEC02_WAL_BUSY")
+            require(conn.execute("PRAGMA integrity_check").fetchall()==[("ok",)],"SEC02_DB_INTEGRITY")
+            require(conn.execute("PRAGMA foreign_key_check").fetchall()==[],"SEC02_DB_FK")
+        require(not pathlib.Path(str(db)+"-wal").exists() or
+                pathlib.Path(str(db)+"-wal").stat().st_size==0,"SEC02_WAL_NOT_EMPTY")
+        require(db.read_bytes()[:16]!=b"SQLite format 3\x00","SEC02_DB_ENCRYPTED")
+    def save(label):
+        checkpoint()
+        folder=snapshots/label
+        folder.mkdir()
+        for src,name in zip(files,names):
+            require(src.is_file() and not src.is_symlink(),"SEC02_SOURCE")
+            shutil.copyfile(src,folder/name)
+        manifest={name:hashlib.sha256((folder/name).read_bytes()).hexdigest() for name in names}
+        (folder/"manifest.json").write_text(json.dumps(manifest),encoding="ascii")
+        return folder
+    def restore(folder):
+        require(backend.process is None and folder.parent==snapshots,"SEC02_RESTORE_SCOPE")
+        manifest=json.loads((folder/"manifest.json").read_text(encoding="ascii"))
+        require(set(manifest)==set(names),"SEC02_MANIFEST")
+        require(all(hashlib.sha256((folder/name).read_bytes()).hexdigest()==manifest[name]
+                    for name in names),"SEC02_SNAPSHOT_HASH")
+        checkpoint()
+        for dest,name in zip(files,names):
+            shutil.copyfile(folder/name,dest)
+        require(all(hashlib.sha256(dest.read_bytes()).hexdigest()==manifest[name]
+                    for dest,name in zip(files,names)),"SEC02_RESTORE_HASH")
+        checkpoint()
+    # Resume is an explicit one-way transition; never recreate keys/state.
+    config["startup"]="resume"
+    anchor_config["startup"]="resume"
+    (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
+    (root/"anchor.json").write_text(json.dumps(anchor_config),encoding="utf-8")
+    initial=call("status")
+    backend.stop()
+    stop_pair()
+    stale=save("before")
+    start_pair()
+    check("SEC02_RESUME_INITIAL",call("status")==initial and pinned==[p.read_bytes() for p in protected])
+    backend.start(None)
+
+    def recovery(proof,post,inert,challenge):
+        # Add one synthetic marker through the real product API, so the two
+        # product snapshots are observably different, not merely copied bytes.
+        patient=session.owner.post("/api/patients/",json={"nom":"CI-SEC02","prenom":"Recovery",
+                                    "date_naissance":"2000-01-01","sexe":"F"})
+        require(patient.status_code in (200,201),"SEC02_CREATE_MARKER")
+        marker=patient.json()
+        require(marker["employer_id"]==session.context["tenant"],"SEC02_MARKER_TENANT")
+        path="/api/patients/"+str(marker["id"])
+        terminal=call("status")
+        require(terminal["audit_count"]==terminal["consumed"]==1 and terminal["anchor_seq"]==2,
+                "SEC02_TERMINAL")
+        backend.stop()
+        stop_pair()
+        latest=save("latest")
+        witness=anchor_state/"anchor.checkpoint"
+        retained=witness.read_bytes()
+        # Restore the obsolete coordinated set, but never roll back the
+        # independent observer checkpoint or either service's protected keys.
+        restore(stale)
+        before=[p.read_bytes() for p in (state/"audit.db",anchor_state/"anchor.db",witness,*protected)]
+        subprocess.run([str(SC),"start",ANCHOR_NAME],capture_output=True,timeout=30)
+        stopped(ANCHOR_NAME)
+        check("SEC02_STALE_PAIR_REFUSED",before==[p.read_bytes() for p in
+              (state/"audit.db",anchor_state/"anchor.db",witness,*protected)])
+        backend.bind(session.context,key,pipe)
+        # The old DB is readable, but a missing marker and a closed acquisition
+        # boundary show this is not a successful trusted restoration.
+        check("SEC02_STALE_PRODUCT_MARKER_ABSENT",session.owner.get(path).status_code==404)
+        check("SEC02_STALE_HTTP_FAIL_CLOSED",inert(session.owner.get(challenge),503))
+        backend.stop()
+        restore(latest)
+        check("SEC02_RETAINED_CHECKPOINT",witness.read_bytes()==retained and
+              pinned==[p.read_bytes() for p in protected])
+        start_pair()
+        check("SEC02_LATEST_NATIVE_STATE",call("status")==terminal)
+        backend.bind(session.context,key,pipe)
+        restored=session.owner.get(path)
+        check("SEC02_LATEST_PRODUCT_MARKER",restored.status_code==200 and
+              restored.json()["id"]==marker["id"] and restored.json()["nom"]==marker["nom"])
+        check("SEC02_RESTORED_IAM",session.owner.get("/api/auth/me").status_code==200)
+        check("SEC02_RESTORED_TENANT_DENIED",session.other.get(challenge).status_code==403)
+        check("SEC02_RESTORED_REPLAY_DENIED",inert(post(proof),503))
+        check("SEC02_RESTORED_CHALLENGE_DENIED",inert(session.owner.get(challenge),503))
+        check("SEC02_RESTORED_STATE_UNCHANGED",call("status")==terminal)
+        print("B06_SEC02_PRODUCT_RECOVERY_PASS same_host=true retained_checkpoint=true clinical=false",flush=True)
+
+    return recovery
+
+
 def main():
     require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
             os.getenv("RUNNER_ENVIRONMENT")=="github-hosted","HOSTED_WINDOWS_ONLY")
@@ -285,7 +414,12 @@ def main():
             if product:
                 # The actual FastAPI app and real IAM supply the context; the separately
                 # pinned SCM service and observer carry out issue and consume. No fake auth.
-                product_app.exercise(call,reject,key,check,f,revoke if revoked else None,pipe)
+                recovery=None
+                if product_http:
+                    recovery=product_recovery(root,state,anchor_state,config,anchor_config,policy_path,
+                                              product_app,key,pipe,call,check,admin)
+                product_app.exercise(call,reject,key,check,f,revoke if revoked else None,pipe,
+                                     recovery=recovery)
             elif integrated:
                 # Controller closes the explicit provisioning phase outside the restored stores.
                 config["startup"]="resume"
