@@ -354,7 +354,18 @@ finally{
 Path(os.environ['DC_LAB_ROOT'],'cpv2-02c-driver.mjs').write_text(driver)
 PY
 node --check "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
-timeout --kill-after=10s 360s xvfb-run -a -s "-screen 0 1440x1080x24" node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
+timeout --kill-after=10s 360s xvfb-run -a -s "-screen 0 1440x1080x24" bash -c '
+  set -euo pipefail
+  openbox --sm-disable >"$DC_LAB_ROOT/r5-window-manager.log" 2>&1 &
+  wm=$!
+  trap '\''kill "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true'\'' EXIT
+  for i in $(seq 1 50); do
+    if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then break; fi
+    sleep .1
+  done
+  xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"
+  node "$DC_LAB_ROOT/cpv2-02c-driver.mjs"
+'
 "$DC_PYTHON" - <<'PY'
 import sqlalchemy as sa
 from backend import database,models
