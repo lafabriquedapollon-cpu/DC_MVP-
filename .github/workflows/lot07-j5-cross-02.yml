@@ -328,9 +328,10 @@ jobs:
             for (const [name,page] of [['desktop-A',ownerA.page],['desktop-B',ownerB.page],['pocket-B',pb]]) {
               const info=await page.evaluate(async()=>{
                 await document.fonts.ready;
-                return {loaded:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),
+                return {family:getComputedStyle(document.body).fontFamily,selected:getComputedStyle(document.documentElement).getPropertyValue('--app-font-family').trim(),faces:[...document.fonts].map(f=>({family:f.family,status:f.status})),loaded:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),
                   fonts:performance.getEntriesByType('resource').filter(r=>/\\.ttf(?:\\?|$)/i.test(r.name)).map(r=>new URL(r.name).origin)};
               });
+              console.log('J5_CROSS_FONT_DIAGNOSTIC '+JSON.stringify({name,...info}));
               assert(info.loaded.some(f=>/Inter|Outfit/.test(f)),name+' no local UI face loaded');
               assert(info.fonts.length>0&&info.fonts.every(o=>o===origin),name+' no same-origin font resource');
               console.log('J5_CROSS_FONT_PASS '+name);
