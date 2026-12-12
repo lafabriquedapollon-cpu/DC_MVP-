@@ -247,16 +247,26 @@ public static class CB03NativeInput {
   });
   const check=(label,value)=>{assert.ok(value,label);report.cases.at(-1).checks.push(label);console.log('LOT07_NVDA_CHECK '+label);};
   const active=loc=>loc.evaluate(el=>el===document.activeElement);
-  async function reach(loc,label){
+  async function reach(loc,label,reverseFrom=null){
     for(let i=0;i<24;i++){
       if(await active(loc))return;
+      // After the native 200% reflow the removed separator can leave the
+      // sequential focus start after the command. From the next known
+      // control, navigate backwards once instead of tabbing into chrome.
+      if(reverseFrom&&await active(reverseFrom)){
+        const d=await send('+{TAB}');
+        assert(d.afterTrace.some(e=>e.sequence>(d.beforeTrace.at(-1)?.sequence||0)&&e.event==='keydown'&&e.key==='Tab'&&e.shift===true&&e.trusted===true),'Missing fresh trusted Shift+Tab: '+label);
+        assert(await active(loc),'Native reverse navigation did not reach '+label);
+        console.log('LOT07_NVDA_REVERSE_TAB_PASS '+label);
+        return;
+      }
       await send('{TAB}');
     }
     throw Error('Native keyboard target unreachable: '+label);
   }
-  async function reachSpeech(loc,label,phrase){
+  async function reachSpeech(loc,label,phrase,reverseFrom=null){
     const checkpoint=readLog().length;
-    await reach(loc,label);
+    await reach(loc,label,reverseFrom);
     await announced(checkpoint,phrase,label);
     check(label+' active',await active(loc));
   }
@@ -303,7 +313,7 @@ public static class CB03NativeInput {
     const half=await dims();entry.zoom200=half;
     check('DPR doubled '+theme,half.dpr/baseline.dpr>=1.95&&half.dpr/baseline.dpr<=2.05);
     check('safe narrow fallback '+theme,(await panes()).length===0&&await noOverflow());
-    await reachSpeech(page.getByTestId('synthetic-command'),'R3 command 200 '+theme,'Commande de test');
+    await reachSpeech(page.getByTestId('synthetic-command'),'R3 command 200 '+theme,'Commande de test',page.getByTestId('synthetic-revoke'));
     check('identity visible 200 '+theme,await page.getByTestId('synthetic-identity').isVisible());
     await nativeShot('r3-'+theme+'-200',2,page.getByTestId('synthetic-command'));
     assert.equal(await zoom(1),1);await page.getByTestId('r3-three-workspace').waitFor();
@@ -352,6 +362,9 @@ public static class CB03NativeInput {
   }
   assert.equal(denied.length,0,'Unexpected network request');assert.equal(errors.length,0,'Page errors');
   assert.equal(writes.length,0,'Unexpected mutation');assert.equal(report.speech.length,24,'Missing speech proof');
+  assert.equal(report.screenshots.length,14,'Missing native capture proof');
+  assert(report.screenshots.every(s=>s.native===true&&s.titleVerified===true&&/^[a-f0-9]{64}$/.test(s.sha256)),'Invalid native capture proof');
+  assert.equal(new Set(report.screenshots.map(s=>s.file)).size,14,'Duplicate capture filenames');
 }catch(e){report.failures.push({type:e.name,message:String(e.message).slice(0,500)});console.error('LOT07_NVDA_FAILURE '+String(e.message));}
 finally{
   try{await ctx?.close();}finally{
