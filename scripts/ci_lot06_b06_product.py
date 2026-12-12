@@ -23,6 +23,139 @@ def checked(response, status, label):
     return response.json() if status!=204 else None
 
 
+def g2_guard():
+    from backend.core.runtime_safety import is_explicitly_isolated
+    root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+    require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
+            os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and
+            os.getenv("ENVIRONMENT")=="e2e_install_rehearsal" and
+            root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) and
+            root.name.startswith("dc-b06-product-") and
+            os.environ["DATABASE_URL"]==f"sqlite:///{root/'fresh-rehearsal.db'}" and
+            os.environ["MEDIA_ROOT"]==str(root/"rehearsal-media") and
+            is_explicitly_isolated(os.environ["DATABASE_URL"]),"G2_ISOLATED_SCOPE")
+    return root
+
+
+def g2_sources():
+    from io import BytesIO
+    from PIL import Image
+    result=[]
+    for color in ((13,67,121),(201,71,39)):
+        out=BytesIO()
+        Image.new("RGB",(48,32),color).save(out,format="PNG")
+        result.append(out.getvalue())
+    return result
+
+
+def g2_crash(tenant,patient,staff):
+    """Real encrypted store writes in an uncommitted transaction; abrupt process exit."""
+    root=g2_guard()
+    from backend import database
+    from backend.services.clinical_asset_service import create_clinical_asset
+    from backend.services.clinical_asset_storage import store_clinical_asset_bytes
+    from backend.services.clinical_photo_normalization import normalize_clinical_photo
+    require(database.engine.dialect.driver=="pysqlcipher","G2_SQLCIPHER")
+    db=database.SessionLocal()
+    for raw in g2_sources():
+        asset=create_clinical_asset(db,employer_id=tenant,patient_id=patient,
+                    created_by=staff,asset_type="PHOTO",source_kind="UPLOAD",
+                    source_ref="G2_SYNTHETIC_INTERRUPTED",mime_type="image/jpeg")
+        stored=store_clinical_asset_bytes(db,employer_id=tenant,patient_id=patient,
+                    asset_id=asset.id,content=normalize_clinical_photo(raw),
+                    media_root=root/"rehearsal-media")
+        require(not stored.deduplicated,"G2_EXPECT_FRESH_BLOB")
+    print("B06_G2_UNCOMMITTED_ENCRYPTED_WRITE_PASS",flush=True)
+    os._exit(73)  # deliberately omit commit and normal DB/process cleanup
+
+
+def g2_recovery(session,key,pipe,check,call):
+    """Reconcile only through the authorized product upload; never guess ownership.
+
+    Unknown orphans remain encrypted and untouched. No GC, move, delete, or
+    automatic attachment. The upload can create historical metadata on retry;
+    only physical deduplication and read-only inventory idempotence are claimed.
+    """
+    root=g2_guard()
+    backend=session.backend
+    require(backend is not None and backend.lab==root,"G2_REAL_BACKEND")
+    from backend import database
+    from backend.models_media_core import ClinicalAsset
+    from backend.models import Patient
+    from backend.services.clinical_photo_normalization import normalize_clinical_photo
+    from backend.services.clinical_asset_storage import (
+        _storage_key,_read_verified_path,read_clinical_asset_bytes)
+    from sqlalchemy import select
+    tenant,patient,staff=(session.context[k] for k in ("tenant","patient","staff"))
+    raws=g2_sources()
+    content=[normalize_clinical_photo(raw) for raw in raws]
+    media=root/"rehearsal-media"
+    keys=[_storage_key(tenant,hashlib.sha256(data).hexdigest()) for data in content]
+    paths=[media.joinpath(*k.split("/")) for k in keys]
+    require(len(set(keys))==2 and all(p.is_relative_to(media) for p in paths),"G2_LOCATORS")
+    route="/api/patients/"+str(patient)+"/photo"
+    def refs():
+        with database.SessionLocal() as db:
+            return tuple(db.execute(select(ClinicalAsset.id,ClinicalAsset.storage_key).where(
+                ClinicalAsset.employer_id==tenant).order_by(ClinicalAsset.id)).all())
+    def candidate_count():
+        referenced={r[1] for r in refs()}
+        return sum(p.is_file() and not p.is_symlink() and k not in referenced
+                   for p,k in zip(paths,keys))
+    def verified_blobs():
+        for data,p in zip(content,paths):
+            require(p.is_file() and not p.is_symlink() and p.read_bytes().startswith(b"DCM1"),
+                    "G2_ENCRYPTED_BLOB")
+            require(_read_verified_path(p,employer_id=tenant,digest=hashlib.sha256(data).hexdigest(),
+                                       byte_size=len(data))==data,"G2_AUTHENTICATED_BLOB")
+        return tuple(hashlib.sha256(p.read_bytes()).hexdigest() for p in paths)
+    initial=refs()
+    require(not any(p.exists() for p in paths),"G2_INITIAL_ABSENT")
+    native_before=call("status")
+    backend.stop()
+    database.engine.dispose()
+    command=[sys.executable,"-B","-c",
+             "import sys; from scripts.ci_lot06_b06_product import g2_crash; g2_crash(*map(int,sys.argv[1:]))",
+             str(tenant),str(patient),str(staff)]
+    crashed=subprocess.run(command,timeout=60)
+    check("G2_ABRUPT_EXIT",crashed.returncode==73)
+    check("G2_SQL_ROLLBACK",refs()==initial)
+    ciphertext=verified_blobs()
+    check("G2_ORPHANS_RETAINED",candidate_count()==2)
+    check("G2_INVENTORY_REPEATABLE",candidate_count()==2 and verified_blobs()==ciphertext)
+    database.engine.dispose()
+    backend.bind(session.context,key,pipe)
+    check("G2_NO_FALSE_PHOTO",session.owner.get(route).status_code==404)
+    def upload(client):
+        return client.post(route,files={"file":("synthetic.png",raws[0],"image/png")})
+    check("G2_OTHER_TENANT_DENIED",upload(session.other).status_code==403)
+    check("G2_DENIAL_INVARIANT",refs()==initial and verified_blobs()==ciphertext)
+    response=upload(session.owner)
+    created=checked(response,200,"G2_PRODUCT_REIMPORT")
+    check("G2_EXISTING_CIPHERTEXT_REUSED",verified_blobs()==ciphertext)
+    check("G2_ONLY_AUTHORIZED_REFERENCE",candidate_count()==1 and
+          sum(r[1]==keys[0] for r in refs())==1 and all(r[1]!=keys[1] for r in refs()))
+    with database.SessionLocal() as db:
+        row=db.get(ClinicalAsset,created["asset_id"])
+        require(row is not None and row.patient_id==patient and row.employer_id==tenant,
+                "G2_BOUND_ASSET_SCOPE")
+        check("G2_PLAINTEXT_VERIFIED",read_clinical_asset_bytes(db,employer_id=tenant,
+              patient_id=patient,asset_id=row.id,media_root=media)==content[0])
+        check("G2_PHOTO_LINK_PERSISTED",bool(db.get(Patient,patient).photo_url))
+    photo=session.owner.get(route)
+    check("G2_PRODUCT_READ",photo.status_code==200 and photo.headers.get("content-type")=="image/jpeg"
+          and len(photo.content)>0)
+    check("G2_OTHER_TENANT_READ_DENIED",session.other.get(route).status_code==403)
+    after=refs()
+    database.engine.dispose()
+    backend.bind(session.context,key,pipe)
+    check("G2_RESTART_PERSISTENCE",refs()==after and session.owner.get(route).content==photo.content)
+    check("G2_UNKNOWN_ORPHAN_PRESERVED",candidate_count()==1 and verified_blobs()==ciphertext)
+    check("G2_NATIVE_INVARIANT",call("status")==native_before)
+    database.engine.dispose()
+    print("B06_G2_PRODUCT_REIMPORT_PASS unknown_orphan_retained=true destructive_actions=false",flush=True)
+
+
 class ProductSession:
     def __init__(self, app, owner, other, context, refresh, token, backend=None):
         self.app=app
@@ -111,6 +244,7 @@ class ProductSession:
             check("PRODUCT_CHALLENGE_TERMINAL",inert(self.owner.get(challenge),503))
             if recovery is not None:
                 recovery(proof,post,inert,challenge)
+                g2_recovery(self,key,pipe,check,call)
             # Retain the exact old access token to demonstrate actual logout invalidation.
             token=self.owner.cookies.get("access_token")
             station=self.owner.cookies.get("dc_workstation")
