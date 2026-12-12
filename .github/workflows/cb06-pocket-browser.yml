@@ -5,6 +5,7 @@ on:
     paths:
       - 'frontend/src/features/mobile/Dashboard/views/BotView.tsx'
       - 'frontend/src/features/mobile/Dashboard/MobileDashboard.tsx'
+      - 'frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx'
       - 'frontend/scripts/cb06-pocket-browser.mjs'
       - 'lab/cb06_pocket_browser.py'
       - 'lab/cb06_network.sh'
@@ -59,7 +60,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "27211019f60419817d02432702cacff05ca0e99d" HEAD
-          diff -u <(printf '%s\n' .github/workflows/cb06-pocket-browser.yml frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_network.sh lab/cb06_pocket_browser.py) <(git diff --name-only 27211019f60419817d02432702cacff05ca0e99d HEAD)
+          diff -u <(printf '%s\n' .github/workflows/cb06-pocket-browser.yml frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_network.sh lab/cb06_pocket_browser.py) <(git diff --name-only 27211019f60419817d02432702cacff05ca0e99d HEAD)
           python -m py_compile lab/cb06_pocket_browser.py
       - name: Native dependencies
         run: |

@@ -22,7 +22,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
     assert rc in (errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EACCES,errno.EPERM),rc
 print("CB06_EGRESS_REJECTED_NATIVE_ROUTE",flush=True)
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py","lab/cb06_network.sh"}
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-pocket-browser.yml","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_pocket_browser.py","lab/cb06_network.sh","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
@@ -234,7 +234,8 @@ def snapshot():
 
 
 # The real HTTP server from J2 and the same synthetic fixture are reused.
-# Browser receives only disposable pairing code via stdin, never a fabricated JWT.
+# Browser receives disposable pairing code and authorized synthetic Desktop token via stdin;
+# Desktop token is used only by Node for isolated theme API writes, never in Pocket.
 report["verdict"]="RED"
 try:
     with server() as (primary,service):
@@ -249,7 +250,7 @@ try:
             env["DC_SYNTH_PATIENT_ID"]=str(pa)
             env["DC_EXPECTED_DAY"]=day.isoformat()
             result=subprocess.run(["node","frontend/scripts/cb06-pocket-browser.mjs"],
-                input=json.dumps({"token":token}),text=True,env=env,timeout=360)
+                input=json.dumps({"token":token,"themeOwnerToken":desktop.headers["Authorization"].removeprefix("Bearer ")}),text=True,env=env,timeout=480)
             need(result.returncode==0,"BROWSER_FUE")
         need(report.get("apiStopped") is not True,"API_STILL_RUNNING_BEFORE_CLEANUP")
     need(report.get("apiStopped") is True,"API_STOPPED")

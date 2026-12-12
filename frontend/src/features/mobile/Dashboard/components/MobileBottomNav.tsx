@@ -48,7 +48,7 @@ export function MobileBottomNav({
     { id: 'dentists' as Tab, icon: Users, label: 'Équipe', allowedRoles: ['DENTISTE', 'ADMIN', 'SECRETAIRE'] },
     { id: 'finance' as Tab, icon: TrendingUp, label: 'Trésorerie', allowedRoles: ['DENTISTE', 'ADMIN', 'SECRETAIRE'] },
     { id: 'lab' as Tab, icon: FlaskConical, label: 'Envois Labo', allowedRoles: ['DENTISTE', 'ADMIN'] },
-    { id: 'bot' as Tab, icon: Bot, label: 'Assistant · En cours de construction', allowedRoles: ['DENTISTE', 'ADMIN', 'SECRETAIRE'] },
+    { id: 'bot' as Tab, icon: Bot, label: 'Assistant', allowedRoles: ['DENTISTE', 'ADMIN', 'SECRETAIRE'] },
     {
       id: 'securite' as Tab,
       icon: ShieldCheck,
