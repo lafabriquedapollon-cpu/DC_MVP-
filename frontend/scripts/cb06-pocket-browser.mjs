@@ -377,14 +377,39 @@ async function qualifyBiometric(){
   });
   assert.deepEqual(deniedAfterFailure,{status:423,code:'MOBILE_BIOMETRIC_LOCKED',hasPayload:false});
   mark('locked device remains denied by real server after failed UV');
-  // Revocation of this paired device is explicitly allowed by its durable
-  // identity; use that existing endpoint while the vault remains locked.
-  const revoke=await page.evaluate(async()=>{
+  // A locked Pocket cannot self-revoke without UV: the canonical mobile
+  // identity decoder gates that route too. Confirm that refusal rather
+  // than weakening the guard, then use the real Desktop administrator path.
+  const selfRevoke=await page.evaluate(async()=>{
     const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
     const r=await mobileApiFetch('/revoke-device',{method:'POST'});
-    const body=await r.json();return {status:r.status,revoked:body.revoked===true};
+    const body=await r.json();return {status:r.status,code:body.detail?.code,revoked:body.revoked===true};
   });
-  assert.deepEqual(revoke,{status:200,revoked:true});
+  assert.deepEqual(selfRevoke,{status:423,code:'MOBILE_BIOMETRIC_LOCKED',revoked:false});
+  mark('locked Pocket self revocation requires UV');
+  const deviceId=await page.evaluate(async()=>{
+    const {MobileStorage}=await import('/src/services/zka/MobileStorage.ts');
+    return (await MobileStorage.getCredentials())?.device_id;
+  });
+  assert(typeof deviceId==='string'&&deviceId.length>0);
+  // Existing synthetic Desktop session only; never expose it to the browser.
+  const adminHeaders={Authorization:'Bearer '+themeOwnerToken,Cookie:'dc_workstation='+themeWorkstationCookie};
+  const listDevices=async()=>{
+    const r=await fetch(api+'/api/admin/mobile-devices',{headers:adminHeaders});
+    assert.equal(r.status,200,'real Desktop admin device list');
+    const body=await r.json();assert(Array.isArray(body.devices));return body.devices;
+  };
+  const beforeDevices=await listDevices();
+  const target=beforeDevices.filter(d=>d.device_id===deviceId);
+  assert.equal(target.length,1);assert.equal(target[0].revoked,false);
+  const revoke=await fetch(api+'/api/admin/mobile-devices/'+encodeURIComponent(deviceId)+'/revoke',{method:'POST',headers:adminHeaders});
+  assert.equal(revoke.status,200,'real Desktop individual revocation');
+  assert.equal((await revoke.json()).revoked,true);
+  const afterDevices=await listDevices();
+  assert.equal(afterDevices.find(d=>d.device_id===deviceId)?.revoked,true);
+  const otherStates=items=>items.filter(d=>d.device_id!==deviceId).map(d=>[d.device_id,d.revoked]).sort((a,b)=>a[0].localeCompare(b[0]));
+  assert.deepEqual(otherStates(afterDevices),otherStates(beforeDevices),'other devices not changed');
+  mark('Desktop administrator revokes only the locked synthetic Pocket');
   const revoked=await page.evaluate(async()=>{
     const {mobileApiFetch}=await import('/src/services/zka/mobileApi.ts');
     const r=await mobileApiFetch('/bot/workflows/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({utterance:"agenda aujourd'hui"})});
