@@ -1,0 +1,52 @@
+name: CPV2-02AB exact-main source backup export
+on:
+  push:
+    branches: [backup/cpv2-02ab-20261212]
+permissions:
+  contents: read
+jobs:
+  source-delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d7df8c00f90da1c4b81897e56d4c19131d515b4f
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export only approved source delta and Git tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d7df8c00f90da1c4b81897e56d4c19131d515b4f"
+          test "$(git rev-parse HEAD^{tree})" = "df5450d649b9e5db22abb3b76dd007e4d92d8c82"
+          test "$(git rev-parse HEAD^1)" = "bd6882fc2e307d922bbf5540196af674d68532cc"
+          test "$(git diff --name-only bd6882fc2e307d922bbf5540196af674d68532cc HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
+          export OUT="$RUNNER_TEMP/cpv2-backup"
+          mkdir -p "$OUT"
+          python - <<'PY'
+          import hashlib,json,os,subprocess,zipfile
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(['git',*args])
+          paths=['.github/workflows/cpv2-02ab-existing-pocket.yml','frontend/scripts/ci-cpv2-02ab-writes.mjs']
+          blobs=['091cb75d618573398c7e6698b85c2ec493ed6d80','996c81f0331972b231fd131976597552dd3ec11d']
+          rows=[]
+          out=Path(os.environ['OUT'])
+          with zipfile.ZipFile(out/'CPV2_02AB_SOURCE_DELTA.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p,expected in zip(paths,blobs):
+                  mode,typ,blob=git('ls-tree','HEAD',p).decode().split('\t')[0].split()
+                  assert mode=='100644' and typ=='blob' and blob==expected
+                  b=git('cat-file','blob',blob)
+                  assert b==Path(p).read_bytes()
+                  z.writestr(p,b)
+                  rows.append(dict(path=p,mode=mode,git_blob=blob,bytes=len(b),sha256=hashlib.sha256(b).hexdigest()))
+              z.writestr('manifest.json',json.dumps(dict(head='d7df8c00f90da1c4b81897e56d4c19131d515b4f',base='bd6882fc2e307d922bbf5540196af674d68532cc',tree='df5450d649b9e5db22abb3b76dd007e4d92d8c82',files=rows),indent=2))
+              z.writestr('tree.txt',git('ls-tree','-r','HEAD'))
+          print('CPV2_BACKUP_EXACT_DELTA_PASS')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpv2-02ab-source-delta
+          path: ${{ runner.temp }}/cpv2-backup/CPV2_02AB_SOURCE_DELTA.zip
+          if-no-files-found: error
+          retention-days: 3
