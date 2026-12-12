@@ -37,22 +37,31 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  // The runner uses an isolated Xvfb display and a headed Chrome process.
  const {execFileSync}=await import('node:child_process');
  const cdp=await pocket.context().newCDPSession(pocket);
- const key=(...args)=>execFileSync('xdotool',['key','--clearmodifiers',...args],{timeout:5000,stdio:'pipe'});
- const metrics=()=>pocket.evaluate(()=>({width:innerWidth,dpr:devicePixelRatio,scale:visualViewport.scale,focus:document.hasFocus()}));
+ const xdo=(...args)=>execFileSync('xdotool',args,{timeout:8000,encoding:'utf8',stdio:'pipe'}).trim();
+ const key=(...args)=>xdo('key','--clearmodifiers',...args);
+ const metrics=()=>pocket.evaluate(()=>({width:innerWidth,outerWidth,outerHeight,dpr:devicePixelRatio,scale:visualViewport.scale,focus:document.hasFocus()}));
  const fits=()=>sheet.evaluate(e=>{const q=e.querySelector('[role=dialog]');return q.scrollWidth<=q.clientWidth+1&&[...q.querySelectorAll('button,input,textarea,select')].every(b=>{const r=b.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1;});});
  const win=await cdp.send('Browser.getWindowForTarget');
  const oldBounds=win.bounds;
+ const oldTitle=await pocket.evaluate(()=>{const title=document.title;document.title='DC_R5_NATIVE_ZOOM_PROBE';return title;});
  try {
   await pocket.bringToFront();
   await cdp.send('Emulation.clearDeviceMetricsOverride');
-  await cdp.send('Browser.setWindowBounds',{windowId:win.windowId,bounds:{width:860,height:900}});
-  await pocket.waitForFunction(()=>document.hasFocus()&&innerWidth>=800&&innerWidth<=900,{},{timeout:10000});
+  const ids=xdo('search','--sync','--onlyvisible','--name','DC_R5_NATIVE_ZOOM_PROBE').split(/\s+/);
+  if(ids.length!==1)throw new Error('Native zoom window not unique');
+  const windowId=ids[0];
+  xdo('windowactivate','--sync',windowId);
+  xdo('windowsize','--sync',windowId,'860','900');
+  xdo('windowfocus','--sync',windowId);
   key('ctrl+0');
-  await pocket.waitForTimeout(500);
+  await pocket.waitForTimeout(600);
+  console.log('CPV2_R5_NATIVE_PREFLIGHT '+JSON.stringify(await metrics()));
+  await pocket.waitForFunction(()=>document.hasFocus()&&innerWidth>=800&&innerWidth<=900,null,{timeout:10000});
   const before=await metrics();
   check('CPV2 R5 native browser 100 baseline',before.focus&&Math.abs(before.scale-1)<.01,before);
   await shot(pocket,'cpv2-r5-native100-types');
-  for(let i=0;i<5;i++){key('ctrl+plus');await pocket.waitForTimeout(200);}
+  for(let i=0;i<5;i++){key('ctrl+equal');await pocket.waitForTimeout(250);}
+  console.log('CPV2_R5_NATIVE_ZOOM_METRICS '+JSON.stringify(await metrics()));
   await pocket.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-2)<.03&&Math.abs(innerWidth/base.width-.5)<.03&&Math.abs(visualViewport.scale-1)<.01,before,{timeout:10000});
   const after=await metrics();
   check('CPV2 R5 native browser 200 verified',after.focus&&Math.abs(after.dpr/before.dpr-2)<.03&&Math.abs(after.width/before.width-.5)<.03&&Math.abs(after.scale-1)<.01,{before,after});
@@ -68,6 +77,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   await pocket.waitForTimeout(300);
   await cdp.send('Browser.setWindowBounds',{windowId:win.windowId,bounds:{width:oldBounds.width,height:oldBounds.height}});
   await cdp.detach();
+  await pocket.evaluate(t=>{document.title=t;},oldTitle);
   await pocket.setViewportSize({width:390,height:844});
  }
  await pocket.setViewportSize({width:320,height:844});
