@@ -2,7 +2,9 @@ name: LOT07 J5-CROSS-02 exact J1 consumers
 on:
   push:
     branches: [qualification/lot07-j1-convergence-20261212]
-    paths: ['.github/workflows/lot07-j5-cross-02.yml']
+    paths:
+      - '.github/workflows/lot07-j5-cross-02.yml'
+      - '.github/workflows/lot07-j5-preview-render.yml'
 permissions:
   contents: read
 jobs:

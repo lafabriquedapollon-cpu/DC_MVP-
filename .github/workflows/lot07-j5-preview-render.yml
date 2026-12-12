@@ -2,7 +2,9 @@ name: LOT07 J5 exact J1 read-only PDF render
 on:
   push:
     branches: [qualification/lot07-j1-convergence-20261212]
-    paths: ['.github/workflows/lot07-j5-preview-render.yml']
+    paths:
+      - '.github/workflows/lot07-j5-cross-02.yml'
+      - '.github/workflows/lot07-j5-preview-render.yml'
 permissions:
   contents: read
 jobs:
