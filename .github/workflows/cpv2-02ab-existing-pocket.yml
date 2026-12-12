@@ -1,7 +1,10 @@
-name: CPV2-02A-B R2 - Convergence with merged CB06 and documents
+name: CPV2-02A-B R3 - Exact candidate and postmerge main
 on:
   push:
-    branches: [qualification/cpv2-02ab-20261212]
+    branches: [qualification/cpv2-02ab-20261212, main]
+    paths:
+      - '.github/workflows/cpv2-02ab-existing-pocket.yml'
+      - 'frontend/scripts/ci-cpv2-02ab-writes.mjs'
 permissions:
   contents: read
 concurrency:
@@ -22,29 +25,51 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify exact candidate and exclusive Pocket workflow scope
+      - name: Verify exact candidate or postmerge main and materialize tested tree
         shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "71c7201ca4f43137a9f6006a1799d2cada7c1445"
-          test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
-          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/cpv2-02ab-existing-pocket.yml"
-          echo CPV2_02AB_SCOPE_EXACT_PASS
-      - name: Materialize exact current-main convergence in isolated checkout
-        shell: bash
+        env:
+          DC_PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           main=bd6882fc2e307d922bbf5540196af674d68532cc
           base=89249d04f65257c5b9ff14698c3cf2fc0840aade
-          git merge-base --is-ancestor "$base" "$main"
-          test -z "$(comm -12 <(git diff --name-only "$base" "$main" | sort) <(git diff --name-only "$base" HEAD | sort))"
-          tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$main")
-          test "$(git cat-file -t "$tree")" = tree
-          git read-tree --reset -u "$tree"
-          test "$(git write-tree)" = "$tree"
+          expected=$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)
+          test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code
+          git diff --cached --exit-code
+          git merge-base --is-ancestor "$base" "$main"
+          verify_main_scope() {
+            test "$(git diff --cached --name-only "$main" | sort)" = "$expected"
+            git diff --exit-code
+          }
+          case "$GITHUB_REF" in
+            refs/heads/qualification/cpv2-02ab-20261212)
+              test "$DC_PUSH_BEFORE" = "17f3f6d98a92e95fb69ff2164c90a8cba6683a23"
+              test "$(git rev-parse HEAD^)" = "17f3f6d98a92e95fb69ff2164c90a8cba6683a23"
+              test "$(git diff --name-only "$base" HEAD | sort)" = "$expected"
+              test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/cpv2-02ab-existing-pocket.yml"
+              test -z "$(comm -12 <(git diff --name-only "$base" "$main" | sort) <(git diff --name-only "$base" HEAD | sort))"
+              tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$main")
+              test "$(git cat-file -t "$tree")" = tree
+              git read-tree --reset -u "$tree"
+              verify_main_scope
+              echo CPV2_02AB_CANDIDATE_SCOPE_PASS
+              ;;
+            refs/heads/main)
+              test "$DC_PUSH_BEFORE" = "$main"
+              git merge-base --is-ancestor "$main" HEAD
+              test "$(git rev-parse HEAD^)" = "$main"
+              tree=$(git rev-parse HEAD^{tree})
+              verify_main_scope
+              git diff --cached --exit-code
+              echo CPV2_02AB_POSTMERGE_SCOPE_PASS
+              ;;
+            *) exit 1 ;;
+          esac
+          test "$(git write-tree)" = "$tree"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo CPV2_02AB_SCOPE_EXACT_PASS
           echo "CPV2_02AB_CONVERGENCE_TREE=$tree"
           echo "CPV2_02AB_CONVERGENCE_MAIN=$main"
       - uses: actions/setup-python@v5
@@ -365,7 +390,16 @@ jobs:
           printf '%s\n' 'bd6882fc2e307d922bbf5540196af674d68532cc' > "$DC_EVIDENCE/convergence-main.txt"
           git write-tree > "$DC_EVIDENCE/tested-tree.txt"
           git merge-base --is-ancestor '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD
-          test "$(git diff --name-only '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
+          test "$(git diff --cached --name-only 'bd6882fc2e307d922bbf5540196af674d68532cc' | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
+          git diff --exit-code
+          if git merge-base --is-ancestor 'bd6882fc2e307d922bbf5540196af674d68532cc' HEAD; then
+            git diff --cached --exit-code
+            test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+            printf '%s\n' postmerge-main > "$DC_EVIDENCE/qualification-mode.txt"
+          else
+            test "$(git diff --name-only '89249d04f65257c5b9ff14698c3cf2fc0840aade' HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02ab-existing-pocket.yml' 'frontend/scripts/ci-cpv2-02ab-writes.mjs' | sort)"
+            printf '%s\n' candidate-convergence > "$DC_EVIDENCE/qualification-mode.txt"
+          fi
           # Arrange an occupied public waiting board independently of the runner weekday.
           cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
           import os
@@ -464,11 +498,30 @@ jobs:
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
+      - name: Require complete 315 assertion evidence at exact HEAD
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['DC_EVIDENCE'])
+          expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
+                      'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
+                      'lot02-restart-after-results.json': 6}
+          assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
+          for name, count in expected.items():
+              rows = json.loads((root/name).read_text())
+              assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
+              assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
+          print('CPV2_02AB_EVIDENCE_315_OF_315_PASS')
+          PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02ab-r2-synthetic
+          name: cpv2-02ab-r3-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
