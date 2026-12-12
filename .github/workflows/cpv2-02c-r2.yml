@@ -1,0 +1,101 @@
+name: CPV2-02C R5.1 - Actual Chrome zoom and converged Pocket document UX
+on:
+  push:
+    branches: [qualification/cpv2-02c-20261212]
+    paths: ['.github/workflows/cpv2-02c-r2.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cpv2-02c-r2
+  cancel-in-progress: false
+jobs:
+  desktop-integration:
+    name: HTTPS real browser (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [ui-before]
+        target: [https]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact candidate and exclusive Pocket workflow scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "eaf45f1ab2f06c76fadc58b57f124acbc787624d"
+          test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
+          test "$(git diff --name-only 0896b9d73dde44d37dd2b59ecab51e73d8b2a0f1 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02c-r2.yml' '.github/scripts/cpv2-02c-r2-fue.sh' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' | sort)"
+          echo CPV2_02C_R2_SCOPE_EXACT_PASS
+      - name: Build disposable convergence tree without updating any ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=89249d04f65257c5b9ff14698c3cf2fc0840aade
+          main=9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
+          git cat-file -e "$main^{commit}"
+          git merge-base --is-ancestor "$base" "$main"
+          test -z "$(comm -12 <(git diff --name-only "$base" "$main" | sort) <(git diff --name-only "$base" "$GITHUB_SHA" | sort))"
+          tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$main")
+          test "$(git cat-file -t "$tree")" = tree
+          git read-tree --reset -u "$tree"
+          test "$(git write-tree)" = "$tree"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CPV2_CONVERGENCE_TREE=$tree"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc -b
+      - name: Install isolated browser tooling
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          node --check frontend/scripts/ci-v15-lot02-photo.mjs
+          node --check frontend/scripts/ci-cpv2-02c-document-ui.mjs
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool openbox x11-utils
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Provision verified immutable PDF fonts (reuse LOT04)
+        run: python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+      - name: Create fresh encrypted LAB and run actual FastAPI without external network
+        shell: bash
+        run: |
+          bash .github/scripts/cpv2-02c-r2-fue.sh
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpv2-02c-r51-synthetic
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: error
+          retention-days: 3

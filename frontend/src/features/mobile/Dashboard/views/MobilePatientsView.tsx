@@ -21,6 +21,7 @@ import { mobileFetch } from '../../../../services/zka/mobileFetch';
 import { CryptoService } from '../../../../services/zka/CryptoService';
 import { buildTelHref, buildWhatsAppHref } from '../../Context/mobilePatientContact';
 import { PocketPatientAvatar } from '../components/PocketPatientAvatar';
+import { PocketDocumentEntry } from './PocketDocumentV15';
 
 export interface PatientSearchResult {
   id: number;
@@ -486,6 +487,7 @@ export function MobilePatientsView({
                     <ImageIcon size={16} /> Dernière pano
                   </button>
                 </div>
+                {!previewData && <PocketDocumentEntry key={patient.id} patientId={patient.id} patientName={patient.name} medicalAlert={patient.has_medical_alert ? (patient.medical_alert_summary || 'Antécédents médicaux renseignés') : undefined}/>}
                 <p className="mt-3 text-[10px] font-bold leading-relaxed text-text-muted">
                   Ouverture via contexte serveur opaque lié à cet appareil. Aucun identifiant patient n’est placé dans l’URL.
                 </p>

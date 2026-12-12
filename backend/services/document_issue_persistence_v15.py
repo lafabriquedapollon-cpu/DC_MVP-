@@ -49,7 +49,7 @@ def _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_
 
 
 def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version,
-                         intent_id, key, session_jti, content, *, kind, _checkpoint=lambda stage: None):
+                         intent_id, key, session_jti, content, *, kind, _checkpoint=lambda stage: None, mobile_authorization=None):
     """Exercise a single newly reserved intent; all repeats return inspection.
 
     Private fault checkpoint for the isolated LAB harness, not a production API.
@@ -94,21 +94,21 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                 if type(actor_id) is not int or actor_id <= 0:
                     raise HTTPException(403, "Actor invalid")
                 actor = db.get(models.User, actor_id)
-                identity = ledger._identity(db, actor, workstation_id, patient_id)
+                identity = ledger._authority(db, actor, workstation_id, patient_id, kind, mobile_authorization)
                 import time
-                binding = ledger._proof_binding(db, identity, proof_id, kind, version, int(time.time()))
+                binding = ledger._proof_binding(db, identity, proof_id, kind, version, int(time.time()), mobile=mobile_authorization is not None)
                 if binding["document_sha256"] != sha256(content).hexdigest() or binding["document_size"] != len(content):
                     raise HTTPException(409, "PDF binding mismatch")
                 _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
                 result = ledger.reserve_document_intent(
-                    db, actor, workstation_id, patient_id, kind, proof_id, version, intent_id, key)
+                    db, actor, workstation_id, patient_id, kind, proof_id, version, intent_id, key, mobile_authorization=mobile_authorization)
                 rid = result["receipt_id"]
                 if result["created"]:
                     _checkpoint("reserved")
                     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                     actor = db.get(models.User, actor_id, populate_existing=True)
-                    identity = ledger._identity(db, actor, workstation_id, patient_id)
-                    binding = ledger._proof_binding(db, identity, proof_id, kind, version, int(time.time()))
+                    identity = ledger._authority(db, actor, workstation_id, patient_id, kind, mobile_authorization)
+                    binding = ledger._proof_binding(db, identity, proof_id, kind, version, int(time.time()), mobile=mobile_authorization is not None)
                     t = ledger._table(db, ledger.TABLE_NAME)
                     row = db.execute(sa.select(t).where(t.c.id == rid)).mappings().one()
                     if (row["status"] != "PROCESSING" or not ledger._identity_matches(row, binding)
@@ -150,7 +150,7 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
                         _checkpoint("file_synced")
                         _require_current_d4(db, actor, patient_id, kind, proof_id, version, session_jti, content, root)
                         ledger.complete_with_existing_archive(db, actor, workstation_id,
-                                                              patient_id, rid, archive.id)
+                                                              patient_id, rid, archive.id, mobile_authorization=mobile_authorization, kind=kind)
                         _checkpoint("before_commit")
                         # Retain both descriptors, re-open and compare full path
                         # chains after the last checkpoint, immediately before SQL commit.
@@ -162,6 +162,17 @@ def persist_lab_document(actor_id, workstation_id, patient_id, proof_id, version
             conn.rollback()
             conn.exec_driver_sql("PRAGMA synchronous=" + str(int(previous)))
             conn.commit()
+    if mobile_authorization is not None:
+        with database.SessionLocal() as db:
+            actor = db.get(models.User, actor_id)
+            identity = ledger._authority(db, actor, workstation_id, patient_id, kind, mobile_authorization)
+            table = ledger._table(db, ledger.TABLE_NAME)
+            row = db.execute(sa.select(table).where(table.c.id == rid,
+                table.c.employer_id == identity[0], table.c.actor_id == identity[1],
+                ledger._endpoint_clause(table, identity, True), table.c.patient_id == patient_id,
+                table.c.document_kind == kind)).mappings().one()
+            return {"receipt_id": rid, "outcome": "VERIFIED_COMPLETED_SNAPSHOT" if
+                recovery._completed_bytes(db, row) is not None else "HOLD_MANUAL_REVIEW"}
     return recovery.inspect_receipt(actor_id, workstation_id, patient_id, rid)
 
 

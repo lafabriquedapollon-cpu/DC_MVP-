@@ -104,7 +104,33 @@ def _identity(db, actor, workstation_id: str, patient_id: int):
     return employer_id, actor.id, station.id, patient_id
 
 
-def _proof_binding(db, identity, proof_id: str, kind: str, document_version: int, now: int):
+def _mobile_identity(db, actor, device_id, patient_id, authorization, kind):
+    from backend.routers.mobile_legacy import _decode_mobile_identity
+    from backend.routers.auth import has_permission
+    from backend.routers.documents import require_document_permission
+    current, tenant, claims = _decode_mobile_identity(authorization, db)
+    if (current.id != actor.id or claims.get("device_id") != device_id or not _uuid(device_id)
+            or not has_permission(current, "patients") or not is_assignable_practitioner(current, tenant)):
+        _reject(403, "Mobile authority rejected")
+    require_document_permission(kind, current)
+    if db.query(models.Patient.id).filter(models.Patient.id == patient_id,
+            models.Patient.employer_id == tenant, models.Patient.deleted_at.is_(None)).first() is None:
+        _reject(404, "Patient not found")
+    return tenant, current.id, device_id, patient_id
+
+def _authority(db, actor, endpoint_id, patient_id, kind, authorization):
+    if authorization is None:
+        return _identity(db, actor, endpoint_id, patient_id)
+    return _mobile_identity(db, actor, endpoint_id, patient_id, authorization, kind)
+
+def _endpoint_values(identity, mobile):
+    return ({"workstation_id": None, "mobile_device_id": identity[2]} if mobile
+            else {"workstation_id": identity[2]})
+
+def _endpoint_clause(table, identity, mobile):
+    return sa.and_(*(table.c[k] == v for k,v in _endpoint_values(identity, mobile).items()))
+
+def _proof_binding(db, identity, proof_id: str, kind: str, document_version: int, now: int, *, mobile=False):
     if type(kind) is not str or kind not in KINDS:
         _reject(422, "Type documentaire invalide")
     if type(document_version) is not int or document_version < 1:
@@ -138,7 +164,7 @@ def _proof_binding(db, identity, proof_id: str, kind: str, document_version: int
         _reject(409, "Version du brouillon incompatible avec la preuve D4")
     return dict(
         employer_id=employer_id, actor_id=actor_id, author_id=proof["author_id"],
-        workstation_id=identity[2], patient_id=patient_id, proof_id=proof_id,
+        **_endpoint_values(identity, mobile), patient_id=patient_id, proof_id=proof_id,
         document_kind=kind, document_revision=proof["revision"],
         document_version=document_version, document_sha256=proof["preview_sha256"],
         document_size=proof["preview_size"],
@@ -157,24 +183,24 @@ def _identity_matches(row, binding) -> bool:
     return all(row[name] == value for name, value in binding.items())
 
 
-def _key_row(db, key_table, identity, key_hash):
+def _key_row(db, key_table, identity, key_hash, mobile=False):
     return db.execute(sa.select(key_table).where(
         key_table.c.employer_id == identity[0], key_table.c.actor_id == identity[1],
-        key_table.c.workstation_id == identity[2],
+        _endpoint_clause(key_table, identity, mobile),
         key_table.c.idempotency_key_sha256 == key_hash,
     )).mappings().one_or_none()
 
 
-def _intent_result(db, receipt, key_table, identity, binding, intent_id, key_hash, now):
+def _intent_result(db, receipt, key_table, identity, binding, intent_id, key_hash, now, mobile=False):
     if receipt["intent_id"] != intent_id or not _identity_matches(receipt, binding):
         _reject(409, "Conflit d'intention documentaire")
-    key_row = _key_row(db, key_table, identity, key_hash)
+    key_row = _key_row(db, key_table, identity, key_hash, mobile)
     if key_row is not None and key_row["receipt_id"] != receipt["id"]:
         _reject(409, "Cle d'idempotence deja liee a une autre intention")
     if key_row is None:
         db.execute(key_table.insert().values(
             id=str(uuid4()), receipt_id=receipt["id"], employer_id=identity[0],
-            actor_id=identity[1], workstation_id=identity[2],
+            actor_id=identity[1], **_endpoint_values(identity, mobile),
             idempotency_key_sha256=key_hash, created_at=now,
         ))
         db.commit()
@@ -186,7 +212,7 @@ def _intent_result(db, receipt, key_table, identity, binding, intent_id, key_has
 def reserve_document_intent(
     db, actor, workstation_id: str, patient_id: int, kind: str,
     proof_id: str, document_version: int, intent_id: str, idempotency_key: str,
-    *, now: int | None = None,
+    *, now: int | None = None, mobile_authorization=None,
 ):
     """Persist PROCESSING once; all duplicates return without authorizing an effect.
 
@@ -202,8 +228,9 @@ def reserve_document_intent(
     now = int(time.time()) if now is None else now
     if type(now) is not int or now <= 0:
         _reject(422, "Horodatage invalide")
-    identity = _identity(db, actor, workstation_id, patient_id)
-    binding = _proof_binding(db, identity, proof_id, kind, document_version, now)
+    mobile = mobile_authorization is not None
+    identity = _authority(db, actor, workstation_id, patient_id, kind, mobile_authorization)
+    binding = _proof_binding(db, identity, proof_id, kind, document_version, now, mobile=mobile)
     receipts = _table(db, TABLE_NAME)
     keys = _table(db, KEY_TABLE_NAME)
 
@@ -213,8 +240,8 @@ def reserve_document_intent(
                 receipts.c.intent_id == intent_id
             )).mappings().one_or_none()
             if existing is not None:
-                return _intent_result(db, existing, keys, identity, binding, intent_id, key_hash, now)
-            if _key_row(db, keys, identity, key_hash) is not None:
+                return _intent_result(db, existing, keys, identity, binding, intent_id, key_hash, now, mobile)
+            if _key_row(db, keys, identity, key_hash, mobile) is not None:
                 _reject(409, "Cle d'idempotence deja liee a une autre intention")
             same_version = db.execute(sa.select(receipts).where(
                 receipts.c.employer_id == identity[0], receipts.c.actor_id == identity[1],
@@ -225,7 +252,7 @@ def reserve_document_intent(
                 # Another process may commit the same intent between the two reads.
                 # Alias only after the existing full binding and key checks.
                 if same_version["intent_id"] == intent_id:
-                    return _intent_result(db, same_version, keys, identity, binding, intent_id, key_hash, now)
+                    return _intent_result(db, same_version, keys, identity, binding, intent_id, key_hash, now, mobile)
                 _reject(409, "Version documentaire deja reservee")
             receipt_id = str(uuid4())
             db.execute(receipts.insert().values(
@@ -236,7 +263,7 @@ def reserve_document_intent(
             ))
             db.execute(keys.insert().values(
                 id=str(uuid4()), receipt_id=receipt_id, employer_id=identity[0],
-                actor_id=identity[1], workstation_id=identity[2],
+                actor_id=identity[1], **_endpoint_values(identity, mobile),
                 idempotency_key_sha256=key_hash, created_at=now,
             ))
             db.commit()
@@ -320,7 +347,7 @@ def mark_review_required(db, actor, receipt_id: str, review_code: str):
 
 def complete_with_existing_archive(
     db, actor, workstation_id: str, patient_id: int, receipt_id: str, archive_id: int,
-    *, now: int | None = None,
+    *, now: int | None = None, mobile_authorization=None, kind=None,
 ):
     """Link an existing archive in the caller transaction; this never creates one.
 
@@ -328,7 +355,8 @@ def complete_with_existing_archive(
     archive path. No route or standalone commit is provided here.
     """
     _require_lab(db)
-    identity = _identity(db, actor, workstation_id, patient_id)
+    mobile = mobile_authorization is not None
+    identity = _authority(db, actor, workstation_id, patient_id, kind, mobile_authorization)
     if not _uuid(receipt_id) or type(archive_id) is not int or archive_id <= 0:
         _reject(422, "Reference d'archive invalide")
     now = int(time.time()) if now is None else now
@@ -337,11 +365,13 @@ def complete_with_existing_archive(
     receipts = _table(db, TABLE_NAME)
     row = db.execute(sa.select(receipts).where(
         receipts.c.id == receipt_id, receipts.c.employer_id == identity[0],
-        receipts.c.actor_id == identity[1], receipts.c.workstation_id == identity[2],
+        receipts.c.actor_id == identity[1], _endpoint_clause(receipts, identity, mobile),
         receipts.c.patient_id == identity[3],
     )).mappings().one_or_none()
     if row is None:
         _reject(404, "Recu introuvable")
+    if mobile and row["document_kind"] != kind:
+        _reject(404, "Receipt not found")
     if row["status"] == "COMPLETED":
         if row["archive_id"] == archive_id:
             return _row_result(row, created=False)
