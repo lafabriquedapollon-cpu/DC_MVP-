@@ -12,11 +12,26 @@ const req=createRequire(path.join(process.env.DC_G4_BROWSER,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
 const {chromium}=req('playwright-core');
 for(let i=0;i<60;i++){try{if((await fetch(origin+'/login')).ok)break;}catch{}await sleep(500);}
-const browser=await chromium.launch({executablePath:process.env.DC_G4_CHROME,headless:true,args:['--no-sandbox','--disable-background-networking','--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
+// Reuse CB03 G5's local MV3 tabs.setZoom/getZoom with pinned full Chromium.
+const ext=path.join(root,'b06-zoom-extension');
+fs.mkdirSync(ext,{mode:0o700});
+fs.writeFileSync(path.join(ext,'manifest.json'),JSON.stringify({manifest_version:3,name:'B06 local zoom probe',version:'1.0',permissions:['tabs'],host_permissions:['http://127.0.0.1/*'],background:{service_worker:'worker.js'}}));
+fs.writeFileSync(path.join(ext,'worker.js'),'chrome.runtime.onInstalled.addListener(()=>{});');
+const ctx=await chromium.launchPersistentContext(path.join(root,'b06-chrome-profile'),{
+ executablePath:chromium.executablePath(),headless:true,viewport:null,serviceWorkers:'block',
+ args:['--no-sandbox','--window-size=1440,900','--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking','--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
 try{
- const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await ctx.route('**/*',r=>[origin,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
- const page=await ctx.newPage();
+ const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:20000});
+ assert(worker.url().startsWith('chrome-extension://'));
+ const page=ctx.pages()[0]||await ctx.newPage();
+ const zoom=async factor=>worker.evaluate(async ({url,factor})=>{
+   if(!url.startsWith('http://127.0.0.1:5173/patients/'))throw Error('Not B06 synthetic origin');
+   const tabs=(await chrome.tabs.query({})).filter(t=>t.url===url);
+   if(tabs.length!==1||tabs[0].id===undefined)throw Error('B06 tab missing or ambiguous');
+   if(factor!==null)await chrome.tabs.setZoom(tabs[0].id,factor);
+   return chrome.tabs.getZoom(tabs[0].id);
+ },{url:page.url(),factor});
  // Bounded synthetic diagnostics: no query strings, bodies, cookies, tokens or external URLs.
  const classify=req=>{
    const u=new URL(req.url());
@@ -60,6 +75,37 @@ try{
  const confirm=review.getByRole('button',{name:'Confirmer la revue synthétique'});assert(await confirm.isDisabled());
  const panelFits=()=>review.evaluate(e=>e.scrollWidth<=e.clientWidth+2&&Array.from(e.querySelectorAll('input,button')).every(x=>x.getBoundingClientRect().width<=e.clientWidth+2));
  assert(await panelFits(),'B06 panel desktop overflow');
+ // Render the real theme tokens; this is not a test of preference persistence.
+ const originalTheme=await page.evaluate(()=>[document.documentElement.dataset.theme??null,document.body.dataset.theme??null]);
+ const setTheme=theme=>page.evaluate(value=>{for(const [i,e] of [document.documentElement,document.body].entries()){const v=value[i];if(v===null)delete e.dataset.theme;else e.dataset.theme=v;}},theme);
+ const metrics=()=>page.evaluate(()=>({width:innerWidth,dpr:devicePixelRatio}));
+ const palette=()=>review.evaluate(e=>({background:getComputedStyle(e).backgroundColor,foreground:getComputedStyle(e).color}));
+ const shot=async name=>{if(process.env.DC_EVIDENCE){await review.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(process.env.DC_EVIDENCE,name+'.png'),scale:'device'});}};
+ const focusIs=loc=>loc.evaluate(e=>document.activeElement===e&&e.matches(':focus-visible'));
+ const dossier=review.getByLabel('Numéro de dossier'),dob=review.getByLabel('Date de naissance (JJ/MM/AAAA)'),consent=review.getByRole('checkbox');
+ assert.equal(await zoom(1),1);const initial=await metrics();
+ try{
+   await setTheme(['','']);const light=await palette();
+   for(const theme of ['elite','dark']){
+     await setTheme(theme==='elite'?['','']:['dark','dark']);
+     assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),theme==='elite'?'':'dark');
+     if(theme==='dark')assert.notDeepEqual(await palette(),light,'Theme tokens unchanged');
+     await shot('b06-'+theme+'-native100');
+     assert.equal(await zoom(2),2);
+     await page.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-2)<0.03&&Math.abs(innerWidth/base.width-0.5)<0.03,initial,{timeout:10000});
+     assert(await panelFits(),'B06 panel overflow at native 200');
+     await dossier.focus();await page.keyboard.press('Tab');assert(await focusIs(dob),'B06 date keyboard focus');
+     await page.keyboard.press('Tab');assert(await focusIs(consent),'B06 consent keyboard focus');
+     await page.keyboard.press('Shift+Tab');assert(await focusIs(dob),'B06 reverse keyboard focus');
+     await shot('b06-'+theme+'-native200');
+     assert.equal(await zoom(null),2);
+     console.log('B06_UX_NATIVE_ZOOM_THEME_PASS',theme,JSON.stringify(await metrics()));
+     assert.equal(await zoom(1),1);
+     await page.waitForFunction(base=>Math.abs(devicePixelRatio/base.dpr-1)<0.03&&Math.abs(innerWidth/base.width-1)<0.03,initial,{timeout:10000});
+   }
+ }finally{try{await zoom(1);}finally{await setTheme(originalTheme);}}
+ await page.setViewportSize({width:1440,height:900});
+ await page.waitForFunction(()=>innerWidth===1440);
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-before.png')});
  await page.setViewportSize({width:768,height:900});
  await page.waitForFunction(()=>innerWidth===768);
@@ -76,11 +122,18 @@ try{
  await page.setViewportSize({width:1440,height:900});
  await page.waitForFunction(()=>innerWidth===1440);
  console.log('B06_UX_REFLOW_720_PASS');
- await review.getByLabel('Numéro de dossier').fill('B06-TEST-a');
- await review.getByLabel('Date de naissance (JJ/MM/AAAA)').fill('01012000');
- await review.getByRole('checkbox').check();assert(await confirm.isEnabled());
+ // Real keyboard interaction, including incorrect identity and missing consent.
+ await dossier.focus();await page.keyboard.type('WRONG');await page.keyboard.press('Tab');assert(await focusIs(dob));
+ await page.keyboard.type('01012000');await page.keyboard.press('Tab');assert(await focusIs(consent));
+ await page.keyboard.press('Space');assert(await consent.isChecked());assert(await confirm.isDisabled(),'Wrong dossier enabled confirmation');
+ await page.keyboard.press('Shift+Tab');await page.keyboard.press('Shift+Tab');assert(await focusIs(dossier));
+ await page.keyboard.press('Control+A');await page.keyboard.type('B06-TEST-a');assert(await confirm.isEnabled());
+ await page.keyboard.press('Tab');assert(await focusIs(dob));await page.keyboard.press('Tab');assert(await focusIs(consent));
+ await page.keyboard.press('Space');assert(await confirm.isDisabled(),'Unchecked consent enabled confirmation');
+ await page.keyboard.press('Space');assert(await confirm.isEnabled());await page.keyboard.press('Tab');assert(await focusIs(confirm));
+ console.log('B06_UX_KEYBOARD_NEGATIVE_AND_FOCUS_PASS');
  const reviewed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/imaging/acquisition/synthetic-review/'+patient&&r.request().method()==='POST');
- await confirm.click();const rr=await reviewed;assert.equal(rr.status(),200);const result=await rr.json();assert.equal(result.status,'SYNTHETIC_REVIEWED');assert.equal(result.clinical_enabled,false);assert.equal(result.server_confirmed,false);
+ await page.keyboard.press('Enter');const rr=await reviewed;assert.equal(rr.status(),200);const result=await rr.json();assert.equal(result.status,'SYNTHETIC_REVIEWED');assert.equal(result.clinical_enabled,false);assert.equal(result.server_confirmed,false);
  await review.getByRole('status').waitFor();
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'b06-review-after.png')});
  console.log('B06_ACTUAL_DESKTOP_SYNTHETIC_REVIEW_PASS');
@@ -119,4 +172,4 @@ try{
  await page.waitForFunction(()=>{const e=document.querySelector('[data-patient-photo-editor] img');if(!e||!e.complete||!e.naturalWidth)return false;const c=document.createElement('canvas');c.width=c.height=1;c.getContext('2d').drawImage(e,0,0,1,1);const p=c.getContext('2d').getImageData(0,0,1,1).data;return p[1]>90&&p[0]<60&&p[2]<60;},{},{timeout:30000});
  console.log('G4_RUNTIME_DESKTOP_CROP_RENDER_PASS');
  if(process.env.DC_EVIDENCE)await page.screenshot({path:path.join(process.env.DC_EVIDENCE,'g4-profile-after.png')});
-}finally{await browser.close();}
+}finally{await ctx.close();}

@@ -345,6 +345,7 @@ jobs:
           export DC_G4_BROWSER="$RUNNER_TEMP/g4-browser"
           mkdir -p "$DC_G4_BROWSER"
           npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
           export DC_G4_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           node --check frontend/scripts/ci-lot06-g4-profile.mjs
