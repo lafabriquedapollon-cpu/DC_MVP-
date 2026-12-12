@@ -306,7 +306,7 @@ try {
   throw e;
  }finally{await pocketContext.close();}
  assert(rows.every(x=>x.pass));
- assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===22);
+ assert(rows.filter(x=>x.label.startsWith('CPV2 R2 ')).length===32);
 } catch(e){check('stage '+stage,false,{errorType:e?.name||'Error'});throw e;}
 finally{
  if(browser)await browser.close().catch(()=>{});
@@ -332,7 +332,7 @@ with database.SessionLocal() as db:
     assert db.query(models.DocumentArchive).count()==5
     for r in rows:
         assert r["patient_id"]==patient.id and r["employer_id"]==patient.employer_id
-        assert r["workstation_id"] is None and r["status"]=="COMPLETED"
+        assert r["workstation_id"] is None and r["status"]=="COMPLETED" and r["document_version"]==2
         content=recovery._completed_bytes(db,r)
         assert content and sha256(content).hexdigest()==r["document_sha256"]
     print("CPV2_R2_FIVE_EXACT_ARCHIVES_PASS")

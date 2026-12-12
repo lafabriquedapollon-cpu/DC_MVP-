@@ -19,6 +19,16 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
   if(kind==='devis'||kind==='honoraires'){await sheet.getByLabel('Acte 1').fill('SYNTHETIC ONLY');await sheet.getByLabel('Montant MAD').fill('100');}
   await save.click();
   const preview=sheet.locator('[data-cpv2-preview-hash]');await preview.waitFor({timeout:30000});
+  await sheet.getByRole('button',{name:'Retour aux types'}).click();
+  await sheet.getByRole('button',{name:label,exact:true}).click();
+  await save.waitFor();
+  await pocket.waitForFunction(()=>{const b=[...document.querySelectorAll('[data-cpv2-document-sheet] button')].find(x=>x.textContent==='Enregistrer et prévisualiser');return b&&!b.disabled;});
+  if(kind==='libre'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Titre',{exact:true}).inputValue()==='CI-SYNTHETIC Document');await sheet.getByLabel('Contenu',{exact:true}).fill('Synthetic qualification revision 2');}
+  if(kind==='certificat'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Nature').inputValue()==='Certificat de Présence');await sheet.getByLabel('Nature').selectOption('Certificat médical');await sheet.getByLabel('Contenu',{exact:true}).fill('SYNTHETIC ONLY revision 2');}
+  if(kind==='ordonnance'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Médicament 1').inputValue()==='SYNTHETIC ONLY');await sheet.getByLabel('Posologie').fill('SYNTHETIC ONLY revision 2');}
+  if(kind==='devis'||kind==='honoraires'){check('CPV2 R2 '+kind+' restored',await sheet.getByLabel('Montant MAD').inputValue()==='100');await sheet.getByLabel('Montant MAD').fill('120');}
+  await save.click();await preview.waitFor({timeout:30000});
+  check('CPV2 R2 '+kind+' updated revision 2',await preview.getByText('Aperçu exact · version 2',{exact:true}).count()===1);
   const expected=await preview.getAttribute('data-cpv2-preview-hash');hashes[kind]=expected;
   await pocket.waitForFunction(()=>{const imgs=[...document.querySelectorAll('[data-cpv2-preview-hash] img')];return imgs.length>0&&imgs.every(i=>i.complete&&i.naturalWidth>0);});
   check('CPV2 R2 '+kind+' PDF page real',await preview.locator('img').count()>0);
@@ -43,7 +53,7 @@ export async function qualifyPocketDocuments({pocket,cockpit,check,shot,mark}){
  check('CPV2 R2 return focus',await button.evaluate(e=>e===document.activeElement));
  await button.click();await sheet.waitFor();
  await sheet.getByRole('button',{name:'Document libre',exact:true}).click();
- const stored=sheet.getByRole('button',{name:'Vérifier et télécharger la version 1'});
+ const stored=sheet.getByRole('button',{name:'Vérifier et télécharger la version 2'});
  await stored.waitFor({timeout:30000});const pending=pocket.waitForEvent('download');await stored.click();const recovered=await pending;
  const fs=await import('node:fs');const crypto=await import('node:crypto');
  check('CPV2 R2 archived PDF reopened',crypto.createHash('sha256').update(fs.readFileSync(await recovered.path())).digest('hex')===hashes.libre);

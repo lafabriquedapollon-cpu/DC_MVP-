@@ -18,6 +18,50 @@ const field='mt-1 min-h-11 w-full min-w-0 rounded-xl border border-border-main b
 const button='min-h-11 rounded-xl border border-border-main px-3 py-2 text-sm font-bold text-text-main disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
 const primary='min-h-11 rounded-xl border border-transparent bg-primary px-3 py-2 text-sm font-bold text-white disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-primary';
 const blank=(id:number):Line=>({id,label:'',detail:'',amount:'',form:'',directions:''});
+const canonical=(value:unknown):string=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const exact=(value:Record<string,unknown>,keys:string[])=>Object.keys(value).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(value,k));
+const text=(v:unknown):v is string=>typeof v==='string';
+type Simple={date:string;title:string;content:string;nature:string;days:string;lines:Line[]};
+// Only restore drafts whose complete contract is representable by the mobile
+// editor. A richer Desktop draft is never reconstructed from a lossy subset.
+function restoreSimple(k:DeliveryKind,value:unknown):Simple|null{
+  if(!record(value)||value.editor_schema!==k+'-v1'||!text(value.doc_date)||!/^\d{4}-\d{2}-\d{2}$/.test(value.doc_date))return null;
+  const out:Simple={date:value.doc_date,title:'',content:'',nature:'Certificat de Présence',days:'1',lines:[blank(1)]};
+  const base=['editor_schema','doc_date'];
+  if(k==='libre'){
+    if(!exact(value,[...base,'title','content','custom_patient','custom_date','hide_patient_header','page_size','alignment'])||
+      !text(value.title)||!text(value.content)||value.custom_patient!==''||value.custom_date!==''||value.hide_patient_header!==false||value.page_size!=='A4'||value.alignment!=='left')return null;
+    return {...out,title:value.title,content:value.content};
+  }
+  if(k==='certificat'){
+    if(!exact(value,[...base,'certif_type','days','start_date','custom_content'])||!text(value.certif_type)||!['Certificat de Présence','Arrêt de travail','Certificat médical'].includes(value.certif_type)||!text(value.custom_content)||typeof value.days!=='number'||!Number.isSafeInteger(value.days)||value.days<0||value.days>365)return null;
+    if(value.certif_type==='Arrêt de travail'?(value.days<1||value.start_date!==value.doc_date||value.custom_content!==''):(value.days!==0||value.start_date!==''||(value.certif_type!=='Certificat médical'&&value.custom_content!=='')))return null;
+    return {...out,nature:value.certif_type,days:String(value.days||1),content:value.custom_content};
+  }
+  const prescription=k==='ordonnance';
+  if(prescription){
+    if(!exact(value,[...base,'drugs','indication','show_legal_annotations'])||value.indication!==''||value.show_legal_annotations!==true)return null;
+  }else if(k==='honoraires'){
+    if(!exact(value,[...base,'items','payment_status','payment_mode','is_accounted','is_global_note','installments'])||
+      value.payment_status!=='EN_ATTENTE'||value.payment_mode!==''||value.is_accounted!==false||value.is_global_note!==false||!Array.isArray(value.installments)||value.installments.length)return null;
+  }else if(!exact(value,[...base,'items']))return null;
+  const rows=prescription?value.drugs:value.items;
+  if(!Array.isArray(rows)||rows.length<1||rows.length>(prescription?100:200))return null;
+  const ids=new Set<number>();const lines:Line[]=[];
+  for(const row of rows){
+    if(!record(row)||typeof row.id!=='number'||!Number.isSafeInteger(row.id)||row.id<1||ids.has(row.id))return null;
+    ids.add(row.id);
+    if(prescription){
+      if(!exact(row,['id','name','dosage','forme','posologie','type'])||row.type!=='MEDICAMENT'||!text(row.name)||!text(row.dosage)||!text(row.forme)||!text(row.posologie))return null;
+      lines.push({...blank(row.id),label:row.name,detail:row.dosage,form:row.forme,directions:row.posologie});
+    }else{
+      if(!exact(row,['id','description','dent','price'])||!text(row.description)||!text(row.dent)||typeof row.price!=='number'||!Number.isFinite(row.price))return null;
+      lines.push({...blank(row.id),label:row.description,detail:row.dent,amount:String(row.price)});
+    }
+  }
+  return {...out,lines};
+}
 const digest=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes).buffer)),b=>b.toString(16).padStart(2,'0')).join('');
 async function session():Promise<Session>{
   if(!enabled||!navigator.onLine)throw Error('session');
@@ -65,7 +109,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
   const [issued,setIssued]=useState<Receipt|null>(null);const [receipts,setReceipts]=useState<Receipt[]>([]);const [hold,setHold]=useState(false);
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');const [error,setError]=useState(false);
   const [existing,setExisting]=useState<{revision:number;payload:{data:unknown}}|null>(null);
-  const [revision,setRevision]=useState<number|null>(null);
+  const [revision,setRevision]=useState<number|null>(null);const [editable,setEditable]=useState(false);const [documentDate,setDocumentDate]=useState('');const [reserved,setReserved]=useState(false);
   const sessionRef=useRef<Session|null>(null);const active=useRef<AbortController|null>(null);
   const urls=useRef<string[]>([]);const alive=useRef(true);const closeRef=useRef<HTMLButtonElement>(null);const dialogRef=useRef<HTMLElement>(null);
   const prefix='/api/mobile/documents-v15/'+patientId;
@@ -96,13 +140,20 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
   }
   const api=async(s:Session,signal:AbortSignal,k:DeliveryKind,suffix:string,method='GET',data?:unknown,extra:Record<string,string>={})=>
     (await request(s,prefix+'/'+k+suffix,{method,headers:extra,...(data===undefined?{}:{body:JSON.stringify(data)})},signal)).json();
-  const reset=()=>{clear();setProof(null);setPages([]);setReviewed(false);setConfirmed(false);setIssued(null);setReceipts([]);setHold(false);setExisting(null);setRevision(null);setTitle('');setContent('');setNature('Certificat de Présence');setDays('1');setLines([blank(1)]);setMessage('');setError(false);};
+  const reset=()=>{clear();setProof(null);setPages([]);setReviewed(false);setConfirmed(false);setIssued(null);setReceipts([]);setHold(false);setExisting(null);setRevision(null);setEditable(false);setDocumentDate('');setReserved(false);setTitle('');setContent('');setNature('Certificat de Présence');setDays('1');setLines([blank(1)]);setMessage('');setError(false);};
   const select=(k:DeliveryKind)=>{reset();setKind(k);void run(async(s,signal)=>{
     const result=await api(s,signal,k,'/draft');
     if(signal.aborted)return;
-    if(result.draft===null)setRevision(0);
+    if(result.draft===null){setRevision(0);setEditable(true);}
     else if(Number.isSafeInteger(result.draft?.revision)&&result.draft.revision>0&&result.draft.payload?.data){
-      setExisting(result.draft);setRevision(result.draft.revision);
+      const gate=await api(s,signal,k,'/issue-state/'+result.draft.revision);
+      if(typeof gate.reserved!=='boolean')throw Error('state');
+      if(signal.aborted)return;
+      setExisting(result.draft);setRevision(result.draft.revision);setReserved(gate.reserved);
+      const restored=restoreSimple(k,result.draft.payload.data);
+      if(restored&&!gate.reserved){
+        setDocumentDate(restored.date);setTitle(restored.title);setContent(restored.content);setNature(restored.nature);setDays(restored.days);setLines(restored.lines);setEditable(true);
+      }
     }else throw Error('draft');
     const resultRefs=await api(s,signal,k,'/receipts');
     if(!Array.isArray(resultRefs.receipts))throw Error('receipts');
@@ -110,7 +161,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
   });};
   function data(k:DeliveryKind){
     const doc_date=new Date().toLocaleDateString('en-CA');
-    const date=/^\d{4}-\d{2}-\d{2}$/.test(doc_date)?doc_date:new Date().toISOString().slice(0,10);
+    const date=documentDate||(/^\d{4}-\d{2}-\d{2}$/.test(doc_date)?doc_date:new Date().toISOString().slice(0,10));
     if(k==='libre'){if(!title.trim()||!content.trim())throw Error('required');return {editor_schema:'libre-v1',title:title.trim(),content:content.trim(),custom_patient:'',custom_date:'',doc_date:date,hide_patient_header:false,page_size:'A4',alignment:'left'};}
     if(k==='certificat')return {editor_schema:'certificat-v1',certif_type:nature,days:nature==='Arrêt de travail'?Number(days):0,start_date:nature==='Arrêt de travail'?date:'',custom_content:nature==='Certificat médical'?content.trim():'',doc_date:date};
     if(lines.some(l=>!l.label.trim()))throw Error('required');
@@ -119,11 +170,16 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
     const items=lines.map(l=>({id:l.id,description:l.label.trim(),dent:l.detail.trim(),price:Number(l.amount.replace(',','.'))}));
     return {editor_schema:k+'-v1',items,doc_date:date,...(k==='honoraires'?{payment_status:'EN_ATTENTE',payment_mode:'',is_accounted:false,is_global_note:false,installments:[]}:{})};
   }
-  const preview=()=>{if(!kind||revision===null||hold)return;void run(async(s,signal)=>{
+  const preview=()=>{if(!kind||revision===null||hold||reserved)return;void run(async(s,signal)=>{
     let rev=revision;
-    if(!existing){const row=await api(s,signal,kind,'/draft','PUT',{expected_revision:revision,payload:{data:data(kind)}});
-      if(row.draft?.revision!==revision+1)throw Error('revision');
-      rev=row.draft.revision;setRevision(rev);}
+    if(editable){const payload=data(kind);
+      if(!existing||canonical(payload)!==canonical(existing.payload.data)){
+        if(revision>0){const gate=await api(s,signal,kind,'/issue-state/'+revision);if(gate.reserved!==false){setHold(true);return;}}
+        const row=await api(s,signal,kind,'/draft','PUT',{expected_revision:revision,payload:{data:payload}});
+        if(row.draft?.revision!==revision+1||canonical(row.draft.payload?.data)!==canonical(payload))throw Error('revision');
+        rev=row.draft.revision;setRevision(rev);setExisting(row.draft);setDocumentDate(payload.doc_date);
+      }
+    }
     const state=await api(s,signal,kind,'/issue-state/'+rev);
     if(state.reserved!==false){setHold(true);setMessage('Version déjà réservée. Contrôle manuel requis.');return;}
     const p=await api(s,signal,kind,'/preview','POST',{expected_revision:rev}) as Proof;
@@ -180,7 +236,7 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
       {!kind?<div className="space-y-2">{DELIVERY_KINDS.filter(x=>kinds.includes(x.kind)).map(x=><button key={x.kind} className={button+' w-full text-left'} onClick={()=>select(x.kind)}>{x.label}</button>)}</div>:<>
         <h3 className="text-base font-bold text-text-main">{DELIVERY_KINDS.find(x=>x.kind===kind)?.label}</h3>
         {!issued&&receipts.length>0&&<section className="rounded-xl border border-border-main p-3 space-y-2" aria-label="Versions archivées"><h4 className="text-sm font-bold">Versions archivées</h4>{receipts.map(r=><button key={r.receipt_id} className={button+' w-full'} disabled={busy} onClick={()=>download(r)}>Vérifier et télécharger la version {r.revision}</button>)}</section>}
-        {!proof&&!hold&&<><fieldset disabled={busy||revision===null||!!existing} className="space-y-3 min-w-0">
+        {!proof&&!hold&&!reserved&&<>{editable&&<fieldset disabled={busy||revision===null} className="space-y-3 min-w-0">
           {kind==='ordonnance'&&medicalAlert&&<p role="alert" className="rounded-xl border border-amber-500 p-3 text-sm text-text-main">{medicalAlert}</p>}
           {kind==='libre'&&<><label className="block text-sm">Titre<input className={field} value={title} onChange={e=>setTitle(e.target.value)}/></label><label className="block text-sm">Contenu<textarea className={field} rows={4} value={content} onChange={e=>setContent(e.target.value)}/></label></>}
           {kind==='certificat'&&<><label className="block text-sm">Nature<select className={field} value={nature} onChange={e=>setNature(e.target.value)}><option>Certificat de Présence</option><option>Arrêt de travail</option><option>Certificat médical</option></select></label>{nature==='Arrêt de travail'&&<label className="block text-sm">Durée (jours)<input className={field} type="number" min="1" max="365" value={days} onChange={e=>setDays(e.target.value)}/></label>}{nature==='Certificat médical'&&<label className="block text-sm">Contenu<textarea className={field} value={content} onChange={e=>setContent(e.target.value)}/></label>}</>}
@@ -190,8 +246,9 @@ function Sheet({patientId,patientName,medicalAlert,kinds,onClose}:Props&{kinds:D
             {kind==='ordonnance'?<><label className="block text-sm">Forme<input className={field} value={line.form} onChange={e=>patch(line.id,{form:e.target.value})}/></label><label className="block text-sm">Posologie<textarea className={field} value={line.directions} onChange={e=>patch(line.id,{directions:e.target.value})}/></label></>:<label className="block text-sm">Montant MAD<input className={field} inputMode="decimal" value={line.amount} onChange={e=>patch(line.id,{amount:e.target.value})}/></label>}
             {lines.length>1&&<button className={button} onClick={()=>setLines(old=>old.filter(l=>l.id!==line.id))}><Trash2 size={14}/> Supprimer la ligne</button>}
           </div>)}<button className={button+' w-full'} onClick={()=>setLines(old=>[...old,blank(Math.max(...old.map(l=>l.id))+1)])}><Plus size={15}/> Ajouter une ligne</button></>}
-        </fieldset>{existing&&<p className="text-sm text-text-main">Brouillon existant v{existing.revision}. Il est préservé ; relisez son aperçu exact avant toute confirmation.</p>}
-        <button className={primary+' w-full'} disabled={busy||revision===null} onClick={preview}>{existing?'Relire le brouillon existant':'Enregistrer et prévisualiser'}</button></>}
+        </fieldset>}{existing&&<p className="text-sm text-text-main">{editable?'Brouillon existant v'+existing.revision+' · modification versionnée.':'Brouillon Desktop avancé v'+existing.revision+' · lecture seule sur Pocket, champs conservés.'}</p>}
+        <button className={primary+' w-full'} disabled={busy||revision===null} onClick={preview}>{editable?'Enregistrer et prévisualiser':'Relire le brouillon existant'}</button></>}
+        {reserved&&<p className="text-sm text-text-muted">Version déjà réservée ou émise. Aucun nouvel envoi autorisé ; consultez les versions archivées.</p>}
         {proof&&<div className="space-y-3" data-cpv2-preview-hash={proof.preview_sha256}>
           <p className="text-sm font-bold">Aperçu exact · version {proof.revision}</p>
           {pages.map((p,i)=><figure key={p.url} className="min-w-0"><figcaption className="text-xs">Page {i+1}/{pages.length} — aperçu non émis</figcaption><img className="w-full h-auto" src={p.url} alt={'Page '+(i+1)+' du PDF'} data-page-sha256={p.sha256}/></figure>)}
