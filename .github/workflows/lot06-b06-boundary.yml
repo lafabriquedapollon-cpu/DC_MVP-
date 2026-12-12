@@ -75,8 +75,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
-      - name: Pinned native fixture dependencies
+      - name: Pinned native fixture dependencies (isolated virtualenv)
         run: |
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-b06-python-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'B06_VENV_FAILED' }
+          $scripts = Join-Path $venv 'Scripts'
+          $env:Path = "$scripts;$env:Path"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $scripts -Encoding utf8
+          python -c "import sys; assert sys.prefix != sys.base_prefix; print('B06_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'B06_VENV_ISOLATION_FAILED' }
           python -m pip install --disable-pip-version-check --only-binary=:all: 'pywin32==311' 'pyinstaller==6.22.3' 'webauthn==3.0.0' 'cryptography==49.0.0' 'cbor2==6.3.0' 'sqlcipher3==0.6.2' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
