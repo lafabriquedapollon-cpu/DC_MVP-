@@ -1,4 +1,4 @@
-name: CPV2-02C R4.1 - Existing Desktop receipt schema regression
+name: CPV2-02C R4.2 - Existing Desktop receipt schema regression
 on:
   push:
     branches: [qualification/cpv2-02c-20261212]
@@ -23,7 +23,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
+          test "$(git rev-parse HEAD^)" = "0a79ebd6ade4beffc7aaa1852e707fdc5d19a79a"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/cpv2-02c-r4-legacy-desktop.yml"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -82,7 +83,7 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b2_persistence | tee "$DC_LAB_ROOT/j4b2.log"
-          test "$(grep -c '^J4B2_.*_PASS$' "$DC_LAB_ROOT/j4b2.log")" -eq 7
+          diff -u <(printf '%s\n' 'J4B2_RESERVED_PASS' 'J4B2_FILE_WRITTEN_PASS' 'J4B2_FILE_SYNCED_PASS' 'J4B2_BEFORE_COMMIT_PASS' 'J4B2_AFTER_COMMIT_PASS' 'J4B2_NORMAL_PASS' 'J4B2_SQLCIPHER_INTEGRITY_PASS' | LC_ALL=C sort) <(grep '^J4B2_.*_PASS$' "$DC_LAB_ROOT/j4b2.log" | LC_ALL=C sort)
           git diff --exit-code
           echo J4B2_7_OF_7_PASS
           LAB
@@ -100,7 +101,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
+          test "$(git rev-parse HEAD^)" = "0a79ebd6ade4beffc7aaa1852e707fdc5d19a79a"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/cpv2-02c-r4-legacy-desktop.yml"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -169,9 +171,9 @@ jobs:
           "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4b3_negative | tee "$DC_LAB_ROOT/j4b3.log"
-          test "$(grep -c '^J4B3_.*_PASS$' "$DC_LAB_ROOT/j4b3.log")" -eq 6
+          diff -u <(printf '%s\n' 'J4B3_TWO_PROCESS_TWO_KEYS_PASS' 'J4B3_ORDERED_VERSION_RACE_PASS' 'J4B3_REAL_ENOSPC_NO_REPLAY_PASS' 'J4B3_REVOKED_AFTER_RESERVE_PASS' 'J4B3_EXPIRED_AFTER_RESERVE_PASS' 'J4B3_WRONG_PDF_NO_RESERVATION_PASS' 'J4B3_SQLCIPHER_INTEGRITY_PASS' | LC_ALL=C sort) <(grep '^J4B3_.*_PASS$' "$DC_LAB_ROOT/j4b3.log" | LC_ALL=C sort)
           git diff --exit-code
-          echo J4B3_6_OF_6_PASS
+          echo J4B3_7_OF_7_PASS
           LAB
   j4-http-sqlcipher:
     runs-on: ubuntu-latest
@@ -187,7 +189,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a41ee8e91ad6d864c07e1c6a37c5d6ea5c6548df"
+          test "$(git rev-parse HEAD^)" = "0a79ebd6ade4beffc7aaa1852e707fdc5d19a79a"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/cpv2-02c-r4-legacy-desktop.yml"
           test "$(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD | sort)" = "$(printf '%s\n' '.github/scripts/cpv2-02c-r2-fue.sh' '.github/workflows/cpv2-02c-product-gap.yml' '.github/workflows/cpv2-02c-r1a.yml' '.github/workflows/cpv2-02c-r1b.yml' '.github/workflows/cpv2-02c-r2.yml' '.github/workflows/cpv2-02c-r4-legacy-desktop.yml' 'backend/routers/mobile_documents_v15.py' 'backend/scripts/ci_cpv2_02c_mobile_documents.py' 'backend/scripts/ci_cpv2_02c_mobile_issue.py' 'backend/scripts/cpv2_02c_receipt_schema.py' 'backend/services/document_issue_persistence_v15.py' 'backend/services/document_issue_receipts_v15.py' 'frontend/scripts/ci-cpv2-02c-document-ui.mjs' 'frontend/src/features/mobile/Dashboard/views/MobilePatientsView.tsx' 'frontend/src/features/mobile/Dashboard/views/PocketDocumentV15.tsx' | sort)"
           git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
           test -z "$(comm -12 <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade 9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7 | sort) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade "$GITHUB_SHA" | sort))"
@@ -248,7 +251,7 @@ jobs:
           export DIGITAL_CROWN_ARABIC_FONT="$DC_LAB_ROOT/ci-validation-font.ttf"
           cp "$DC_CHECKOUT/backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf" "$DIGITAL_CROWN_ARABIC_FONT"
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot04_j4_http | tee "$DC_LAB_ROOT/j4http.log"
-          test "$(grep -c '^J4HTTP_.*_PASS$' "$DC_LAB_ROOT/j4http.log")" -eq 20
+          diff -u <(printf '%s\n' 'J4HTTP_PRODUCT_ROUTE_ABSENT_PASS' 'J4HTTP_D4_DRAFT_CONFIRM_HTTP_PASS' 'J4HTTP_AUTH_INVALID_EXPIRED_REFRESH_DENIED_PASS' 'J4HTTP_STATION_MISSING_FOREIGN_LOCKED_DENIED_PASS' 'J4HTTP_RBAC_DENIED_PASS' 'J4HTTP_TENANT_DENIED_PASS' 'J4HTTP_UNTRUSTED_FIELDS_CONFIRM_KEY_DENIED_PASS' 'J4HTTP_OTHER_SESSION_DENIED_PASS' 'J4HTTP_WRONG_REVISION_DENIED_PASS' 'J4HTTP_STALE_CONTEXT_DENIED_PASS' 'J4HTTP_DENIALS_NO_EFFECT_PASS' 'J4HTTP_ISSUE_PERSISTED_PASS' 'J4HTTP_SAME_KEY_REPLAY_PASS' 'J4HTTP_SECOND_KEY_SAME_INTENT_PASS' 'J4HTTP_DUPLICATE_VERSION_AND_STATION_DENIED_PASS' 'J4HTTP_RECEIPT_SCOPE_PASS' 'J4HTTP_HTTP_RECONNECT_PERSISTENCE_PASS' 'J4HTTP_TAMPER_HOLD_NO_REPLAY_PASS' 'J4HTTP_REVOKED_JWT_DENIED_PASS' 'J4HTTP_REVOKED_STATION_DENIED_PASS' 'J4HTTP_SQLCIPHER_INTEGRITY_PASS' | LC_ALL=C sort) <(grep '^J4HTTP_.*_PASS$' "$DC_LAB_ROOT/j4http.log" | LC_ALL=C sort)
           "$DC_PYTHON" - <<'PY'
           from backend.main import app
           from backend.routers.mobile_documents_v15 import PREFIX
@@ -256,5 +259,5 @@ jobs:
           print('CPV2_R4_CANDIDATE_ROUTE_ABSENT_PASS')
           PY
           git diff --exit-code
-          echo J4HTTP_20_OF_20_PASS
+          echo J4HTTP_21_OF_21_PASS
           LAB
