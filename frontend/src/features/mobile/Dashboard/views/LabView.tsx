@@ -1,6 +1,12 @@
 import { LabJobStatus } from '../../../../types/labJob';
 import type { LabJob } from '../../../../types/labJob';
 
+export type PocketLabJob = LabJob & {
+  patient_name: string;
+  practitioner_id: number;
+  practitioner_name: string;
+};
+
 const STATUS_LABELS: Record<LabJobStatus, string> = {
   [LabJobStatus.PRESCRIPTION]: 'Brouillon',
   [LabJobStatus.SENT]: 'Transmis',
@@ -15,11 +21,11 @@ export function LabView({
   handleWhatsAppSend,
   isOnline = true,
 }: {
-  labJobs: LabJob[];
+  labJobs: PocketLabJob[];
   handleWhatsAppSend: (job: LabJob) => void;
   isOnline?: boolean;
 }) {
-  const sorted = labJobs.slice().sort((a, b) => a.deadline.localeCompare(b.deadline) || a.id - b.id);
+  const sorted = isOnline ? labJobs.slice().sort((a, b) => (a.deadline ?? '').localeCompare(b.deadline ?? '') || a.id - b.id) : [];
   const pending = sorted.filter(job => job.status !== LabJobStatus.DELIVERED).length;
   return (
     <section data-mobile-lab className="space-y-3 pb-8">
@@ -29,13 +35,15 @@ export function LabView({
         <p className="mt-2 text-[12px] font-medium text-text-muted">{pending} travail{pending > 1 ? 'x' : ''} en cours · statut confirmé par le cabinet</p>
         <p className="mt-1 text-[12px] font-medium text-text-muted">La préparation d’un message ne confirme jamais sa réception par le laboratoire.</p>
       </div>
-      {sorted.length === 0 && <div className="rounded-[20px] border border-glass-border bg-card p-6 text-center text-[11px] font-bold text-text-muted">Aucun travail Labo à afficher.</div>}
+      {sorted.length === 0 && <div role="status" className="rounded-[20px] border border-glass-border bg-card p-6 text-center text-[11px] font-bold text-text-muted">{isOnline ? 'Aucun travail Labo à afficher.' : 'Connexion cabinet requise pour consulter les travaux Labo.'}</div>}
       {sorted.map(job => (
         <article key={job.id} className="rounded-[24px] border border-glass-border bg-card p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[13px] font-semibold text-text-main">{job.type} {job.tooth_number ? `· dent ${job.tooth_number}` : ''}</p>
-              <p className="mt-1 text-[11px] font-medium text-text-muted">Échéance : {new Date(job.deadline).toLocaleDateString('fr-FR')}</p>
+              <p data-lab-patient className="mt-1 break-words text-[12px] font-semibold text-text-main">{job.patient_name}</p>
+              <p data-lab-practitioner className="mt-1 break-words text-[11px] font-medium text-text-muted">Praticien : {job.practitioner_name}</p>
+              <p className="mt-1 text-[11px] font-medium text-text-muted">Échéance : {job.deadline ? new Date(job.deadline).toLocaleDateString('fr-FR') : 'Non renseignée'}</p>
             </div>
             <span className="rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[11px] font-semibold text-primary">
               {STATUS_LABELS[job.status] ?? 'Statut à vérifier'}
