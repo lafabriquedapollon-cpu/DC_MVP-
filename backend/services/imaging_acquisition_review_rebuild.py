@@ -1,7 +1,8 @@
 """B06 rebuild: collect one pinned synthetic capture from the isolated ready slot.
 
 Not a collector for real images, native authority, clinical receipt or anti-rollback
-anchor. No patient/media DB writes. Reuses the product media envelope and parser.
+anchor. Review routes do not write patient/media DB; separate CI-only storage proof.
+Reuses the product media envelope and parser.
 """
 import base64
 import hashlib
@@ -186,3 +187,70 @@ class ReviewQueue:
             if reread != row:
                 raise ValueError("B06_REVIEW_READBACK")
             return self._projection(reread)
+
+
+    def transfer_reviewed_synthetic(self, engine):
+        """Trusted CI caller only: real C1/C2 storage, no HTTP or clinical ACK."""
+        from sqlalchemy import text
+        from sqlalchemy.orm import Session
+        from backend import database, models
+        from backend.models_media_core import ClinicalAsset
+        from backend.services.g4_profile_runtime import _verify_writer, _target
+        from backend.services.clinical_asset_service import create_clinical_asset
+        from backend.services.clinical_asset_storage import store_clinical_asset_bytes, read_clinical_asset_bytes
+
+        if (not allowed() or _target(engine.url) != _target(database.engine.url)
+                or engine.url.username != "dc_b06_synthetic_writer" or engine.url.query):
+            raise ValueError("B06_TRANSFER_DISABLED")
+        tenant, patient, staff = self.scope
+        with self.lock:
+            row, raw = self._read()
+            review = row["review"]
+            if (not isinstance(review, dict) or review.get("kind") != "SYNTHETIC_REVIEW_ONLY"
+                    or (review.get("tenant"), review.get("patient"), review.get("staff")) != self.scope):
+                raise ValueError("B06_TRANSFER_NOT_REVIEWED")
+            validated = validate_clinical_import_payload(raw, claimed_mime_type="image/png",
+                                                        original_filename="synthetic.png")
+            if validated.content != fixture_png():
+                raise ValueError("B06_TRANSFER_FIXTURE")
+            source = "B06_SYNTHETIC_REVIEW:" + row["capture"]
+            action = "B06_SYNTHETIC_MEDIA_STORED"
+            media_root = self.root / "rehearsal-media"
+            def find(db):
+                return db.query(ClinicalAsset).filter_by(employer_id=tenant, patient_id=patient,
+                    asset_type="RADIOGRAPH", source_kind="IMPORT", source_ref=source,
+                    created_by=staff, parent_asset_id=None).one_or_none()
+            def verify(db, asset):
+                if (asset is None or asset.sha256 != row["sha256"] or asset.byte_size != len(raw)
+                        or asset.provenance_json != {"synthetic_only": True, "capture": row["capture"]}
+                        or read_clinical_asset_bytes(db, employer_id=tenant, patient_id=patient,
+                            asset_id=asset.id, media_root=media_root) != raw):
+                    raise ValueError("B06_TRANSFER_READBACK")
+                n = db.execute(text("SELECT count(*) FROM audit_logs WHERE action=:action "
+                    "AND employer_id=:tenant AND user_id=:staff AND resource_type='ClinicalAsset' "
+                    "AND resource_id=:asset"), dict(action=action,tenant=tenant,staff=staff,asset=str(asset.id))).scalar_one()
+                if n != 1:
+                    raise ValueError("B06_TRANSFER_AUDIT")
+                return asset.id
+            with Session(engine) as db:
+                _verify_writer(db, engine)
+                asset = find(db)
+                if asset is None:
+                    asset = create_clinical_asset(db, employer_id=tenant, patient_id=patient,
+                        asset_type="RADIOGRAPH", source_kind="IMPORT", source_ref=source,
+                        original_filename="synthetic.png", mime_type="image/png", created_by=staff,
+                        provenance_json={"synthetic_only": True, "capture": row["capture"]})
+                    store_clinical_asset_bytes(db, employer_id=tenant, patient_id=patient,
+                        asset_id=asset.id, content=raw, media_root=media_root)
+                    db.add(models.AuditLog(employer_id=tenant, user_id=staff, action=action,
+                        resource_type="ClinicalAsset", resource_id=str(asset.id),
+                        severity="INFO", details="Synthetic rehearsal only"))
+                    db.flush()
+                    verify(db, asset)
+                    db.commit()
+            with Session(engine) as db:
+                _verify_writer(db, engine)
+                asset_id = verify(db, find(db))
+            return {"asset_id": asset_id, "capture": row["capture"], "sha256": row["sha256"],
+                    "status": "SYNTHETIC_MEDIA_STORED", "clinical_enabled": False,
+                    "server_confirmed": False}

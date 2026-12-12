@@ -147,7 +147,31 @@ def provision(admin, url, password):
             c.exec_driver_sql(f"CREATE POLICY g4_{idx}_asset_update ON clinical_assets FOR UPDATE TO {role} USING ({own}) WITH CHECK ({predicate})")
             c.exec_driver_sql(f"CREATE POLICY g4_{idx}_audit_read ON audit_logs FOR SELECT TO {role} USING (employer_id={tenant})")
             c.exec_driver_sql(f"CREATE POLICY g4_{idx}_audit_insert ON audit_logs FOR INSERT TO {role} WITH CHECK (employer_id={tenant} AND action IN ('PATIENT_PROFILE_PHOTO_REPLACED','PATIENT_PROFILE_PHOTO_REMOVED') AND resource_type='Patient' AND EXISTS (SELECT 1 FROM users u WHERE u.id=audit_logs.user_id AND coalesce(u.employer_id,u.id)={tenant}))")
-    return owners,patients,url("dc_g4_iam",iam_pw),role_urls
+        # Separate role restricted to the one synthetic patient and actor.
+        role="dc_b06_synthetic_writer"
+        pw=secrets.token_hex(32);newrole(role,pw)
+        tenant,patient=owners[0],patients[0]
+        c.exec_driver_sql(f"GRANT SELECT (id,employer_id) ON users TO {role}")
+        c.exec_driver_sql(f"GRANT SELECT ON patients,clinical_assets TO {role}")
+        c.exec_driver_sql(f"GRANT INSERT ({cols}) ON clinical_assets TO {role}")
+        c.exec_driver_sql(f"GRANT UPDATE (sha256,byte_size,storage_key,storage_format,stored_at,updated_at) ON clinical_assets TO {role}")
+        c.exec_driver_sql(f"GRANT INSERT ON audit_logs TO {role}")
+        c.exec_driver_sql(f"GRANT SELECT (id,timestamp,action,employer_id,user_id,resource_type,resource_id) ON audit_logs TO {role}")
+        c.exec_driver_sql(f"GRANT USAGE ON SEQUENCE clinical_assets_id_seq,audit_logs_id_seq TO {role}")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_users ON users FOR SELECT TO {role} USING (id={tenant})")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_patient ON patients FOR SELECT TO {role} USING (id={patient} AND employer_id={tenant} AND deleted_at IS NULL)")
+        own=(f"employer_id={tenant} AND patient_id={patient} AND created_by={tenant} "
+             "AND asset_type='RADIOGRAPH' AND source_kind='IMPORT' AND parent_asset_id IS NULL "
+             "AND source_ref ~ '^B06_SYNTHETIC_REVIEW:[0-9a-f]{32}$'")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_read ON clinical_assets FOR SELECT TO {role} USING ({own})")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_insert ON clinical_assets FOR INSERT TO {role} WITH CHECK ({own})")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_update ON clinical_assets FOR UPDATE TO {role} USING ({own}) WITH CHECK ({own})")
+        audit=(f"employer_id={tenant} AND user_id={tenant} AND action='B06_SYNTHETIC_MEDIA_STORED' "
+               "AND resource_type='ClinicalAsset'")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_audit_read ON audit_logs FOR SELECT TO {role} USING ({audit})")
+        c.exec_driver_sql(f"CREATE POLICY b06_writer_audit_insert ON audit_logs FOR INSERT TO {role} WITH CHECK ({audit})")
+        c.exec_driver_sql("CREATE UNIQUE INDEX b06_synthetic_capture_unique ON clinical_assets(employer_id,patient_id,source_ref) WHERE source_kind='IMPORT' AND asset_type='RADIOGRAPH' AND source_ref LIKE 'B06_SYNTHETIC_REVIEW:%'")
+    return owners,patients,url("dc_g4_iam",iam_pw),role_urls,url(role,pw)
 
 
 def run(root, port, admin_pw):
@@ -164,7 +188,7 @@ def run(root, port, admin_pw):
     os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(os.environ["DATABASE_URL"])
     admin = create_engine(admin_url, hide_parameters=True, pool_pre_ping=True)
     password = secrets.token_urlsafe(24)
-    owners,patients,iam_url,urls = provision(admin,url,password)
+    owners,patients,iam_url,urls,transfer_url = provision(admin,url,password)
     env = dict(os.environ, DATABASE_URL=iam_url.render_as_string(hide_password=False),
                DC_G4_WRITER_URLS=json.dumps({k:v.render_as_string(hide_password=False) for k,v in urls.items()}),
                DC_SYNTH_PASSWORD=password)
@@ -351,6 +375,10 @@ def run(root, port, admin_pw):
             check("B06_WRONG_HASH", a.post(review_path,json={**early,"sha256":"0"*64}).status_code == 503)
             check("B06_FORBIDDEN_CONTEXT", a.post(review_path,json={**early,"tenant":owners[0]}).status_code == 422)
             check("B06_NO_ASSET_WRITE", snapshot() == before)
+            transfer_engine=create_engine(transfer_url,hide_parameters=True);engines.append(transfer_engine)
+            try:queue.transfer_reviewed_synthetic(transfer_engine)
+            except ValueError as exc:check("B06_TRANSFER_BEFORE_REVIEW_DENIED",str(exc)=="B06_TRANSFER_NOT_REVIEWED" and snapshot()==before)
+            else:raise RuntimeError("G4_RUNTIME_B06_TRANSFER_EARLY_ACCEPTED")
             # Real built Desktop editor, independent browser login/enrollment and crop.
             browser_env=dict(os.environ,DC_SYNTH_PASSWORD=password,DC_B06_SYNTH_PIN=pin,DC_G4_PATIENT=str(pa),
                              DC_G4_FOREIGN_PATIENT=str(pb),DC_G4_ROOT=str(root))
@@ -377,6 +405,25 @@ def run(root, port, admin_pw):
             check("B06_RESTORE_READBACK",a.get(review_path).json()==after_review.json())
             check("B06_COLLECT_REVIEW_PRESERVED",queue.collect_ready()=="DUPLICATE" and queue.path.read_bytes()==encrypted and ready.read_bytes()==raw)
             print("B06_SYNTHETIC_REVIEW_ONLY_PASS clinical=false server_confirmed=false",flush=True)
+            pretransfer=snapshot()
+            check("B06_TRANSFER_ROLE_NO_PROFILE_WRITE",denied(transfer_engine,"UPDATE patients SET photo_url=NULL"))
+            check("B06_TRANSFER_ROLE_NO_DELETE",denied(transfer_engine,"DELETE FROM clinical_assets"))
+            check("B06_TRANSFER_ROLE_NO_OTHER_PATIENT",denied(transfer_engine,f"INSERT INTO clinical_assets(employer_id,patient_id,created_by,asset_type,source_kind,source_ref) VALUES({owners[1]},{pb},{owners[1]},'RADIOGRAPH','IMPORT','B06_SYNTHETIC_REVIEW:'||repeat('a',32))"))
+            with admin.begin() as c:c.exec_driver_sql("REVOKE INSERT ON audit_logs FROM dc_b06_synthetic_writer")
+            try:
+                try:queue.transfer_reviewed_synthetic(transfer_engine)
+                except DBAPIError:check("B06_TRANSFER_AUDIT_ROLLBACK",snapshot()==pretransfer)
+                else:raise RuntimeError("G4_RUNTIME_B06_TRANSFER_AUDIT_BYPASS")
+            finally:
+                with admin.begin() as c:c.exec_driver_sql("GRANT INSERT ON audit_logs TO dc_b06_synthetic_writer")
+            receipt=queue.transfer_reviewed_synthetic(transfer_engine)
+            check("B06_TRANSFER_RECEIPT",receipt["status"]=="SYNTHETIC_MEDIA_STORED" and receipt["clinical_enabled"] is False and receipt["server_confirmed"] is False and receipt["sha256"]==p["sha256"])
+            posttransfer=snapshot()
+            check("B06_TRANSFER_SINGLE_ASSET",len(posttransfer)==len(pretransfer)+1 and set(pretransfer).issubset(set(posttransfer)))
+            check("B06_TRANSFER_RETRY",queue.transfer_reviewed_synthetic(transfer_engine)==receipt and snapshot()==posttransfer)
+            check("B06_TRANSFER_RESTART_READBACK",ReviewQueue(root,*scope).transfer_reviewed_synthetic(transfer_engine)==receipt and snapshot()==posttransfer)
+            check("B06_TRANSFER_QUEUE_RETAINED",queue.path.read_bytes()==encrypted and ready.read_bytes()==raw)
+            print("B06_SYNTHETIC_MEDIA_FUE_I_PASS clinical=false server_confirmed=false",flush=True)
             check("DELETE",a.delete(path(pa)).status_code==204 and get(a,pa).status_code==404 and get(b,pb).content==other.content)
             # Canonical logout contract: HTTP 204, not 200. Test persistence
             # independently of cookie clearing and the process-local blacklist.
