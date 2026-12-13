@@ -1,0 +1,56 @@
+name: LOT06 J6 exact-main source backup export
+on:
+  push:
+    branches: [backup/lot06-j6-20261213]
+permissions:
+  contents: read
+jobs:
+  source-delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8138ab060596459e28e1397e5011427e0c4fdb6f
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export exact allowlisted Git source delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
+          test "$(git rev-parse HEAD^{tree})" = "bf6cca7cf6811589f617ecd3bbcf8c73f47dea85"
+          test "$(git rev-parse HEAD^1)" = "d7df8c00f90da1c4b81897e56d4c19131d515b4f"
+          export OUT="$RUNNER_TEMP/lot06-backup"
+          mkdir -p "$OUT"
+          python - <<'PY'
+          import hashlib,json,os,subprocess,zipfile
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(['git',*args])
+          expected=json.loads("[{\"path\":\".github/workflows/dc-mvp-desktop-integration.yml\",\"old\":\"822c11d4960deb23a7cb2e9023f5d2542389bd01\",\"blob\":\"aa8e29d40e41a753d0381cb530c7c3cafcc575eb\",\"mode\":\"100644\",\"size\":20181},{\"path\":\".github/workflows/lot06-b06-boundary.yml\",\"old\":null,\"blob\":\"29f0800bac09453ec72eea75d890f8103bd5af9a\",\"mode\":\"100644\",\"size\":12569},{\"path\":\"backend/main.py\",\"old\":\"874d394b2d01890ebe5f2da1cef695c0580f3862\",\"blob\":\"aeb31a26ae8446363cb3a922eb344a2291d2b216\",\"mode\":\"100644\",\"size\":53259},{\"path\":\"backend/routers/imaging_acquisition_b06.py\",\"old\":null,\"blob\":\"4c933deeeee1624c2d040fe2c8db5a084616da8f\",\"mode\":\"100644\",\"size\":7084},{\"path\":\"backend/routers/imaging_acquisition_review_rebuild.py\",\"old\":null,\"blob\":\"c958a3e7169a04188250faf7820ce77152dde6fd\",\"mode\":\"100644\",\"size\":5482},{\"path\":\"backend/routers/imaging_acquisition_unassigned_v15.py\",\"old\":null,\"blob\":\"7862e18a448dc7154320840b805e1bf7f4dad33b\",\"mode\":\"100644\",\"size\":2764},{\"path\":\"backend/routers/patients.py\",\"old\":\"6f50ce018a652a1b931f7c32c6405b0730fe0466\",\"blob\":\"b238933ac775967e7d821192e015c32b4de1c184\",\"mode\":\"100644\",\"size\":72030},{\"path\":\"backend/services/clinical_asset_service.py\",\"old\":\"6fefc78de4e247f1171d07c0e76d650c99b9adac\",\"blob\":\"afac04ee6c93e98649edab2a9f3aeb3b86bf1f88\",\"mode\":\"100644\",\"size\":10012},{\"path\":\"backend/services/g4_profile_rehearsal_scope.py\",\"old\":null,\"blob\":\"b1679b9c368d8ef8f16afecac76f41d5b8deed2b\",\"mode\":\"100644\",\"size\":1805},{\"path\":\"backend/services/g4_profile_runtime.py\",\"old\":null,\"blob\":\"01b0d75695f715bbcd04ad1017b11af640a6e5b7\",\"mode\":\"100644\",\"size\":3549},{\"path\":\"backend/services/imaging_acquisition_denial_proof_v15.py\",\"old\":null,\"blob\":\"726a6e39fd5165df042835d05fc1b1827696d462\",\"mode\":\"100644\",\"size\":6063},{\"path\":\"backend/services/imaging_acquisition_native_client_v15.py\",\"old\":null,\"blob\":\"4018e2456a23916ca7f0e613276d611272a1b571\",\"mode\":\"100644\",\"size\":4164},{\"path\":\"backend/services/imaging_acquisition_review_rebuild.py\",\"old\":null,\"blob\":\"cd01706e0f37545b27302354c309582441bca33b\",\"mode\":\"100644\",\"size\":22942},{\"path\":\"frontend/scripts/build-guard.mjs\",\"old\":\"0d79a42ff72633a32487647c62e76dfd507e84f0\",\"blob\":\"b3c7cc4bb4dc08e345409f06ef4d769c63f18790\",\"mode\":\"100644\",\"size\":5344},{\"path\":\"frontend/scripts/ci-desktop-integration.mjs\",\"old\":\"88167ffa98321c4f9a05c414edfaadc030b39176\",\"blob\":\"57edeca57ce6d9b7b2cfea418a2c54b79de51879\",\"mode\":\"100644\",\"size\":20726},{\"path\":\"frontend/scripts/ci-lot06-g4-profile.mjs\",\"old\":null,\"blob\":\"9c4a24b0ea10baf8d29841114e577efcdfd52eb9\",\"mode\":\"100644\",\"size\":23125},{\"path\":\"frontend/scripts/ci-r02-vault.mjs\",\"old\":\"93ea85000821c3e221f64e3b72d4dcdc6514afdb\",\"blob\":\"4f01854f6a223f190c5e14df4b5f076761eeab8c\",\"mode\":\"100644\",\"size\":5421},{\"path\":\"frontend/src/App.tsx\",\"old\":\"3638e41eff9ac2a5b6cc52856da0010e3b5340eb\",\"blob\":\"20b793863316216b4a9220090009d07efb3e2de2\",\"mode\":\"100644\",\"size\":27271},{\"path\":\"frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx\",\"old\":null,\"blob\":\"d77bef89217e201ecd10708185a955b26b1be37e\",\"mode\":\"100644\",\"size\":2162},{\"path\":\"frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx\",\"old\":\"d77bef89217e201ecd10708185a955b26b1be37e\",\"blob\":null,\"mode\":null,\"size\":0},{\"path\":\"frontend/src/features/patients/PatientDetailsInner.tsx\",\"old\":\"e118bc1c8e639c1344081ce04a5c20df56053d5b\",\"blob\":\"239bacb25205786ba1412497320e9099d263fbaf\",\"mode\":\"100644\",\"size\":35904},{\"path\":\"frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx\",\"old\":null,\"blob\":\"0a3d2dd44d7bf573e24d2e6e09d19dafdcdb61bd\",\"mode\":\"100644\",\"size\":11053},{\"path\":\"lab/test_lot06_b06_boundary.py\",\"old\":null,\"blob\":\"f98c575ed7596df8c8f131c07c0c1b1e52c08d93\",\"mode\":\"100644\",\"size\":19505},{\"path\":\"lab/test_lot06_b06_http.py\",\"old\":null,\"blob\":\"976a63e67960d64665bfbb515c61588f4ed5ceee\",\"mode\":\"100644\",\"size\":12334},{\"path\":\"scripts/ci_lot06_b06_native_authority.py\",\"old\":null,\"blob\":\"1f8d925dc0bc2f51a71b35eea499650ee7ce4e7d\",\"mode\":\"100644\",\"size\":39370},{\"path\":\"scripts/ci_lot06_b06_product.py\",\"old\":null,\"blob\":\"18a0a15d2c4e39f9d5b41e90b881edf390a13f94\",\"mode\":\"100644\",\"size\":38174},{\"path\":\"scripts/ci_lot06_b06_product_backend.py\",\"old\":null,\"blob\":\"175ddb709dc77fb40668d357461c5d12954474e4\",\"mode\":\"100644\",\"size\":15538},{\"path\":\"scripts/ci_lot06_g4_postgres.py\",\"old\":null,\"blob\":\"57f55a25e15dc6b3fcad4dbfcd34b1a95b833e1f\",\"mode\":\"100644\",\"size\":14263},{\"path\":\"scripts/ci_lot06_g4_runtime.py\",\"old\":null,\"blob\":\"1681c7f69576fec1fe00595459e95c01dda69b31\",\"mode\":\"100644\",\"size\":38717},{\"path\":\"scripts/lot06_b06_anchor_lab.py\",\"old\":null,\"blob\":\"d47004b9b9f52d538c0e2ae653043fa4d768266c\",\"mode\":\"100644\",\"size\":13694},{\"path\":\"scripts/lot06_b06_desktop_lab.py\",\"old\":null,\"blob\":\"7799496bb840e6eab99c1745b80cf633a65ff929\",\"mode\":\"100644\",\"size\":9770},{\"path\":\"scripts/lot06_b06_http_lab.py\",\"old\":null,\"blob\":\"38c7bb4bc67d0520b5d2d784b2b172d68773c746\",\"mode\":\"100644\",\"size\":1854},{\"path\":\"scripts/lot06_b06_native_authority.py\",\"old\":null,\"blob\":\"4e5fbf23a7f960bdb81fe0050111fde282e98a36\",\"mode\":\"100644\",\"size\":25143},{\"path\":\"scripts/lot06_b06_native_rpc.py\",\"old\":null,\"blob\":\"482fd481f9c058c1831cd00cff2ada1bc3a2ec60\",\"mode\":\"100644\",\"size\":3461}]")
+          actual=set(git('diff','--no-renames','--name-only','-z','d7df8c00f90da1c4b81897e56d4c19131d515b4f','HEAD').decode().strip('\0').split('\0'))
+          assert actual=={x['path'] for x in expected}
+          rows=[]
+          out=Path(os.environ['OUT'])
+          with zipfile.ZipFile(out/'LOT06_SOURCE_DELTA.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for x in expected:
+                  p=x['path']
+                  if x['blob'] is None:
+                      assert not git('ls-tree','HEAD',p)
+                      continue
+                  mode,typ,blob=git('ls-tree','HEAD',p).decode().split('\t')[0].split()
+                  assert mode==x['mode'] and typ=='blob' and blob==x['blob']
+                  b=git('cat-file','blob',blob)
+                  assert b==Path(p).read_bytes()
+                  z.writestr(p,b)
+                  rows.append(dict(path=p,mode=mode,git_blob=blob,bytes=len(b),sha256=hashlib.sha256(b).hexdigest()))
+              z.writestr('manifest.json',json.dumps(dict(head='8138ab060596459e28e1397e5011427e0c4fdb6f',base='d7df8c00f90da1c4b81897e56d4c19131d515b4f',tree='bf6cca7cf6811589f617ecd3bbcf8c73f47dea85',files=rows,deletions=[x['path'] for x in expected if x['blob'] is None]),indent=2))
+              z.writestr('tree.txt',git('ls-tree','-r','HEAD'))
+          print('LOT06_BACKUP_EXACT_DELTA_PASS')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot06-j6-source-delta
+          path: ${{ runner.temp }}/lot06-backup/LOT06_SOURCE_DELTA.zip
+          if-no-files-found: error
+          retention-days: 3
