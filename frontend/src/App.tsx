@@ -10,7 +10,7 @@ import { useAuthStore } from './stores/useAuthStore';
 import { hasAccess } from './utils/accessControl';
 import { isCommandCabinetLabEnabled } from './features/command/command-cabinet-readonly-policy';
 import { canViewMigrationStudio } from './features/admin/migration/MappingStudioPolicy';
-import { ExternalLabDesktopEntry, isExternalLabRehearsalBuild } from './features/mobile/security/ExternalLabDesktopEntry';
+import { ExternalLabDesktopEntry, isExternalLabRehearsalBuild } from './features/mobile/Security/ExternalLabDesktopEntry';
 
 // Chargés immédiatement (première interaction utilisateur)
 import { Dashboard } from './pages/Dashboard';
