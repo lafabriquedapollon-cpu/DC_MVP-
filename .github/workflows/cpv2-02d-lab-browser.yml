@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R1 real Pocket lab browser
+name: CPV2-02D D3 R2 real Pocket lab browser
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,7 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a3d05736aee375002d5ef8aa2a6e95af359c37dc"
+          test "$(git rev-parse HEAD^)" = "95a965e26980d2e4be273828d4142222eba90e5f"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "1faf8a10eca6c2fa4c5350c6d69c2c81656c613a"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
@@ -388,7 +389,7 @@ jobs:
           labmodule=Path('frontend/scripts/ci-cpv2-02d-lab.mjs').resolve().as_uri()
           call="verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});"
           assert source.count(call)==1
-          source=source.replace(call,call+"\n  stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,shot});")
+          source=source.replace(call,"stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,shot});\n  stage='cpv2-r1-pocket-writes';\n  "+call)
           source="import {qualifyPocketLab} from "+repr(labmodule)+";\n"+source
           source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
           Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
@@ -486,7 +487,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r1-synthetic
+          name: cpv2-02d-d3-r2-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
