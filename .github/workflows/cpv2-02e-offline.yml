@@ -1,4 +1,4 @@
-name: CPV2-02E R8.4 - Focused cold-start and native browser input proof
+name: CPV2-02E R8.5 - Fail-closed reconnect recovery and WebKit keyboard
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -7,6 +7,7 @@ on:
       - 'frontend/scripts/ci-cpv2-02e-offline.mjs'
       - 'frontend/scripts/ci-cpv2-02e-pwa.mjs'
       - 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh'
+      - 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx'
 permissions:
   contents: read
 concurrency:
@@ -36,7 +37,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' | sort)"
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -494,7 +495,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r84-focused-synthetic
+          name: cpv2-02e-r85-focused-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3

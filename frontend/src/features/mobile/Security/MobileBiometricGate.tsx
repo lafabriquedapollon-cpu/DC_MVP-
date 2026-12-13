@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Fingerprint, LockKeyhole, ShieldAlert } from 'lucide-react';
 import { MobileStorage } from '../../../services/zka/MobileStorage';
 import {
@@ -19,8 +19,11 @@ export function MobileBiometricGate({ children }: Props) {
   const [status, setStatus] = useState<MobilePasskeyStatus | null>(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const inspecting = useRef(false);
 
   const inspect = useCallback(async () => {
+    if (inspecting.current) return;
+    inspecting.current = true;
     try {
       const next = await getMobilePasskeyStatus();
       setStatus(next);
@@ -69,10 +72,25 @@ export function MobileBiometricGate({ children }: Props) {
       }
       setMessage(error instanceof Error ? error.message : 'État biométrique indisponible.');
       setState('error');
+    } finally {
+      inspecting.current = false;
     }
   }, []);
 
   useEffect(() => { void inspect(); }, [inspect]);
+
+  useEffect(() => {
+    // A cold start without a server connection stays fail-closed. When the
+    // connection returns, repeat the actual server/vault inspection rather
+    // than treating connectivity as authorization. Never auto-unlock a
+    // biometric-locked terminal or relax the origin check.
+    if (state !== 'error') return;
+    const retry = () => { if (navigator.onLine) void inspect(); };
+    window.addEventListener('online', retry);
+    // Covers a reconnect that occurred while the first inspection failed.
+    retry();
+    return () => window.removeEventListener('online', retry);
+  }, [state, inspect]);
 
   useEffect(() => {
     const lock = () => {

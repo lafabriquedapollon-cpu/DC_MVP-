@@ -111,7 +111,7 @@ const shot=async(page,name)=>page.screenshot({path:path.join(evidence,name+'.png
 await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(8005,'127.0.0.1',resolve)});
 try {
   const failures=[];
-  for(const name of ['chromium','webkit']){
+  for(const name of ['webkit','chromium']){
     clientAddress=name==='chromium'?'127.0.0.2':'127.0.0.3';
     const rows=[];let phase='launch',browser,context,claim,page;
     const diagnosticState={};
@@ -121,6 +121,7 @@ try {
       browser=name==='chromium'?await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']}):await webkit.launch({headless:true});
       // WebKit Linux is a touch-sized browser test, not an installed iOS Home Screen PWA.
       context=await browser.newContext({viewport:{width:390,height:844},isMobile:name==='chromium',hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:false,serviceWorkers:'allow'});
+      await context.setOffline(false);
       page=await context.newPage();
       const shell=page.locator('[data-dc-mobile-shell]');
       const rights=state=>page.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:45000});
@@ -135,7 +136,7 @@ try {
       diagnosticState.secure=await page.evaluate(()=>({secure:window.isSecureContext,serviceWorker:!!navigator.serviceWorker,subtle:!!crypto.subtle}));
       assert.deepEqual(diagnosticState.secure,{secure:true,serviceWorker:true,subtle:true});
       phase='onboarding-form';
-      diagnosticState.runtime=await page.evaluate(()=>({ios:/iphone|ipad|ipod/i.test(navigator.userAgent),standalone:matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}));
+      diagnosticState.runtime=await page.evaluate(()=>({ios:/iphone|ipad|ipod/i.test(navigator.userAgent),standalone:matchMedia('(display-mode: standalone)').matches||navigator.standalone===true,online:navigator.onLine}));
       assert.equal(diagnosticState.runtime.ios,false,'Linux browser must not impersonate iOS installation');
       const code=page.getByLabel("Code d'appairage à 6 chiffres");
       const submit=page.getByRole('button',{name:"Valider le code d'appairage"});
@@ -148,7 +149,12 @@ try {
       await page.waitForFunction(()=>{const b=document.querySelector('button[aria-label="Valider le code d\'appairage"]');return b instanceof HTMLButtonElement&&!b.disabled;},{},{timeout:10000});
       const claimed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:45000});
       phase='onboarding-native-submit';
-      await submit.tap({timeout:30000});
+      if(name==='webkit'){
+        // Real keyboard activation, not dispatchEvent or a scripted API claim.
+        await submit.focus();
+        assert(await submit.evaluate(el=>document.activeElement===el));
+        await submit.press('Space',{timeout:15000});
+      }else await submit.tap({timeout:30000});
       phase='claim-response';
       const response=await claimed;diagnosticState.claimStatus=response.status();diagnosticState.retryAfter=Number(response.headers()['retry-after']||0);assert.equal(response.status(),200);
       phase='claim-tenant';
@@ -213,8 +219,10 @@ try {
       mark('offline reload boots controlled static shell or explicit protected gate; no clinical identity');
       await shot(page,'cpv2-r84-'+name+'-cold');
       phase='reconnect';
+      const reinspection=diagnosticState.coldGate==='protected'?page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/passkey/status'&&r.status()===200,{timeout:45000}):null;
       await context.setOffline(false);
       await page.waitForFunction(()=>navigator.onLine===true,{},{timeout:15000});
+      if(reinspection)await reinspection;
       await rights('ready');await openAgenda();
       if(await choose.inputValue()!==fixture.date){
         const pending=snapshot();await choose.fill(fixture.date);await pending;
