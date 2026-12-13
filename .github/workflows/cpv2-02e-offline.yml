@@ -742,3 +742,136 @@ jobs:
           path: ${{ runner.temp }}/dc-w2a-evidence/report.json
           if-no-files-found: error
           retention-days: 3
+
+  macos-w2b-seatbelt-probe:
+    name: W2B macOS process isolation capability (diagnostic only)
+    runs-on: macos-15
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Probe native process-level network isolation without app or secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p w2b-evidence
+          python3 - <<'PY'
+          import errno, ipaddress, json, os, platform, re, socket, subprocess, sys, tempfile
+          from pathlib import Path
+          report = {'head': os.environ['GITHUB_SHA'], 'platform': platform.system(),
+                    'arch': platform.machine(), 'scope': 'W2B_PROCESS_CAPABILITY_ONLY_NOT_OS_NAMESPACE_NOT_FUE',
+                    'checks': [], 'result': 'BLOCKED'}
+          output = Path('w2b-evidence/report.json')
+          def save():
+              output.write_text(json.dumps(report, indent=2))
+          def check(name, ok):
+              report['checks'].append({'name': name, 'pass': bool(ok)})
+              save()
+              print('PROBE', name, bool(ok), flush=True)
+              if not ok:
+                  raise AssertionError(name)
+          profile = '''(version 1)
+          (allow default)
+          (deny network*)
+          (allow network-bind (local ip "localhost:*"))
+          (allow network-inbound (local ip "localhost:*"))
+          (allow network-outbound (remote ip "localhost:*"))
+          '''
+          child = '''
+          import errno, json, socket, subprocess, sys
+          addr, port = sys.argv[1], int(sys.argv[2])
+          result = {}
+          def denied(fn):
+              try:
+                  fn()
+              except OSError as exc:
+                  return exc.errno in (errno.EPERM, errno.EACCES)
+              return False
+          def loopback(family, host):
+              with socket.socket(family, socket.SOCK_STREAM) as server:
+                  server.settimeout(2)
+                  server.bind((host, 0))
+                  server.listen(1)
+                  with socket.socket(family, socket.SOCK_STREAM) as client:
+                      client.settimeout(2)
+                      client.connect(server.getsockname())
+                      with server.accept()[0] as peer:
+                          client.sendall(b"synthetic")
+                          return peer.recv(32) == b"synthetic"
+          def connect_nonloopback():
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.settimeout(2)
+                  s.connect((addr, port))
+          def send_nonloopback():
+              with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                  s.sendto(b"synthetic", (addr, port))
+          def wildcard(family, host):
+              with socket.socket(family, socket.SOCK_STREAM) as s:
+                  s.bind((host, 0))
+          for name, fn in [
+              ("ipv4_loopback_tcp", lambda: loopback(socket.AF_INET, "127.0.0.1")),
+              ("ipv6_loopback_tcp", lambda: loopback(socket.AF_INET6, "::1")),
+              ("nonloopback_tcp_denied", lambda: denied(connect_nonloopback)),
+              ("nonloopback_udp_denied", lambda: denied(send_nonloopback)),
+              ("wildcard_ipv4_bind_denied", lambda: denied(lambda: wildcard(socket.AF_INET, "0.0.0.0"))),
+              ("wildcard_ipv6_bind_denied", lambda: denied(lambda: wildcard(socket.AF_INET6, "::"))),
+          ]:
+              try:
+                  result[name] = bool(fn())
+              except OSError:
+                  result[name] = False
+          nested = "import errno,socket,sys; s=socket.socket(); s.settimeout(2); sys.exit(0 if s.connect_ex((sys.argv[1],int(sys.argv[2]))) in (errno.EPERM,errno.EACCES) else 1)"
+          result["child_nonloopback_denied"] = subprocess.run([sys.executable, "-c", nested, addr, str(port)], timeout=8).returncode == 0
+          print(json.dumps(result))
+          '''
+          try:
+              check('native macOS ARM64', platform.system() == 'Darwin' and platform.machine() == 'arm64')
+              check('seatbelt launcher present', os.access('/usr/bin/sandbox-exec', os.X_OK))
+              # A synthetic listener on the runner's own non-loopback interface.
+              # No request to an external host, no privileged commands or network changes.
+              cfg = subprocess.check_output(['/sbin/ifconfig'], text=True, timeout=5)
+              candidates = [a for a in re.findall(r'\binet (\d+\.\d+\.\d+\.\d+)\b', cfg)
+                            if not ipaddress.ip_address(a).is_loopback and not ipaddress.ip_address(a).is_link_local]
+              check('nonloopback local test target exists', bool(candidates))
+              addr = candidates[0]
+              with socket.socket() as listener:
+                  listener.settimeout(3)
+                  listener.bind((addr, 0))
+                  listener.listen(8)
+                  port = listener.getsockname()[1]
+                  with socket.create_connection((addr, port), timeout=3):
+                      with listener.accept()[0]:
+                          pass
+                  check('nonloopback baseline reachable before sandbox', True)
+                  with tempfile.TemporaryDirectory(prefix='dc-w2b-', dir=os.environ['RUNNER_TEMP']) as tmp:
+                      profile_path = Path(tmp) / 'probe.sb'
+                      profile_path.write_text(profile)
+                      result = subprocess.run(['/usr/bin/sandbox-exec', '-f', str(profile_path),
+                                               sys.executable, '-c', child, addr, str(port)],
+                                              env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': tmp},
+                                              capture_output=True, text=True, timeout=30)
+                      check('sandboxed diagnostic process completed', result.returncode == 0)
+                      checks = json.loads(result.stdout)
+                      expected = {'ipv4_loopback_tcp','ipv6_loopback_tcp','nonloopback_tcp_denied',
+                                  'nonloopback_udp_denied','wildcard_ipv4_bind_denied',
+                                  'wildcard_ipv6_bind_denied','child_nonloopback_denied'}
+                      check('exact diagnostic matrix', set(checks) == expected)
+                      for name in sorted(expected):
+                          report['checks'].append({'name': name, 'pass': checks[name] is True})
+                          print('PROBE', name, checks[name] is True, flush=True)
+                      check('all direct socket and child checks', all(checks[k] is True for k in expected))
+              report['result'] = 'PASS_PROCESS_PROBE_ONLY_W2B_NOT_QUALIFIED'
+          except Exception as exc:
+              report['errorType'] = type(exc).__name__
+              save()
+              sys.exit(1)
+          finally:
+              save()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpv2-e8-w2b-process-capability-only
+          path: w2b-evidence/report.json
+          if-no-files-found: error
+          retention-days: 3
