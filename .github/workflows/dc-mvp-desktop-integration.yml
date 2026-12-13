@@ -1,12 +1,12 @@
 name: DC MVP - isolated desktop integration
 on:
   push:
-    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125]
+    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125, lab/lot06-j5-convergence-20261213]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: dc-mvp-desktop-integration
+  group: ${{ github.ref_name == 'lab/lot06-j5-convergence-20261213' && 'dc-mvp-desktop-integration-lot06' || 'dc-mvp-desktop-integration' }}
   cancel-in-progress: true
 jobs:
   desktop-integration:
@@ -48,6 +48,8 @@ jobs:
           python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
           python -m pip check
           echo PYTHON_DEPENDENCIES_PASS
+      - name: Provision verified immutable PDF fonts (reuse LOT04)
+        run: python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
       - name: Create fresh encrypted LAB and run actual FastAPI without external network
         shell: bash
         run: |
@@ -63,7 +65,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true GITHUB_REF_NAME="$GITHUB_REF_NAME" RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -286,6 +288,7 @@ jobs:
           (
             cd frontend
             if [ "$DC_BUILT_REHEARSAL" = true ]; then
+              if [ "$GITHUB_REF_NAME" = lab/lot06-j5-convergence-20261213 ]; then export VITE_B06_REVIEW_REHEARSAL=true; fi
               npm run build:rehearsal
               exec ./node_modules/.bin/vite preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort
             fi
@@ -333,6 +336,22 @@ jobs:
           timeout --kill-after=10s 150s node frontend/scripts/ci-desktop-integration.mjs --verify-restart
           echo R02_DRIVER_RESTART_EXIT_PASS
           LAB
+      - name: G4 profile writer runtime and Desktop FUE
+        if: github.ref_name == 'lab/lot06-j5-convergence-20261213'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export DC_G4_BROWSER="$RUNNER_TEMP/g4-browser"
+          mkdir -p "$DC_G4_BROWSER"
+          npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          export PLAYWRIGHT_BROWSERS_PATH="$DC_G4_BROWSER/browsers"
+          "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
+          node -e 'const fs=require("node:fs");const {chromium}=require(process.env.DC_G4_BROWSER+"/node_modules/playwright-core");const p=chromium.executablePath();fs.accessSync(p,fs.constants.X_OK);console.log("B06_PINNED_CHROMIUM_EXECUTABLE_PASS");'
+          export DC_G4_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
+          node --check frontend/scripts/ci-lot06-g4-profile.mjs
+          env -i PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$RUNNER_TEMP" DC_G4_BROWSER="$DC_G4_BROWSER" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" DC_G4_CHROME="$DC_G4_CHROME" DC_EVIDENCE="$DC_EVIDENCE" python -B -m scripts.ci_lot06_g4_runtime
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4

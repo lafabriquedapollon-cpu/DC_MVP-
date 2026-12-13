@@ -1,0 +1,177 @@
+name: LOT06 B06 SEC01 SEC02 synthetic boundary
+on:
+  push:
+    branches: [lab/lot06-j5-convergence-20261213]
+    paths:
+      - 'backend/services/imaging_acquisition_denial_proof_v15.py'
+      - 'lab/test_lot06_b06_boundary.py'
+      - '.github/workflows/lot06-b06-boundary.yml'
+      - 'scripts/lot06_b06_native_authority.py'
+      - 'scripts/lot06_b06_native_rpc.py'
+      - 'scripts/ci_lot06_b06_native_authority.py'
+      - 'backend/routers/imaging_acquisition_unassigned_v15.py'
+      - 'scripts/lot06_b06_desktop_lab.py'
+      - 'scripts/lot06_b06_http_lab.py'
+      - 'scripts/lot06_b06_anchor_lab.py'
+      - 'lab/test_lot06_b06_http.py'
+      - 'scripts/ci_lot06_b06_product.py'
+      - 'scripts/ci_lot06_g4_postgres.py'
+      - 'backend/services/g4_profile_runtime.py'
+      - 'backend/services/g4_profile_rehearsal_scope.py'
+      - 'backend/services/clinical_asset_service.py'
+      - 'backend/routers/patients.py'
+      - 'scripts/ci_lot06_g4_runtime.py'
+      - 'frontend/scripts/ci-lot06-g4-profile.mjs'
+      - 'scripts/ci_lot06_b06_product_backend.py'
+      - 'backend/services/imaging_acquisition_native_client_v15.py'
+      - 'backend/routers/imaging_acquisition_b06.py'
+      - 'backend/routers/imaging_acquisition_review_rebuild.py'
+      - 'backend/services/imaging_acquisition_review_rebuild.py'
+      - 'frontend/scripts/build-guard.mjs'
+      - 'frontend/src/features/patients/PatientDetailsInner.tsx'
+      - 'frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx'
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact base and inert scope
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = d7df8c00f90da1c4b81897e56d4c19131d515b4f
+          test "$(git rev-parse HEAD^2)" = 139f8ff4638007b68ed3d37dcfe04f5a875b05c7
+          git merge-base --is-ancestor d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD
+          git merge-base --is-ancestor 139f8ff4638007b68ed3d37dcfe04f5a875b05c7 HEAD
+          test "$(git diff --no-renames --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py backend/routers/patients.py backend/services/clinical_asset_service.py backend/services/g4_profile_runtime.py scripts/ci_lot06_g4_runtime.py frontend/scripts/ci-lot06-g4-profile.mjs backend/routers/imaging_acquisition_review_rebuild.py backend/services/imaging_acquisition_review_rebuild.py frontend/scripts/build-guard.mjs frontend/src/features/patients/PatientDetailsInner.tsx frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx backend/services/g4_profile_rehearsal_scope.py frontend/scripts/ci-r02-vault.mjs frontend/src/App.tsx frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx | sort)"
+          # Windows compatibility: only the exact reviewed App import and byte-identical move.
+          test "$(git rev-parse HEAD:frontend/src/App.tsx)" = 20b793863316216b4a9220090009d07efb3e2de2
+          test "$(git rev-parse HEAD:frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx)" = d77bef89217e201ecd10708185a955b26b1be37e
+          test "$(git rev-parse d7df8c00f90da1c4b81897e56d4c19131d515b4f:frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx)" = d77bef89217e201ecd10708185a955b26b1be37e
+          if git cat-file -e HEAD:frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx 2>/dev/null; then exit 1; fi
+          test "$(git rev-parse HEAD:backend/services/clinical_asset_ingestion.py)" = f2ae01e3f1b60583aaf3884f87bffe173c917b32
+          test "$(git rev-parse HEAD:scripts/ci_j5_02c_tpm_anchor_lab.py)" = dad03c4ab9a7074c8537d903c3de0fb0a99d0000
+          test "$(git rev-parse HEAD:backend/routers/auth.py)" = 65b5cfc4a426a426419e92b97ed546500aa90b79
+          test "$(git rev-parse HEAD:backend/utils/access_control.py)" = a7bddecc03ff256ff3effac9e606ecd8c310c725
+          test "$(git rev-parse HEAD:backend/services/audit_service.py)" = 2dc8cc2c09d3a5f6eb919b6ab8e38b2e35802bf3
+          python -m py_compile backend/services/imaging_acquisition_denial_proof_v15.py lab/test_lot06_b06_boundary.py backend/routers/imaging_acquisition_review_rebuild.py backend/services/imaging_acquisition_review_rebuild.py backend/services/g4_profile_rehearsal_scope.py
+      - name: Install pinned project dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev swtpm tpm2-tools libtss2-tcti-swtpm0t64
+          python -m pip install 'cryptography==49.0.0' 'sqlcipher3==0.6.2' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'webauthn==3.0.0' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1'
+          python -m pip check
+      - name: Execute synthetic cases only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python -B lab/test_lot06_b06_boundary.py 2>&1 | tee "$RUNNER_TEMP/lot06-boundary.log"
+          grep -F 'Ran 24 tests' "$RUNNER_TEMP/lot06-boundary.log"
+          python -B lab/test_lot06_b06_http.py 2>&1 | tee "$RUNNER_TEMP/lot06-http.log"
+          grep -F 'Ran 18 tests' "$RUNNER_TEMP/lot06-http.log"
+      - name: G4 real PostgreSQL scoped writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install 'SQLAlchemy==2.0.28' 'psycopg2-binary==2.9.9' 'python-dotenv==1.2.1' 'passlib==1.7.4' 'pydantic==2.6.3' 'pydantic-settings==2.2.1' 'email-validator==2.3.0' 'dnspython==2.8.0'
+          python -m pip check
+          python -B -m scripts.ci_lot06_g4_postgres
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot06-b06-boundary
+          path: |
+            ${{ runner.temp }}/lot06-boundary.log
+            ${{ runner.temp }}/lot06-http.log
+          if-no-files-found: warn
+
+  native-authority:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Pinned native fixture dependencies (isolated virtualenv)
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP ('dc-b06-python-' + [guid]::NewGuid().ToString('N'))
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'B06_VENV_FAILED' }
+          $scripts = Join-Path $venv 'Scripts'
+          $env:Path = "$scripts;$env:Path"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $scripts -Encoding utf8
+          python -c "import sys; assert sys.prefix != sys.base_prefix; print('B06_ISOLATED_VENV_PASS')"
+          if ($LASTEXITCODE -ne 0) { throw 'B06_VENV_ISOLATION_FAILED' }
+          python -m pip install --disable-pip-version-check --only-binary=:all: 'pywin32==311' 'pyinstaller==6.22.3' 'webauthn==3.0.0' 'cryptography==49.0.0' 'cbor2==6.3.0' 'sqlcipher3==0.6.2' 'fastapi==0.115.6' 'uvicorn==0.27.1' 'httpx==0.28.1'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+      - name: Exact checkout and reuse
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:scripts/j5_owner_broker.py)" = 494baea8abb3e4774b455aec03a9fe66c0228ae8
+          test "$(git rev-parse HEAD:scripts/ci_j5_04c_native_broker.py)" = 1023d85a81cf90362b641c0b3f13161dea868530
+          test "$(git rev-parse HEAD:backend/services/imaging_acquisition_denial_proof_v15.py)" = 726a6e39fd5165df042835d05fc1b1827696d462
+          python -m py_compile scripts/lot06_b06_native_authority.py scripts/ci_lot06_b06_native_authority.py scripts/lot06_b06_anchor_lab.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py backend/services/imaging_acquisition_native_client_v15.py
+          python -B -c "import sys; import scripts.lot06_b06_native_authority; assert 'backend' not in sys.modules; print('B06_NATIVE_IMPORT_ISOLATION_PASS')"
+      - name: Isolated native service and two standard-user tokens
+        run: |
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-b06-build-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $lab | Out-Null
+          try {
+            $boundary = (Resolve-Path -LiteralPath "backend/services/imaging_acquisition_denial_proof_v15.py").Path
+            python -m PyInstaller --noconfirm --clean --onedir --name dc-b06-authority --paths . --hidden-import win32timezone --hidden-import win32crypt --add-data "$($boundary):." --distpath "$lab/dist" --workpath "$lab/build" --specpath "$lab" scripts/lot06_b06_native_authority.py
+            if ($LASTEXITCODE -ne 0) { throw 'B06_BUILD_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority"
+            if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --desktop-http
+            if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_HTTP_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --desktop-revocation
+            if ($LASTEXITCODE -ne 0) { throw 'B06_NATIVE_REVOCATION_FAILED' }
+            # Same service pair, actual backend and IAM instead of another lab HTTP app.
+            python -m pip install --disable-pip-version-check -r backend/requirements.txt
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_DEPENDENCIES_FAILED' }
+            python -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_DEPENDENCY_CHECK_FAILED' }
+            python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_FONTS_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-http
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_HTTP_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-revocation
+            if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_REVOCATION_FAILED' }
+            # Actual compiled rehearsal UI and browser on the same Windows session.
+            python -m pip install --disable-pip-version-check 'playwright==1.61.0'
+            if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_BROWSER_DEPENDENCY' }
+            $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $lab 'browsers'
+            python -m playwright install chromium --no-shell
+            if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_CHROMIUM' }
+            $env:DIGITALCROWN_ISOLATED_RUNTIME = 'true'
+            $env:VITE_B06_REVIEW_REHEARSAL = 'true'
+            $env:VITE_API_URL = 'http://127.0.0.1:8008'
+            Push-Location frontend
+            try {
+              npm ci --ignore-scripts --no-audit --no-fund
+              if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_NPM' }
+              npm run build:rehearsal
+              if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_BUILD' }
+            } finally { Pop-Location }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-synthetic-evidence
+            if ($LASTEXITCODE -ne 0) { throw 'B06_SYNTHETIC_OBSERVATION_FAILED' }
+          } finally { Remove-Item -LiteralPath $lab -Recurse -Force }
