@@ -48,7 +48,11 @@ export function ImagingAcquisitionProductReviewV15({ patient }: {patient: Select
     const active = document.activeElement;
     if (active !== origin && active !== document.body && active !== document.documentElement) return;
     const next = target === 'transfer' ? transferRef.current : target === 'refresh' ? refreshRef.current : receiptRef.current;
-    next?.focus();
+    if (next) {
+      next.focus({preventScroll: true});
+      // The sticky patient header must not obscure the new logical focus.
+      next.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    }
   }, [busy, row, receipt, error]);
 
   useEffect(() => {

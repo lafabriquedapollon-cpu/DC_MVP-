@@ -161,9 +161,27 @@ try{
  });
  const checkContrast=async label=>{const c=await contrast();console.log('B06_UX_TEXT_CONTRAST',label,JSON.stringify(c));assert(c.tested>0);assert.deepEqual(c.issues,[],'B06 text contrast '+label);};
  const focusIs=loc=>loc.evaluate(e=>document.activeElement===e&&e.matches(':focus-visible'));
+ // Never scroll from the harness before evaluating a focus transition.
  const expectFocus=async(loc,label)=>{
    await loc.waitFor();
-   for(let i=0;i<40;i++){if(await focusIs(loc)){await checkControl(loc,label);console.log('B06_UX_TRANSITION_FOCUS_PASS',label);return;}await sleep(50);}
+   for(let i=0;i<40;i++){
+     if(await focusIs(loc)){
+       await settle();
+       const geometry=await loc.evaluate(e=>{
+         const r=e.getBoundingClientRect();
+         const fullyInViewport=r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight;
+         const exposed=[.15,.5,.85].every(x=>[.15,.5,.85].every(y=>{
+           const hit=document.elementFromPoint(r.left+r.width*x,r.top+r.height*y);
+           return !!hit&&(hit===e||e.contains(hit));
+         }));
+         return {fullyInViewport,exposed,focusVisible:document.activeElement===e&&e.matches(':focus-visible')};
+       });
+       console.log('B06_UX_NATURAL_FOCUS_GEOMETRY',label,JSON.stringify(geometry));
+       assert(geometry.fullyInViewport&&geometry.exposed&&geometry.focusVisible,'B06 natural focus obscured '+label);
+       console.log('B06_UX_TRANSITION_FOCUS_PASS',label);return;
+     }
+     await sleep(50);
+   }
    throw Error('B06 missing visible logical focus: '+label);
  };
  const transitionContrast=async label=>{
