@@ -74,7 +74,21 @@ jobs:
           export DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser"
           mkdir -p "$DC_G4_BROWSER"
           npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          # The hosted image's Chrome binary was mode 0777 in R7. Restore it
+          # from the authenticated package repository, not by chmod alone.
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apt-get update -qq
+          sudo apt-get install --reinstall -y --no-install-recommends google-chrome-stable
+          for target in /opt /opt/google /opt/google/chrome /opt/google/chrome/chrome; do
+            test "$(stat -c %u "$target")" = 0
+            test ! -w "$target"
+            mode=$(stat -c %a "$target")
+            test "$((8#$mode & 8#022))" -eq 0
+          done
           test -x /opt/google/chrome/chrome
+          test "$(readlink -f /opt/google/chrome/chrome)" = /opt/google/chrome/chrome
+          echo J4D_CHROME_PACKAGE_AND_PERMISSIONS_PASS
           dpkg-query -W -f='${Version}\n' google-chrome-stable
           /opt/google/chrome/chrome --version
       - name: Rehearse actual Desktop with SQLCipher and isolated network
