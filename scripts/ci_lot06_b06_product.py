@@ -480,7 +480,10 @@ def product_session(runner,token,admin,*,split=False,credentials=None,desktop=Fa
             from urllib.parse import urlsplit
             require(backend.url=="http://127.0.0.1:8008","PRODUCT_DESKTOP_ORIGIN")
             driver=stack.enter_context(sync_playwright())
-            browser=driver.chromium.launch(headless=True,args=["--disable-background-networking","--disable-sync",
+            executable=Path(driver.chromium.executable_path).resolve(strict=True)
+            browser_root=Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]).resolve(strict=True)
+            require(executable.is_file() and executable.is_relative_to(browser_root),"PRODUCT_DESKTOP_PINNED_CHROMIUM")
+            browser=driver.chromium.launch(executable_path=str(executable),headless=True,args=["--disable-background-networking","--disable-sync",
                 "--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
             stack.callback(browser.close)
             browser_context=browser.new_context(viewport={"width":1440,"height":900},service_workers="block")
