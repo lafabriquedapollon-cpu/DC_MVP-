@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 
 // Additional qualification on the already authenticated real Pocket, not a second app.
@@ -307,4 +308,32 @@ export async function qualifyPocketPermissions({page,context,shell,claimResponse
     await context.setOffline(false);
     if(granted)await call(team,{h:owner,method:'PUT',body:{permissions:deny}});
   }
+}
+
+// Generate the exact reused driver outside the large YAML run block.
+// Every insertion must match precisely once; the baseline is never patched in place.
+if (process.argv[2]==='--generate-cpv2-driver') {
+  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal');
+  assert(process.env.DC_LAB_ROOT);
+  let source=fs.readFileSync('frontend/scripts/ci-v15-lot02-photo.mjs','utf8');
+  const replaceOnce=(anchor,replacement)=>{
+    assert.equal(source.split(anchor).length,2,'unique driver anchor required');
+    source=source.replace(anchor,()=>replacement);
+  };
+  const anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});";
+  const ownerAnchor=" let pocket;const pocketResponses=[];";
+  const restrictedAnchor="  mark('Pocket restricted real browser ECDH claim');";
+  replaceOnce(ownerAnchor,ownerAnchor+"\n let verifyRestrictedWrite;");
+  replaceOnce(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});");
+  replaceOnce(restrictedAnchor,restrictedAnchor+"\n  stage='cpv2-r1-restricted-write';\n  assert.equal(typeof verifyRestrictedWrite,'function');\n  await verifyRestrictedWrite(await claim);");
+  const eAnchor="  stage='cpv2-r1-pocket-writes';";
+  replaceOnce(eAnchor,"  stage='cpv2-02e-offline';\n  await qualifyPocketOffline({pocket,pocketContext,shell,cardC,cardD,dateKey,shot});\n"+eAnchor);
+  const r2Anchor="  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});";
+  replaceOnce(r2Anchor,r2Anchor+"\n  stage='cpv2-02e-session';\n  await qualifyPocketSession({pocket,pocketContext,shell,dateKey,claimResponse:await claimed,api,shot});");
+  const r3Anchor="  await shot(deniedPage,'pocket-restricted-today');";
+  replaceOnce(r3Anchor,r3Anchor+"\n  stage='cpv2-02e-permissions';\n  await qualifyPocketPermissions({page:deniedPage,context:deniedContext,shell,claimResponse:await claim,api,owner:C,foreignOwner:A,memberId:restricted.id,ownPatientId:c.id,foreignPatientId:b.id,shot});");
+  const eModule=pathToFileURL(path.resolve('frontend/scripts/ci-cpv2-02e-offline.mjs')).href;
+  const writeModule=pathToFileURL(path.resolve('frontend/scripts/ci-cpv2-02ab-writes.mjs')).href;
+  source="import {qualifyPocketWrites} from "+JSON.stringify(writeModule)+";\n"+"import {qualifyPocketOffline,qualifyPocketSession,qualifyPocketPermissions} from "+JSON.stringify(eModule)+";\n"+source;
+  fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'cpv2-r1-driver.mjs'),source);
 }

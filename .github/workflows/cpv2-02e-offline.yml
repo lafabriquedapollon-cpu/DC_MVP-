@@ -373,33 +373,8 @@ jobs:
           print('LOT02_WALL_FIXTURE_READY')
           PY
           # Reuse the exact historical browser driver; inject only the separately versioned R1 test.
-          "$DC_PYTHON" - <<'PY'
-          import os
-          from pathlib import Path
-          source=Path('frontend/scripts/ci-v15-lot02-photo.mjs').read_text()
-          anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});"
-          assert source.count(anchor)==1
-          module=Path('frontend/scripts/ci-cpv2-02ab-writes.mjs').resolve().as_uri()
-          owner_anchor=" let pocket;const pocketResponses=[];"
-          restricted_anchor="  mark('Pocket restricted real browser ECDH claim');"
-          assert source.count(owner_anchor)==1 and source.count(restricted_anchor)==1
-          source=source.replace(owner_anchor,owner_anchor+"\n let verifyRestrictedWrite;")
-          source=source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});")
-          source=source.replace(restricted_anchor,restricted_anchor+"\n  stage='cpv2-r1-restricted-write';\n  assert.equal(typeof verifyRestrictedWrite,'function');\n  await verifyRestrictedWrite(await claim);")
-          e_module=Path('frontend/scripts/ci-cpv2-02e-offline.mjs').resolve().as_uri()
-          e_anchor="  stage='cpv2-r1-pocket-writes';"
-          assert source.count(e_anchor)==1
-          source=source.replace(e_anchor,"  stage='cpv2-02e-offline';\n  await qualifyPocketOffline({pocket,pocketContext,shell,cardC,cardD,dateKey,shot});\n"+e_anchor)
-          r2_anchor="  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});"
-          assert source.count(r2_anchor)==1
-          source=source.replace(r2_anchor,r2_anchor+"\n  stage='cpv2-02e-session';\n  await qualifyPocketSession({pocket,pocketContext,shell,dateKey,claimResponse:await claimed,api,shot});")
-          r3_anchor="  await shot(deniedPage,'pocket-restricted-today');"
-          assert source.count(r3_anchor)==1
-          source=source.replace(r3_anchor,r3_anchor+"\n  stage='cpv2-02e-permissions';\n  await qualifyPocketPermissions({page:deniedPage,context:deniedContext,shell,claimResponse:await claim,api,owner:C,foreignOwner:A,memberId:restricted.id,ownPatientId:c.id,foreignPatientId:b.id,shot});")
-          source="import {qualifyPocketOffline,qualifyPocketSession,qualifyPocketPermissions} from "+repr(e_module)+";\n"+source
-          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
-          Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
-          PY
+          node --check frontend/scripts/ci-cpv2-02e-offline.mjs
+          node frontend/scripts/ci-cpv2-02e-offline.mjs --generate-cpv2-driver
           node --check "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           set +e
           timeout --kill-after=10s 600s node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
