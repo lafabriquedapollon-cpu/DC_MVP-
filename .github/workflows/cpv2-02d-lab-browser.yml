@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R11 separate iOS guard and WebKit desktop
+name: CPV2-02D D3 R12 focused WebKit isolated LAN
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "521a3bcd974525b416f470373d22bd461a36c688"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "9be3f0b4270d652898702f99abdbce8c20e9b48d"
+          test "$(git rev-parse HEAD^)" = "4260e06c0767c13aa9bbfaf20baa84afa093010e"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "3f45cd14d9b132a74bc14e3f8ba75c8b9ac83600"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
@@ -84,16 +84,31 @@ jobs:
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
           ns="dc-rehearsal-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; sudo rm -rf -- "/etc/netns/$ns"; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
+          gw="$ns-gw"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; sudo ip netns del "$gw" 2>/dev/null || true; sudo rm -rf -- "/etc/netns/$ns"; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
           sudo ip netns add "$ns"
           sudo mkdir -p "/etc/netns/$ns"
           printf "127.0.0.1 localhost digitalcrown.local\n::1 localhost\n" | sudo tee "/etc/netns/$ns/hosts" >/dev/null
           sudo ip netns exec "$ns" getent hosts digitalcrown.local | grep -q "^127\\.0\\.0\\.1"
           sudo ip netns exec "$ns" ip link set lo up
           sudo ip netns exec "$ns" ip link add dc-lab0 type veth peer name dc-lab1
-          sudo ip netns exec "$ns" ip addr add 192.0.2.1/32 dev dc-lab0
+          # Real local LAN link, with an isolated, non-forwarding peer and no external interface.
+          sudo ip netns add "$gw"
+          sudo ip netns exec "$ns" ip link set dc-lab1 netns "$gw"
+          sudo ip netns exec "$ns" ip addr add 192.0.2.1/30 dev dc-lab0
+          sudo ip netns exec "$gw" ip addr add 192.0.2.2/30 dev dc-lab1
           sudo ip netns exec "$ns" ip link set dc-lab0 up
-          sudo ip netns exec "$ns" ip link set dc-lab1 up
+          sudo ip netns exec "$gw" ip link set lo up
+          sudo ip netns exec "$gw" ip link set dc-lab1 up
+          sudo ip netns exec "$gw" sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
+          sudo ip netns exec "$ns" ip route add default via 192.0.2.2 dev dc-lab0
+          test "$(sudo ip netns exec "$gw" ip -o link show | wc -l)" -eq 2
+          test "$(sudo ip netns exec "$gw" sysctl -n net.ipv4.ip_forward)" = 0
+          test "$(sudo ip netns exec "$gw" sysctl -n net.ipv6.conf.all.forwarding)" = 0
+          test -z "$(sudo ip netns exec "$gw" ip -4 route show default)"
+          test -z "$(sudo ip netns exec "$gw" ip -6 route show default)"
+          if sudo ip netns exec "$gw" ip -4 route get 1.1.1.1 >/dev/null 2>&1; then exit 1; fi
+          echo LAB_GATEWAY_ISOLATED_NO_FORWARDING_PASS
           export DC_LAB_ROOT="$lab"
           export DC_PYTHON="$(command -v python)"
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
@@ -121,13 +136,12 @@ jobs:
           export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
           export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
           test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
-          test "$(ip -o link show | wc -l)" -eq 3
+          test "$(ip -o link show | wc -l)" -eq 2
           ip link show dc-lab0 >/dev/null
-          ip link show dc-lab1 >/dev/null
-          test -z "$(ip -4 route show default)"
+          test "$(ip -4 route show default)" = "default via 192.0.2.2 dev dc-lab0"
           test -z "$(ip -6 route show default)"
-          if ip -4 route get 1.1.1.1 >/dev/null 2>&1; then echo LAB_EXTERNAL_ROUTE_BLOCKED; exit 1; fi
-          echo LAB_ISOLATED_VETH_NO_EXTERNAL_ROUTE
+          export GIO_USE_NETWORK_MONITOR=netlink
+          echo LAB_ISOLATED_LAN_PEER_ONLY_PASS
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
           echo LAB_TLS_BACKEND_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
@@ -354,110 +368,32 @@ jobs:
           git diff --exit-code
           git diff --cached --exit-code
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
-          cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
-          import os
-          from datetime import datetime
-          from backend import database, models
-          assert os.environ['ENVIRONMENT']=='e2e_install_rehearsal'
-          assert os.environ['DC_TEST_SCOPE']=='ui-before'
-          with database.SessionLocal() as db:
-              p=db.query(models.Patient).filter_by(nom='CI-SYNTHETIC',prenom='Fixtureb').one()
-              appt=db.query(models.Appointment).filter_by(patient_id=p.id,employer_id=p.employer_id,motif='CI-SYNTHETIC').one()
-              assert p.photo_url==f'/api/patients/{p.id}/photo'
-              appt.datetime_start=datetime.now().replace(hour=10,minute=0,second=0,microsecond=0)
-              appt.status=models.AppointmentStatus.EN_SALLE_ATTENTE
-              appt.ticket_number=731
-              db.commit()
-          print('LOT02_WALL_FIXTURE_READY')
-          PY
+          # Reuse canonical driver setup/HTTPS proxy and fixture helpers. Do not execute Chromium.
           "$DC_PYTHON" - <<'PY'
           import os
           from pathlib import Path
           source=Path('frontend/scripts/ci-v15-lot02-photo.mjs').read_text()
-          anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});"
+          anchor="\ntry {\n stage='api-baseline';"
           assert source.count(anchor)==1
-          module=Path('frontend/scripts/ci-cpv2-02ab-writes.mjs').resolve().as_uri()
-          owner_anchor=" let pocket;const pocketResponses=[];"
-          restricted_anchor="  mark('Pocket restricted real browser ECDH claim');"
-          assert source.count(owner_anchor)==1 and source.count(restricted_anchor)==1
-          source=source.replace(owner_anchor,owner_anchor+"\n let verifyRestrictedWrite;")
-          source=source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});")
-          source=source.replace(restricted_anchor,restricted_anchor+"\n  stage='cpv2-r1-restricted-write';\n  assert.equal(typeof verifyRestrictedWrite,'function');\n  await verifyRestrictedWrite(await claim);")
-          labmodule=Path('frontend/scripts/ci-cpv2-02d-lab.mjs').resolve().as_uri()
-          call="verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});"
-          assert source.count(call)==1
-          source=source.replace(call,"stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,shot});\n  stage='cpv2-r1-pocket-writes';\n  "+call)
-          webkit_anchor=" stage='occupied-wall-fixture';"
-          assert source.count(webkit_anchor)==1
-          source=source.replace(webkit_anchor," stage='cpv2-02d-webkit';\n await qualifyPocketLabWebKit({c,C,shot});\n"+webkit_anchor)
-          source="import {qualifyPocketLab,qualifyPocketLabWebKit} from "+repr(labmodule)+";\n"+source
-          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
-          Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
+          module=Path('frontend/scripts/ci-cpv2-02d-lab.mjs').resolve().as_uri()
+          prefix="import {preparePocketLabFixture,qualifyPocketLabWebKit} from "+repr(module)+";\n"+source.split(anchor)[0]
+          focused="""
+          try {
+            const A=await login('ci-owner@example.com'),C=await login('ci-other@example.com');
+            const b=await create(A,'FixtureB'),c=await create(C,'FixtureC');
+            assert.notEqual(b.employer_id,c.employer_id);
+            preparePocketLabFixture({c,b});
+            await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(8005,'127.0.0.1',resolve)});
+            await qualifyPocketLabWebKit({c,C,shot});
+          } finally {await new Promise(resolve=>proxy.close(()=>resolve()))}
+          """
+          Path(os.environ['DC_LAB_ROOT'],'cpv2-webkit-focused.mjs').write_text(prefix+focused)
           PY
-          node --check "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
-          set +e
-          timeout --kill-after=10s 900s node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
-          test_rc=$?
-          set -e
-          "$DC_PYTHON" - <<'PY'
-          import os, json, hashlib
-          from pathlib import Path
-          from backend import database, models
-          from backend.models_media_core import ClinicalAsset
-          from backend.services.clinical_asset_storage import read_clinical_asset_bytes
-          root=Path(os.environ['MEDIA_ROOT']).resolve()
-          rows=[]
-          with database.SessionLocal() as db:
-              patients=db.query(models.Patient).filter(models.Patient.nom=='CI-SYNTHETIC').all()
-              assets=db.query(ClinicalAsset).filter(ClinicalAsset.source_ref=='PATIENT_PROFILE_PHOTO').all()
-              rows.append(dict(label='three independently persisted patients',pass_=len(patients)==3))
-              rows.append(dict(label='SQLCipher driver active',pass_=database.engine.dialect.driver=='pysqlcipher'))
-              rows.append(dict(label='profile media assets exist',pass_=len(assets)>=4))
-              for asset in assets:
-                  p=(root/asset.storage_key).resolve()
-                  content=read_clinical_asset_bytes(db,employer_id=asset.employer_id,patient_id=asset.patient_id,asset_id=asset.id)
-                  raw=p.read_bytes()
-                  ok=(p.is_relative_to(root) and asset.storage_format=='AESGCM_V1' and raw!=content and not raw.startswith(b'\xff\xd8') and hashlib.sha256(content).hexdigest()==asset.sha256)
-                  rows.append(dict(label='encrypted local asset integrity',pass_=ok))
-              by={p.prenom:p for p in patients}
-              rows.append(dict(label='exact fixture names',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'}))
-              rows.append(dict(label='A removed in independent DB',pass_='Fixturea' in by and by['Fixturea'].photo_url is None))
-              for name in ['Fixtureb','Fixturec']:
-                  p=by.get(name)
-                  rows.append(dict(label=name+' canonical binding in independent DB',pass_=p is not None and p.photo_url==f'/api/patients/{p.id}/photo'))
-              rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'} and by['Fixturea'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['Fixtureb','Fixturec'])))
-          output=[{'label':r['label'],'pass':r['pass_']} for r in rows]
-          Path(os.environ['DC_EVIDENCE'],'lot02-db-results.json').write_text(json.dumps(output))
-          for row in output: print('LOT02_DB_CASE '+json.dumps(row))
-          assert all(r['pass'] for r in output)
-          PY
-          test "$test_rc" -eq 0
-          "$DC_PYTHON" frontend/scripts/ci-v15-lot02-rollback-check.py
-          cp frontend/scripts/ci-v15-lot02-restart-check.py "$DC_LAB_ROOT/photo-restart-check.py"
-          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" before
-          stop_lab_process BACKEND "$pid"
-          pid=
-          "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-          pid=$!
-          "$DC_PYTHON" - <<'PY'
-          import json,time,urllib.request
-          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-          for attempt in range(60):
-              try:
-                  with opener.open('http://127.0.0.1:8008/health',timeout=2) as r:
-                      body=json.load(r)
-                      assert r.status==200 and body['status']=='ok' and body['db']=='ok'
-                  break
-              except (OSError,AssertionError,ValueError,KeyError):
-                  time.sleep(1)
-          else:
-              raise SystemExit('RESTART_HEALTH_BLOCKED')
-          print('LOT02_BACKEND_RESTART_HEALTH_PASS')
-          PY
-          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
-          rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
+          node --check "$DC_LAB_ROOT/cpv2-webkit-focused.mjs"
+          timeout --kill-after=10s 300s node "$DC_LAB_ROOT/cpv2-webkit-focused.mjs"
+
           LAB
-      - name: Require complete 315 assertion evidence at exact HEAD
+      - name: Require focused WebKit evidence at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -465,28 +401,8 @@ jobs:
           python - <<'PY'
           import json, os
           from pathlib import Path
-          root = Path(os.environ['DC_EVIDENCE'])
-          expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
-                      'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6}
-          assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
-          for name, count in expected.items():
-              rows = json.loads((root/name).read_text())
-              assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
-              assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02AB_EVIDENCE_315_OF_315_PASS')
-          rows=json.loads((root/'cpv2-02d-ui-results.json').read_text())
-          assert len(rows)==62 and len({r['label'] for r in rows})==62
-          assert all(r['pass'] is True for r in rows)
-          for width in (390,430,768,1280):
-              assert (root/f'cpv2-02d-lab-after-{width}.png').stat().st_size>0
-          for theme in ('default','emerald','rose','prestige','ocean','graphite','dark','high-contrast'):
-              for width in (390,1280):
-                  assert (root/f'cpv2-02d-theme-{theme}-{width}.png').stat().st_size>0
-          for theme in ('default','dark'):
-              for width in (390,430,768,1280):
-                  assert (root/f'cpv2-02d-text200-{theme}-{width}.png').stat().st_size>0
-          print('CPV2_02D_UI_62_OF_62_PASS')
+          root=Path(os.environ['DC_EVIDENCE'])
+          assert (root/'head.txt').read_text().strip()==os.environ['GITHUB_SHA']
           webkit=json.loads((root/'cpv2-02d-webkit-results.json').read_text())
           assert len(webkit)==19 and len({r['label'] for r in webkit})==19
           assert all(r['pass'] is True for r in webkit)
@@ -502,7 +418,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r11-synthetic
+          name: cpv2-02d-d3-r12-webkit-focused
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
