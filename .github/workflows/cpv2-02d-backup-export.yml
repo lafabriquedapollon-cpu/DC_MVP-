@@ -1,0 +1,56 @@
+name: CPV2-02D exact-main source backup export
+on:
+  push:
+    branches: [backup/cpv2-02d-20261213]
+permissions:
+  contents: read
+jobs:
+  source-delta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 991b6c1fed011f2f910798723c4b4e9c7c3fd314
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export exact allowlisted Git source delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "991b6c1fed011f2f910798723c4b4e9c7c3fd314"
+          test "$(git rev-parse HEAD^{tree})" = "c1b36da1209212d3ac21feeb409315a3303333ed"
+          test "$(git rev-parse HEAD^1)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
+          export OUT="$RUNNER_TEMP/cpv2-02d-backup"
+          mkdir -p "$OUT"
+          python - <<'PY'
+          import hashlib,json,os,subprocess,zipfile
+          from pathlib import Path
+          def git(*args): return subprocess.check_output(['git',*args])
+          expected=json.loads("[{\"path\":\".github/workflows/cpv2-02d-lab-baseline.yml\",\"old\":null,\"blob\":\"bd67119931b083fd37d7d9fd9614c1c24fdfe079\",\"mode\":\"100644\",\"size\":16927},{\"path\":\".github/workflows/cpv2-02d-lab-browser.yml\",\"old\":null,\"blob\":\"14f4a387128e96d76ea173b373a42d35d41b7d42\",\"mode\":\"100644\",\"size\":63016},{\"path\":\"backend/routers/mobile.py\",\"old\":\"d7a2ba4526843e4f482a3a6efe1d483bbbf10c25\",\"blob\":\"145c2000abdd732184f0bbca6c1be7d774dc2400\",\"mode\":\"100644\",\"size\":34421},{\"path\":\"frontend/scripts/ci-cpv2-02d-lab.mjs\",\"old\":null,\"blob\":\"ded097e00842a4cf05419486ba83a774d2d5da96\",\"mode\":\"100644\",\"size\":41004},{\"path\":\"frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx\",\"old\":\"ce5de9f42a0e6dd8d931fb1e64747ca062099595\",\"blob\":\"2265c0c5deabd1a69f05ca4f8311cbe770025b02\",\"mode\":\"100644\",\"size\":14152},{\"path\":\"frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts\",\"old\":\"9280b96ece930dc79bb642798a4e94918b8d2065\",\"blob\":\"eab387fe6ab4b77633a7cccbbcf91cc5cc0254e1\",\"mode\":\"100644\",\"size\":20097},{\"path\":\"frontend/src/features/mobile/Dashboard/views/LabView.tsx\",\"old\":\"2f4d0cff2663742cab1dd7a8609e1783a7331be8\",\"blob\":\"b3bbf1382e54ed4d0d6124d99dbaa622932871d0\",\"mode\":\"100644\",\"size\":6467}]")
+          actual=set(git('diff','--no-renames','--name-only','-z','8138ab060596459e28e1397e5011427e0c4fdb6f','HEAD').decode().strip('\0').split('\0'))
+          assert actual=={x['path'] for x in expected}
+          rows=[]
+          out=Path(os.environ['OUT'])
+          with zipfile.ZipFile(out/'CPV2_02D_SOURCE_DELTA.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
+              for x in expected:
+                  p=x['path']
+                  if x['blob'] is None:
+                      assert not git('ls-tree','HEAD',p)
+                      continue
+                  mode,typ,blob=git('ls-tree','HEAD',p).decode().split('\t')[0].split()
+                  assert mode==x['mode'] and typ=='blob' and blob==x['blob']
+                  b=git('cat-file','blob',blob)
+                  assert b==Path(p).read_bytes()
+                  z.writestr(p,b)
+                  rows.append(dict(path=p,mode=mode,git_blob=blob,bytes=len(b),sha256=hashlib.sha256(b).hexdigest()))
+              z.writestr('manifest.json',json.dumps(dict(head='991b6c1fed011f2f910798723c4b4e9c7c3fd314',base='8138ab060596459e28e1397e5011427e0c4fdb6f',tree='c1b36da1209212d3ac21feeb409315a3303333ed',files=rows,deletions=[x['path'] for x in expected if x['blob'] is None]),indent=2))
+              z.writestr('tree.txt',git('ls-tree','-r','HEAD'))
+          print('CPV2_02D_BACKUP_EXACT_DELTA_PASS')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpv2-02d-source-delta
+          path: ${{ runner.temp }}/cpv2-02d-backup/CPV2_02D_SOURCE_DELTA.zip
+          if-no-files-found: error
+          retention-days: 3
