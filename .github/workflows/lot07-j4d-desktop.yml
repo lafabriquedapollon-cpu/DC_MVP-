@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +22,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install and preflight pinned Chromium on alternate runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          export DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser"
+          test ! -e "$DC_G4_BROWSER"
+          mkdir "$DC_G4_BROWSER"
+          npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          export PLAYWRIGHT_BROWSERS_PATH="$DC_G4_BROWSER/browsers"
+          "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
+          node --check frontend/scripts/ci-lot07-j4d-desktop.mjs
+          lab=$(mktemp -d "$RUNNER_TEMP/lot07-dev-v2-rehearsal-preflight-XXXXXXXX")
+          ns="dc-j4d-preflight-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          mkdir -p "$lab/home/config" "$lab/home/runtime" "$lab/home/data"
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" DC_LOT07_DEV_V2_ROOT="$lab" DC_G4_BROWSER="$DC_G4_BROWSER" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" HOME="$lab/home" XDG_CONFIG_HOME="$lab/home/config" XDG_RUNTIME_DIR="$lab/home/runtime" XDG_DATA_HOME="$lab/home/data" bash -c 'set -euo pipefail; test "$(ip -o link show | wc -l)" -eq 1; timeout --kill-after=5s 45s node frontend/scripts/ci-lot07-j4d-desktop.mjs --launch-only'
       - name: Install locked frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -40,7 +61,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -67,30 +88,6 @@ jobs:
           assert "cephalo_dev_desktop_v2" not in Path("backend/main.py").read_text()
           print("J4D_EXACT_SCOPE_PASS",len(expected))
           PY
-      - name: Install pinned Playwright driver and verify runner Chrome
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser"
-          mkdir -p "$DC_G4_BROWSER"
-          npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
-          # The hosted image's Chrome binary was mode 0777 in R7. Restore it
-          # from the authenticated package repository, not by chmod alone.
-          test "$GITHUB_ACTIONS" = true
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo apt-get update -qq
-          sudo apt-get install --reinstall -y --no-install-recommends google-chrome-stable
-          for target in /opt /opt/google /opt/google/chrome /opt/google/chrome/chrome; do
-            test "$(stat -c %u "$target")" = 0
-            test ! -w "$target"
-            mode=$(stat -c %a "$target")
-            test "$((8#$mode & 8#022))" -eq 0
-          done
-          test -x /opt/google/chrome/chrome
-          test "$(readlink -f /opt/google/chrome/chrome)" = /opt/google/chrome/chrome
-          echo J4D_CHROME_PACKAGE_AND_PERMISSIONS_PASS
-          dpkg-query -W -f='${Version}\n' google-chrome-stable
-          /opt/google/chrome/chrome --version
       - name: Rehearse actual Desktop with SQLCipher and isolated network
         shell: bash
         run: |
@@ -105,7 +102,7 @@ jobs:
           sudo ip netns exec "$ns" ip link set lo up
           evidence="$RUNNER_TEMP/j4d-evidence"
           mkdir -p "$evidence"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DC_LOT07_DEV_V2_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_EVIDENCE="$evidence" DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DC_LOT07_DEV_V2_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_EVIDENCE="$evidence" DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/j4d-browser/browsers" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"

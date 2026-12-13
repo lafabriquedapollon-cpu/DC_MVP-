@@ -13,9 +13,13 @@ const launchOnly=process.argv.includes('--launch-only');
 let stage='launch';
 let browser;
 try {
-  // Use the runner's installed stable Chrome, covered by Ubuntu's existing
-  // AppArmor profile. Do not modify host policy or Chromium sandbox settings.
-  const executablePath='/opt/google/chrome/chrome';
+  // Use the pinned Playwright distribution from the private job directory.
+  const browserRoot=path.join(process.env.DC_G4_BROWSER,'browsers');
+  const privateRoot=fs.statSync(process.env.DC_G4_BROWSER);
+  assert(privateRoot.isDirectory()&&privateRoot.uid===process.getuid()&&(privateRoot.mode&0o077)===0);
+  assert.equal(process.env.PLAYWRIGHT_BROWSERS_PATH,browserRoot);
+  const executablePath=chromium.executablePath();
+  assert(executablePath.startsWith(browserRoot+'/'));
   stage='binary-metadata';
   const resolved=fs.realpathSync(executablePath);
   const binary=fs.statSync(executablePath);
@@ -29,9 +33,15 @@ try {
   stage='binary-type';
   assert(binary.isFile());
   stage='binary-owner';
-  assert.equal(binary.uid,0);
+  assert.equal(binary.uid,process.getuid());
   stage='binary-permissions';
   assert.equal(binary.mode&0o022,0);
+  stage='binary-parent-permissions';
+  for(let dir=path.dirname(executablePath);dir.startsWith(browserRoot);dir=path.dirname(dir)){
+    const st=fs.statSync(dir);
+    assert(st.isDirectory()&&st.uid===process.getuid()&&(st.mode&0o022)===0);
+    assert.equal(fs.realpathSync(dir),dir);
+  }
   stage='binary-executable';
   fs.accessSync(executablePath,fs.constants.X_OK);
   console.log('J4D_SYSTEM_CHROME_EXECUTABLE_PASS');
