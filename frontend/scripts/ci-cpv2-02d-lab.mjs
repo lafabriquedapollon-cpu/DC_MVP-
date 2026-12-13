@@ -121,6 +121,30 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
       &&(!el.clientHeight||el.scrollHeight<=el.clientHeight+1);
     })&&!!target&&target.width>=44&&target.height>=44;
   });
+  const contrastCheck=async()=>view.evaluate(root=>{
+   const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+   if(!ctx)return {pass:false,min:null};
+   const rgb=value=>{
+    ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);
+    return Array.from(ctx.getImageData(0,0,1,1).data);
+   };
+   const over=(fg,bg)=>{const a=fg[3]/255;return fg.slice(0,3).map((x,i)=>x*a+bg[i]*(1-a)).concat(255)};
+   const luminance=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[0.2126,0.7152,0.0722][i],0);
+   const ratios=[...root.querySelectorAll('p,h2,span,button')].filter(el=>el.textContent.trim()).map(el=>{
+    const chain=[];for(let node=el;node;node=node.parentElement)chain.unshift(node);
+    // Find nearest opaque surface; no text-on-image/gradient claims.
+    const styles=chain.map(node=>getComputedStyle(node));
+    const colors=styles.map(style=>rgb(style.backgroundColor));
+    let base=colors.findLastIndex(color=>color[3]===255);
+    if(base<0||styles.slice(base).some(style=>style.backgroundImage!=='none'||Number(style.opacity)!==1))return 0;
+    const bg=colors.slice(base+1).reduce((acc,color)=>over(color,acc),colors[base]);
+    const fg=over(rgb(getComputedStyle(el).color),bg);
+    const l1=luminance(fg),l2=luminance(bg);
+    return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
+   });
+   const min=ratios.length?Math.min(...ratios):0;
+   return {pass:min>=4.5,min};
+  });
   try{
    for(const name of themes){
     await theme(name);
@@ -128,6 +152,9 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
      await pocket.setViewportSize({width,height:844});
      await card.scrollIntoViewIfNeeded();
      record('theme '+name+' '+width+' readable bounded layout',await layoutCheck());
+     const contrast=await contrastCheck();
+     console.log('CPV2_02D_CONTRAST '+JSON.stringify({theme:name,width,...contrast}));
+     record('theme '+name+' '+width+' text contrast at least 4.5:1',contrast.pass);
      await shot(pocket,'cpv2-02d-theme-'+name+'-'+width);
     }
    }
