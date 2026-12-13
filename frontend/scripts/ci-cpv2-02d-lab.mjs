@@ -34,7 +34,7 @@ export function preparePocketLabFixture({c,b}) {
 }
 
 // Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
-export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
+export async function qualifyPocketLab({pocket,shell,c,b,extraPatient,shot}) {
  const results=[];
  let phase='fixture';
  const enter=next=>{phase=next;console.log('CPV2_02D_PHASE '+next)};
@@ -42,6 +42,22 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&evidence);
  const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_UI_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
  const fixture=preparePocketLabFixture({c,b});
+ const second=python([
+ 'import json,sys',
+ 'from datetime import datetime,timedelta',
+ 'from backend import database,models',
+ 'with database.SessionLocal() as db:',
+ ' p=db.get(models.Patient,int(sys.argv[1]))',
+ ' u=db.query(models.User).filter_by(email="ci-multi-dentist@example.com").one()',
+ ' assert p.nom=="CI-SYNTHETIC-MULTI" and p.employer_id==u.employer_id and p.deleted_at is None',
+ ' a=models.Acte(patient_id=p.id,praticien_id=u.id,type_acte=models.ActeType.PROTHESE,libelle="CPV2 D SYNTH SECOND",montant=0)',
+ ' db.add(a);db.flush()',
+ ' j=models.LabJob(patient_id=p.id,act_id=a.id,type="CPV2 D SYNTH SECOND",material="SYNTH",tooth_number="27",deadline=datetime.now()+timedelta(days=3),status=models.LabJobStatus.READY)',
+ ' db.add(j);db.flush()',
+ ' out=dict(patient_id=p.id,practitioner_id=u.id,patient_name=f"{p.prenom} {p.nom}".strip(),practitioner_name=u.nom_complet)',
+ ' db.commit();print(json.dumps(out))'
+ ].join('\n'),extraPatient.id);
+ assert(second.patient_id!==fixture.local.patient_id&&second.practitioner_id!==fixture.local.practitioner_id);
  const snapshot=()=>python([
  'import json,hashlib',
  'from backend import database',
@@ -95,6 +111,26 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
   record('practitioner bound to canonical act',(await card.locator('[data-lab-practitioner]').innerText())==='Praticien : '+fixture.local.practitioner_name);
   record('foreign order absent',await view.getByText('CPV2 D SYNTH FOREIGN',{exact:false}).count()===0);
   record('draft status before clipboard',await card.getByText('Brouillon',{exact:true}).isVisible());
+  enter('contextual-filters');
+  const patientFilter=view.getByRole('combobox',{name:'Filtrer par patient'});
+  const practitionerFilter=view.getByRole('combobox',{name:'Filtrer par praticien'});
+  const secondCard=view.locator('article').filter({hasText:'CPV2 D SYNTH SECOND'});
+  await secondCard.waitFor({timeout:30000});
+  const options=async loc=>loc.locator('option').evaluateAll(opts=>opts.map(o=>o.value).sort());
+  record('patient filter options only current authorized projection',JSON.stringify(await options(patientFilter))===JSON.stringify(['',String(fixture.local.patient_id),String(second.patient_id)].sort()));
+  record('practitioner filter options only current authorized projection',JSON.stringify(await options(practitionerFilter))===JSON.stringify(['',String(fixture.local.practitioner_id),String(second.practitioner_id)].sort()));
+  await patientFilter.selectOption(String(second.patient_id));
+  record('filter second patient isolates exact job',await secondCard.isVisible()&&await card.count()===0);
+  await practitionerFilter.selectOption(String(fixture.local.practitioner_id));
+  record('combined disjoint filters show empty state',await view.getByText('Aucun travail pour ces filtres.',{exact:true}).isVisible()&&await view.locator('article').count()===0);
+  await patientFilter.selectOption('');
+  record('practitioner filter isolates original job',await card.isVisible()&&await secondCard.count()===0);
+  await practitionerFilter.selectOption('');
+  record('reset filters restores both authorized jobs',await card.isVisible()&&await secondCard.isVisible());
+  await shot(pocket,'cpv2-02d-filter-all');
+  await patientFilter.selectOption(String(fixture.local.patient_id));
+  record('filter original patient retains canonical job',await card.isVisible()&&await secondCard.count()===0);
+  await shot(pocket,'cpv2-02d-filter-patient');
   for(const width of [390,430,768,1280]){
    enter('viewport-'+width);
    await pocket.setViewportSize({width,height:844});
@@ -117,7 +153,7 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
   },name);
   const layoutCheck=async()=>view.evaluate(root=>{
    const box=root.getBoundingClientRect();
-   const elements=[...root.querySelectorAll('p,h2,span,button')];
+   const elements=[...root.querySelectorAll('p,h2,span,button,select')];
    const button=root.querySelector('article button');
    const target=button?.getBoundingClientRect();
    return box.width>0&&box.width<=721&&document.documentElement.scrollWidth<=innerWidth+1
@@ -126,7 +162,7 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
      return r.width>0&&r.left>=box.left-1&&r.right<=box.right+1
       &&(!el.clientWidth||el.scrollWidth<=el.clientWidth+1)
       &&(!el.clientHeight||el.scrollHeight<=el.clientHeight+1);
-    })&&!!target&&target.width>=44&&target.height>=44;
+    })&&!!target&&target.width>=44&&target.height>=44&&[...root.querySelectorAll('select')].every(el=>el.getBoundingClientRect().height>=44);
   });
   // Independent raster oracle: sample the actual composited background beneath
   // each text range. Only glyph fill is hidden temporarily; surfaces stay intact.
@@ -232,7 +268,7 @@ print(json.dumps(dict(min=minimum,pixels=count)))
     await theme(name);
     for(const width of [390,430,768,1280]){
      await pocket.setViewportSize({width,height:844});
-     const elements=await view.locator('p,h2,span,button').elementHandles();
+     const elements=await view.locator('p,h2,span,button,select').elementHandles();
      const previous=[];
      try{
       for(const el of elements){
@@ -420,7 +456,7 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
    await page.evaluate(value=>{if(value==='default')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',value)},theme);
    for(const width of [390,1280]){
     await page.setViewportSize({width,height:844});
-    const elements=await view.locator('p,h2,span,button').elementHandles(),previous=[];
+    const elements=await view.locator('p,h2,span,button,select').elementHandles(),previous=[];
     try{
      for(const el of elements){
       const old=await el.evaluate(node=>({style:node.getAttribute('style'),font:parseFloat(getComputedStyle(node).fontSize)}));previous.push({el,old});
