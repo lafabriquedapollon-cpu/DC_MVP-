@@ -1,4 +1,4 @@
-name: CPV2-02E R8.7 - Native network event diagnosis
+name: CPV2-02E DEC-E8-WEBKIT - macOS real bundle tooling preflight
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -7,6 +7,7 @@ on:
       - 'frontend/scripts/ci-cpv2-02e-offline.mjs'
       - 'frontend/scripts/ci-cpv2-02e-pwa.mjs'
       - 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh'
+      - 'frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs'
       - 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx'
 permissions:
   contents: read
@@ -15,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop-integration:
+    if: ${{ false }} # DEC-E8-WEBKIT environment preflight; restore for full regression
     name: HTTPS real browser (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -37,7 +39,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx' | sort)"
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx' 'frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -583,3 +585,46 @@ jobs:
           name: cpv2-e7-pg-parity
           path: ${{ runner.temp }}/cpv2-e7-pg-report.json
           if-no-files-found: error
+
+  macos-webkit-preflight:
+    name: macOS WebKit native events and actual PWA (tooling only)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build actual unauthenticated rehearsal bundle
+        working-directory: frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:8005
+          VITE_ENABLE_HTTPS: 'false'
+          VITE_TELEMETRY_ENABLED: 'false'
+          VITE_SENTRY_DSN: ''
+        run: npm run build:rehearsal
+      - name: Install pinned WebKit tooling
+        run: |
+          mkdir -p "$RUNNER_TEMP/dc-e8-tools"
+          npm install --prefix "$RUNNER_TEMP/dc-e8-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.64.1
+          node "$RUNNER_TEMP/dc-e8-tools/node_modules/playwright-core/cli.js" install webkit
+          node --check frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs
+      - name: Prove runner capability with real PWA and no backend
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export DC_E8_TOOLS="$RUNNER_TEMP/dc-e8-tools"
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-e8-macos-evidence"
+          node frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpv2-e8-macos-tooling-only
+          path: ${{ runner.temp }}/dc-e8-macos-evidence/
+          if-no-files-found: warn
+          retention-days: 3

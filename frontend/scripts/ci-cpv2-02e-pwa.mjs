@@ -248,6 +248,8 @@ try {
       await shot(page,'cpv2-r84-'+name+'-cold');
       phase='reconnect';
       const reinspection=diagnosticState.coldGate==='protected'?page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/passkey/status'&&r.status()===200,{timeout:45000}):null;
+      // Attach rejection handler now; a preceding online timeout must not abort the other engine.
+      if(reinspection)void reinspection.catch(()=>{});
       await context.setOffline(false);
       await page.waitForFunction(()=>navigator.onLine===true,{},{timeout:15000});
       if(reinspection)await reinspection;
