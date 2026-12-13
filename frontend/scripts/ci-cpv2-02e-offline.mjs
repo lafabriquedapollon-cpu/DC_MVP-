@@ -94,6 +94,9 @@ export async function qualifyPocketSession({pocket,pocketContext,shell,dateKey,c
     '  out[table.name]={"count":len(data),"sha256":hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()}',
     ' print(json.dumps(out,sort_keys=True))'
   ].join('\n')],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  // The reused A/B write journey selects dateKey+7; observe the real selected date.
+  dateKey=await pocket.getByLabel('Choisir la date du planning').inputValue();
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(dateKey));
   const before=oracle();
   const rights=state=>pocket.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:30000});
   const refresh=pocket.getByRole('button',{name:'Synchroniser les données mobiles',exact:true});
