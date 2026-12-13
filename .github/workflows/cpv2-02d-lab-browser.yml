@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R9 Pocket lab WebKit and text reachability
+name: CPV2-02D D3 R10 isolated WebKit transport
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "b8a01a77fcdc0d12566e6498919357113cbd9bfd"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "2c0ba879c755710a5abac79cbbc00cdad8040220"
+          test "$(git rev-parse HEAD^)" = "a52339010a032881bfa8e180f4c93aeb491dab6b"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "f103692b42ebfde1db7e68857ce0897562ed2958"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
@@ -501,7 +501,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r9-synthetic
+          name: cpv2-02d-d3-r10-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
