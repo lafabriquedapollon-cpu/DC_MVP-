@@ -628,3 +628,114 @@ jobs:
           path: ${{ runner.temp }}/dc-e8-macos-evidence/
           if-no-files-found: warn
           retention-days: 3
+
+  macos-sqlcipher-capability:
+    name: W2A macOS native SQLCipher capability (synthetic only)
+    needs: macos-webkit-preflight
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact product SQLCipher dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m pip install --only-binary=:all: --no-cache-dir --index-url https://pypi.org/simple 'sqlcipher3==0.6.2' 'SQLAlchemy==2.0.28' 'greenlet==3.3.1' 'typing_extensions==4.15.0'
+      - name: Verify native encrypted storage capability without starting the application
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/dc-w2a-evidence"
+          python - <<'PY'
+          import importlib.metadata as md
+          import json, os, platform, secrets, sqlite3, sys, tempfile
+          from pathlib import Path
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.engine import URL
+          from sqlalchemy.pool import QueuePool
+          import sqlcipher3
+          from sqlcipher3 import dbapi2
+          from backend.core.key_material import sqlcipher_passphrase
+
+          output = Path(os.environ['RUNNER_TEMP']) / 'dc-w2a-evidence' / 'report.json'
+          report = {'head': os.environ['GITHUB_SHA'], 'scope': 'W2A_DRIVER_ONLY_NO_APP_NO_PATIENT_DATA_NO_NETWORK_ISOLATION_PROOF',
+                    'platform': platform.system(), 'arch': platform.machine(), 'checks': []}
+          def save():
+              output.write_text(json.dumps(report, indent=2))
+          def check(label, result):
+              report['checks'].append({'label': label, 'pass': bool(result)})
+              save()
+              if not result:
+                  raise AssertionError(label)
+              print('W2A_PASS ' + label, flush=True)
+
+          try:
+              assert report['platform'] == 'Darwin' and report['arch'] == 'arm64'
+              pins = {'sqlcipher3': '0.6.2', 'SQLAlchemy': '2.0.28', 'greenlet': '3.3.1', 'typing_extensions': '4.15.0'}
+              report['versions'] = {name: md.version(name) for name in pins}
+              check('exact pinned native dependencies', report['versions'] == pins)
+              os.environ['SQLCIPHER_KEY_HEX'] = secrets.token_hex(32)
+              os.environ['SECRET_KEY'] = secrets.token_hex(32)
+              key = sqlcipher_passphrase()
+              sys.modules['pysqlcipher3'] = sqlcipher3
+              marker = 'DC-W2A-SYNTHETIC-NONCLINICAL'
+              with tempfile.TemporaryDirectory(prefix='dc-w2a-', dir=os.environ['RUNNER_TEMP']) as directory:
+                  path = Path(directory) / 'capability.db'
+                  def engine_for(passphrase):
+                      return create_engine(URL.create('sqlite+pysqlcipher', password=passphrase, database=str(path)),
+                                           poolclass=QueuePool, connect_args={'check_same_thread': False})
+                  engine = engine_for(key)
+                  try:
+                      with engine.begin() as conn:
+                          report['cipherVersion'] = conn.exec_driver_sql('PRAGMA cipher_version').scalar()
+                          check('native SQLCipher dialect and cipher version', engine.dialect.driver == 'pysqlcipher' and bool(report['cipherVersion']))
+                          conn.exec_driver_sql('CREATE TABLE capability (value TEXT NOT NULL)')
+                          conn.execute(text('INSERT INTO capability VALUES (:value)'), {'value': marker})
+                  finally:
+                      engine.dispose()
+                  raw = path.read_bytes()
+                  check('encrypted bytes without SQLite header or marker', len(raw) > 0 and not raw.startswith(b'SQLite format 3') and marker.encode() not in raw)
+                  reopened = engine_for(key)
+                  try:
+                      with reopened.connect() as conn:
+                          check('fresh engine reads committed row', conn.exec_driver_sql('SELECT value FROM capability').scalar() == marker)
+                          check('database integrity', conn.exec_driver_sql('PRAGMA integrity_check').scalar() == 'ok')
+                  finally:
+                      reopened.dispose()
+                  def rejected(driver, passphrase=None):
+                      conn = driver.connect(str(path))
+                      try:
+                          if passphrase is not None:
+                              conn.execute("PRAGMA key = '" + passphrase + "'")
+                          try:
+                              conn.execute('SELECT value FROM capability').fetchone()
+                          except driver.DatabaseError:
+                              return True
+                          return False
+                      finally:
+                          conn.close()
+                  check('ordinary SQLite cannot read encrypted DB', rejected(sqlite3))
+                  check('SQLCipher without key cannot read encrypted DB', rejected(dbapi2))
+                  check('wrong key cannot read encrypted DB', rejected(dbapi2, secrets.token_hex(32)))
+              report['result'] = 'PASS_W2A_ONLY'
+          except Exception as exc:
+              report['result'] = 'BLOCKED'
+              report['errorType'] = type(exc).__name__
+              save()
+              print('W2A_BLOCKED ' + report['errorType'], flush=True)
+              sys.exit(1)
+          finally:
+              save()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpv2-e8-macos-sqlcipher-capability
+          path: ${{ runner.temp }}/dc-w2a-evidence/report.json
+          if-no-files-found: warn
+          retention-days: 3
