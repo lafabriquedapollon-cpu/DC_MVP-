@@ -99,9 +99,19 @@ try {
   const mode=await ctx.request.post(api+'/api/workstation/mode',{headers,data:{mode:'cabinet',ownerPin:process.env.DC_SYNTH_PIN}});
   assert.equal(mode.status(),200);
   console.log('J4D_BROWSER_LOGIN_ENROLL_PASS');
-  stage='workspace';
+  stage='workspace-patient';
+  const patientPath='/api/patients/'+cases[0].patient;
+  const profile=page.waitForResponse(r=>new URL(r.url()).pathname===patientPath&&r.request().method()==='GET',{timeout:30000});
   await page.goto(origin+'/patients/'+cases[0].patient+'?tab=radiology&radioTab=cephalo');
+  const patientResponse=await profile;
+  console.log('J4D_BROWSER_PATIENT_STATUS',patientResponse.status());
+  assert.equal(patientResponse.status(),200);
+  const patientData=await patientResponse.json();
+  assert.equal(patientData.id,cases[0].patient);
+  assert.equal(patientData.dossier?.is_ortho_active,true);
+  stage='workspace';
   await page.locator('[data-ortho-workspace-title]').waitFor({timeout:45000});
+  console.log('J4D_BROWSER_WORKSPACE_PASS');
   for (const c of cases) {
     stage='study_'+c.variant;
     const dto=JSON.parse(fs.readFileSync(path.join(root,'api-'+c.study+'.json'),'utf8'));

@@ -47,7 +47,7 @@ def snapshot(root):
         assert conn.execute("PRAGMA query_only").fetchone() == (1,)
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         tables = {}
-        for table in ("patients", "cephalo_analyses", "clinical_assets", "document_archives"):
+        for table in ("patients", "dossiers_cliniques", "cephalo_analyses", "clinical_assets", "document_archives"):
             rows = conn.execute("SELECT * FROM " + table + " ORDER BY id").fetchall()
             tables[table] = hashlib.sha256(json.dumps(rows, default=str, sort_keys=True).encode()).hexdigest()
         tables["media"] = {str(p.relative_to(root / "media")): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -103,6 +103,9 @@ def provision(root):
         p = models.Patient(nom="CI-SYNTHETIC", prenom="J4D", date_naissance=datetime(2000,1,1),
                            sexe="M", employer_id=owner)
         db.add(p); db.flush(); patient=p.id
+        # Mirror the canonical patient-creation contract for an existing
+        # synthetic orthodontic case; never call a clinical activation route.
+        db.add(models.DossierClinique(patient_id=patient,is_ortho_active=True))
         db.commit()
 
     def fixture(method, plane, *, omit=None, generic_po=False, mirror=False):
@@ -252,6 +255,12 @@ def http_checks(root):
         assert denied.get("/api/workstation/bootstrap").status_code==200
         assert denied.get(path(first),params=params(first)).status_code==403
         print("J4D_REAL_HTTP_AUTH_STATION_TENANT_PERMISSION_PASS",flush=True)
+        profile=owner.get(f"/api/patients/{first['patient']}")
+        require_status(profile,200,"synthetic-patient-profile")
+        data=profile.json()
+        assert data["id"]==first["patient"]
+        assert data["dossier"]["is_ortho_active"] is True
+        print("J4D_SYNTHETIC_ORTHO_DOSSIER_PASS",flush=True)
         for c in cases:
             response=owner.get(path(c),params=params(c))
             assert response.status_code==200 and response.headers.get("cache-control")=="no-store"
