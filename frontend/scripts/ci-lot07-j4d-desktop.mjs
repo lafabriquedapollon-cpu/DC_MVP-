@@ -16,11 +16,26 @@ try {
   // Use the runner's installed stable Chrome, covered by Ubuntu's existing
   // AppArmor profile. Do not modify host policy or Chromium sandbox settings.
   const executablePath='/opt/google/chrome/chrome';
-  assert.equal(fs.realpathSync(executablePath),executablePath);
+  stage='binary-metadata';
+  const resolved=fs.realpathSync(executablePath);
   const binary=fs.statSync(executablePath);
-  assert(binary.isFile()&&binary.uid===0&&(binary.mode&0o022)===0);
+  // Numeric metadata only; do not emit resolved paths or environment values.
+  console.log('J4D_CHROME_BINARY_METADATA',JSON.stringify({
+    samePath:resolved===executablePath,regularFile:binary.isFile(),
+    ownerUid:binary.uid,mode:(binary.mode&0o7777).toString(8)
+  }));
+  stage='binary-path';
+  assert.equal(resolved,executablePath);
+  stage='binary-type';
+  assert(binary.isFile());
+  stage='binary-owner';
+  assert.equal(binary.uid,0);
+  stage='binary-permissions';
+  assert.equal(binary.mode&0o022,0);
+  stage='binary-executable';
   fs.accessSync(executablePath,fs.constants.X_OK);
   console.log('J4D_SYSTEM_CHROME_EXECUTABLE_PASS');
+  stage='launch';
   browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
     args:['--disable-background-networking','--disable-sync','--no-proxy-server','--lang=en-US']});
   const version=browser.version();
