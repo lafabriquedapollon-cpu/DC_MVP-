@@ -685,12 +685,57 @@ def mobile_lab_jobs(
 def mobile_update_lab_job(
     job_id: int,
     payload: dict,
+    response: Response,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(database.get_db),
-    mobile_user: models.User = Depends(_legacy.require_mobile_permission("patients")),
 ):
-    _require_mobile_roles(mobile_user, {"DENTISTE", "ADMIN"})
-    from backend.routers import lab_jobs as _lab
-    return _lab.update_lab_job(job_id, payload, db, mobile_user)
+    # Match the contextual GET authority without changing the Desktop route.
+    from backend.routers.auth import require_elite_license
+    from sqlalchemy.exc import SQLAlchemyError
+
+    no_store = {"Cache-Control": "no-store"}
+    response.headers.update(no_store)
+    try:
+        if not authorization:
+            raise HTTPException(status_code=401, detail="Session mobile requise.")
+        user, tenant, _ = _legacy._decode_mobile_identity(authorization, db)
+        _require_mobile_roles(user, {"DENTISTE", "ADMIN"})
+        if is_superadmin_user(user) or tenant != user.get_employer_id() or not has_permission(user, "patients"):
+            raise HTTPException(status_code=403, detail="Accès mobile refusé.")
+        require_elite_license(current_user=user, db=db)
+        if set(payload) != {"status"} or not isinstance(payload["status"], str):
+            raise HTTPException(status_code=422, detail="Statut laboratoire invalide.")
+        try:
+            new_status = models.LabJobStatus(payload["status"])
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Statut laboratoire invalide.") from None
+        # Same patient / act / practitioner boundary as the read projection.
+        practitioner_scope = or_(models.User.id == tenant, models.User.employer_id == tenant)
+        authorized_job = (db.query(models.LabJob.id)
+            .join(models.Patient, models.LabJob.patient_id == models.Patient.id)
+            .join(models.Acte, (models.LabJob.act_id == models.Acte.id) &
+                  (models.Acte.patient_id == models.Patient.id))
+            .join(models.User, models.Acte.praticien_id == models.User.id)
+            .filter(models.LabJob.id == job_id, models.Patient.employer_id == tenant,
+                    models.Patient.deleted_at.is_(None), practitioner_scope,
+                    models.User.role.in_([models.UserRole.DENTISTE, models.UserRole.ADMIN])))
+        # Keep the scope predicate on the UPDATE itself; never delegate an
+        # unchecked dictionary to the legacy desktop mutation.
+        changed = (db.query(models.LabJob)
+            .filter(models.LabJob.id == job_id, models.LabJob.id.in_(authorized_job.statement))
+            .update({models.LabJob.status: new_status}, synchronize_session=False))
+        if changed != 1:
+            db.rollback()
+            raise HTTPException(status_code=404, detail="Travail laboratoire introuvable.")
+        db.commit()
+        return {"id": job_id, "status": new_status.value}
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, exc.detail,
+                            headers={**(exc.headers or {}), **no_store}) from None
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Travail laboratoire indisponible.",
+                            headers=no_store) from None
 
 
 @router.get('/partner-orders/meta', summary='Marketplace Pocket — stratégie')
