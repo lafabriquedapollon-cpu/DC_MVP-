@@ -98,6 +98,7 @@ class ProcessBackend:
         self.control=None
         self.verified=False
         self.desktop=desktop
+        self.review_capture=None
         self.build_head=os.environ.get("GITHUB_SHA") if desktop else None
         if desktop:
             require(self.build_head==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
@@ -141,7 +142,7 @@ class ProcessBackend:
         stop.unlink(missing_ok=True)
         cfg=self.control/"startup.json"
         cfg.write_text(json.dumps({"sid":self.client,"port":self.port,"lab":str(self.lab),
-                                   "binding":binding,"desktop":self.desktop,"build_head":self.build_head}),encoding="utf-8")
+                                   "binding":binding,"desktop":self.desktop,"build_head":self.build_head,"review_capture":self.review_capture}),encoding="utf-8")
         # Pass only runtime settings and the ephemeral rehearsal keys; never CI
         # job tokens, cloud credentials or the independent authority private key.
         names=("SystemRoot","WINDIR","COMSPEC","PATH","PATHEXT","OS","PROCESSOR_ARCHITECTURE",
@@ -215,7 +216,7 @@ def child():
     cfg=Path(sys.argv[1]).resolve(strict=True)
     require(cfg.parent.parent==runner and cfg.name=="startup.json","PRODUCT_PROCESS_CONFIG")
     config=json.loads(cfg.read_text(encoding="utf-8"))
-    require(set(config)=={"sid","port","lab","binding","desktop","build_head"} and type(config["desktop"]) is bool,"PRODUCT_PROCESS_SCHEMA")
+    require(set(config)=={"sid","port","lab","binding","desktop","build_head","review_capture"} and type(config["desktop"]) is bool,"PRODUCT_PROCESS_SCHEMA")
     lab=Path(config["lab"]).resolve(strict=True)
     require(lab.parent==runner and lab==Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True),
             "PRODUCT_PROCESS_LAB")
@@ -245,6 +246,17 @@ def child():
             require(type(b) is dict and set(b)=={"context","public_key","pipe"},"PRODUCT_PROCESS_BINDING")
             app.state.b06_denial_authority=R9Binding.from_native_rehearsal(
                 boundary.Context(**b["context"]),Ed25519PublicKey.from_public_bytes(bytes.fromhex(b["public_key"])),b["pipe"])
+        if config["review_capture"] is not None:
+            require(config["desktop"] and config["binding"] is not None,"PRODUCT_NATIVE_REVIEW_CONFIG")
+            from backend.routers import imaging_acquisition_review_rebuild as review_router
+            from backend.services.imaging_acquisition_review_rebuild import NativeSyntheticReviewQueue
+            from backend.services.imaging_acquisition_native_client_v15 import SyntheticObservationReader
+            os.environ["DC_B06_NATIVE_REVIEW_REHEARSAL"]="1"
+            binding=app.state.b06_denial_authority
+            app.state.b06_review_queue=NativeSyntheticReviewQueue(lab,binding.expected,
+                SyntheticObservationReader(b["pipe"],binding.public_key),config["review_capture"])
+            app.state.b06_synthetic_writer=database.engine
+            app.include_router(review_router.router,prefix="/api/imaging/acquisition",tags=["B06 synthetic native review"])
         if config["desktop"]:
             # Serve only the exact rehearsal build, on the existing disposable HTTP process.
             # No route injection for business logic and no change to cabinet static resolution.

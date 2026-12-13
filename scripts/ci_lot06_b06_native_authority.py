@@ -355,9 +355,9 @@ def main():
                     return {"body":terminal,"signature":policy_key.sign(revocation_bytes(terminal)).hex()}
                 publish_policy(body)
                 if evidence:
-                    from scripts.ci_lot06_b06_product import g2_sources
+                    from backend.services.imaging_acquisition_review_rebuild import fixture_png
                     from scripts.lot06_b06_native_rpc import capture_bytes
-                    synthetic=g2_sources()[0]
+                    synthetic=fixture_png()
                     capture={"source":"SYNTHETIC_CONTROLLER","context":context,
                         "admission_digest":hashlib.sha256(policy_bytes(body)).hexdigest(),
                         "capture":secrets.token_hex(16),"sha256":hashlib.sha256(synthetic).hexdigest(),
@@ -440,6 +440,8 @@ def main():
                 if evidence:
                     from scripts.lot06_b06_native_rpc import verify_response,observation_bytes,observation_digest
                     def observation():
+                        check("OBSERVATION_READ_BEFORE_OBSERVATION_DENIED",reject("product_exchange",
+                            operation="read_synthetic_observation",payload={k:capture[k] for k in ("capture","sha256")}))
                         check("OBSERVATION_UNSIGNED_DENIED",reject("observe_synthetic",capture=capture["capture"],sha256=capture["sha256"]))
                         def frame(payload):
                             return {"operation":"observe_synthetic","payload":payload}
@@ -496,10 +498,17 @@ def main():
                         shutil.copyfile(root/"latest-observation.db",state/"audit.db")
                         sc("start",NAME)
                         check("OBSERVATION_RESTORE_EXACT",call("status")==terminal)
+                        check("OBSERVATION_READ_WRONG_DIGEST_DENIED",reject("product_exchange",
+                            operation="read_synthetic_observation",payload={"capture":capture["capture"],"sha256":"0"*64}))
                         check("DESKTOP_NATIVE_SAME_SESSION",product_app.browser_binding())
                         from scripts.ci_lot06_b06_product import synthetic_observation_media
+                        def outage(exercise):
+                            sc("stop",NAME);stopped()
+                            try:exercise()
+                            finally:sc("start",NAME)
+                            check("DESKTOP_NATIVE_OUTAGE_RECOVERED",call("status")==terminal)
                         after_revocation=synthetic_observation_media(product_app,key,receipt,capture,synthetic,
-                            before["anchor"],checkpoint,call,check,pipe)
+                            before["anchor"],checkpoint,call,check,pipe,outage=outage)
                         check("DESKTOP_MEDIA_SAME_SESSION",product_app.browser_binding())
                         ack=call("revoke",envelope=revoke())
                         check("OBSERVATION_REVOCATION",ack["anchor_seq"]==4 and call("status")["revoked"] is True)

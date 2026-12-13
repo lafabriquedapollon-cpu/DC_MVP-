@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from backend import database, models
 from backend.routers.auth import get_current_user, has_permission
 from backend.routers.workstation_mode import _find_workstation
-from backend.services.imaging_acquisition_review_rebuild import ReviewQueue, allowed
+from backend.services.imaging_acquisition_review_rebuild import ReviewQueue, allowed, NativeSyntheticReviewQueue, native_review_allowed
 
 router = APIRouter()
 HEADERS = {"Cache-Control": "no-store"}
@@ -15,7 +15,8 @@ HEADERS = {"Cache-Control": "no-store"}
 
 def scope(request, db, user, patient_id):
     queue = getattr(request.app.state, "b06_review_queue", None)
-    if not allowed() or type(queue) is not ReviewQueue:
+    native=type(queue) is NativeSyntheticReviewQueue and native_review_allowed(queue.root)
+    if not native and (not allowed() or type(queue) is not ReviewQueue):
         raise HTTPException(404, "B06_REVIEW_UNAVAILABLE")
     if not has_permission(user, "patients") or not has_permission(user, ["cephalo", "panoramic"]):
         raise HTTPException(403, "B06_REVIEW_PERMISSION")
@@ -32,7 +33,11 @@ def scope(request, db, user, patient_id):
         models.Patient.employer_id == tenant, models.Patient.deleted_at.is_(None)).one_or_none()
     if patient is None or not patient.numero_dossier:
         raise HTTPException(403, "B06_REVIEW_PATIENT")
-    return queue, (str(station.id), hashlib.sha256(jti.encode()).hexdigest()), patient
+    prefix=b"DC/B06/IAM/ACCESS-JTI/v1\x00" if native else b""
+    context=(str(station.id),hashlib.sha256(prefix+jti.encode()).hexdigest())
+    if native and not queue.matches(context):
+        raise HTTPException(403,"B06_REVIEW_SCOPE")
+    return queue,context,patient
 
 
 class Confirmation(BaseModel):

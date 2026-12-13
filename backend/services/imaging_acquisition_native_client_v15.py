@@ -25,6 +25,9 @@ class NativeAuthority:
         self.pipe = pipe
         self.key = public_key
 
+    def _operations(self):
+        return OPERATIONS
+
     def _exchange(self, operation, payload):
         import win32con
         import win32file
@@ -32,7 +35,7 @@ class NativeAuthority:
         import pywintypes
         from scripts.j5_owner_broker import DATA_RIGHTS, SQOS, MAX, encode, write, unique
 
-        if operation not in OPERATIONS:
+        if operation not in self._operations():
             raise ValueError("B06_NATIVE_OPERATION")
         request = {"operation": "product_exchange", "request_id": secrets.token_hex(16),
                    "payload": {"operation": operation, "payload": payload}}
@@ -85,3 +88,12 @@ class NativeAuthority:
         result = self._exchange("consume", {"payload": payload.hex(),
                                             "signature": signature.hex()})
         return type(result) is dict and set(result) == {"accepted"} and result["accepted"] is True
+
+ 
+class SyntheticObservationReader(NativeAuthority):
+    """Read-only signed RPC for the explicitly commissioned Windows CI profile."""
+    def _operations(self):
+        return frozenset({"read_synthetic_observation"})
+ 
+    def read(self, capture, digest):
+        return self._exchange("read_synthetic_observation", {"capture":capture,"sha256":digest})

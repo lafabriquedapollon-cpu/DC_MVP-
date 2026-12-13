@@ -257,3 +257,166 @@ class ReviewQueue:
             return {"asset_id": asset_id, "capture": row["capture"], "sha256": row["sha256"],
                     "status": "SYNTHETIC_MEDIA_STORED", "clinical_enabled": False,
                     "server_confirmed": False}
+
+ 
+ 
+def native_review_allowed(root):
+    """Separate Windows hosted-runner profile; never broaden the G4 POSIX guard."""
+    from backend import database
+    from backend.config import settings
+    from backend.core.runtime_safety import is_explicitly_isolated
+    try:
+        root=Path(root).resolve(strict=True)
+        return (os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true"
+                and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
+                and os.getenv("DC_B06_NATIVE_REVIEW_REHEARSAL")=="1"
+                and settings.ENVIRONMENT=="e2e_install_rehearsal"
+                and root==Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+                and root.parent==Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+                and root.name.startswith("dc-b06-product-")
+                and os.environ["DATABASE_URL"]==f"sqlite:///{root/'fresh-rehearsal.db'}"
+                and os.environ["MEDIA_ROOT"]==str(root/"rehearsal-media")
+                and is_explicitly_isolated(settings.DATABASE_URL)
+                and database.engine.dialect.driver=="pysqlcipher"
+                and Path(database.engine.url.database).resolve()==root/"fresh-rehearsal.db")
+    except (KeyError,ValueError,OSError,TypeError):
+        return False
+ 
+ 
+class NativeSyntheticReviewQueue(ReviewQueue):
+    """Windows CI-only adapter, fixed synthetic bytes and a live native receipt.
+ 
+    Reuses the review state machine. Never a clinical ACK. SQLCipher fixture,
+    not PostgreSQL RLS. A controller-bound read-only configuration is required.
+    """
+    def __init__(self, root, expected, reader, capture):
+        from backend.services.imaging_acquisition_denial_proof_v15 import _context_valid
+        from backend.services.imaging_acquisition_native_client_v15 import SyntheticObservationReader
+        from scripts.lot06_b06_native_rpc import PRODUCT_ROUTE
+        if (not native_review_allowed(root) or not _context_valid(expected) or expected.route!=PRODUCT_ROUTE
+                or type(reader) is not SyntheticObservationReader or type(capture) is not dict
+                or set(capture)!={"capture","sha256"}):
+            raise ValueError("B06_NATIVE_REVIEW_SCOPE")
+        self.root=Path(root).resolve(strict=True)
+        self.expected=expected
+        self.reader=reader
+        self.capture=dict(capture)
+        self.scope=(expected.tenant,expected.patient,expected.staff)
+        self.path=self.root/"b06-native-review.bin"
+        self.aad_digest=hashlib.sha256(("DC/B06/NATIVE/SYNTHETIC/REVIEW/V1:"+":".join(map(str,self.scope))
+                                     +":"+expected.session_hash+":"+expected.station+":"+capture["capture"]).encode()).hexdigest()
+        self.lock=threading.RLock()
+        self.challenges={}
+        self.previewed=set()
+        self._evidence()
+        if self.path.exists() or self.path.is_symlink():
+            self._read()
+        else:
+            self._save({**self.capture,"image":base64.b64encode(fixture_png()).decode("ascii"),"review":None})
+ 
+    def matches(self, context):
+        return context==(self.expected.station,self.expected.session_hash)
+ 
+    def _evidence(self):
+        import dataclasses
+        from backend.services.imaging_acquisition_denial_proof_v15 import next_anchor
+        from scripts.lot06_b06_native_rpc import OBSERVATION_DOMAIN,observation_bytes,observation_digest
+        if not native_review_allowed(self.root):
+            raise ValueError("B06_NATIVE_REVIEW_DISABLED")
+        content=fixture_png()
+        if hashlib.sha256(content).hexdigest()!=self.capture["sha256"]:
+            raise ValueError("B06_NATIVE_REVIEW_FIXTURE")
+        proof=self.reader.read(self.capture["capture"],self.capture["sha256"])
+        if type(proof) is not dict or set(proof)!={"payload","signature"}:
+            raise ValueError("B06_NATIVE_REVIEW_PROOF")
+        raw=bytes.fromhex(proof["payload"]);sig=bytes.fromhex(proof["signature"])
+        self.reader.key.verify(sig,raw)
+        if not raw.startswith(OBSERVATION_DOMAIN):
+            raise ValueError("B06_NATIVE_REVIEW_DOMAIN")
+        payload=json.loads(raw[len(OBSERVATION_DOMAIN):])
+        manifest=payload["manifest"]
+        if (manifest["source"]!="SYNTHETIC_CONTROLLER" or manifest["context"]!=dataclasses.asdict(self.expected)
+                or manifest["capture"]!=self.capture["capture"] or manifest["sha256"]!=self.capture["sha256"]
+                or manifest["byte_size"]!=len(content)):
+            raise ValueError("B06_NATIVE_REVIEW_BINDING")
+        anchor=next_anchor(payload["previous_anchor"],3,observation_digest(manifest),1)
+        if raw!=observation_bytes(manifest,payload["previous_anchor"],anchor):
+            raise ValueError("B06_NATIVE_REVIEW_CANONICAL")
+        return {"synthetic_only":True,"capture":manifest["capture"],
+                "native_observation_sha256":hashlib.sha256(raw+sig).hexdigest(),"native_anchor":anchor}
+ 
+    def _save(self,row):
+        if not native_review_allowed(self.root) or self.path.is_symlink():
+            raise ValueError("B06_NATIVE_REVIEW_DISABLED")
+        self._evidence()
+        data=json.dumps(row,sort_keys=True,separators=(",",":")).encode()
+        _atomic_write(self.path,_encrypt_payload(data,self.scope[0],self.aad_digest))
+ 
+    def _read(self):
+        self._evidence()
+        if self.path.is_symlink() or not self.path.is_file() or self.path.stat().st_size>32768:
+            raise ValueError("B06_NATIVE_REVIEW_FILE")
+        row=json.loads(_decrypt_payload(self.path.read_bytes(),self.scope[0],self.aad_digest))
+        raw=base64.b64decode(row["image"],validate=True)
+        if (set(row)!={"capture","sha256","image","review"} or raw!=fixture_png()
+                or any(row[k]!=v for k,v in self.capture.items())):
+            raise ValueError("B06_NATIVE_REVIEW_INTEGRITY")
+        return row,raw
+ 
+    def transfer_reviewed_synthetic(self,engine,*,context=None,capture=None,digest=None):
+        from sqlalchemy import text
+        from sqlalchemy.orm import Session
+        from backend import database,models
+        from backend.models_media_core import ClinicalAsset
+        from backend.services.clinical_asset_service import create_clinical_asset
+        from backend.services.clinical_asset_storage import store_clinical_asset_bytes,read_clinical_asset_bytes
+        if not native_review_allowed(self.root) or engine is not database.engine or not self.matches(context):
+            raise ValueError("B06_TRANSFER_CONTEXT")
+        tenant,patient,staff=self.scope
+        with self.lock:
+            row,raw=self._read()
+            review=row["review"]
+            if not isinstance(review,dict) or review.get("kind")!="SYNTHETIC_REVIEW_ONLY":
+                raise ValueError("B06_TRANSFER_NOT_REVIEWED")
+            if ((review.get("tenant"),review.get("patient"),review.get("staff"))!=self.scope
+                    or (review.get("station"),review.get("session"))!=context
+                    or (capture,digest)!=(row["capture"],row["sha256"])):
+                raise ValueError("B06_TRANSFER_CONTEXT")
+            if validate_clinical_import_payload(raw,claimed_mime_type="image/png",original_filename="synthetic.png").content!=raw:
+                raise ValueError("B06_NATIVE_REVIEW_BYTES")
+            provenance=self._evidence()
+            source="B06_SYNTHETIC_OBSERVATION:"+capture
+            action="B06_SYNTHETIC_OBSERVATION_STORED"
+            media=self.root/"rehearsal-media"
+            def find(db):
+                return db.query(ClinicalAsset).filter_by(employer_id=tenant,patient_id=patient,created_by=staff,
+                    asset_type="RADIOGRAPH",source_kind="IMPORT",source_ref=source,parent_asset_id=None).one_or_none()
+            def verify(db,asset):
+                if (asset is None or asset.sha256!=digest or asset.byte_size!=len(raw)
+                        or asset.provenance_json!=provenance or read_clinical_asset_bytes(db,employer_id=tenant,
+                            patient_id=patient,asset_id=asset.id,media_root=media)!=raw):
+                    raise ValueError("B06_NATIVE_TRANSFER_READBACK")
+                count=db.execute(text("SELECT count(*) FROM audit_logs WHERE action=:a AND employer_id=:t AND user_id=:u "
+                    "AND resource_type='ClinicalAsset' AND resource_id=:i"),
+                    {"a":action,"t":tenant,"u":staff,"i":str(asset.id)}).scalar_one()
+                if count!=1:raise ValueError("B06_NATIVE_TRANSFER_AUDIT")
+                return asset.id
+            with Session(engine) as db:
+                asset=find(db)
+                if asset is None:
+                    asset=create_clinical_asset(db,employer_id=tenant,patient_id=patient,created_by=staff,
+                        asset_type="RADIOGRAPH",source_kind="IMPORT",source_ref=source,original_filename="synthetic.png",
+                        mime_type="image/png",provenance_json=provenance)
+                    store_clinical_asset_bytes(db,employer_id=tenant,patient_id=patient,asset_id=asset.id,
+                        content=raw,media_root=media)
+                    db.add(models.AuditLog(employer_id=tenant,user_id=staff,action=action,resource_type="ClinicalAsset",
+                        resource_id=str(asset.id),severity="INFO",details="Synthetic observation rehearsal only"))
+                    db.flush()
+                    verify(db,asset)
+                    if self._evidence()!=provenance:raise ValueError("B06_NATIVE_TRANSFER_CHANGED")
+                    db.commit()
+            with Session(engine) as db:
+                asset_id=verify(db,find(db))
+            if self._evidence()!=provenance:raise ValueError("B06_NATIVE_TRANSFER_CHANGED")
+            return {"asset_id":asset_id,"capture":capture,"sha256":digest,"status":"SYNTHETIC_MEDIA_STORED",
+                    "clinical_enabled":False,"server_confirmed":False}

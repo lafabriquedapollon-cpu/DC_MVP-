@@ -156,8 +156,8 @@ def g2_recovery(session,key,pipe,check,call):
     print("B06_G2_PRODUCT_REIMPORT_PASS unknown_orphan_retained=true destructive_actions=false",flush=True)
 
  
-def synthetic_observation_media(session, key, receipt, capture, content, previous, checkpoint, call, check, pipe):
-    """J4b1: same Windows synthetic session, actual C1/C2, controller only.
+def synthetic_observation_media(session, key, receipt, capture, content, previous, checkpoint, call, check, pipe, *, outage):
+    """J4b2: real Windows Desktop review/transfer; controller supplies negative probes and verifies DB.
  
     This is not a new API, native permission, or replacement for the Desktop review.
     No clinical runtime path imports this harness.
@@ -274,13 +274,68 @@ def synthetic_observation_media(session, key, receipt, capture, content, previou
     try:transfer(receipt,content,session.context,fail=True)
     except ValueError as exc:check("OBS_MEDIA_ROLLBACK",str(exc)=="OBS_MEDIA_TEST_ROLLBACK" and snapshot()==initial)
     else:raise RuntimeError("OBS_MEDIA_ROLLBACK_MISSING")
-    asset=transfer(receipt,content,session.context)
+    # Positive commit is exclusively triggered by the existing Desktop UI.
+    route="/api/imaging/acquisition/synthetic-review/"+str(patient)
+    session.backend.review_capture={k:capture[k] for k in ("capture","sha256")}
+    session.backend.bind(session.context,key,pipe)
+    import httpx
+    with httpx.Client(base_url=session.backend.url,trust_env=False,timeout=30) as anon:
+        check("DESKTOP_TRANSFER_ANON_DENIED",anon.get(route).status_code==401)
+    check("DESKTOP_TRANSFER_TENANT_DENIED",session.other.post(route+"/transfer",json=session.backend.review_capture).status_code==403)
+    check("DESKTOP_TRANSFER_EARLY_DENIED",session.owner.post(route+"/transfer",json=session.backend.review_capture).status_code==409 and snapshot()==initial)
+    page=session.browser_page
+    page.reload(wait_until="domcontentloaded",timeout=45000)
+    panel=page.locator("[data-b06-review]")
+    panel.wait_for(timeout=45000)
+    image=panel.get_by_role("img",name="Capture de test non attribuée")
+    image.wait_for(timeout=30000)
+    page.wait_for_function("()=>{const e=document.querySelector('[data-b06-review] img');return e&&e.complete&&e.naturalWidth>0;}")
+    record=checked(session.owner.get("/api/patients/"+str(patient)),200,"DESKTOP_REVIEW_PATIENT")
+    dossier=panel.get_by_label("Numéro de dossier")
+    dob=panel.get_by_label("Date de naissance (JJ/MM/AAAA)")
+    confirm=panel.get_by_role("button",name="Confirmer la revue synthétique")
+    dossier.fill("WRONG")
+    dob.press_sequentially("01012000")
+    panel.get_by_role("checkbox").check()
+    check("DESKTOP_REVIEW_WRONG_ID_DISABLED",confirm.is_disabled())
+    dossier.fill(record["numero_dossier"])
+    panel.get_by_role("checkbox").uncheck()
+    check("DESKTOP_REVIEW_NO_CONSENT_DISABLED",confirm.is_disabled())
+    panel.get_by_role("checkbox").check()
+    require(confirm.is_enabled(),"DESKTOP_REVIEW_CONFIRM_READY")
+    with page.expect_response(lambda response:response.url==session.backend.url+route and response.request.method=="POST") as response:
+        confirm.click()
+    reviewed=response.value.json()
+    check("DESKTOP_NATIVE_REVIEW",response.value.status==200 and reviewed["status"]=="SYNTHETIC_REVIEWED" and
+          reviewed["capture"]==capture["capture"] and reviewed["sha256"]==capture["sha256"] and
+          reviewed["clinical_enabled"] is False and reviewed["server_confirmed"] is False and snapshot()==initial)
+    check("DESKTOP_TRANSFER_WRONG_HASH_DENIED",session.owner.post(route+"/transfer",json={
+        "capture":capture["capture"],"sha256":"0"*64}).status_code==409 and snapshot()==initial)
+    button=panel.get_by_role("button",name="Stocker dans Media Core (test)")
+    button.wait_for(timeout=15000)
+    def refused_transfer():
+        with page.expect_response(lambda response:response.url==session.backend.url+route+"/transfer" and
+                response.request.method=="POST",timeout=30000) as refused:
+            button.click()
+        check("DESKTOP_NATIVE_OUTAGE_503",refused.value.status==503 and snapshot()==initial)
+        panel.get_by_role("alert").filter(has_text="Stockage synthétique non confirmé").wait_for(timeout=15000)
+        check("DESKTOP_NATIVE_OUTAGE_NO_RECEIPT",panel.locator("[data-b06-transfer-receipt]").count()==0)
+    outage(refused_transfer)
+    with page.expect_response(lambda response:response.url==session.backend.url+route+"/transfer" and response.request.method=="POST") as response:
+        button.click()
+    result=response.value.json()
+    check("DESKTOP_NATIVE_TRANSFER_HTTP",response.value.status==200 and result["status"]=="SYNTHETIC_MEDIA_STORED" and
+          result["capture"]==capture["capture"] and result["sha256"]==capture["sha256"] and
+          result["clinical_enabled"] is False and result["server_confirmed"] is False)
+    panel.locator("[data-b06-transfer-receipt]").wait_for(timeout=15000)
+    asset=result["asset_id"]
+    with database.SessionLocal() as db:check("DESKTOP_NATIVE_TRANSFER_READBACK",verify(db,find(db))==asset)
     terminal=snapshot()
     check("OBS_MEDIA_SINGLE_ASSET",len(terminal[0])==len(initial[0])+1 and terminal[1]==1)
-    check("OBS_MEDIA_SERIAL_RETRY",transfer(receipt,content,session.context)==asset and snapshot()==terminal)
+    check("OBS_MEDIA_SERIAL_RETRY",checked(session.owner.post(route+"/transfer",json=session.backend.review_capture),200,"DESKTOP_RETRY")==result and snapshot()==terminal)
     database.engine.dispose()
     session.backend.bind(session.context,key,pipe)
-    check("OBS_MEDIA_RESTART",transfer(receipt,content,session.context)==asset and snapshot()==terminal)
+    check("OBS_MEDIA_RESTART",checked(session.owner.post(route+"/transfer",json=session.backend.review_capture),200,"DESKTOP_RESTART")==result and snapshot()==terminal)
     with database.SessionLocal() as db:
         row=find(db)
         path=media.joinpath(*row.storage_key.split("/"))
@@ -293,8 +348,9 @@ def synthetic_observation_media(session, key, receipt, capture, content, previou
         except ValueError as exc:
             check("OBS_MEDIA_REVOKED_DENIED",str(exc)=="OBS_MEDIA_NATIVE_NOT_ACTIVE" and snapshot()==terminal)
         else:raise RuntimeError("OBS_MEDIA_REVOKED_ACCEPTED")
+        check("DESKTOP_NATIVE_REVOKED_DENIED",session.owner.post(route+"/transfer",json=session.backend.review_capture).status_code==503 and snapshot()==terminal)
         database.engine.dispose()
-        print("B06_NATIVE_MEDIA_SERVICE_FUE_I_PASS clinical=false server_confirmed=false desktop=false",flush=True)
+        print("B06_NATIVE_DESKTOP_TRANSFER_FUE_PASS clinical=false server_confirmed=false software_uv_only=true",flush=True)
     return after_revocation
  
  

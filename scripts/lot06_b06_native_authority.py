@@ -334,6 +334,18 @@ class FixtureAuthority:
 
     def dispatch(self,operation,payload):
         require(type(payload) is dict,"PAYLOAD")
+        if operation=="read_synthetic_observation" and self.evidence:
+            self.require_active()
+            manifest=self.read_capture()
+            require(manifest==self.capture_manifest and payload=={k:manifest[k] for k in ("capture","sha256")},
+                    "OBSERVATION_READ_BINDING")
+            state=self.checked_state()
+            require(state["seq"]==3 and state["used"]==1,"OBSERVATION_READ_STATE")
+            with closing(self.connect()) as db:
+                row=db.execute("SELECT payload,anchor FROM observation WHERE id=1").fetchone()
+            require(row is not None and row[1]==state["anchor"],"OBSERVATION_READBACK")
+            self.require_active()
+            return {"payload":row[0].hex(),"signature":self.signer.sign(row[0]).hex()}
         if operation=="observe_synthetic" and self.evidence:
             return self.observe_capture(payload)
         if operation=="status" and not payload:
@@ -416,7 +428,7 @@ class Service(win32serviceutil.ServiceFramework):
                             inner=req["payload"]
                             require(store.product and type(inner) is dict and set(inner)=={"operation","payload"}
                                     and (inner["operation"] in OPERATIONS or
-                                         (store.evidence and inner["operation"]=="observe_synthetic")),"PRODUCT_EXCHANGE_SCOPE")
+                                         (store.evidence and inner["operation"] in ("observe_synthetic","read_synthetic_observation"))),"PRODUCT_EXCHANGE_SCOPE")
                             outcome=signed_response(req,store.dispatch(inner["operation"],inner["payload"]),store.signer)
                         else:
                             require(not store.product or req["operation"] in ("status","revoke"),"PRODUCT_SIGNED_EXCHANGE_REQUIRED")
