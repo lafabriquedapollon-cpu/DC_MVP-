@@ -1,4 +1,4 @@
-name: CPV2-02E R8.1 - Trusted PWA TLS and precise browser diagnostics
+name: CPV2-02E R8.2 - Trusted PWA TLS and extracted CI setup
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cpv2-02e-offline.yml'
       - 'frontend/scripts/ci-cpv2-02e-offline.mjs'
       - 'frontend/scripts/ci-cpv2-02e-pwa.mjs'
+      - 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh'
 permissions:
   contents: read
 concurrency:
@@ -35,7 +36,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' | sort)"
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -74,6 +75,7 @@ jobs:
         run: |
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/node_modules/playwright-core/cli.js" install --with-deps webkit
           node --check frontend/scripts/ci-cpv2-02e-pwa.mjs
+          bash -n frontend/scripts/ci-cpv2-02e-pwa-tls.sh
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -90,27 +92,7 @@ jobs:
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
           ns="dc-rehearsal-$GITHUB_RUN_ID"
-          ca="/usr/local/share/ca-certificates/dc-e8-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.crt"
-          cleanup_outer() {
-            sudo ip netns del "$ns" 2>/dev/null || true
-            sudo rm -f -- "/etc/netns/$ns/hosts"
-            sudo rmdir "/etc/netns/$ns" 2>/dev/null || true
-            if sudo test -f "$ca"; then
-              sudo rm -f -- "$ca"
-              sudo update-ca-certificates >/dev/null
-            fi
-            rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"
-          }
-          trap cleanup_outer EXIT
-          # Unique synthetic CA, trusted only on this disposable hosted runner.
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=DC-E8 ephemeral CI CA" -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$lab/pwa-ca.key" -out "$lab/pwa-ca.crt" >/dev/null 2>&1
-          openssl req -new -newkey rsa:2048 -nodes -subj /CN=digitalcrown.local -keyout "$lab/pwa-tls.key" -out "$lab/pwa-tls.csr" >/dev/null 2>&1
-          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:digitalcrown.local\n' > "$lab/pwa-tls.ext"
-          openssl x509 -req -in "$lab/pwa-tls.csr" -CA "$lab/pwa-ca.crt" -CAkey "$lab/pwa-ca.key" -CAcreateserial -days 1 -extfile "$lab/pwa-tls.ext" -out "$lab/pwa-tls.crt" >/dev/null 2>&1
-          openssl verify -CAfile "$lab/pwa-ca.crt" -verify_hostname digitalcrown.local "$lab/pwa-tls.crt"
-          rm -f -- "$lab/pwa-ca.key" "$lab/pwa-tls.csr" "$lab/pwa-ca.srl" "$lab/pwa-tls.ext"
-          sudo install -m 644 "$lab/pwa-ca.crt" "$ca"
-          sudo update-ca-certificates >/dev/null
+          source frontend/scripts/ci-cpv2-02e-pwa-tls.sh
           sudo ip netns add "$ns"
           sudo install -d -m 755 "/etc/netns/$ns"
           printf '127.0.0.1 localhost digitalcrown.local\n::1 localhost\n' | sudo tee "/etc/netns/$ns/hosts" >/dev/null
@@ -505,7 +487,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r81-synthetic
+          name: cpv2-02e-r82-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
