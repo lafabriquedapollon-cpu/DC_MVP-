@@ -340,10 +340,10 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     '  if exclude is not None: q=q.where(t.c.id!=exclude)',
     '  data=[dict(row) for row in db.execute(q).mappings()]',
     '  return {"count":len(data),"sha256":hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()}',
-    ' print(json.dumps({"id":a.id,"status":a.status.value,"date":a.datetime_start.date().isoformat(),"foreign":foreign.id,"patient":digest(models.Patient),"media":digest(ClinicalAsset),"other_appointments":digest(models.Appointment,a.id)}))'
+    ' print(json.dumps({"id":a.id,"status":a.status.name,"date":a.datetime_start.date().isoformat(),"foreign":foreign.id,"patient":digest(models.Patient),"media":digest(ClinicalAsset),"other_appointments":digest(models.Appointment,a.id)}))'
   ].join('\n'),String(tenantId)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
   const before=db(),target='/api/mobile/appointments/'+before.id+'/status';
-  assert.equal(before.status,'PREVU');
+  assert.equal(before.status,'PREVU','synthetic appointment initial enum name');
   assert.equal(await pocket.getByLabel('Choisir la date du planning').inputValue(),before.date);
   const sameOther=()=>{const now=db();for(const k of ['patient','media','other_appointments'])assert.deepEqual(now[k],before[k]);return now;};
   const patch=async(status,id=crypto.randomUUID(),endpoint=target)=>{
