@@ -11,7 +11,11 @@ assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_insta
 const lab=process.env.DC_LAB_ROOT,evidence=process.env.DC_EVIDENCE;
 assert.equal(process.env.DATABASE_URL,'sqlite:///'+path.join(lab,'fresh-rehearsal.db'));
 const origin='https://digitalcrown.local:8005',api='http://127.0.0.1:8008';
-const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+// Official upstream fix microsoft/playwright#42894 is an ancestor of v1.64.1.
+// Keep the historical regression tooling pinned separately; do not change acceptance criteria.
+const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'pwa','package.json'));
+assert.equal(req('playwright-core/package.json').version,'1.64.1');
+console.log('CPV2_E_PWA_PLAYWRIGHT_VERSION=1.64.1');
 const {chromium,webkit}=req('playwright-core');
 const manifest=JSON.parse(fs.readFileSync('frontend/dist-rehearsal/build-manifest.json','utf8'));
 assert.equal(manifest.mode,'rehearsal');

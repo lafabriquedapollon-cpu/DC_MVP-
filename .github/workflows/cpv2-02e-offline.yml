@@ -1,4 +1,4 @@
-name: CPV2-02E R8.5 - Fail-closed reconnect recovery and WebKit keyboard
+name: CPV2-02E R8.6 - Upstream WebKit offline fix
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -72,9 +72,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 libnss3-tools
-      - name: Install pinned WebKit and its native dependencies
+      - name: Install fixed Playwright 1.64.1 for PWA qualification only
         run: |
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/node_modules/playwright-core/cli.js" install --with-deps webkit
+          mkdir -p "$RUNNER_TEMP/dc-ui-tools/pwa"
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools/pwa" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.64.1
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/pwa/node_modules/playwright-core/cli.js" install --with-deps webkit
           node --check frontend/scripts/ci-cpv2-02e-pwa.mjs
           bash -n frontend/scripts/ci-cpv2-02e-pwa-tls.sh
       - name: Install pinned Python dependencies
@@ -495,7 +497,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r85-focused-synthetic
+          name: cpv2-02e-r86-focused-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
