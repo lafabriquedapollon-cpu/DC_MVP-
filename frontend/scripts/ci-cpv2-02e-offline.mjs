@@ -340,14 +340,14 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     '  if exclude is not None: q=q.where(t.c.id!=exclude)',
     '  data=[dict(row) for row in db.execute(q).mappings()]',
     '  return {"count":len(data),"sha256":hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()}',
-    ' print(json.dumps({"id":a.id,"status":a.status.name,"date":a.datetime_start.date().isoformat(),"foreign":foreign.id,"patient":digest(models.Patient),"media":digest(ClinicalAsset),"other_appointments":digest(models.Appointment,a.id)}))'
+    ' print(json.dumps({"id":a.id,"status":a.status.name,"revision":a.clinical_revision,"date":a.datetime_start.date().isoformat(),"foreign":foreign.id,"patient":digest(models.Patient),"media":digest(ClinicalAsset),"other_appointments":digest(models.Appointment,a.id)}))'
   ].join('\n'),String(tenantId)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
   const before=db(),target='/api/mobile/appointments/'+before.id+'/status';
   assert.equal(before.status,'PREVU','synthetic appointment initial enum name');
   assert.equal(await pocket.getByLabel('Choisir la date du planning').inputValue(),before.date);
   const sameOther=()=>{const now=db();for(const k of ['patient','media','other_appointments'])assert.deepEqual(now[k],before[k]);return now;};
-  const patch=async(status,id=crypto.randomUUID(),endpoint=target)=>{
-    return fetch(api+endpoint,{method:'PATCH',headers:{...auth,'Content-Type':'application/json','X-Mobile-Action-Id':id},body:JSON.stringify({status}),signal:AbortSignal.timeout(20000)});
+  const patch=async(status,id=crypto.randomUUID(),endpoint=target,revision=db().revision)=>{
+    return fetch(api+endpoint,{method:'PATCH',headers:{...auth,'Content-Type':'application/json','X-Mobile-Action-Id':id},body:JSON.stringify({status,expected_revision:revision}),signal:AbortSignal.timeout(20000)});
   };
   const queue=()=>pocket.evaluate(async()=>{
     const d=await new Promise((resolve,reject)=>{const r=indexedDB.open('digital-crown-zka');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('open queue'));});
@@ -364,7 +364,7 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
   record('cross-cabinet and nonexistent appointment status return indistinguishable 404');
   const observed=[];
   const onRequest=r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method())){const u=new URL(r.url());observed.push({origin:u.origin,path:u.pathname,method:r.method(),action:r.headers()['x-mobile-action-id']||null});}};
-  let firstId=null,delivered=false,routeInstalled=false;
+  let firstId=null,firstRevision=null,delivered=false,routeInstalled=false;
   const routePattern='**'+target;
   const loss=async route=>{
     if(route.request().method()!=='PATCH'||delivered){await route.fallback();return;}
@@ -372,11 +372,12 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     const authorization=await req.headerValue('authorization');
     assert(typeof action==='string'&&action.length>0);
     assert.equal(authorization===auth.Authorization,true,'paired browser bearer mismatch');
-    assert.deepEqual(req.postDataJSON(),{status:'EN_COURS'});
-    const result=await patch('EN_COURS',action);
+    const intent=req.postDataJSON();
+    assert.equal(intent.status,'EN_COURS');assert.equal(intent.expected_revision,db().revision);
+    const result=await patch('EN_COURS',action,target,intent.expected_revision);
     assert.equal(result.status,200);
     assert.deepEqual(await result.json(),{id:before.id,status:'EN_COURS'});
-    firstId=action;delivered=true;
+    firstId=action;firstRevision=intent.expected_revision;delivered=true;
     // Commit occurred in the real API; only the response to the browser is lost.
     await route.abort('failed');
   };
@@ -446,6 +447,28 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     record('only allowed original action retried; unsafe legacy entries never transmitted');
     const final=sameOther();
     record('no patient media or other appointment changed during replay');
+    // Same scoped action cannot be reused with changed payload, even at current revision.
+    const conflict=await patch('PLANIFIE',firstId,target,final.revision);
+    assert.equal(conflict.status,409);assert.equal((await conflict.json()).detail,'MOBILE_STATUS_INTENT_CONFLICT');
+    assert.equal(db().revision,final.revision);
+    record('same action ID with changed intent refused without revision delta');
+    const stale=await patch('EN_ATTENTE',crypto.randomUUID(),target,firstRevision);
+    assert.equal(stale.status,409);assert.equal((await stale.json()).detail,'MOBILE_STATUS_STALE_REVISION');
+    assert.equal(db().revision,final.revision);
+    record('first delivery of stale action with fresh ID refused');
+    const old=await fetch(api+target,{method:'PATCH',headers:{...auth,'Content-Type':'application/json','X-Mobile-Action-Id':crypto.randomUUID()},body:JSON.stringify({status:'EN_ATTENTE'}),signal:AbortSignal.timeout(20000)});
+    assert.equal(old.status,409);assert.equal((await old.json()).detail,'MOBILE_STATUS_INTENT_REQUIRED');
+    record('legacy unbound write refused');
+    const concurrentId=crypto.randomUUID(), rev=final.revision;
+    const concurrent=await Promise.all([patch('TERMINE',concurrentId,target,rev),patch('TERMINE',concurrentId,target,rev)]);
+    assert.deepEqual(concurrent.map(r=>r.status),[200,200]);
+    assert.equal(db().revision,rev+1);assert.equal(db().status,'TERMINE');
+    record('concurrent duplicate commits exactly once');
+    const raceRevision=db().revision;
+    const race=await Promise.all([patch('TERMINE',crypto.randomUUID(),target,raceRevision),patch('TERMINE',crypto.randomUUID(),target,raceRevision)]);
+    assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+    assert.equal(db().revision,raceRevision+1);
+    record('concurrent different intents with same revision admit one write');
     // This is an acceptance assertion, not an expected-failure exemption.
     record('lost-ACK retry preserves newer authoritative appointment status',final.status==='TERMINE',{expected:'TERMINE',actual:final.status,replayHttp:response.status()});
     await shot(pocket,'cpv2-02e-r4-after-replay');

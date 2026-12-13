@@ -14,6 +14,7 @@ export interface Appointment {
   phone: string | null;
   motif: string;
   status: ApptStatus | null;
+  clinical_revision?: number;
   duration_minutes: number;
   ticket_number?: number | null;
 }

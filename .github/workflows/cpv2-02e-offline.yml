@@ -1,4 +1,4 @@
-name: CPV2-02E R4 - Existing Pocket lost ACK replay safety
+name: CPV2-02E R5 - Transactional status intent and replay
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -34,7 +34,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' | sort)"
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -439,7 +439,7 @@ jobs:
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 baseline and 44 E assertions at exact HEAD
+      - name: Require complete 315 baseline and 49 E assertions at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -450,19 +450,19 @@ jobs:
           root = Path(os.environ['DC_EVIDENCE'])
           expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 13, 'cpv2-02e-replay-results.json': 11}
+                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 13, 'cpv2-02e-replay-results.json': 16}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02E_EVIDENCE_359_OF_359_PASS')
+          print('CPV2_02E_EVIDENCE_364_OF_364_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r4-synthetic
+          name: cpv2-02e-r5-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3

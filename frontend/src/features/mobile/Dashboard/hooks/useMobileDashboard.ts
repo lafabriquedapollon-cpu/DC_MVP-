@@ -36,6 +36,7 @@ export function useMobileDashboard() {
   const [patients, setPatients] = useState<{id: number, name: string, phone: string | null}[]>([]);
   const credsRef = useRef<{ access_token: string; api_base_url: string; masterKey: string } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const syncingQueue = useRef(false);
 
   // Signature au Fauteuil states
   const [sigPatientId, setSigPatientId] = useState<number | null>(null);
@@ -132,52 +133,55 @@ export function useMobileDashboard() {
   }, []);
 
   const syncQueue = useCallback(async () => {
-    if (!navigator.onLine) return;
-    const creds = await MobileStorage.getCredentials();
-    if (!creds) return;
-    
-    const queue = await MobileStorage.getActionQueue();
-    if (queue.length === 0) {
-      setQueuedActionsCount(0);
-      return;
-    }
-
-    setSyncStatus('loading');
-    let hasError = false;
-
-    for (const action of queue) {
-      // Defense in depth: never replay legacy destructive or foreign-origin actions.
-      if (!isReplayablePocketAction(action, creds.api_base_url)) {
-        await MobileStorage.removeActionFromQueue(action.id);
-        toast.error('Action hors ligne non autorisée annulée.');
-        continue;
+    if (!navigator.onLine || syncingQueue.current) return;
+    syncingQueue.current = true;
+    try {
+      const creds = await MobileStorage.getCredentials();
+      if (!creds) return;
+      const queue = await MobileStorage.getActionQueue();
+      setQueuedActionsCount(queue.length);
+      if (queue.length === 0) {
+        await fetchSnapshot();
+        return;
       }
-      try {
-        const res = await mobileFetch(action.url, {
-          method: action.method,
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Mobile-Action-Id': action.id,
-          },
-          body: action.body ? JSON.stringify(action.body) : undefined,
-        });
-        if (!res.ok) {
+      setSyncStatus('loading');
+      let hasError = false;
+      let hadConflict = false;
+      for (const action of queue) {
+        if (!isReplayablePocketAction(action, creds.api_base_url)) {
+          await MobileStorage.removeActionFromQueue(action.id);
+          hadConflict = true;
+          continue;
+        }
+        try {
+          const res = await mobileFetch(action.url, {
+            method: action.method,
+            headers: { 'Content-Type': 'application/json', 'X-Mobile-Action-Id': action.id },
+            body: JSON.stringify(action.body),
+          });
+          if ([403, 404, 409, 422].includes(res.status)) {
+            await MobileStorage.removeActionFromQueue(action.id);
+            hadConflict = true;
+            continue;
+          }
+          if (!res.ok) {
+            hasError = true;
+            toast.error(`Synchronisation refusée (${res.status})`);
+            break;
+          }
+          await MobileStorage.removeActionFromQueue(action.id);
+        } catch {
           hasError = true;
-          toast.error(`Synchronisation refusée (${res.status})`);
           break;
         }
-        await MobileStorage.removeActionFromQueue(action.id);
-      } catch {
-        hasError = true;
-        break;
       }
-    }
-
-    const remaining = await MobileStorage.getActionQueue();
-    setQueuedActionsCount(remaining.length);
-    if (!hasError) {
-      toast.success('Données synchronisées');
-      fetchSnapshot();
+      setQueuedActionsCount((await MobileStorage.getActionQueue()).length);
+      if (hadConflict) toast.error('Action non appliquée : données ou droits modifiés. Vérifiez le planning actualisé.');
+      else if (!hasError) toast.success('Données synchronisées');
+      // Reconcile against authoritative state, even if the server acknowledged an old receipt.
+      await fetchSnapshot();
+    } finally {
+      syncingQueue.current = false;
     }
   }, [fetchSnapshot]);
 
@@ -219,35 +223,41 @@ export function useMobileDashboard() {
   const handleStatusChange = async (id: number, status: ApptStatus) => {
     const creds = credsRef.current || await MobileStorage.getCredentials();
     if (!creds) return;
-    const actionId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${id}-status`;
+    const revision = snapshot?.appointments.find(a => a.id === id)?.clinical_revision;
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 || !crypto.randomUUID) {
+      toast.error('Actualisez le planning avant de modifier ce rendez-vous.');
+      if (navigator.onLine) void fetchSnapshot();
+      return;
+    }
+    const actionId = crypto.randomUUID();
+    const url = `${resolveMobileApiBaseUrl(creds.api_base_url)}/api/mobile/appointments/${id}/status`;
+    const body = { status, expected_revision: revision };
     try {
-      const res = await mobileFetch(`${resolveMobileApiBaseUrl(creds.api_base_url)}/api/mobile/appointments/${id}/status`, {
+      const res = await mobileFetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-Mobile-Action-Id': actionId },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) {
-        toast.error(`Mise à jour refusée (${res.status})`);
+        toast.error(res.status === 409 ? 'Rendez-vous modifié. Vérifiez le planning actualisé.' : `Mise à jour refusée (${res.status})`);
+        void fetchSnapshot();
         return;
       }
-      setSnapshot(prev => prev ? {
-        ...prev,
-        appointments: prev.appointments.map(a => a.id === id ? { ...a, status } : a),
-      } : prev);
+      // Never infer a revision or display an old acknowledged status as current.
+      await fetchSnapshot();
     } catch (err) {
       if (!isQueueableNetworkError(err)) {
         toast.error(err instanceof Error && err.message === 'Non appairé'
-          ? 'Session mobile expirée ou révoquée'
-          : 'Erreur lors de la mise à jour');
+          ? 'Session mobile expirée ou révoquée' : 'Erreur lors de la mise à jour');
         return;
       }
-      await MobileStorage.enqueueAction(`${resolveMobileApiBaseUrl(creds.api_base_url)}/api/mobile/appointments/${id}/status`, 'PATCH', { status }, actionId);
-      setQueuedActionsCount((await MobileStorage.getActionQueue()).length);
-      toast('Mise à jour mise en attente (hors ligne)', { icon: '🔄' });
-      setSnapshot(prev => prev ? {
-        ...prev,
-        appointments: prev.appointments.map(a => a.id === id ? { ...a, status } : a),
-      } : prev);
+      try {
+        await MobileStorage.enqueueAction(url, 'PATCH', body, actionId);
+        setQueuedActionsCount((await MobileStorage.getActionQueue()).length);
+        toast('Mise à jour mise en attente (hors ligne)', { icon: '🔄' });
+      } catch {
+        toast.error('Action non enregistrée. Actualisez le planning.');
+      }
     }
   };
 

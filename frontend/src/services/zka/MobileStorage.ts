@@ -73,6 +73,16 @@ export function isReplayablePocketAction(
   }
 }
 
+// Old queued actions lack a trustworthy server revision; discard them, never upgrade them.
+function hasBoundStatusIntent(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false;
+  const value = body as { status?: unknown; expected_revision?: unknown };
+  return typeof value.status === 'string'
+    && ['PLANIFIE', 'EN_ATTENTE', 'EN_COURS', 'TERMINE', 'ANNULE'].includes(value.status)
+    && typeof value.expected_revision === 'number'
+    && Number.isSafeInteger(value.expected_revision) && value.expected_revision >= 0;
+}
+
 interface SnapshotEntry {
   data: any;
   saved_at: number;
@@ -564,7 +574,7 @@ export const MobileStorage = {
   async enqueueAction(url: string, method: string, body?: any, actionId?: string): Promise<string> {
     const creds = await rawCredentials();
     if (!creds?.device_id) throw new Error('Session mobile non appairée.');
-    if (!isReplayablePocketAction({ url, method }, creds.api_base_url)) {
+    if (!isReplayablePocketAction({ url, method }, creds.api_base_url) || !hasBoundStatusIntent(body)) {
       throw new Error('Cette action ne peut pas être mise en attente hors ligne.');
     }
     await mobileStore().removeItem(LEGACY_ACTION_QUEUE_ID);
@@ -602,7 +612,7 @@ export const MobileStorage = {
     const scoped = queue.filter(a =>
       a.cabinetPublicId === creds.publicId && a.deviceId === creds.device_id
     );
-    const replayable = scoped.filter(a => isReplayablePocketAction(a, creds.api_base_url));
+    const replayable = scoped.filter(a => isReplayablePocketAction(a, creds.api_base_url) && hasBoundStatusIntent(a.body));
     const abandonedUnsafeMutation = replayable.length !== scoped.length;
     if (replayable.length !== queue.length) {
       if (await rawVault()) {

@@ -5,15 +5,17 @@ Routes PWA Mobile â€” LAN-first, zÃ©ro cloud.
 Aucune donnÃ©e ne sort du rÃ©seau local du cabinet.
 """
 import uuid
+import hashlib
+import json
 import socket
 import os
 import re
 from typing import Optional
 from datetime import datetime, date, timedelta, time as dt_time, timezone
 from fastapi import APIRouter, Depends, HTTPException, Header, Body, Request
-from sqlalchemy import func, extract
+from sqlalchemy import func, extract, text
 from sqlalchemy.orm import Session, joinedload
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 from jose import jwt, JWTError
 
 from backend import models, database
@@ -502,6 +504,7 @@ def get_mobile_snapshot(
             "phone": a.patient.telephone if a.patient else None,
             "motif": a.motif or "Consultation",
             "status": _to_mobile_status(a.status),
+            "clinical_revision": a.clinical_revision,
             "duration_minutes": a.duration_minutes,
         }
         for a in apts
@@ -559,6 +562,7 @@ def get_mobile_snapshot(
 
 class AppointmentStatusUpdate(BaseModel):
     status: str
+    expected_revision: Optional[StrictInt] = Field(default=None, ge=0)
 
 
 @router.patch(
@@ -568,25 +572,97 @@ class AppointmentStatusUpdate(BaseModel):
 def update_appointment_status(
     appointment_id: int,
     body: AppointmentStatusUpdate,
-    employer_id: int = Depends(get_mobile_employer_id),
-    _mobile_user: models.User = Depends(require_mobile_permission("agenda")),
+    authorization: str = Header(...),
+    action_id: Optional[str] = Header(None, alias="X-Mobile-Action-Id"),
     db: Session = Depends(database.get_db),
 ):
-    backend_status = _MOBILE_TO_BACKEND_STATUS.get(body.status)
-    if backend_status is None:
-        valeurs = ", ".join(_MOBILE_TO_BACKEND_STATUS.keys())
-        raise HTTPException(status_code=422, detail=f"Statut invalide. Valeurs: {valeurs}")
+    """Bind status changes to a DB-owned revision and a durable scoped intent.
 
-    apt = db.query(models.Appointment).filter(
-        models.Appointment.id == appointment_id,
-        models.Appointment.employer_id == employer_id,
-    ).first()
-    if not apt:
-        raise HTTPException(status_code=404, detail="Rendez-vous introuvable.")
+    Existing audit rows serve as committed receipts, in the same transaction.
+    The revision CAS still prevents stale delivery if a receipt is unavailable.
+    """
+    from backend.routers.auth import has_permission
 
-    apt.status = backend_status
-    db.commit()
-    return {"id": appointment_id, "status": body.status}
+    # Authenticate before taking a write lock; repeat authorization within it.
+    user, tenant_id, payload = _decode_mobile_identity(authorization, db)
+    if not has_permission(user, "agenda"):
+        raise HTTPException(status_code=403, detail="Accès mobile refusé pour cette fonctionnalité.")
+    actor_id, device_id = user.id, payload["device_id"]
+    try:
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            db.rollback()
+            db.execute(text("BEGIN IMMEDIATE"))
+        elif dialect == "postgresql":
+            db.query(models.User).filter_by(id=actor_id).with_for_update().first()
+            db.query(models.MobilePairedDevice).filter_by(device_id=device_id).with_for_update().first()
+            db.expire_all()
+        else:
+            raise HTTPException(status_code=503, detail="MOBILE_STATUS_TRANSACTION_UNAVAILABLE")
+        user, tenant_id, payload = _decode_mobile_identity(authorization, db)
+        if user.id != actor_id or payload["device_id"] != device_id or not has_permission(user, "agenda"):
+            raise HTTPException(status_code=403, detail="Accès mobile refusé pour cette fonctionnalité.")
+
+        backend_status = _MOBILE_TO_BACKEND_STATUS.get(body.status)
+        if backend_status is None:
+            raise HTTPException(status_code=422, detail="Statut invalide.")
+        query = db.query(models.Appointment).filter(
+            models.Appointment.id == appointment_id,
+            models.Appointment.employer_id == tenant_id,
+            models.Appointment.deleted_at.is_(None),
+        )
+        apt = query.first() if dialect == "sqlite" else query.with_for_update().first()
+        if apt is None:
+            raise HTTPException(status_code=404, detail="Rendez-vous introuvable.")
+        try:
+            valid_id = action_id is not None and str(uuid.UUID(action_id)) == action_id
+        except (ValueError, AttributeError):
+            valid_id = False
+        if not valid_id or body.expected_revision is None:
+            raise HTTPException(status_code=409, detail="MOBILE_STATUS_INTENT_REQUIRED")
+
+        key = hashlib.sha256(json.dumps(
+            ["mobile-appointment-status-v1", tenant_id, actor_id, device_id, action_id],
+            separators=(",", ":"),
+        ).encode()).hexdigest()
+        details = key + ":" + json.dumps(
+            [appointment_id, body.expected_revision, body.status], separators=(",", ":")
+        )
+        existing = db.query(models.AuditLog).filter(
+            models.AuditLog.employer_id == tenant_id,
+            models.AuditLog.user_id == actor_id,
+            models.AuditLog.action == "MOBILE_APPOINTMENT_STATUS_COMMITTED",
+            models.AuditLog.resource_type == "Appointment",
+            models.AuditLog.details.like(key + ":%"),
+        ).all()
+        result = {"id": appointment_id, "status": body.status}
+        if existing:
+            if len(existing) != 1 or existing[0].details != details or existing[0].resource_id != str(appointment_id):
+                raise HTTPException(status_code=409, detail="MOBILE_STATUS_INTENT_CONFLICT")
+            db.commit()
+            return result
+        if apt.clinical_revision != body.expected_revision:
+            raise HTTPException(status_code=409, detail="MOBILE_STATUS_STALE_REVISION")
+        # Even a same-status intent advances the revision via the existing DB trigger.
+        changed = query.filter(models.Appointment.clinical_revision == body.expected_revision).update(
+            {models.Appointment.status: backend_status}, synchronize_session=False
+        )
+        if changed != 1:
+            raise HTTPException(status_code=409, detail="MOBILE_STATUS_STALE_REVISION")
+        db.add(models.AuditLog(
+            employer_id=tenant_id, user_id=actor_id,
+            action="MOBILE_APPOINTMENT_STATUS_COMMITTED",
+            resource_type="Appointment", resource_id=str(appointment_id), details=details,
+        ))
+        db.flush()
+        db.expire(apt)
+        if apt.clinical_revision != body.expected_revision + 1:
+            raise HTTPException(status_code=503, detail="MOBILE_STATUS_REVISION_GUARD_UNAVAILABLE")
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.post("/register-device")
