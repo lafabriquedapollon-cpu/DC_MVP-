@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R2 real Pocket lab browser
+name: CPV2-02D D3 R5 responsive Pocket lab browser
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "95a965e26980d2e4be273828d4142222eba90e5f"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "1faf8a10eca6c2fa4c5350c6d69c2c81656c613a"
+          test "$(git rev-parse HEAD^)" = "e057d18ffb5bbf17d0d5f8c6b6849038ccda6ffd"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "3d8dc7d250cc02125e518d4aaa86a73a7a402833"
+          test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "246f3d44b012cc1828401291a9c2a0ebe079b0f8"
+          test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
@@ -477,17 +479,23 @@ jobs:
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
           print('CPV2_02AB_EVIDENCE_315_OF_315_PASS')
           rows=json.loads((root/'cpv2-02d-ui-results.json').read_text())
-          assert len(rows)==14 and len({r['label'] for r in rows})==14
+          assert len(rows)==38 and len({r['label'] for r in rows})==38
           assert all(r['pass'] is True for r in rows)
           for width in (390,430,768,1280):
               assert (root/f'cpv2-02d-lab-after-{width}.png').stat().st_size>0
-          print('CPV2_02D_UI_14_OF_14_PASS')
+          for theme in ('default','emerald','rose','prestige','ocean','graphite','dark','high-contrast'):
+              for width in (390,1280):
+                  assert (root/f'cpv2-02d-theme-{theme}-{width}.png').stat().st_size>0
+          for theme in ('default','dark'):
+              for width in (390,430,768,1280):
+                  assert (root/f'cpv2-02d-text200-{theme}-{width}.png').stat().st_size>0
+          print('CPV2_02D_UI_38_OF_38_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r2-synthetic
+          name: cpv2-02d-d3-r5-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
