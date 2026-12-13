@@ -653,14 +653,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dc-w2a-evidence"
           python - <<'PY'
           import importlib.metadata as md
-          import json, os, platform, secrets, sqlite3, sys, tempfile
+          import json, os, platform, runpy, secrets, sqlite3, sys, tempfile
           from pathlib import Path
-          from sqlalchemy import create_engine, text
-          from sqlalchemy.engine import URL
-          from sqlalchemy.pool import QueuePool
-          import sqlcipher3
-          from sqlcipher3 import dbapi2
-          from backend.core.key_material import sqlcipher_passphrase
 
           output = Path(os.environ['RUNNER_TEMP']) / 'dc-w2a-evidence' / 'report.json'
           report = {'head': os.environ['GITHUB_SHA'], 'scope': 'W2A_DRIVER_ONLY_NO_APP_NO_PATIENT_DATA_NO_NETWORK_ISOLATION_PROOF',
@@ -675,6 +669,15 @@ jobs:
               print('W2A_PASS ' + label, flush=True)
 
           try:
+              # Driver-only probe: execute the exact stdlib-only product helper, without
+              # initializing backend package models or application runtime policies.
+              from sqlalchemy import create_engine, text
+              from sqlalchemy.engine import URL
+              from sqlalchemy.pool import QueuePool
+              import sqlcipher3
+              from sqlcipher3 import dbapi2
+              helper = Path.cwd() / 'backend/core/key_material.py'
+              sqlcipher_passphrase = runpy.run_path(str(helper))['sqlcipher_passphrase']
               assert report['platform'] == 'Darwin' and report['arch'] == 'arm64'
               pins = {'sqlcipher3': '0.6.2', 'SQLAlchemy': '2.0.28', 'greenlet': '3.3.1', 'typing_extensions': '4.15.0'}
               report['versions'] = {name: md.version(name) for name in pins}
@@ -737,5 +740,5 @@ jobs:
         with:
           name: cpv2-e8-macos-sqlcipher-capability
           path: ${{ runner.temp }}/dc-w2a-evidence/report.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 3
