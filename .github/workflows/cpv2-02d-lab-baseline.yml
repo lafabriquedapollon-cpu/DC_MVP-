@@ -1,4 +1,4 @@
-name: CPV2-02D R1 secured contextual Pocket lab
+name: CPV2-02D R2 secured contextual Pocket lab
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -26,12 +26,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "4a43f8a3ed100a6451c016fbe53bffef996a572c"
-          test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' 'backend/routers/mobile.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
+          test "$(git rev-parse HEAD^)" = "848f2a9cc55843561a7cc2eb1676a1b4a084490f"
+          test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' 'backend/routers/mobile.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' | sort)"
           test "$(git rev-parse HEAD:lab/cb06_mobile_http.py)" = "00b24ee721fa1cdd005f189f2e054ec260cd71ec"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "01dbaa36c9bdeaedd8b0dba7e39d8186a573bd86"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts)" = "eab387fe6ab4b77633a7cccbbcf91cc5cc0254e1"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "476cd5ce7e6a6cb154334cd1b347865940a0fcf5"
+          test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx)" = "2265c0c5deabd1a69f05ca4f8311cbe770025b02"
           test "$(git rev-parse HEAD:backend/routers/lab_jobs.py)" = "a5e7e034ec24eb89c5798251213e53c90de61a47"
       - name: Native dependencies
         run: |
@@ -95,7 +96,7 @@ jobs:
           lines=prefix.splitlines()
           guard=[i for i,l in enumerate(lines) if l.startswith("assert set(subprocess.check_output(")]
           assert len(guard)==1
-          lines[guard[0]]='assert set(subprocess.check_output(["git","diff","--name-only","d7df8c00f90da1c4b81897e56d4c19131d515b4f","HEAD"],text=True).splitlines())=={".github/workflows/cpv2-02d-lab-baseline.yml","backend/routers/mobile.py","frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts","frontend/src/features/mobile/Dashboard/views/LabView.tsx"}'
+          lines[guard[0]]='assert set(subprocess.check_output(["git","diff","--name-only","d7df8c00f90da1c4b81897e56d4c19131d515b4f","HEAD"],text=True).splitlines())=={".github/workflows/cpv2-02d-lab-baseline.yml","backend/routers/mobile.py","frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts","frontend/src/features/mobile/Dashboard/views/LabView.tsx","frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx"}'
           prefix="\n".join(lines)+"\n"
           tail=r'''
           report["verdict"]="RED"
