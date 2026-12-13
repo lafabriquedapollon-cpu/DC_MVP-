@@ -1,4 +1,4 @@
-name: CPV2-02E R5.1 - Durable receipt restart and rollback
+name: CPV2-02E R5.2 - Durable receipt and isolated transport
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -464,7 +464,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r51-synthetic
+          name: cpv2-02e-r52-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3

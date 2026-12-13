@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
@@ -346,8 +347,21 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
   assert.equal(before.status,'PREVU','synthetic appointment initial enum name');
   assert.equal(await pocket.getByLabel('Choisir la date du planning').inputValue(),before.date);
   const sameOther=()=>{const now=db();for(const k of ['patient','media','other_appointments'])assert.deepEqual(now[k],before[k]);return now;};
+  // Dedicated loopback transport: no pooled stale socket and no implicit retry.
+  // Preserve the precise request, ID and revision; browser traffic is unchanged.
   const patch=async(status,id=crypto.randomUUID(),endpoint=target,revision=db().revision)=>{
-    return fetch(api+endpoint,{method:'PATCH',headers:{...auth,'Content-Type':'application/json','X-Mobile-Action-Id':id},body:JSON.stringify({status,expected_revision:revision}),signal:AbortSignal.timeout(20000)});
+    const body=JSON.stringify({status,expected_revision:revision});
+    return new Promise((resolve,reject)=>{
+      const req=http.request(api+endpoint,{method:'PATCH',agent:false,headers:{...auth,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),'X-Mobile-Action-Id':id,Connection:'close'}},res=>{
+        const chunks=[];let size=0;
+        res.on('data',chunk=>{size+=chunk.length;if(size>65536){res.destroy(new Error('E7_RESPONSE_TOO_LARGE'));return;}chunks.push(chunk);});
+        res.on('error',reject);
+        res.on('end',()=>resolve({status:res.statusCode,json:async()=>JSON.parse(Buffer.concat(chunks).toString('utf8'))}));
+      });
+      req.setTimeout(20000,()=>req.destroy(new Error('E7_LOOPBACK_TIMEOUT')));
+      req.on('error',reject);
+      req.end(body);
+    });
   };
   const queue=()=>pocket.evaluate(async()=>{
     const d=await new Promise((resolve,reject)=>{const r=indexedDB.open('digital-crown-zka');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('open queue'));});
@@ -365,6 +379,7 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
   const observed=[];
   const onRequest=r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method())){const u=new URL(r.url());observed.push({origin:u.origin,path:u.pathname,method:r.method(),action:r.headers()['x-mobile-action-id']||null});}};
   let firstId=null,firstRevision=null,delivered=false,routeInstalled=false;
+  let phase='before-waiting-status';
   const routePattern='**'+target;
   const loss=async route=>{
     if(route.request().method()!=='PATCH'||delivered){await route.fallback();return;}
@@ -382,17 +397,24 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     await route.abort('failed');
   };
   try {
+    phase='waiting-status-request';
     assert.equal((await patch('EN_ATTENTE')).status,200);
+    phase='waiting-status-db';
     assert.equal(db().status,'EN_SALLE_ATTENTE');
+    phase='wait-rights-before-refresh';
     await rights('ready');
+    phase='explicit-snapshot-refresh';
     const refreshed=pocket.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/snapshot'&&new URL(r.url()).searchParams.get('target_date')===before.date&&r.status()===200,{timeout:30000});
     await pocket.getByRole('button',{name:'Synchroniser les données mobiles',exact:true}).click({timeout:30000});await refreshed;
+    phase='waiting-room-navigation';
     await rights('ready');
     await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
+    await pocket.waitForFunction(()=>{const node=document.querySelector('[data-dc-pocket-waiting-count]');return node&&Number(node.getAttribute('data-dc-pocket-waiting-count'))>0;},{},{timeout:30000});
     await pocket.locator('[data-dc-pocket-waiting-count]').click({timeout:30000});
     const card=pocket.locator('[data-mob5i-waiting-patient="'+before.id+'"]');
     await card.getByRole('button',{name:'Au fauteuil',exact:true}).waitFor({timeout:30000});
     record('real waiting-room action available for synthetic appointment');
+    phase='lost-ack-browser-action';
     await pocket.route(routePattern,loss);routeInstalled=true;
     await card.getByRole('button',{name:'Au fauteuil',exact:true}).click({timeout:30000});
     const queued=await waitQueue(q=>q.length===1&&q[0].id===firstId);
@@ -400,6 +422,7 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     assert.equal(queued[0].status,'EN_COURS');assert.equal(queued[0].path,target);
     assert.equal(db().status,'EN_FAUTEUIL');
     record('real status committed but lost ACK leaves same action ID queued');
+    phase='offline-queue-fixtures';
     await pocketContext.setOffline(true);await rights('unavailable');
     assert.equal(await pocket.locator('[data-mob5i-waiting-patient]').count(),0);
     assert.equal((await queue()).length,1);
@@ -430,6 +453,7 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     assert.equal((await patch('TERMINE')).status,200);
     assert.equal(db().status,'TERMINE');
     record('newer authorized server status commits while original browser disconnected');
+    phase='reconnect-original-intent';
     await pocket.unroute(routePattern,loss);routeInstalled=false;
     pocket.on('request',onRequest);
     const replay=pocket.waitForResponse(r=>new URL(r.url()).pathname===target&&r.request().method()==='PATCH',{timeout:30000});
@@ -445,6 +469,7 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     assert.equal(observed.filter(x=>x.action&&x.action.startsWith('r4-')).length,0);
     assert.equal(observed.filter(x=>x.origin!==new URL(pocket.url()).origin||x.path.startsWith('/api/mobile/patients')||x.method==='DELETE').length,0);
     record('only allowed original action retried; unsafe legacy entries never transmitted');
+    phase='conflict-and-concurrency';
     const final=sameOther();
     record('no patient media or other appointment changed during replay');
     // Same scoped action cannot be reused with changed payload, even at current revision.
@@ -472,6 +497,12 @@ export async function qualifyPocketReplay({pocket,pocketContext,shell,claimRespo
     // This is an acceptance assertion, not an expected-failure exemption.
     record('lost-ACK retry preserves newer authoritative appointment status',final.status==='TERMINE',{expected:'TERMINE',actual:final.status,replayHttp:response.status()});
     await shot(pocket,'cpv2-02e-r4-after-replay');
+  } catch(error) {
+    const safeCode=value=>typeof value==='string'&&/^[A-Z0-9_]{1,48}$/.test(value)?value:null;
+    const diagnostic={phase,errorType:error?.name||'Error',code:safeCode(error?.code),causeCode:safeCode(error?.cause?.code),transportFetchFailure:error instanceof TypeError&&error.message==='fetch failed'};
+    fs.writeFileSync(path.join(evidence,'cpv2-02e-replay-diagnostic.json'),JSON.stringify(diagnostic));
+    console.log('CPV2_E7_REPLAY_DIAGNOSTIC '+JSON.stringify(diagnostic));
+    throw error;
   } finally {
     pocket.off('request',onRequest);
     if(routeInstalled)await pocket.unroute(routePattern,loss);
