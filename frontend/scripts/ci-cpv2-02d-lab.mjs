@@ -99,6 +99,63 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
    record('viewport '+width+' no overflow and 44px target',!layout.overflow&&layout.target);
    await shot(pocket,'cpv2-02d-lab-after-'+width);
   }
+  // Exercise actual theme tokens and 200% text on the rendered Pocket route.
+  // Test-only style changes are restored; this is text resizing, not native browser zoom.
+  enter('theme-and-text-matrix');
+  const originalTheme=await pocket.evaluate(()=>document.documentElement.getAttribute('data-theme'));
+  const themes=['default','emerald','rose','prestige','ocean','graphite','dark','high-contrast'];
+  const theme=async name=>pocket.evaluate(name=>{
+   if(name==='default')document.documentElement.removeAttribute('data-theme');
+   else document.documentElement.setAttribute('data-theme',name);
+  },name);
+  const layoutCheck=async()=>view.evaluate(root=>{
+   const box=root.getBoundingClientRect();
+   const elements=[...root.querySelectorAll('p,h2,span,button')];
+   const button=root.querySelector('article button');
+   const target=button?.getBoundingClientRect();
+   return box.width>0&&box.width<=721&&document.documentElement.scrollWidth<=innerWidth+1
+    &&elements.every(el=>{
+     const r=el.getBoundingClientRect();
+     return r.width>0&&r.left>=box.left-1&&r.right<=box.right+1
+      &&(!el.clientWidth||el.scrollWidth<=el.clientWidth+1)
+      &&(!el.clientHeight||el.scrollHeight<=el.clientHeight+1);
+    })&&!!target&&target.width>=44&&target.height>=44;
+  });
+  try{
+   for(const name of themes){
+    await theme(name);
+    for(const width of [390,1280]){
+     await pocket.setViewportSize({width,height:844});
+     await card.scrollIntoViewIfNeeded();
+     record('theme '+name+' '+width+' readable bounded layout',await layoutCheck());
+     await shot(pocket,'cpv2-02d-theme-'+name+'-'+width);
+    }
+   }
+   for(const name of ['default','dark']){
+    await theme(name);
+    for(const width of [390,430,768,1280]){
+     await pocket.setViewportSize({width,height:844});
+     const elements=await view.locator('p,h2,span,button').elementHandles();
+     const previous=[];
+     try{
+      for(const el of elements){
+       const old=await el.evaluate(node=>({style:node.getAttribute('style'),font:parseFloat(getComputedStyle(node).fontSize)}));
+       previous.push({el,old});
+       await el.evaluate((node,font)=>{node.style.fontSize=(font*2)+'px';node.style.lineHeight='1.35';},old.font);
+      }
+      const sizes=await Promise.all(previous.map(({el,old})=>el.evaluate((node,font)=>Math.abs(parseFloat(getComputedStyle(node).fontSize)-font*2)<0.1,old.font)));
+      await card.scrollIntoViewIfNeeded();
+      record('text 200% '+name+' '+width+' readable bounded layout',sizes.every(Boolean)&&await layoutCheck());
+      await shot(pocket,'cpv2-02d-text200-'+name+'-'+width);
+     }finally{
+      for(const {el,old} of previous)await el.evaluate((node,style)=>{if(style===null)node.removeAttribute('style');else node.setAttribute('style',style);},old.style);
+      for(const el of elements)await el.dispose();
+     }
+    }
+   }
+  }finally{
+   await pocket.evaluate(value=>{if(value===null)document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',value);},originalTheme);
+  }
   await pocket.setViewportSize({width:390,height:844});
   enter('clipboard');
   await pocket.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(pocket.url()).origin});
