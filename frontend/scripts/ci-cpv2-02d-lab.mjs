@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
+import http from 'node:http';
+import net from 'node:net';
 
 // Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
 export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
@@ -296,24 +298,46 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
  const origin='https://digitalcrown.local:8005';
  const results=[],writes=[];
  const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_WEBKIT_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
- let browser,context,page,phase='launch';
+ let browser,context,page,tunnel,phase='launch';
+ const sockets=new Set();let connects=0,deniedConnects=0;
+ const network=[];
+ const safePath=url=>{try{const u=new URL(url);return u.origin===origin?u.pathname.replace(/\/\d+(?=\/|$)/g,'/:id'):'other-origin'}catch{return 'unparseable'}};
  try{
-  browser=await webkit.launch({headless:true});
+  // A loopback-only CONNECT tunnel avoids .local/mDNS resolution inside
+  // WebKit's network process. It cannot reach any other destination.
+  tunnel=http.createServer((req,res)=>res.writeHead(403).end());
+  tunnel.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});});
+  tunnel.on('connect',(req,client,head)=>{
+   if(req.url!=='digitalcrown.local:8005'){deniedConnects++;client.end('HTTP/1.1 403 Forbidden\r\n\r\n');return}
+   const upstream=net.connect(8005,'127.0.0.1');
+   sockets.add(upstream);upstream.on('close',()=>sockets.delete(upstream));
+   upstream.on('error',()=>client.destroy());client.on('error',()=>upstream.destroy());
+   upstream.once('connect',()=>{connects++;client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);client.pipe(upstream);upstream.pipe(client)});
+  });
+  await new Promise((resolve,reject)=>{tunnel.once('error',reject);tunnel.listen(0,'127.0.0.1',resolve)});
+  browser=await webkit.launch({headless:true,proxy:{server:'http://127.0.0.1:'+tunnel.address().port}});
   // Ephemeral self-signed certificate in loopback-only LAB. Not a TLS-trust test.
   context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:true,serviceWorkers:'block'});
   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   page=await context.newPage();
   page.on('request',r=>{if(/^\/api\/mobile\/lab-jobs(?:\/|$)/.test(new URL(r.url()).pathname)&&!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.method())});
-  phase='pairing';
+  page.on('requestfailed',r=>{if(network.length<30)network.push({path:safePath(r.url()),kind:'requestfailed',error:(r.failure()?.errorText||'').match(/ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|SSL|TLS|certificate|connection|resolve|cancelled/i)?.[0]??'other'})});
+  page.on('response',r=>{if(network.length<30&&r.request().isNavigationRequest())network.push({path:safePath(r.url()),kind:'navigation',status:r.status()})});
+  phase='pairing-issue';
   const issue=await fetch('http://127.0.0.1:8008/api/mobile/bridge-pairing',{method:'POST',headers:{...C,'Content-Type':'application/json'},body:JSON.stringify({target_user_id:c.employer_id,destination:'agenda'}),signal:AbortSignal.timeout(20000)});
   assert.equal(issue.status,200);
   const issued=await issue.json();assert.equal(issued.contains_patient_data,false);
-  await page.goto(origin+'/mobile/onboarding');
+  phase='pairing-navigation';
+  const navigation=await page.goto(origin+'/mobile/onboarding',{waitUntil:'domcontentloaded',timeout:30000});
+  assert(navigation&&navigation.status()===200&&connects>0,'WebKit loopback HTTPS navigation not established');
+  phase='pairing-form';
   const code=page.getByLabel("Code d'appairage à 6 chiffres");
   await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  phase='pairing-claim';
   const claim=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
   await page.getByRole('button',{name:"Valider le code d'appairage"}).click();
   record('WebKit real ECDH claim',(await claim).status()===200);
+  phase='pairing-rights';
   const shell=page.locator('[data-dc-mobile-shell]');
   await shell.waitFor({timeout:45000});
   await page.bringToFront();
@@ -382,13 +406,17 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   }
   record('WebKit read-only lab requests',writes.length===0);
  }catch(error){
-  fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-diagnostic.json'),JSON.stringify({phase,errorType:error?.name??'Error'},null,2));
-  console.log('CPV2_02D_WEBKIT_FAILURE '+phase+' '+(error?.name??'Error'));
+  const message=String(error?.message??'');
+  const diagnostic={phase,errorType:error?.name??'Error',category:message.match(/ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|SSL|TLS|certificate|connection|resolve|timeout|cancelled|loopback HTTPS navigation/i)?.[0]??'other',connects,deniedConnects,network};
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-diagnostic.json'),JSON.stringify(diagnostic,null,2));
+  console.log('CPV2_02D_WEBKIT_FAILURE '+JSON.stringify(diagnostic));
   if(page)await shot(page,'cpv2-02d-webkit-failure').catch(()=>{});
   throw error;
  }finally{
   if(context)await context.close().catch(()=>{});
   if(browser)await browser.close().catch(()=>{});
+  for(const socket of sockets)socket.destroy();
+  if(tunnel)await new Promise(resolve=>tunnel.close(()=>resolve()));
   fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-results.json'),JSON.stringify(results,null,2));
  }
 }
