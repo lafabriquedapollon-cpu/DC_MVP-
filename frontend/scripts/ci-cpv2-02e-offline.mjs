@@ -178,3 +178,133 @@ export async function qualifyPocketSession({pocket,pocketContext,shell,dateKey,c
     record('no clinical table delta after revoke and reconnect');
   } finally {await pocketContext.setOffline(false);}
 }
+
+// R3 exercises the existing restricted real browser and canonical team API.
+// Expired signed fixtures use the ephemeral isolated test key only; no time
+// passage or naturally aged device credential is claimed.
+export async function qualifyPocketPermissions({page,context,shell,claimResponse,api,owner,foreignOwner,memberId,ownPatientId,foreignPatientId,shot}) {
+  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
+  assert.equal(api,'http://127.0.0.1:8008');
+  assert.equal(process.env.DATABASE_URL,'sqlite:///'+path.join(process.env.DC_LAB_ROOT,'fresh-rehearsal.db'));
+  const evidence=process.env.DC_EVIDENCE, rows=[];
+  const record=label=>{rows.push({label,pass:true});fs.writeFileSync(path.join(evidence,'cpv2-02e-permission-results.json'),JSON.stringify(rows));console.log('CPV2_02E_R3_CASE '+label);};
+  const oracle=()=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
+    'import json,hashlib',
+    'from sqlalchemy import select',
+    'from backend import database,models',
+    'from backend.models_media_core import ClinicalAsset',
+    'assert database.engine.dialect.driver=="pysqlcipher"',
+    'with database.SessionLocal() as db:',
+    ' out={}',
+    ' for model in (models.Patient,models.Appointment,ClinicalAsset):',
+    '  table=model.__table__',
+    '  data=[dict(row) for row in db.execute(select(table).order_by(*table.primary_key.columns)).mappings()]',
+    '  out[table.name]={"count":len(data),"sha256":hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()}',
+    ' print(json.dumps(out,sort_keys=True))'
+  ].join('\n')],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  const before=oracle();
+  const claim=await claimResponse.json();
+  assert.equal(claim.user_id,memberId);
+  assert(typeof claim.access_token==='string'&&typeof claim.refresh_token==='string');
+  const headers={Authorization:'Bearer '+claim.access_token};
+  const call=async(p,{status=200,method='GET',h=headers,body}={})=>{
+    const r=await fetch(api+p,{method,headers:body===undefined?h:{...h,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+    assert.equal(r.status,status,p+' '+method);return r;
+  };
+  const photo=id=>'/api/mobile/patients/'+id+'/photo';
+  const rights=state=>page.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:30000});
+  const nav=shell.locator('[data-mobile-nav-item="patients"]');
+  await rights('ready');
+  assert(await nav.isDisabled());
+  await call('/api/mobile/capabilities');
+  record('original paired restricted session valid with patient rights denied');
+  // Preserve all claims except timestamps; use the actual JOSE verifier in the running backend.
+  // JWT strings are passed via stdin, never CLI arguments, logs, files or evidence.
+  const expired=JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
+    'import os,sys,json,time',
+    'from jose import jwt',
+    'from backend.security import SECRET_KEY,ALGORITHM',
+    'assert os.environ["GITHUB_ACTIONS"]=="true" and os.environ["ENVIRONMENT"]=="e2e_install_rehearsal" and os.environ["DIGITALCROWN_ISOLATED_RUNTIME"]=="true"',
+    'data=json.load(sys.stdin)',
+    'result={}',
+    'for kind,token in data.items():',
+    ' p=jwt.decode(token,SECRET_KEY,algorithms=[ALGORITHM])',
+    ' assert p["type"]==kind',
+    ' p["iat"]=int(time.time())-3600',
+    ' p["exp"]=int(time.time())-120',
+    ' result[kind]=jwt.encode(p,SECRET_KEY,algorithm=ALGORITHM)',
+    'print(json.dumps(result))'
+  ].join('\n')],{input:JSON.stringify({mobile:claim.access_token,mobile_refresh:claim.refresh_token}),encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  await call('/api/mobile/capabilities',{h:{Authorization:'Bearer '+expired.mobile},status:401});
+  record('actual backend rejects correctly signed expired access JWT');
+  await call('/api/mobile/refresh-token',{h:{},method:'POST',body:{refresh_token:expired.mobile_refresh},status:401});
+  record('actual backend rejects correctly signed expired refresh JWT');
+  await call('/api/mobile/capabilities');
+  record('valid paired access still accepted after expired-token negatives');
+  const team='/api/team/'+memberId;
+  const grant={agenda:true,patients:true}, deny={agenda:true,patients:false};
+  const audit=()=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
+    'import sys,json',
+    'from backend import database,models',
+    'assert database.engine.dialect.driver=="pysqlcipher"',
+    'with database.SessionLocal() as db:',
+    ' u=db.get(models.User,int(sys.argv[1]))',
+    ' a=db.query(models.AuditLog).filter_by(action="TEAM_PERMISSIONS_UPDATED",resource_type="User",resource_id=str(u.id),employer_id=u.employer_id,user_id=u.employer_id).count()',
+    ' print(json.dumps({"patients":u.permissions.get("patients"),"agenda":u.permissions.get("agenda"),"audit":a}))'
+  ].join('\n'),String(memberId)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  const auditBefore=audit();
+  assert.equal(auditBefore.patients,false);assert.equal(auditBefore.agenda,true);
+  await call(team,{h:foreignOwner,method:'PUT',body:{permissions:grant},status:404});
+  assert.deepEqual(audit(),auditBefore);
+  record('foreign cabinet cannot grant rights on this practitioner account');
+  let granted=false;
+  try {
+    const response=await call(team,{h:owner,method:'PUT',body:{permissions:grant}});
+    granted=true;
+    assert.equal((await response.json()).permissions.patients,true);
+    const auditGrant=audit();
+    assert.equal(auditGrant.patients,true);assert.equal(auditGrant.audit,auditBefore.audit+1);
+    record('canonical owner team API grants permission and persists audited change');
+    const own=await call(photo(ownPatientId));
+    assert.equal(own.headers.get('content-type'),'image/jpeg');
+    assert((own.headers.get('cache-control')||'').includes('no-store'));
+    const bytes=Buffer.from(await own.arrayBuffer());assert(bytes[0]===255&&bytes[1]===216);
+    const cross=await call(photo(foreignPatientId),{status:403});
+    assert((cross.headers.get('content-type')||'').includes('application/json'));
+    record('same bearer allows own-cabinet photo but denies other cabinet');
+    await page.reload({waitUntil:'domcontentloaded'});
+    await shell.waitFor({timeout:45000});await rights('ready');
+    await page.waitForFunction(()=>{const n=document.querySelector('[data-mobile-nav-item="patients"]');return n instanceof HTMLButtonElement&&!n.disabled;},{},{timeout:30000});
+    record('same browser session revalidates granted patient navigation on reload');
+    await shot(page,'cpv2-02e-permission-granted');
+    await context.setOffline(true);
+    await page.waitForFunction(()=>navigator.onLine===false,{},{timeout:10000});await rights('unavailable');
+    assert(await nav.isDisabled());
+    record('offline browser hides granted navigation before remote permission change');
+    const revoked=await call(team,{h:owner,method:'PUT',body:{permissions:deny}});
+    granted=false;
+    assert.equal((await revoked.json()).permissions.patients,false);
+    const auditRevoke=audit();
+    assert.equal(auditRevoke.patients,false);assert.equal(auditRevoke.audit,auditBefore.audit+2);
+    record('owner revokes permission while Pocket offline and DB audit persists');
+    const forbidden=await call(photo(ownPatientId),{status:403});
+    assert((forbidden.headers.get('content-type')||'').includes('application/json'));
+    assert(!(await forbidden.text()).includes('image/jpeg'));
+    await call('/api/mobile/capabilities');
+    record('same nonrevoked bearer now denied patient photo but still has live session');
+    await context.setOffline(false);
+    await page.waitForFunction(()=>navigator.onLine===true,{},{timeout:10000});await rights('ready');
+    await page.goto(new URL('/mobile/dashboard?tab=patients',page.url()).href,{waitUntil:'domcontentloaded'});
+    await shell.waitFor({timeout:45000});await rights('ready');
+    assert(await nav.isDisabled());
+    assert.equal(await page.locator('[data-mobile-patient-search],[data-mobile-patient-cockpit],[data-patient-avatar]').count(),0);
+    await shot(page,'cpv2-02e-permission-revoked');
+    record('reconnection and direct patient navigation fail closed after grant withdrawal');
+    assert.deepEqual(oracle(),before);
+    assert.equal(audit().patients,false);
+    record('clinical table fingerprints unchanged and restricted permission restored');
+  } finally {
+    await context.setOffline(false);
+    if(granted)await call(team,{h:owner,method:'PUT',body:{permissions:deny}});
+  }
+}
