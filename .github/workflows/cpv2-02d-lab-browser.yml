@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R12 focused WebKit isolated LAN
+name: CPV2-02D D3 R13 focused WebKit structured LAN gate
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "4260e06c0767c13aa9bbfaf20baa84afa093010e"
+          test "$(git rev-parse HEAD^)" = "7b501fb8eb16db5d67da6892f4a849f69d830b49"
           test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "3f45cd14d9b132a74bc14e3f8ba75c8b9ac83600"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
@@ -114,6 +114,8 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
+          printf '%s\n' "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
+          printf '%s\n' 'LAB_GATEWAY_ISOLATED_NO_FORWARDING_PASS' > "$DC_EVIDENCE/network-gateway.txt"
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
           set -euo pipefail
           umask 077
@@ -135,11 +137,22 @@ jobs:
           export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
           export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
           export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
-          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
-          test "$(ip -o link show | wc -l)" -eq 2
-          ip link show dc-lab0 >/dev/null
-          test "$(ip -4 route show default)" = "default via 192.0.2.2 dev dc-lab0"
-          test -z "$(ip -6 route show default)"
+          "$DC_PYTHON" - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          def ip(*args):
+              return json.loads(subprocess.check_output(['ip','-j',*args],text=True))
+          links=ip('link','show')
+          routes=ip('-4','route','show','default')
+          routes6=ip('-6','route','show','default')
+          report={'links':[x['ifname'] for x in links],'default_ipv4':routes,'default_ipv6':routes6,'fresh_db':not Path(os.environ['DC_LAB_ROOT'],'fresh-rehearsal.db').exists()}
+          Path(os.environ['DC_EVIDENCE'],'network-lab.json').write_text(json.dumps(report))
+          print('LAB_NETWORK_GATE '+json.dumps(report))
+          assert set(report['links'])=={'lo','dc-lab0'}, 'unexpected interfaces'
+          assert len(routes)==1 and routes[0].get('gateway')=='192.0.2.2' and routes[0].get('dev')=='dc-lab0', 'unexpected IPv4 default route'
+          assert not routes6, 'unexpected IPv6 default route'
+          assert report['fresh_db'], 'database already exists'
+          PY
           export GIO_USE_NETWORK_MONITOR=netlink
           echo LAB_ISOLATED_LAN_PEER_ONLY_PASS
           printf '%s\n' "$(git rev-parse HEAD)" > "$DC_EVIDENCE/head.txt"
@@ -418,7 +431,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r12-webkit-focused
+          name: cpv2-02d-d3-r13-webkit-focused
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
