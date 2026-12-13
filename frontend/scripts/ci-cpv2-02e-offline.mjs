@@ -274,6 +274,51 @@ export async function qualifyPocketPermissions({page,context,shell,claimResponse
     const cross=await call(photo(foreignPatientId),{status:403});
     assert((cross.headers.get('content-type')||'').includes('application/json'));
     record('same bearer allows own-cabinet photo but denies other cabinet');
+    // Independent decryption of actual synthetic API responses; no key or
+    // plaintext is written to evidence. The live backend performs authorization.
+    const decrypt=async response=>{
+      const encrypted=await response.json();
+      assert(typeof encrypted.payload==='string'&&encrypted.payload.length>40);
+      return JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',
+        'import sys,json; from backend.services.zka_crypto import decrypt_payload; print(json.dumps(decrypt_payload(json.load(sys.stdin)["payload"])))'
+      ],{input:JSON.stringify(encrypted),encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+    };
+    const tenantPatients=JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
+      'import sys,json',
+      'from backend import database,models',
+      'with database.SessionLocal() as db:',
+      ' u=db.get(models.User,int(sys.argv[1]))',
+      ' p=db.query(models.Patient.id).filter(models.Patient.employer_id==u.employer_id,models.Patient.deleted_at.is_(None)).all()',
+      ' print(json.dumps(sorted(x[0] for x in p)))'
+    ].join('\n'),String(memberId)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+    const list=await decrypt(await call('/api/mobile/patients'));
+    assert.deepEqual(list.data.map(p=>p.id).sort((a,b)=>a-b),tenantPatients);
+    assert(tenantPatients.includes(ownPatientId)&&!tenantPatients.includes(foreignPatientId));
+    record('patient list matches independent cabinet scope exactly');
+    const search=await decrypt(await call('/api/mobile/patient-cockpit/search?q=Fixture'));
+    assert(search.patients.some(p=>p.id===ownPatientId));
+    assert(search.patients.every(p=>tenantPatients.includes(p.id)));
+    record('cockpit search returns only authorized cabinet patients');
+    const cockpit='/api/mobile/patient-cockpit/';
+    const ownCockpit=await decrypt(await call(cockpit+ownPatientId));
+    assert.equal(ownCockpit.patient.id,ownPatientId);
+    assert.equal(ownCockpit.clinical_context,null);
+    assert.equal(ownCockpit.finance,null);
+    assert.equal(ownCockpit.patient.medical_alert_summary,null);
+    record('practitioner account with patient-only grant receives no clinical or finance context');
+    const resources=await decrypt(await call(cockpit+ownPatientId+'/resources'));
+    assert.deepEqual(resources,{documents:[],panoramics:[]});
+    record('restricted account cannot access clinical resources even for own cabinet');
+    for(const suffix of ['', '/resources']){
+      const alien=await call(cockpit+foreignPatientId+suffix,{status:404});
+      const absent=await call(cockpit+'2147483647'+suffix,{status:404});
+      assert.deepEqual(await alien.json(),await absent.json());
+    }
+    record('foreign and nonexistent cockpit and resources indistinguishable 404');
+    for(const endpoint of [cockpit+ownPatientId+'/context',cockpit+foreignPatientId+'/context']){
+      await call(endpoint,{method:'POST',body:{resource_type:'patient'},status:403});
+    }
+    record('clinical context creation denied for both own and foreign patient');
     await page.reload({waitUntil:'domcontentloaded'});
     await shell.waitFor({timeout:45000});await rights('ready');
     await page.waitForFunction(()=>{const n=document.querySelector('[data-mobile-nav-item="patients"]');return n instanceof HTMLButtonElement&&!n.disabled;},{},{timeout:30000});
@@ -294,6 +339,17 @@ export async function qualifyPocketPermissions({page,context,shell,claimResponse
     assert(!(await forbidden.text()).includes('image/jpeg'));
     await call('/api/mobile/capabilities');
     record('same nonrevoked bearer now denied patient photo but still has live session');
+    for(const endpoint of ['/api/mobile/patients','/api/mobile/patient-cockpit/search?q=Fixture','/api/mobile/patient-cockpit/'+ownPatientId,'/api/mobile/patient-cockpit/'+ownPatientId+'/resources']){
+      const refused=await call(endpoint,{status:403});
+      const data=await refused.json();
+      assert.equal(Object.hasOwn(data,'payload'),false);
+    }
+    record('revoked patient permission blocks list search cockpit and resources without encrypted payload');
+    for(const endpoint of ['/api/mobile/patients','/api/mobile/patient-cockpit/'+ownPatientId]){
+      const unauth=await call(endpoint,{h:{Authorization:'Bearer invalid-synthetic-token'},status:401});
+      assert.equal(Object.hasOwn(await unauth.json(),'payload'),false);
+    }
+    record('invalid bearer denied before patient content serialization');
     await context.setOffline(false);
     await page.waitForFunction(()=>navigator.onLine===true,{},{timeout:10000});await rights('ready');
     await page.goto(new URL('/mobile/dashboard?tab=patients',page.url()).href,{waitUntil:'domcontentloaded'});
