@@ -6,6 +6,8 @@ import {execFileSync} from 'node:child_process';
 // Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
 export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
  const results=[];
+ let phase='fixture';
+ const enter=next=>{phase=next;console.log('CPV2_02D_PHASE '+next)};
  const evidence=process.env.DC_EVIDENCE;
  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&evidence);
  const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_UI_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
@@ -51,11 +53,26 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
  const watch=r=>{if(/^\/api\/mobile\/lab-jobs(?:\/|$)/.test(new URL(r.url()).pathname)&&!['GET','OPTIONS','HEAD'].includes(r.method()))mutations.push(r.method())};
  pocket.on('request',watch);
  try {
+  enter('foreground-more');
   await pocket.bringToFront();
-  await pocket.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
-  await shell.locator('[data-mobile-nav-item="more"]').click({timeout:30000});
+  const more=shell.locator('[data-mobile-nav-item="more"]');
+  await more.scrollIntoViewIfNeeded();
+  // Wait for actual hit testing, including transient overlays and nav scroll.
+  // No forced clicks, hidden overlays or mocked navigation.
+  await pocket.waitForFunction(()=>{
+   const shell=document.querySelector('[data-dc-mobile-shell]');
+   const button=shell?.querySelector('[data-mobile-nav-item="more"]');
+   if(document.visibilityState!=='visible'||!document.hasFocus()||shell?.getAttribute('data-pocket-read-status')!=='ready'||!(button instanceof HTMLButtonElement)||button.disabled)return false;
+   const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+   return !!hit&&button.contains(hit)&&r.width>=44&&r.height>=44;
+  },{},{timeout:30000});
+  enter('click-more');
+  await more.click({timeout:15000});
+  enter('menu-lab');
   const nav=pocket.locator('[data-mobile-more-item="lab"]');
   await nav.waitFor({state:'visible',timeout:15000});
+  await nav.scrollIntoViewIfNeeded();
+  enter('lab-get');
   const reply=pocket.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/lab-jobs'&&r.request().method()==='GET',{timeout:30000});
   await nav.click({timeout:15000});
   const res=await reply;
@@ -65,12 +82,14 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
   record('no-store response',(await res.headerValue('cache-control'))==='no-store');
   const view=pocket.locator('[data-mobile-lab]');
   const card=view.locator('article').filter({hasText:'CPV2 D SYNTH LOCAL'});
+  enter('render-card');
   await card.waitFor({state:'visible',timeout:30000});
   record('patient bound to canonical command',(await card.locator('[data-lab-patient]').innerText())===fixture.local.patient_name);
   record('practitioner bound to canonical act',(await card.locator('[data-lab-practitioner]').innerText())==='Praticien : '+fixture.local.practitioner_name);
   record('foreign order absent',await view.getByText('CPV2 D SYNTH FOREIGN',{exact:false}).count()===0);
   record('draft status before clipboard',await card.getByText('Brouillon',{exact:true}).isVisible());
   for(const width of [390,430,768,1280]){
+   enter('viewport-'+width);
    await pocket.setViewportSize({width,height:844});
    await card.scrollIntoViewIfNeeded();
    const layout=await card.evaluate(el=>{
@@ -81,6 +100,7 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
    await shot(pocket,'cpv2-02d-lab-after-'+width);
   }
   await pocket.setViewportSize({width:390,height:844});
+  enter('clipboard');
   await pocket.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(pocket.url()).origin});
   await card.getByRole('button',{name:'Copier le brouillon',exact:true}).click();
   await pocket.waitForFunction(async id=>{try{return (await navigator.clipboard.readText()).includes('Patient: P'+id+'\n')}catch{return false}},fixture.local.patient_id,{timeout:10000});
@@ -89,6 +109,21 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
   record('draft not marked sent',await card.getByText('Brouillon',{exact:true}).isVisible());
   record('no lab write or clinical DB delta',mutations.length===0&&JSON.stringify(snapshot())===JSON.stringify(before));
   await shot(pocket,'cpv2-02d-lab-after-draft');
+ }catch(error){
+  const state=await pocket.evaluate(()=>{
+   const summarize=selector=>{
+    const el=document.querySelector(selector);
+    if(!el)return {present:false};
+    const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+    return {present:true,hit:!!hit&&el.contains(hit),width:r.width,height:r.height,expanded:el.getAttribute('aria-expanded')};
+   };
+   return {more:summarize('[data-mobile-nav-item="more"]'),menu:summarize('[data-mobile-more-menu]'),lab:summarize('[data-mobile-more-item="lab"]'),view:!!document.querySelector('[data-mobile-lab]'),online:navigator.onLine,visibility:document.visibilityState,focus:document.hasFocus(),rights:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')??null};
+  }).catch(()=>null);
+  const diagnostic={phase,errorType:error?.name??'Error',state};
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-ui-diagnostic.json'),JSON.stringify(diagnostic,null,2));
+  console.log('CPV2_02D_DIAGNOSTIC '+JSON.stringify(diagnostic));
+  await shot(pocket,'cpv2-02d-lab-failure').catch(()=>{});
+  throw error;
  }finally{
   pocket.off('request',watch);
   await pocket.setViewportSize({width:390,height:844});
