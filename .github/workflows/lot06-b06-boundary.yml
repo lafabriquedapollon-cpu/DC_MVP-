@@ -50,7 +50,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python scripts/ci_lot07_j3_convergence.py
           test "$(git rev-parse 8138ab060596459e28e1397e5011427e0c4fdb6f^1)" = d7df8c00f90da1c4b81897e56d4c19131d515b4f
-          test "$(git rev-parse 8138ab060596459e28e1397e5011427e0c4fdb6f^2)" = 139f8ff4638007b68ed3d37dcfe04f5a875b05c7
+          test "$(git rev-parse 8138ab060596459e28e1397e5011427e0c4fdb6f^2)" = 87e9167c3f6e670425df613d2905aa6e70a12e9c
+          git merge-base --is-ancestor 139f8ff4638007b68ed3d37dcfe04f5a875b05c7 87e9167c3f6e670425df613d2905aa6e70a12e9c
           git merge-base --is-ancestor d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD
           git merge-base --is-ancestor 139f8ff4638007b68ed3d37dcfe04f5a875b05c7 HEAD
           test "$(git diff --no-renames --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f 8138ab060596459e28e1397e5011427e0c4fdb6f | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py backend/routers/patients.py backend/services/clinical_asset_service.py backend/services/g4_profile_runtime.py scripts/ci_lot06_g4_runtime.py frontend/scripts/ci-lot06-g4-profile.mjs backend/routers/imaging_acquisition_review_rebuild.py backend/services/imaging_acquisition_review_rebuild.py frontend/scripts/build-guard.mjs frontend/src/features/patients/PatientDetailsInner.tsx frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx backend/services/g4_profile_rehearsal_scope.py frontend/scripts/ci-r02-vault.mjs frontend/src/App.tsx frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx | sort)"
@@ -99,6 +100,10 @@ jobs:
   native-authority:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -110,6 +115,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Verify original font assets and checkout line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git config --get core.autocrlf)" = false
+          git ls-files --eol frontend/src/index.css frontend/public/fonts
+          node frontend/scripts/verify-ui-fonts.mjs
       - name: Pinned native fixture dependencies (isolated virtualenv)
         run: |
           $venv = Join-Path $env:RUNNER_TEMP ('dc-b06-python-' + [guid]::NewGuid().ToString('N'))
