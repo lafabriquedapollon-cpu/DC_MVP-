@@ -1,10 +1,12 @@
-name: CPV2-02D D4 R19 API and SQLCipher safety
+name: CPV2-02D D4 R20 postmerge exact main API SQLCipher
 on:
   push:
-    branches: [qualification/cpv2-02d-d4-20261213]
+    branches: [qualification/cpv2-02d-postmerge-20261213]
     paths: ['.github/workflows/cpv2-02d-lab-baseline.yml']
 permissions:
   contents: read
+env:
+  DC_TESTED_SHA: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
 jobs:
   audit:
     runs-on: ubuntu-24.04
@@ -16,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -25,7 +28,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$DC_TESTED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "c1b36da1209212d3ac21feeb409315a3303333ed"
           test "$(git rev-parse HEAD^)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           test "$(git diff --name-only 8138ab060596459e28e1397e5011427e0c4fdb6f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' 'backend/routers/mobile.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' '.github/workflows/cpv2-02d-lab-browser.yml' 'frontend/scripts/ci-cpv2-02d-lab.mjs' | sort)"
           test "$(git rev-parse HEAD:lab/cb06_mobile_http.py)" = "00b24ee721fa1cdd005f189f2e054ec260cd71ec"
@@ -209,7 +213,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: cpv2-02d-baseline-${{ matrix.db }}
+          name: cpv2-02d-postmerge-${{ matrix.db }}
           path: ${{ runner.temp }}/cpv2-02d-baseline.json
           if-no-files-found: error
   frontend-typecheck:
@@ -218,6 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -226,6 +231,7 @@ jobs:
         working-directory: frontend
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$DC_TESTED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "c1b36da1209212d3ac21feeb409315a3303333ed"
           npm ci --ignore-scripts --no-audit --no-fund
           ./node_modules/.bin/tsc -b --pretty false

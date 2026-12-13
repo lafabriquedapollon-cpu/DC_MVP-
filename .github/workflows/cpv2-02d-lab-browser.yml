@@ -1,16 +1,18 @@
-name: CPV2-02D D3 D4 R19 exact HEAD convergence
+name: CPV2-02D D4 R20 postmerge exact main browser
 on:
   push:
-    branches: [qualification/cpv2-02d-d4-20261213]
+    branches: [qualification/cpv2-02d-postmerge-20261213]
     paths: ['.github/workflows/cpv2-02d-lab-browser.yml']
 permissions:
   contents: read
+env:
+  DC_TESTED_SHA: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
 concurrency:
-  group: cpv2-02d-d4-browser
+  group: cpv2-02d-d4-postmerge-browser
   cancel-in-progress: false
 jobs:
   full-regression:
-    name: D4 R19 full regression 403 (isolated LAB)
+    name: D4 R20 full regression 403 (isolated LAB)
     strategy:
       fail-fast: false
       matrix:
@@ -21,13 +23,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
           persist-credentials: false
           fetch-depth: 0
       - name: Verify exact D candidate scope
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$DC_TESTED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "c1b36da1209212d3ac21feeb409315a3303333ed"
           test "$(git rev-parse HEAD^)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "ded097e00842a4cf05419486ba83a774d2d5da96"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "b3bbf1382e54ed4d0d6124d99dbaa622932871d0"
@@ -148,7 +152,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          printf '%s\n' "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
+          printf '%s\n' "$DC_TESTED_SHA" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' 'LAB_GATEWAY_ISOLATED_NO_FORWARDING_PASS' > "$DC_EVIDENCE/network-gateway.txt"
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
           set -euo pipefail
@@ -507,7 +511,7 @@ jobs:
           expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
                       'lot02-restart-after-results.json': 6}
-          assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
+          assert (root/'head.txt').read_text().strip() == os.environ['DC_TESTED_SHA']
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
@@ -542,12 +546,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-d4-r19-full
+          name: cpv2-02d-d3-d4-r20-full
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
   native-zoom:
-    name: D4 R19 native zoom 13 (independent LAB)
+    name: D4 R20 native zoom 13 (independent LAB)
     strategy:
       fail-fast: false
       matrix:
@@ -558,13 +562,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '991b6c1fed011f2f910798723c4b4e9c7c3fd314'
           persist-credentials: false
           fetch-depth: 0
       - name: Verify exact D candidate scope
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$DC_TESTED_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "c1b36da1209212d3ac21feeb409315a3303333ed"
           test "$(git rev-parse HEAD^)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "ded097e00842a4cf05419486ba83a774d2d5da96"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "b3bbf1382e54ed4d0d6124d99dbaa622932871d0"
@@ -678,7 +684,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          printf '%s\n' "$GITHUB_SHA" > "$DC_EVIDENCE/head.txt"
+          printf '%s\n' "$DC_TESTED_SHA" > "$DC_EVIDENCE/head.txt"
           printf '%s\n' 'LAB_GATEWAY_ISOLATED_NO_FORWARDING_PASS' > "$DC_EVIDENCE/network-gateway.txt"
           sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
           set -euo pipefail
@@ -978,7 +984,7 @@ jobs:
           import json, os
           from pathlib import Path
           root = Path(os.environ['DC_EVIDENCE'])
-          assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
+          assert (root/'head.txt').read_text().strip() == os.environ['DC_TESTED_SHA']
           prefix=json.loads((root/'lot02-photo-results.json').read_text())
           assert len(prefix)>=35 and all(r['pass'] is True for r in prefix)
           print('CPV2_02D_TARGETED_PREREQUISITE_PASS; FULL_315_AND_WEBKIT_NOT_RUN')
@@ -1016,7 +1022,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-d4-r19-native
+          name: cpv2-02d-d3-d4-r20-native
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
