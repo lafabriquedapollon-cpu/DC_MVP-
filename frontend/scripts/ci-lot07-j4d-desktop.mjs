@@ -113,17 +113,48 @@ try {
   await page.locator('[data-ortho-workspace-title]').waitFor({timeout:45000});
   console.log('J4D_BROWSER_WORKSPACE_PASS');
   for (const c of cases) {
-    stage='study_'+c.variant;
+    stage='history-open_'+c.variant;
     const dto=JSON.parse(fs.readFileSync(path.join(root,'api-'+c.study+'.json'),'utf8'));
+    const detailPath='/api/ia/analyses/'+c.study;
+    const endpoint=detailPath+'/dev-candidate-v2';
+    let candidateResponse;
+    const observe=r=>{
+      if(r.request().method()!=='GET') return;
+      const pathname=new URL(r.url()).pathname;
+      const kinds=new Map([
+        ['/api/ia/patients/'+c.patient+'/cephalo-analyses','history'],
+        ['/api/ia/patients/'+c.patient+'/cephalo-trash','trash'],
+        [detailPath,'detail'],[endpoint,'candidate']]);
+      if(kinds.has(pathname)) console.log('J4D_BROWSER_STUDY_HTTP',c.variant,kinds.get(pathname),r.status());
+      if(pathname===endpoint&&r.status()===200) candidateResponse=r;
+    };
+    page.on('response',observe);
     await page.getByRole('button',{name:'Historique',exact:true}).click();
+    stage='history-row_'+c.variant;
     const study=page.locator('[data-cephalo-history-analysis-id="'+c.study+'"]');
     await study.waitFor({timeout:30000});
-    const endpoint='/api/ia/analyses/'+c.study+'/dev-candidate-v2';
-    const response=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.status()===200,{timeout:30000});
-    await study.click();
-    assert.deepEqual(await (await response).json(),dto);
+    console.log('J4D_BROWSER_HISTORY_ROW_PASS',c.variant);
+    stage='study-detail_'+c.variant;
+    const [detail]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===detailPath&&r.request().method()==='GET',{timeout:30000}),
+      study.click()
+    ]);
+    assert.equal(detail.status(),200);
+    const loaded=await detail.json();
+    assert.equal(loaded.id,c.study);
+    assert.equal(loaded.angles_data?._evidence_graph_v1?.schema_version,'CEPHALO_EVIDENCE_V1');
+    assert.equal(loaded.angles_data?._evidence_graph_v1?.revision,c.revision);
+    stage='study-selected_'+c.variant;
+    await page.locator('[data-cephalo-selected-analysis-id="'+c.study+'"]').waitFor({timeout:30000});
+    console.log('J4D_BROWSER_STUDY_SELECTED_PASS',c.variant);
+    stage='candidate-panel_'+c.variant;
     const panel=page.locator('[data-lot07-dev-candidate]');
+    await panel.waitFor({timeout:30000});
+    stage='candidate-render_'+c.variant;
     await panel.locator('[data-lot07-variant="'+c.variant+'"]').waitFor({timeout:30000});
+    assert(candidateResponse);
+    assert.deepEqual(await candidateResponse.json(),dto);
+    page.off('response',observe);
     const values=await panel.locator('[data-lot07-v2-row]').evaluateAll(rows=>rows.map(e=>({
       method:e.getAttribute('data-lot07-v2-row'),display:e.querySelector('[data-lot07-v2-value]')?.textContent})));
     assert.deepEqual(values,dto.rows.map(r=>({method:r.candidate_method_id,display:r.display})));
