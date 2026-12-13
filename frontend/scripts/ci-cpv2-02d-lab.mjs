@@ -489,3 +489,105 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-results.json'),JSON.stringify(results,null,2));
  }
 }
+
+// Native browser tab zoom, not CSS zoom, CDP pageScaleFactor or device emulation.
+// Runs a new, independently paired actual Pocket in an isolated Chromium profile.
+export async function qualifyPocketLabNativeZoom({c,C,shot}){
+ const evidence=process.env.DC_EVIDENCE,lab=process.env.DC_LAB_ROOT;
+ assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DISPLAY);
+ const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+ assert.equal(req('playwright-core/package.json').version,'1.61.0');
+ const {chromium}=req('playwright-core');
+ const origin='https://digitalcrown.local:8005';
+ const extension=path.join(lab,'lab-native-zoom-extension');
+ fs.mkdirSync(extension,{mode:0o700});
+ fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Local Pocket native zoom probe',version:'1.0',permissions:['tabs'],host_permissions:[origin+'/*'],background:{service_worker:'worker.js'}}));
+ fs.writeFileSync(path.join(extension,'worker.js'),'chrome.runtime.onInstalled.addListener(()=>{});');
+ const results=[],writes=[],measurements=[];
+ const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_NATIVE_ZOOM_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
+ let ctx,page,phase='launch';
+ try{
+  ctx=await chromium.launchPersistentContext(path.join(lab,'lab-native-zoom-profile'),{headless:false,viewport:null,args:[
+   '--disable-extensions-except='+extension,'--load-extension='+extension,'--window-size=1280,900','--force-device-scale-factor=1',
+   '--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server',
+   '--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+   '--ignore-certificate-errors-spki-list='+process.env.DC_TLS_SPKI
+  ]});
+  await ctx.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:20000});
+  page=ctx.pages()[0]||await ctx.newPage();
+  page.on('request',r=>{if(/^\/api\/mobile\/lab-jobs(?:\/|$)/.test(new URL(r.url()).pathname)&&!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.method())});
+  phase='pairing';
+  const issue=await fetch('http://127.0.0.1:8008/api/mobile/bridge-pairing',{method:'POST',headers:{...C,'Content-Type':'application/json'},body:JSON.stringify({target_user_id:c.employer_id,destination:'agenda'}),signal:AbortSignal.timeout(20000)});
+  assert.equal(issue.status,200);
+  const issued=await issue.json();assert.equal(issued.contains_patient_data,false);
+  await page.goto(origin+'/mobile/onboarding');
+  const code=page.getByLabel("Code d'appairage à 6 chiffres");
+  await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  const [claim]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000}),page.getByRole('button',{name:"Valider le code d'appairage"}).click({timeout:15000})]);
+  record('native zoom real independent ECDH claim',claim.status()===200);
+  const shell=page.locator('[data-dc-mobile-shell]');
+  await page.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready'&&window.isSecureContext,{},{timeout:45000});
+  record('native zoom secure paired rights',true);
+  await page.bringToFront();
+  await shell.locator('[data-mobile-nav-item="more"]').click({timeout:15000});
+  const [res]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/lab-jobs'&&r.request().method()==='GET',{timeout:30000}),page.locator('[data-mobile-more-item="lab"]').click({timeout:15000})]);
+  const body=await res.json();
+  record('native zoom real encrypted Labo GET',res.status()===200&&Object.keys(body).length===1&&typeof body.payload==='string'&&(await res.headerValue('cache-control'))==='no-store');
+  const view=page.locator('[data-mobile-lab]'),card=view.locator('article').filter({hasText:'CPV2 D SYNTH LOCAL'}),second=view.locator('article').filter({hasText:'CPV2 D SYNTH SECOND'});
+  await card.waitFor({timeout:30000});await second.waitFor({timeout:30000});
+  const patient=view.getByRole('combobox',{name:'Filtrer par patient'}),practitioner=view.getByRole('combobox',{name:'Filtrer par praticien'}),cta=card.getByRole('button',{name:'Copier le brouillon',exact:true});
+  const zoom=factor=>worker.evaluate(async ({origin,factor})=>{
+   const tabs=(await chrome.tabs.query({})).filter(t=>t.url&&new URL(t.url).origin===origin);
+   if(tabs.length!==1||tabs[0].id===undefined)throw Error('exact LAB tab missing');
+   if(factor!==null)await chrome.tabs.setZoom(tabs[0].id,factor);
+   return chrome.tabs.getZoom(tabs[0].id);
+  },{origin,factor});
+  const measure=()=>page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+  phase='native-baseline';
+  assert.equal(await zoom(1),1);await page.waitForFunction(()=>Math.abs(devicePixelRatio-1)<.01);
+  const before=await measure();measurements.push({zoom:1,...before});
+  record('native 100 percent readback and desktop viewport',await zoom(null)===1&&before.width>=1000&&before.width<=1600&&before.scroll<=before.client+1);
+  await shot(page,'cpv2-02d-native100');
+  phase='native-200';
+  assert.equal(await zoom(2),2);
+  await page.waitForFunction(w=>Math.abs(devicePixelRatio-2)<.01&&innerWidth<=w/1.85&&innerWidth>=w/2.15,before.width,{timeout:15000});
+  const after=await measure();measurements.push({zoom:2,...after});
+  record('native 200 percent readback DPR and CSS viewport halved',await zoom(null)===2&&before.width/after.width>=1.85&&before.width/after.width<=2.15&&after.dpr/before.dpr>=1.99&&after.dpr/before.dpr<=2.01);
+  const reachable=async control=>{
+   await control.click({trial:true,timeout:10000});
+   return control.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!hit&&el.contains(hit)&&r.width>=44&&r.height>=44});
+  };
+  const layout=()=>view.evaluate(root=>{const r=root.getBoundingClientRect();return r.width>0&&r.width<=721&&root.scrollWidth<=root.clientWidth+1&&document.documentElement.scrollWidth<=document.documentElement.clientWidth+1});
+  for(const theme of ['default','dark']){
+   phase='native-'+theme;
+   await page.evaluate(t=>{if(t==='default')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',t)},theme);
+   record('native 200 '+theme+' reflow and filter controls reachable',await zoom(null)===2&&await layout()&&await reachable(patient)&&await reachable(practitioner));
+   await shot(page,'cpv2-02d-native200-'+theme+'-filters');
+   record('native 200 '+theme+' draft action reachable',await reachable(cta)&&await zoom(null)===2);
+   await shot(page,'cpv2-02d-native200-'+theme+'-draft');
+  }
+  phase='native-filter';
+  await patient.scrollIntoViewIfNeeded();
+  await patient.focus();
+  await page.keyboard.press('Home');await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(()=>document.querySelector('[data-lab-filters] select')?.value!=='');
+  record('native 200 keyboard patient filter retains one authorized job',await view.locator('article').count()===1&&await zoom(null)===2);
+  await patient.selectOption('');
+  record('native 200 filter reset restores both jobs',await card.isVisible()&&await second.isVisible());
+  phase='restore';
+  assert.equal(await zoom(1),1);
+  await page.waitForFunction(w=>Math.abs(devicePixelRatio-1)<.01&&Math.abs(innerWidth-w)<=2,before.width,{timeout:15000});
+  const restored=await measure();measurements.push({zoom:1,...restored});
+  record('native zoom restored to original viewport',await zoom(null)===1&&Math.abs(restored.width-before.width)<=2);
+  record('native zoom no Labo write or foreign command',writes.length===0&&await view.getByText('CPV2 D SYNTH FOREIGN',{exact:false}).count()===0);
+ }catch(error){
+  console.log('CPV2_02D_NATIVE_ZOOM_FAILURE '+JSON.stringify({phase,errorType:error?.name??'Error',measurements}));
+  if(page)await shot(page,'cpv2-02d-native-failure').catch(()=>{});
+  throw error;
+ }finally{
+  if(ctx)await ctx.close().catch(()=>{});
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-native-zoom-results.json'),JSON.stringify(results,null,2));
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-native-zoom-measurements.json'),JSON.stringify(measurements,null,2));
+ }
+}
