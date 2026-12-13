@@ -115,14 +115,21 @@ export async function qualifyPocketSession({pocket,pocketContext,shell,dateKey,c
   assert(Number.isFinite(payload.exp)&&payload.device_id===claim.device_id);
   assert(payload.exp*1000>Date.now()+60000);
   record('real pairing and live authenticated snapshot established');
-  const rotations=[];
+  const rotations=[], snapshotResponses=[];
   const observe=r=>{if(pathIs(r,'/api/mobile/refresh-token')&&r.method()==='POST')rotations.push(1);};
+  // There may be another snapshot in flight from an earlier legitimate sync.
+  // Observe all successful snapshots, and require the actual rotated bearer
+  // rather than assuming the first response after a click belongs to it.
+  const observeSnapshot=r=>{
+    if(pathIs(r,'/api/mobile/snapshot')&&new URL(r.url()).searchParams.get('target_date')===dateKey&&r.status()===200)snapshotResponses.push(r);
+  };
   pocket.on('request',observe);
+  pocket.on('response',observeSnapshot);
   let rotated;
+  let rotationPhase='start-rotation';
   try {
     const rr=pocket.waitForResponse(r=>pathIs(r,'/api/mobile/refresh-token')&&r.request().method()==='POST',{timeout:30000});
     const started=pocket.waitForRequest(r=>pathIs(r,'/api/mobile/refresh-token')&&r.method()==='POST',{timeout:30000});
-    const updated=snapshot();
     await pocket.clock.setFixedTime(new Date(payload.exp*1000-30000));
     const clicked=refresh.click({timeout:30000});
     await started;
@@ -134,15 +141,31 @@ export async function qualifyPocketSession({pocket,pocketContext,shell,dateKey,c
     assert.equal(rotated.device_id===claim.device_id,true);
     assert.equal(rotated.access_token!==claim.access_token&&rotated.refresh_token!==claim.refresh_token,true);
     record('client near-expiry initiates real successful rotating refresh');
-    const updatedResponse=await updated;
-    assert.equal((await updatedResponse.request().headerValue('authorization'))===('Bearer '+rotated.access_token),true);
+    rotationPhase='await-rotated-snapshot';
+    const deadline=Date.now()+30000;
+    let matched=false;
+    while(!matched){
+      for(const candidate of snapshotResponses){
+        if((await candidate.request().headerValue('authorization'))===('Bearer '+rotated.access_token)){matched=true;break;}
+      }
+      if(matched)break;
+      assert(Date.now()<deadline,'no successful snapshot using rotated bearer');
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    rotationPhase='rights-revalidated';
     await rights('ready');
-    assert.equal(rotations.length,1);
+    assert.equal(rotations.length,1,'refresh must rotate exactly once');
     record('fresh browser snapshot uses rotated bearer with one refresh');
     assert.deepEqual(oracle(),before);
     record('no clinical table delta after refresh');
+  } catch(error) {
+    const diagnostic={phase:rotationPhase,errorType:error?.name||'Error',refreshRequests:rotations.length,snapshotResponses:snapshotResponses.length};
+    fs.writeFileSync(path.join(evidence,'cpv2-02e-session-diagnostic.json'),JSON.stringify(diagnostic));
+    console.log('CPV2_E7_SESSION_DIAGNOSTIC '+JSON.stringify(diagnostic));
+    throw error;
   } finally {
     pocket.off('request',observe);
+    pocket.off('response',observeSnapshot);
     await pocket.clock.setFixedTime(new Date());
   }
   const authorization={'Authorization':'Bearer '+rotated.access_token};

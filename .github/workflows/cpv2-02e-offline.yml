@@ -1,4 +1,4 @@
-name: CPV2-02E R7 - Patient cockpit isolation and fail-closed access
+name: CPV2-02E R7.1 - Rotation-correlated snapshot and patient isolation
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -467,7 +467,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r7-synthetic
+          name: cpv2-02e-r71-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
