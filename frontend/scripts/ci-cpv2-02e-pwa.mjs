@@ -44,7 +44,7 @@ const oracle=()=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
   ' print(json.dumps(out,sort_keys=True))'
 ].join('\n')],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
 const upstreamCalls=[];
-const proxy=https.createServer({key:fs.readFileSync(path.join(lab,'tls.key')),cert:fs.readFileSync(path.join(lab,'tls.crt'))},(incoming,out)=>{
+const proxy=https.createServer({key:fs.readFileSync(path.join(lab,'pwa-tls.key')),cert:fs.readFileSync(path.join(lab,'pwa-tls.crt'))},(incoming,out)=>{
   if(incoming.headers.host!=='digitalcrown.local:8005'||!incoming.url?.startsWith('/')||incoming.url.startsWith('//')){out.writeHead(400).end();return;}
   const pathname=new URL(incoming.url,origin).pathname;
   const backend=pathname.startsWith('/api/')||pathname==='/health'||pathname.startsWith('/media/');
@@ -80,26 +80,37 @@ const offlineApiDenied=async(page,token)=>{
 const shot=async(page,name)=>page.screenshot({path:path.join(evidence,name+'.png'),animations:'disabled',mask:[page.locator('input,textarea')]});
 await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(8005,'127.0.0.1',resolve)});
 try {
+  const failures=[];
   for(const name of ['chromium','webkit']){
     const rows=[];let phase='launch',browser,context,claim;
+    const diagnosticState={};
     const mark=label=>{rows.push({label,pass:true});fs.writeFileSync(resultPath(name),JSON.stringify(rows));console.log('CPV2_E_PWA_PASS '+name+' '+label);};
     const before=oracle();
     try {
-      browser=name==='chromium'?await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--ignore-certificate-errors-spki-list='+process.env.DC_TLS_SPKI]}):await webkit.launch({headless:true});
-      context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:name==='webkit',serviceWorkers:'allow'});
+      browser=name==='chromium'?await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']}):await webkit.launch({headless:true});
+      context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:false,serviceWorkers:'allow'});
       const page=await context.newPage();
       const shell=page.locator('[data-dc-mobile-shell]');
       const rights=state=>page.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:45000});
-      phase='pairing';
+      phase='bridge-issue';
       const issued=await (await call('/api/mobile/bridge-pairing',{method:'POST',headers:owner,body:{target_user_id:fixture.tenant,destination:'agenda'}})).json();
       assert.equal(issued.contains_patient_data,false);
-      await page.goto(origin+'/mobile/onboarding',{waitUntil:'domcontentloaded'});
-      assert(await page.evaluate(()=>window.isSecureContext&&!!navigator.serviceWorker&&!!crypto.subtle));
+      phase='trusted-onboarding-navigation';
+      const landing=await page.goto(origin+'/mobile/onboarding',{waitUntil:'domcontentloaded'});
+      diagnosticState.navigationStatus=landing?.status()??null;
+      assert.equal(diagnosticState.navigationStatus,200);
+      phase='secure-context';
+      diagnosticState.secure=await page.evaluate(()=>({secure:window.isSecureContext,serviceWorker:!!navigator.serviceWorker,subtle:!!crypto.subtle}));
+      assert.deepEqual(diagnosticState.secure,{secure:true,serviceWorker:true,subtle:true});
+      phase='onboarding-form';
       await page.getByLabel("Code d'appairage à 6 chiffres").fill(issued.token_code,{timeout:45000});
       const claimed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:45000});
       await page.getByRole('button',{name:"Valider le code d'appairage"}).click();
-      const response=await claimed;assert.equal(response.status(),200);
+      phase='claim-response';
+      const response=await claimed;diagnosticState.claimStatus=response.status();assert.equal(response.status(),200);
+      phase='claim-tenant';
       claim=await response.json();assert.equal(claim.tenant_id,fixture.tenant);
+      phase='authorized-shell';
       await shell.waitFor({timeout:45000});await rights('ready');
       mark('real browser ECDH pairing and authorized shell on built app');
       phase='worker-control';
@@ -181,15 +192,17 @@ try {
       await shot(page,'cpv2-r8-'+name+'-revoked');
       assert.equal(rows.length,10);
     }catch(error){
-      const diagnostic={engine:name,phase,type:error?.name||'Error',passed:rows.length};
+      const frame=String(error?.stack||'').split('\n').map(l=>l.match(/ci-cpv2-02e-pwa\.mjs:(\d+):(\d+)/)).find(Boolean);
+      const diagnostic={engine:name,phase,type:error?.name||'Error',passed:rows.length,sourceLine:frame?Number(frame[1]):null,...diagnosticState};
       fs.writeFileSync(path.join(evidence,'cpv2-02e-pwa-'+name+'-diagnostic.json'),JSON.stringify(diagnostic));
       console.log('CPV2_E_PWA_DIAGNOSTIC '+JSON.stringify(diagnostic));
-      throw Error('PWA qualification failed: '+name+' '+phase);
+      failures.push(name+' '+phase);
     }finally{
       if(context)await context.setOffline(false).catch(()=>{});
       if(browser)await browser.close();
     }
   }
+  assert.equal(failures.length,0,'PWA qualification failed: '+failures.join(', '));
 }finally{
   proxy.closeAllConnections();
   await new Promise(resolve=>proxy.close(()=>resolve()));
