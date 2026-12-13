@@ -1,10 +1,11 @@
-name: CPV2-02E R7.1 - Rotation-correlated snapshot and patient isolation
+name: CPV2-02E R8 - Built PWA Chromium and WebKit offline qualification
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
     paths:
       - '.github/workflows/cpv2-02e-offline.yml'
       - 'frontend/scripts/ci-cpv2-02e-offline.mjs'
+      - 'frontend/scripts/ci-cpv2-02e-pwa.mjs'
 permissions:
   contents: read
 concurrency:
@@ -18,7 +19,7 @@ jobs:
       matrix:
         scope: [ui-before]
         target: [https]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +35,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' | sort)"
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -69,6 +70,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+      - name: Install pinned WebKit and its native dependencies
+        run: |
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/node_modules/playwright-core/cli.js" install --with-deps webkit
+          node --check frontend/scripts/ci-cpv2-02e-pwa.mjs
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -85,8 +90,10 @@ jobs:
           umask 077
           lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
           ns="dc-rehearsal-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; sudo rm -f -- "/etc/netns/$ns/hosts"; sudo rmdir "/etc/netns/$ns" 2>/dev/null || true; rm -rf -- "$lab" "$RUNNER_TEMP/dc-ui-tools"' EXIT
           sudo ip netns add "$ns"
+          sudo install -d -m 755 "/etc/netns/$ns"
+          printf '127.0.0.1 localhost digitalcrown.local\n::1 localhost\n' | sudo tee "/etc/netns/$ns/hosts" >/dev/null
           sudo ip netns exec "$ns" ip link set lo up
           # Both veth endpoints are created INSIDE this namespace. Neither can
           # reach the host or external network. Native link state is available.
@@ -99,7 +106,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -442,9 +449,17 @@ jobs:
           PY
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           "$DC_PYTHON" frontend/scripts/ci-cpv2-02e-receipt-restart.py after
+          # Real build (not Vite development SW), same isolated backend and DB.
+          stop_lab_process VITE "$vite_pid"
+          vite_pid=
+          (cd frontend && npm run build:rehearsal)
+          (cd frontend && exec node node_modules/vite/bin/vite.js preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort) > "$DC_LAB_ROOT/vite-preview.log" 2>&1 &
+          vite_pid=$!
+          timeout 60 bash -c 'until curl -fsS http://127.0.0.1:5173/pwa-sw.js >/dev/null; do sleep 1; done'
+          timeout --kill-after=10s 600s node frontend/scripts/ci-cpv2-02e-pwa.mjs
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 baseline and 67 E assertions at exact HEAD
+      - name: Require complete 315 baseline and 87 E assertions at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -455,19 +470,19 @@ jobs:
           root = Path(os.environ['DC_EVIDENCE'])
           expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 21, 'cpv2-02e-replay-results.json': 16, 'cpv2-02e-receipt-before.json': 5, 'cpv2-02e-receipt-after.json': 5}
+                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 21, 'cpv2-02e-replay-results.json': 16, 'cpv2-02e-receipt-before.json': 5, 'cpv2-02e-receipt-after.json': 5, 'cpv2-02e-pwa-chromium.json': 10, 'cpv2-02e-pwa-webkit.json': 10}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02E_EVIDENCE_382_OF_382_PASS')
+          print('CPV2_02E_EVIDENCE_402_OF_402_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r71-synthetic
+          name: cpv2-02e-r8-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
