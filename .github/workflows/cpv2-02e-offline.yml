@@ -1,4 +1,4 @@
-name: CPV2-02E R1 - Existing Pocket offline
+name: CPV2-02E R2 - Existing Pocket session and revocation
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -390,7 +390,10 @@ jobs:
           e_anchor="  stage='cpv2-r1-pocket-writes';"
           assert source.count(e_anchor)==1
           source=source.replace(e_anchor,"  stage='cpv2-02e-offline';\n  await qualifyPocketOffline({pocket,pocketContext,shell,cardC,cardD,dateKey,shot});\n"+e_anchor)
-          source="import {qualifyPocketOffline} from "+repr(e_module)+";\n"+source
+          r2_anchor="  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});"
+          assert source.count(r2_anchor)==1
+          source=source.replace(r2_anchor,r2_anchor+"\n  stage='cpv2-02e-session';\n  await qualifyPocketSession({pocket,pocketContext,shell,dateKey,claimResponse:await claimed,api,shot});")
+          source="import {qualifyPocketOffline,qualifyPocketSession} from "+repr(e_module)+";\n"+source
           source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
           Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
           PY
@@ -458,7 +461,7 @@ jobs:
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 baseline and 9 E assertions at exact HEAD
+      - name: Require complete 315 baseline and 20 E assertions at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -469,19 +472,19 @@ jobs:
           root = Path(os.environ['DC_EVIDENCE'])
           expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9}
+                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02E_EVIDENCE_324_OF_324_PASS')
+          print('CPV2_02E_EVIDENCE_335_OF_335_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r1-synthetic
+          name: cpv2-02e-r2-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
