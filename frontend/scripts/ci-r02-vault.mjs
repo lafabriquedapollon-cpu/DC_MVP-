@@ -22,7 +22,10 @@ export async function certifyCompanionVault(call,evalPage,wait){
   assert.equal(result.diagnostics?.length||0,0);
   const server=http.createServer((req,res)=>{
     if(req.url==='/vault.mjs'){res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'});return res.end(result.outputText)}
-    if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});return res.end('<!doctype html><title>Synthetic vault lab</title>')}
+    if(req.url==='/initial'||req.url==='/reload'){
+      res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});
+      return res.end('<!doctype html><title>Synthetic vault lab '+req.url.slice(1)+'</title>');
+    }
     res.writeHead(404);res.end();
   });
   const sockets=new Set();
@@ -32,9 +35,19 @@ export async function certifyCompanionVault(call,evalPage,wait){
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});
   const origin='http://127.0.0.1:'+server.address().port;
-  const open=async()=>{await call('Page.navigate',{url:origin+'/'});await wait('isolated vault origin',()=>evalPage('location.origin==='+JSON.stringify(origin)+' && document.title==="Synthetic vault lab"'))};
+  // Different document URLs on the SAME origin prevent the previous page from
+  // satisfying the reload barrier before the new navigation has committed.
+  const open=async phase=>{
+    const url=origin+'/'+phase;
+    const nav=await call('Page.navigate',{url});
+    assert(!nav.errorText,'VAULT_NAVIGATION_FAILED');
+    const ready=await wait('vault document '+phase,()=>evalPage(
+      'location.href==='+JSON.stringify(url)+' && document.title==='+JSON.stringify('Synthetic vault lab '+phase)+' && document.readyState==="complete" && performance.getEntriesByType("navigation")[0]?.name==='+JSON.stringify(url)));
+    assert.equal(ready,true);
+    console.log('COMPANION_VAULT_DOCUMENT_'+phase.toUpperCase()+'_PASS');
+  };
   try{
-    await open();
+    await open('initial');
     const initial=await evalPage(`(async()=>{
       const {PatientCompanionStorage:s}=await import('/vault.mjs');
       const check=(c)=>{if(!c)throw Error('vault check failed')};
@@ -56,13 +69,13 @@ export async function certifyCompanionVault(call,evalPage,wait){
       check(denied);return true;
     })()`);
     assert.equal(initial,true);console.log('COMPANION_REAL_VAULT_ENCRYPTION_AAD_PASS');
-    await open();
+    await open('reload');
     const reloaded=await evalPage(`(async()=>{
       const {PatientCompanionStorage:s}=await import('/vault.mjs');const state=await s.load();
       const b=await s.readEmergencyPhotoBytes('ci-vault','ci-photo');
-      if(state.activeAccessId!=='ci-vault'||state.cache['ci-vault'].emergencyPhotos[0].state!=='local_pending'||String(b)!=='7,42,99,11')throw Error('reload mismatch');
-      await s.deleteEmergencyPhotoBytes('ci-photo');if(await s.readEmergencyPhotoBytes('ci-vault','ci-photo')!==null)throw Error('media retained');
-      await s.clear();if((await s.load()).pairings.length!==0)throw Error('vault retained');return true;
+      if(state.activeAccessId!=='ci-vault'||state.cache['ci-vault']?.emergencyPhotos?.[0]?.state!=='local_pending'||String(b)!=='7,42,99,11')return 'VAULT_RELOAD_MISMATCH';
+      await s.deleteEmergencyPhotoBytes('ci-photo');if(await s.readEmergencyPhotoBytes('ci-vault','ci-photo')!==null)return 'VAULT_MEDIA_RETAINED';
+      await s.clear();if((await s.load()).pairings.length!==0)return 'VAULT_STATE_RETAINED';return true;
     })()`);
     assert.equal(reloaded,true);console.log('COMPANION_REAL_VAULT_RELOAD_DELETE_CLEAR_PASS');
   }finally{

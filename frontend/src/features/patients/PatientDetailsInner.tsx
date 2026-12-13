@@ -43,6 +43,7 @@ import { PatientJourney } from './components/PatientJourney';
 import { PatientFinances } from './components/PatientFinances';
 import { PatientRvgPanel } from './components/PatientRvgPanel';
 import { PatientMediaTimeline } from './components/PatientMediaTimeline';
+import { ImagingAcquisitionProductReviewV15 } from './components/ImagingAcquisitionProductReviewV15';
 import { CabinetMultiViewLab, isCabinetMultiViewLabEnabled, isR3SplitLabEnabled } from '../multiview/CabinetMultiViewLab';
 import './PatientRadiologyPolish.css';
 import { QuickPayModal } from './components/QuickPayModal';
@@ -465,6 +466,7 @@ export const PatientDetails = ({bridgeTransport}: {bridgeTransport?: BridgeTrans
         <div className={cn('animate-in fade-in slide-in-from-bottom-8 duration-700 h-full', !isDocuments && 'delay-150')}>
           {activeTab === 'radiology' && (
             <div className="space-y-2">
+              {import.meta.env.VITE_B06_REVIEW_REHEARSAL === 'true' && (canPanoramic || canCephalo) && <ImagingAcquisitionProductReviewV15 key={String(user?.id) + ':' + String(patient.id)} patient={patient} />}
               {radiologyAdvice !== null && radiologyAdvice.patientId === id && dismissedAdvicePatient !== id && (
                 <aside data-testid="patient-radiology-advice" aria-label="Conseil contextuel du dossier"
                   className="dc-radiology-advice rounded-xl border border-border-main bg-card px-3 py-2.5 shadow-sm">
