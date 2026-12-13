@@ -81,9 +81,17 @@ try{
   const verifyFonts=async()=>await page.evaluate(async()=>{
     const samples=[['Inter','École'],['Outfit','École'],['Playfair Display','École'],['JetBrains Mono','École'],['Lora','École'],['Amiri','العربية']];
     const loaded=[];
-    for(const [family,sample] of samples){const faces=await document.fonts.load('400 16px "'+family+'"',sample);loaded.push({family,loaded:faces.length>0&&faces.every(face=>face.status==='loaded')});}
+    for(const [family,sample] of samples){try{const faces=await document.fonts.load('400 16px "'+family+'"',sample);loaded.push({family,loaded:faces.length>0&&faces.every(face=>face.status==='loaded'),faceCount:faces.length});}catch(e){loaded.push({family,loaded:false,errorType:e?.name||'Error'});}}
     return loaded;
   });
+  phase='font-assets';
+  const assetsDir=path.join(frontend,'dist-rehearsal/assets');
+  const fontAssets=fs.readdirSync(assetsDir).filter(name=>/\.(woff2?|ttf|otf)$/.test(name));
+  const swText=fs.readFileSync(path.join(frontend,'dist-rehearsal/pwa-sw.js'),'utf8');
+  report.fontAssetCount=fontAssets.length;
+  report.fontAssetsMissingFromPrecache=fontAssets.filter(name=>!swText.includes('assets/'+name));save();
+  assert(fontAssets.length>0,'local font assets must exist in built bundle');
+  assert.equal(report.fontAssetsMissingFromPrecache.length,0,'all emitted font assets must be precached');
   phase='baseline';
   assert.equal(initial.online,true,'native online baseline unavailable');
   assert.equal(await page.evaluate(async()=>{try{return (await fetch('/build-manifest.json?preflight=online',{cache:'no-store'})).ok;}catch{return false;}}),true);

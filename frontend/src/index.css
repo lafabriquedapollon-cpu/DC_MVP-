@@ -1,47 +1,5 @@
 @import "tailwindcss";
 
-@import '@fontsource/inter/400.css';
-@import '@fontsource/inter/500.css';
-@import '@fontsource/inter/600.css';
-@import '@fontsource/inter/700.css';
-@import '@fontsource/inter/800.css';
-@import '@fontsource/inter/900.css';
-@import '@fontsource/outfit/400.css';
-@import '@fontsource/outfit/500.css';
-@import '@fontsource/outfit/600.css';
-@import '@fontsource/outfit/700.css';
-@import '@fontsource/outfit/800.css';
-@import '@fontsource/outfit/900.css';
-@import '@fontsource/playfair-display/400.css';
-@import '@fontsource/playfair-display/400-italic.css';
-@import '@fontsource/playfair-display/500.css';
-@import '@fontsource/playfair-display/500-italic.css';
-@import '@fontsource/playfair-display/600.css';
-@import '@fontsource/playfair-display/600-italic.css';
-@import '@fontsource/playfair-display/700.css';
-@import '@fontsource/playfair-display/700-italic.css';
-@import '@fontsource/playfair-display/800.css';
-@import '@fontsource/playfair-display/800-italic.css';
-@import '@fontsource/playfair-display/900.css';
-@import '@fontsource/playfair-display/900-italic.css';
-@import '@fontsource/jetbrains-mono/400.css';
-@import '@fontsource/jetbrains-mono/500.css';
-@import '@fontsource/jetbrains-mono/600.css';
-@import '@fontsource/jetbrains-mono/700.css';
-@import '@fontsource/jetbrains-mono/800.css';
-@import '@fontsource/lora/400.css';
-@import '@fontsource/lora/400-italic.css';
-@import '@fontsource/lora/500.css';
-@import '@fontsource/lora/500-italic.css';
-@import '@fontsource/lora/600.css';
-@import '@fontsource/lora/600-italic.css';
-@import '@fontsource/lora/700.css';
-@import '@fontsource/lora/700-italic.css';
-@import '@fontsource/amiri/400.css';
-@import '@fontsource/amiri/400-italic.css';
-@import '@fontsource/amiri/700.css';
-@import '@fontsource/amiri/700-italic.css';
-
 @theme {
   /* Palette Médicale Pro - Pilotée par Variables CSS */
   --color-medical-dark: #070e1d;
