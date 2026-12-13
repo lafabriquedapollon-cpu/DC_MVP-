@@ -6,6 +6,7 @@ import { unlinkCurrentMobileDevice } from '../../../../services/zka/unlinkMobile
 import { CryptoService } from '../../../../services/zka/CryptoService';
 import { mobileApiJson } from '../../../../services/zka/mobileApi';
 import type { LabJob } from '../../../../types/labJob';
+import type { PocketLabJob } from '../views/LabView';
 import { formatLabJobMessage } from '../../../../services/whatsappService';
 import type { Tab, SyncStatus, Snapshot, Appointment, ApptStatus } from '../types';
 
@@ -32,7 +33,7 @@ export function useMobileDashboard() {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [queuedActionsCount, setQueuedActionsCount] = useState(0);
   const [selectedDate, setSelectedDate] = useState<string>(() => localDateKey());
-  const [labJobs, setLabJobs] = useState<LabJob[]>([]);
+  const [labJobs, setLabJobs] = useState<PocketLabJob[]>([]);
   const [patients, setPatients] = useState<{id: number, name: string, phone: string | null}[]>([]);
   const credsRef = useRef<{ access_token: string; api_base_url: string; masterKey: string } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -208,13 +209,32 @@ export function useMobileDashboard() {
   const labRoleAllowed = snapshot?.role === 'DENTISTE' || snapshot?.role === 'ADMIN';
 
   useEffect(() => {
-    if (activeTab !== 'lab' || !labRoleAllowed) return;
+    setLabJobs([]);
+    if (activeTab !== 'lab' || !labRoleAllowed || !isOnline) return;
     let cancelled = false;
-    mobileApiJson<LabJob[]>('/lab-jobs')
-      .then(items => { if (!cancelled) setLabJobs(Array.isArray(items) ? items : []); })
-      .catch(err => { if (!cancelled) console.error('[MobileDashboard] lab jobs failed:', err); });
-    return () => { cancelled = true; };
-  }, [activeTab, labRoleAllowed]);
+    const controller = new AbortController();
+    void (async () => {
+      const creds = await MobileStorage.getCredentials();
+      if (cancelled || !creds?.masterKey) return;
+      const envelope = await mobileApiJson<{ payload: string }>('/lab-jobs', { signal: controller.signal, cache: 'no-store' });
+      if (cancelled || typeof envelope?.payload !== 'string') return;
+      const decoded = await CryptoService.decryptPayload(envelope.payload, creds.masterKey);
+      const current = await MobileStorage.getCredentials();
+      if (cancelled || !navigator.onLine || !current?.masterKey ||
+          current.masterKey !== creds.masterKey || current.device_id !== creds.device_id ||
+          current.publicId !== creds.publicId || current.api_base_url !== creds.api_base_url) return;
+      if (!Array.isArray(decoded?.data) || !decoded.data.every((item: PocketLabJob) =>
+        Number.isSafeInteger(item.id) && Number.isSafeInteger(item.patient_id) &&
+        Number.isSafeInteger(item.act_id) && Number.isSafeInteger(item.practitioner_id) &&
+        typeof item.patient_name === 'string' && typeof item.practitioner_name === 'string')) {
+        throw new Error('Réponse Labo invalide');
+      }
+      setLabJobs(decoded.data);
+    })().catch(() => {
+      if (!cancelled) setLabJobs([]);
+    });
+    return () => { cancelled = true; controller.abort(); };
+  }, [activeTab, labRoleAllowed, isOnline]);
 
   const handleStatusChange = async (id: number, status: ApptStatus) => {
     const creds = credsRef.current || await MobileStorage.getCredentials();
