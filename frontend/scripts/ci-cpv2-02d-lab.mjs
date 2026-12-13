@@ -294,11 +294,11 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal');
  const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
  assert.equal(req('playwright-core/package.json').version,'1.61.0');
- const {webkit}=req('playwright-core');
+ const {webkit,devices}=req('playwright-core');
  const origin='https://digitalcrown.local:8005';
  const results=[],writes=[];
  const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_WEBKIT_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
- let browser,context,page,tunnel,phase='launch';
+ let browser,context,page,tunnel,iosContext,phase='launch';
  const sockets=new Set();let connects=0,deniedConnects=0;
  const network=[];
  const safePath=url=>{try{const u=new URL(url);return u.origin===origin?u.pathname.replace(/\/\d+(?=\/|$)/g,'/:id'):'other-origin'}catch{return 'unparseable'}};
@@ -317,7 +317,23 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   await new Promise((resolve,reject)=>{tunnel.once('error',reject);tunnel.listen(0,'127.0.0.1',resolve)});
   browser=await webkit.launch({headless:true,proxy:{server:'http://127.0.0.1:'+tunnel.address().port}});
   // Ephemeral self-signed certificate in loopback-only LAB. Not a TLS-trust test.
-  context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:true,serviceWorkers:'block'});
+  // Exercise the intentionally fail-closed iOS Safari (not installed) branch
+  // separately. Never fake standalone or import a Chromium session.
+  phase='ios-install-guard';
+  iosContext=await browser.newContext({...devices['iPhone 13'],ignoreHTTPSErrors:true,serviceWorkers:'block'});
+  await iosContext.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  const iosPage=await iosContext.newPage();let iosClaims=0;
+  iosPage.on('request',r=>{if(new URL(r.url()).pathname==='/api/mobile/claim-token')iosClaims++});
+  const iosReply=await iosPage.goto(origin+'/mobile/onboarding',{waitUntil:'domcontentloaded',timeout:30000});
+  assert(iosReply&&iosReply.status()===200);
+  await iosPage.locator('[data-dc-pocket-install-first]').waitFor({timeout:30000});
+  record('WebKit iOS browser requires Pocket installation',await iosPage.evaluate(()=>/iphone|ipad|ipod/i.test(navigator.userAgent)&&!matchMedia('(display-mode: standalone)').matches&&navigator.standalone!==true));
+  record('WebKit iOS guard disables claim without request',await iosPage.getByLabel("Code d'appairage à 6 chiffres").isDisabled()&&await iosPage.getByRole('button',{name:"Valider le code d'appairage"}).isDisabled()&&iosClaims===0);
+  await shot(iosPage,'cpv2-02d-webkit-ios-install-guard');
+  await iosContext.close();iosContext=undefined;
+  phase='desktop-context';
+  // Genuine desktop WebKit user agent, narrow viewport, no emulated installed PWA.
+  context=await browser.newContext({viewport:{width:390,height:844},isMobile:false,hasTouch:false,deviceScaleFactor:1,ignoreHTTPSErrors:true,serviceWorkers:'block'});
   await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
   page=await context.newPage();
   page.on('request',r=>{if(/^\/api\/mobile\/lab-jobs(?:\/|$)/.test(new URL(r.url()).pathname)&&!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.method())});
@@ -332,11 +348,20 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   assert(navigation&&navigation.status()===200&&connects>0,'WebKit loopback HTTPS navigation not established');
   phase='pairing-form';
   const code=page.getByLabel("Code d'appairage à 6 chiffres");
-  await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  await code.waitFor({timeout:30000});
+  const submit=page.getByRole('button',{name:"Valider le code d'appairage"});
+  const env=await page.evaluate(()=>({ios:/iphone|ipad|ipod/i.test(navigator.userAgent),secure:window.isSecureContext,installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),indexedDB:typeof indexedDB!=='undefined',random:typeof crypto?.getRandomValues==='function'}));
+  console.log('CPV2_02D_WEBKIT_ENV '+JSON.stringify(env));
+  assert(!env.ios&&env.secure&&!env.installGuard&&env.indexedDB&&env.random,'WebKit desktop context preconditions');
+  assert(await code.isEnabled(),'pairing input disabled');
+  await code.fill(issued.token_code);
+  await page.waitForFunction(()=>{const el=document.querySelector('button[aria-label="Valider le code d\'appairage"]');return !!el&&!el.disabled},{},{timeout:10000});
   phase='pairing-claim';
-  const claim=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
-  await page.getByRole('button',{name:"Valider le code d'appairage"}).click();
-  record('WebKit real ECDH claim',(await claim).status()===200);
+  const [claim]=await Promise.all([
+   page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000}),
+   submit.click({timeout:10000})
+  ]);
+  record('WebKit real ECDH claim',claim.status()===200);
   phase='pairing-rights';
   const shell=page.locator('[data-dc-mobile-shell]');
   await shell.waitFor({timeout:45000});
@@ -348,9 +373,10 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   await more.click({timeout:30000});
   const nav=page.locator('[data-mobile-more-item="lab"]');
   await nav.waitFor({timeout:15000});
-  const reply=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/lab-jobs'&&r.request().method()==='GET',{timeout:30000});
-  await nav.click({timeout:15000});
-  const response=await reply;
+  const [response]=await Promise.all([
+   page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/lab-jobs'&&r.request().method()==='GET',{timeout:30000}),
+   nav.click({timeout:15000})
+  ]);
   record('WebKit real lab GET',response.status()===200);
   const body=await response.json();
   record('WebKit encrypted projection and no-store',Object.keys(body).length===1&&typeof body.payload==='string'&&(await response.headerValue('cache-control'))==='no-store');
@@ -407,12 +433,14 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   record('WebKit read-only lab requests',writes.length===0);
  }catch(error){
   const message=String(error?.message??'');
-  const diagnostic={phase,errorType:error?.name??'Error',category:message.match(/ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|SSL|TLS|certificate|connection|resolve|timeout|cancelled|loopback HTTPS navigation/i)?.[0]??'other',connects,deniedConnects,network};
+  const state=page?await page.evaluate(()=>({secure:window.isSecureContext,ios:/iphone|ipad|ipod/i.test(navigator.userAgent),installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),inputDisabled:document.querySelector('input[aria-label="Code d\'appairage à 6 chiffres"]')?.disabled??null,cryptoError:document.body.innerText.includes('module cryptographique indisponible'),alreadyPaired:document.body.innerText.includes('déjà lié à un cabinet'),rights:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')??null})).catch(()=>null):null;
+  const diagnostic={phase,errorType:error?.name??'Error',category:message.match(/ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|SSL|TLS|certificate|connection|resolve|timeout|cancelled|loopback HTTPS navigation|pairing input disabled|desktop context preconditions/i)?.[0]??'other',connects,deniedConnects,network,state};
   fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-diagnostic.json'),JSON.stringify(diagnostic,null,2));
   console.log('CPV2_02D_WEBKIT_FAILURE '+JSON.stringify(diagnostic));
   if(page)await shot(page,'cpv2-02d-webkit-failure').catch(()=>{});
   throw error;
  }finally{
+  if(iosContext)await iosContext.close().catch(()=>{});
   if(context)await context.close().catch(()=>{});
   if(browser)await browser.close().catch(()=>{});
   for(const socket of sockets)socket.destroy();
