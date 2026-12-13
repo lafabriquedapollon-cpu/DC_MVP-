@@ -1,0 +1,64 @@
+name: LOT07 J4-C isolated typed DEV projection
+on:
+  push:
+    branches: [qualification/lot07-j4c-dev-projection-20261213]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ENVIRONMENT: lot07_dev_projection_rehearsal
+      DIGITALCROWN_ISOLATED_RUNTIME: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact candidate, historical scope and extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "d693e9f727c43031adbb872309b899d39ffc3026"
+          python - <<'PY'
+          import ast, subprocess
+          from pathlib import Path
+          base="d693e9f727c43031adbb872309b899d39ffc3026"
+          expected={
+              "backend/services/cephalo_candidate_provenance_v2.py",
+              "backend/services/cephalo_dev_projection_v2.py",
+              "lab/cephalo_provenance_v2_lab.py",
+              "scripts/ci_lot07_j4c_dev_projection.py",
+              ".github/workflows/lot07-j4c-dev-projection.yml",
+          }
+          actual=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD"],text=True).splitlines())
+          assert actual==expected,(actual,expected)
+          old=subprocess.check_output(["git","show",base+":lab/cephalo_provenance_v2_lab.py"],text=True)
+          new=Path("backend/services/cephalo_candidate_provenance_v2.py").read_text()
+          for mod in ("cephalo_steiner_geometry_v2","cephalo_tweed_triplet_v2"):
+              new=new.replace("from backend.services."+mod+" import","from "+mod+" import")
+          assert old==new,"J2 core behavior drift"
+          for path in expected:
+              if path.endswith(".py"): ast.parse(Path(path).read_text())
+          assert not any("cephalo_dev_projection_v2" in Path(p).read_text() for p in ("backend/main.py","backend/routers/cephalo_analysis_read.py"))
+          print("J4C_EXACT_SCOPE_PASS",len(expected),"J2_CORE_EXTRACTION_EXACT")
+          PY
+      - name: Original J2 geometry and provenance tests
+        run: |
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+          python lab/lot07_d4_provenance_test.py
+      - name: Install same pinned runtime subset with auth dependencies
+        run: python -m pip install 'SQLAlchemy==2.0.28' 'sqlcipher3==0.6.2' 'cryptography==49.0.0' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'pydantic==2.6.3' 'email-validator==2.3.0' 'python-dotenv==1.2.1' 'fastapi==0.115.6' 'httpx==0.28.1' 'pydantic-settings==2.2.1' 'python-jose==3.5.0' 'passlib==1.7.4' 'bcrypt==3.2.2' 'python-multipart==0.0.31'
+      - name: Real typed graph, SQLCipher and encrypted source
+        run: python scripts/ci_lot07_j4c_dev_projection.py
+      - name: No product/profile mutation
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
