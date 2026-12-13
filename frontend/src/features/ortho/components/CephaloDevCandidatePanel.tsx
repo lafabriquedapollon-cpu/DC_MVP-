@@ -41,14 +41,16 @@ export const CephaloDevCandidatePanel = ({ patientId }: { patientId: number }) =
   const image = useOrthoStore(s => s.imageSrc);
   const localVersion = useOrthoStore(s => s.local.version);
   const sync = useOrthoStore(s => s.syncState);
-  // DEV V2 binds the persisted evidence graph, not the separate V1 read projection.
-  // A missing graph or disagreement with an existing projection fails closed.
+  // Require the canonical GET's verified projection AND its persisted graph.
+  // DEV V2 still has its own server-side source/digest/receipt validation.
   const graph = angles?._evidence_graph_v1;
   const graphRevision = graph?.revision;
-  const projectionRevision = angles?.scientific_read_path?.revision;
+  const scientific = angles?.scientific_read_path;
   const revision = graph?.schema_version === 'CEPHALO_EVIDENCE_V1'
     && Number.isSafeInteger(graphRevision) && graphRevision > 0
-    && (projectionRevision === undefined || projectionRevision === graphRevision)
+    && scientific?.authority === 'EVIDENCE_GRAPH_V1'
+    && scientific?.active_chain === 'VERIFIED'
+    && scientific?.revision === graphRevision
     ? graphRevision : undefined;
   const [loaded, setLoaded] = React.useState<Bound | null>(null);
   const [state, setState] = React.useState<'idle' | 'loading' | 'error'>('idle');

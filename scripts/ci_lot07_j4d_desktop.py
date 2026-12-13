@@ -70,6 +70,13 @@ def provision(root):
     from hashlib import sha256
     from backend.services.clinical_asset_ingestion import ingest_clinical_asset_bytes
     from backend.services.cephalo_runtime_evidence import EVIDENCE_GRAPH_KEY, EVIDENCE_SCHEMA_VERSION
+    from backend.schemas.cephalo_evidence import LandmarkEvidence, AvailabilityStatus
+    from backend.schemas.clinical import CephaloAnalysisResult
+    from backend.services.cephalo_construction_evidence_adapter import materialize_craniom_constructions
+    from backend.services.cephalo_measurement_adapter import (
+        adapt_craniom_measurements, CRANIOM_LINEAR_CONSTRUCTION_DEFINITIONS)
+    from backend.services.cephalo_runtime_chain import project_runtime_chain_read_path
+    from backend.services.cephalo_typed_read import CephaloTypedReadError, CRANIOM_TYPED_READ_FIELDS
     from backend.services.cephalo_candidate_provenance_v2 import DEFAULT, ALTERNATE, VERSION, digest
     from backend.services.cephalo_dev_projection_v2 import SyntheticStudyBinding
     from backend.routers.auth import has_permission
@@ -132,6 +139,40 @@ def provision(root):
         graph = dict(schema_version=EVIDENCE_SCHEMA_VERSION, case_id=case, revision=3,
             sources=[src],landmarks=lms,image_orientations=[orientation],
             current_landmark_refs=[lm["evidence_id"] for lm in lms])
+        # R12's canonical GET rejects this sparse candidate-only graph. Prove
+        # the existing clinical guard still rejects it before enriching the
+        # synthetic fixture using the actual versioned CRANIOM adapters.
+        try:
+            project_runtime_chain_read_path({EVIDENCE_GRAPH_KEY:graph},patient_id=patient)
+        except CephaloTypedReadError as exc:
+            assert str(exc).startswith("Typed CRANIOM read authority is incomplete:")
+        else:
+            raise AssertionError("J4D_SPARSE_GRAPH_MUST_BE_REFUSED")
+        typed={lm["landmark_id"]:LandmarkEvidence.model_validate(lm) for lm in lms}
+        all_constructions=materialize_craniom_constructions(
+            typed,construction_namespace=f"construction:{case}:r3")
+        constructions={key:all_constructions[key] for key in CRANIOM_LINEAR_CONSTRUCTION_DEFINITIONS}
+        # No metric calibration exists in this fixture. The real adapter must
+        # produce NOT_COMPUTABLE, never a fabricated linear measurement.
+        result=CephaloAnalysisResult.model_validate(dict(
+            analysis_metadata=dict(cohort="SYNTHETIC",pixel_ratio=None),
+            metrics={},visual_debug={},t1_projection={},t2_projection={},clinical_data={}))
+        measurements=adapt_craniom_measurements(result,
+            measurement_namespace=f"measurement:{case}:r3",
+            constructions=constructions,calibration_ref=None)
+        assert len(measurements)==4
+        assert all(m.availability_status==AvailabilityStatus.NOT_COMPUTABLE and
+                   m.value is None and m.calibration_ref is None for m in measurements)
+        graph["constructions"]=[c.model_dump(mode="json") for c in constructions.values()]
+        graph["measurements"]=[m.model_dump(mode="json") for m in measurements]
+        projected=project_runtime_chain_read_path({EVIDENCE_GRAPH_KEY:graph},patient_id=patient)
+        scientific=projected["scientific_read_path"]
+        assert scientific["authority"]=="EVIDENCE_GRAPH_V1" and scientific["active_chain"]=="VERIFIED"
+        assert scientific["revision"]==graph["revision"]
+        for field in CRANIOM_TYPED_READ_FIELDS:
+            row=projected["metrics"]["analyse_osseuse"][field]
+            assert row["valeur"] is None and row["availability_status"]=="NOT_COMPUTABLE"
+        print("J4D_CANONICAL_FIXTURE_CONTRACT_PASS",flush=True)
         source = dict(asset_id=str(aid),source_ref=source_ref,scope=scope.copy(),
             sha256=source_sha,byte_size=len(raw),width=1000,height=1000,
             frame="ORIGINAL_PIXELS",isotropy="VERIFIED_ISOTROPIC")
@@ -277,6 +318,9 @@ def http_checks(root):
             canonical=detail.json()
             assert canonical["id"]==c["study"]
             assert canonical["angles_data"]["_evidence_graph_v1"]["revision"]==c["revision"]
+            scientific=canonical["angles_data"]["scientific_read_path"]
+            assert scientific["authority"]=="EVIDENCE_GRAPH_V1"
+            assert scientific["active_chain"]=="VERIFIED" and scientific["revision"]==c["revision"]
         for c in cases:
             response=owner.get(path(c),params=params(c))
             assert response.status_code==200 and response.headers.get("cache-control")=="no-store"
