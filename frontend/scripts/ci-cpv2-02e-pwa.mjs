@@ -191,17 +191,41 @@ try {
       await shot(page,'cpv2-r8-'+name+'-online');
       const requestsFrom=upstreamCalls.length;
       phase='offline';
+      // Observe native events only. Never override navigator.onLine or dispatch events.
+      const baseline=await page.evaluate(()=>{
+        const events=[];
+        const observe=e=>events.push({type:e.type,online:navigator.onLine});
+        window.addEventListener('online',observe);
+        window.addEventListener('offline',observe);
+        window.__dcE8NetworkEvents=events;
+        return navigator.onLine;
+      });
+      diagnosticState.onlineBeforeCut=baseline;
       await context.setOffline(true);
       await page.waitForFunction(()=>navigator.onLine===false,{},{timeout:15000});
-      await rights('unavailable');
+      if(name==='webkit'&&!baseline){
+        // A browser already reporting offline cannot prove an online->offline event.
+        // Diagnose the actual user-driven refresh separately, without awarding the
+        // automatic offline assertion on that path.
+        diagnosticState.eventsBeforeManual=await page.evaluate(()=>window.__dcE8NetworkEvents.slice());
+        diagnosticState.rightsBeforeManual=await shell.getAttribute('data-pocket-read-status');
+        await refresh.click({timeout:30000});
+        await rights('unavailable');
+        diagnosticState.manualOfflineRevalidation=true;
+      }else await rights('unavailable');
       await card.waitFor({state:'hidden',timeout:15000});
       assert.equal(await page.locator('[data-mobile-patient-cockpit],[data-patient-avatar]').count(),0);
       assert(await shell.locator('[data-mobile-nav-item="patients"]').isDisabled());
       await refresh.click({timeout:30000});
       await page.getByText(/Hors réseau — données du .* mises en cache à/i).waitFor({timeout:45000});
-      mark('offline stale warning shown while patient identities and navigation are withheld');
+      if(name==='webkit'&&!baseline){
+        rows.push({label:'automatic offline identity lock not proven: initial browser state already offline',pass:false});
+        fs.writeFileSync(resultPath(name),JSON.stringify(rows));
+        console.log('CPV2_E_PWA_LIMIT webkit automatic offline transition unproven; manual refresh withheld identity and displayed stale warning');
+      }else mark('offline stale warning shown while patient identities and navigation are withheld');
       await offlineApiDenied(page,claim.access_token);await noPrivateCache(page);
       mark('offline API cannot return cached response; no API or media cache');
+      diagnosticState.offlineEvents=await page.evaluate(()=>window.__dcE8NetworkEvents.slice());
       await shot(page,'cpv2-r8-'+name+'-offline');
       phase='offline-reload';
       const reloaded=await page.reload({waitUntil:'domcontentloaded',timeout:45000});
@@ -261,6 +285,7 @@ try {
       mark('no unexpected writes and independent SQLCipher clinical hashes unchanged');
       await shot(page,'cpv2-r8-'+name+'-revoked');
       assert.equal(rows.length,10);
+      assert(rows.every(row=>row.pass===true),'automatic network transition unproven');
     }catch(error){
       const frame=String(error?.stack||'').split('\n').map(l=>l.match(/ci-cpv2-02e-pwa\.mjs:(\d+):(\d+)/)).find(Boolean);
       if(page){
