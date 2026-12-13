@@ -310,6 +310,159 @@ export async function qualifyPocketPermissions({page,context,shell,claimResponse
   }
 }
 
+
+// R4: actual waiting-room click, real committed HTTP response lost at transport,
+// synthetic legacy storage entries, then real reconnect. A stale overwrite is RED.
+export async function qualifyPocketReplay({pocket,pocketContext,shell,claimResponse,api,tenantId,shot}) {
+  assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true');
+  assert.equal(api,'http://127.0.0.1:8008');
+  assert.equal(process.env.DATABASE_URL,'sqlite:///'+path.join(process.env.DC_LAB_ROOT,'fresh-rehearsal.db'));
+  const evidence=process.env.DC_EVIDENCE,rows=[];
+  const record=(label,pass=true,details={})=>{rows.push({label,pass,...details});fs.writeFileSync(path.join(evidence,'cpv2-02e-replay-results.json'),JSON.stringify(rows));console.log('CPV2_02E_R4_CASE '+JSON.stringify(rows.at(-1)));};
+  const claim=await claimResponse.json();
+  assert.equal(claim.tenant_id,tenantId);
+  const auth={Authorization:'Bearer '+claim.access_token};
+  const db=()=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
+    'import json,sys,hashlib',
+    'from sqlalchemy import select',
+    'from backend import database,models',
+    'from backend.models_media_core import ClinicalAsset',
+    'assert database.engine.dialect.driver=="pysqlcipher"',
+    'tenant=int(sys.argv[1])',
+    'with database.SessionLocal() as db:',
+    ' p=db.query(models.Patient).filter_by(employer_id=tenant).filter(models.Patient.nom=="CPV2-SYNTHETIC").one()',
+    ' a=db.query(models.Appointment).filter_by(patient_id=p.id,employer_id=tenant).one()',
+    ' foreign=db.query(models.Appointment).filter(models.Appointment.employer_id!=tenant).order_by(models.Appointment.id).first()',
+    ' assert foreign is not None',
+    ' def digest(model,exclude=None):',
+    '  t=model.__table__',
+    '  q=select(t).order_by(*t.primary_key.columns)',
+    '  if exclude is not None: q=q.where(t.c.id!=exclude)',
+    '  data=[dict(row) for row in db.execute(q).mappings()]',
+    '  return {"count":len(data),"sha256":hashlib.sha256(json.dumps(data,sort_keys=True,default=str).encode()).hexdigest()}',
+    ' print(json.dumps({"id":a.id,"status":a.status.value,"date":a.datetime_start.date().isoformat(),"foreign":foreign.id,"patient":digest(models.Patient),"media":digest(ClinicalAsset),"other_appointments":digest(models.Appointment,a.id)}))'
+  ].join('\n'),String(tenantId)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  const before=db(),target='/api/mobile/appointments/'+before.id+'/status';
+  assert.equal(before.status,'PREVU');
+  assert.equal(await pocket.getByLabel('Choisir la date du planning').inputValue(),before.date);
+  const sameOther=()=>{const now=db();for(const k of ['patient','media','other_appointments'])assert.deepEqual(now[k],before[k]);return now;};
+  const patch=async(status,id=crypto.randomUUID(),endpoint=target)=>{
+    return fetch(api+endpoint,{method:'PATCH',headers:{...auth,'Content-Type':'application/json','X-Mobile-Action-Id':id},body:JSON.stringify({status}),signal:AbortSignal.timeout(20000)});
+  };
+  const queue=()=>pocket.evaluate(async()=>{
+    const d=await new Promise((resolve,reject)=>{const r=indexedDB.open('digital-crown-zka');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('open queue'));});
+    try{return await new Promise((resolve,reject)=>{const r=d.transaction('secure_keys','readonly').objectStore('secure_keys').get('zka_action_queue_v2');r.onsuccess=()=>resolve(Array.isArray(r.result)?r.result.map(x=>({id:x.id,method:x.method,path:new URL(x.url).pathname,status:x.body?.status})):[]);r.onerror=()=>reject(Error('read queue'));});}finally{d.close();}
+  });
+  const waitQueue=async(predicate)=>{const until=Date.now()+20000;for(;;){const q=await queue();if(predicate(q))return q;assert(Date.now()<until,'queue condition not reached');await new Promise(r=>setTimeout(r,100));}};
+  const rights=state=>pocket.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:30000});
+  record('isolated target appointment and independent SQLCipher baseline');
+  const other=await patch('EN_ATTENTE',crypto.randomUUID(),'/api/mobile/appointments/'+before.foreign+'/status');
+  const missing=await patch('EN_ATTENTE',crypto.randomUUID(),'/api/mobile/appointments/2147483647/status');
+  assert.equal(other.status,404);assert.equal(missing.status,404);
+  assert.deepEqual(await other.json(),await missing.json());
+  assert.equal(sameOther().status,before.status);
+  record('cross-cabinet and nonexistent appointment status return indistinguishable 404');
+  const observed=[];
+  const onRequest=r=>{if(!['GET','HEAD','OPTIONS'].includes(r.method())){const u=new URL(r.url());observed.push({origin:u.origin,path:u.pathname,method:r.method(),action:r.headers()['x-mobile-action-id']||null});}};
+  let firstId=null,delivered=false,routeInstalled=false;
+  const routePattern='**'+target;
+  const loss=async route=>{
+    if(route.request().method()!=='PATCH'||delivered){await route.fallback();return;}
+    const req=route.request(),action=req.headers()['x-mobile-action-id'];
+    const authorization=await req.headerValue('authorization');
+    assert(typeof action==='string'&&action.length>0);
+    assert.equal(authorization===auth.Authorization,true,'paired browser bearer mismatch');
+    assert.deepEqual(req.postDataJSON(),{status:'EN_COURS'});
+    const result=await patch('EN_COURS',action);
+    assert.equal(result.status,200);
+    assert.deepEqual(await result.json(),{id:before.id,status:'EN_COURS'});
+    firstId=action;delivered=true;
+    // Commit occurred in the real API; only the response to the browser is lost.
+    await route.abort('failed');
+  };
+  try {
+    assert.equal((await patch('EN_ATTENTE')).status,200);
+    assert.equal(db().status,'EN_SALLE_ATTENTE');
+    await rights('ready');
+    const refreshed=pocket.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/snapshot'&&new URL(r.url()).searchParams.get('target_date')===before.date&&r.status()===200,{timeout:30000});
+    await pocket.getByRole('button',{name:'Synchroniser les données mobiles',exact:true}).click({timeout:30000});await refreshed;
+    await rights('ready');
+    await shell.locator('[data-mobile-nav-item="today"]').click({timeout:30000});
+    await pocket.locator('[data-dc-pocket-waiting-count]').click({timeout:30000});
+    const card=pocket.locator('[data-mob5i-waiting-patient="'+before.id+'"]');
+    await card.getByRole('button',{name:'Au fauteuil',exact:true}).waitFor({timeout:30000});
+    record('real waiting-room action available for synthetic appointment');
+    await pocket.route(routePattern,loss);routeInstalled=true;
+    await card.getByRole('button',{name:'Au fauteuil',exact:true}).click({timeout:30000});
+    const queued=await waitQueue(q=>q.length===1&&q[0].id===firstId);
+    assert(delivered&&firstId);
+    assert.equal(queued[0].status,'EN_COURS');assert.equal(queued[0].path,target);
+    assert.equal(db().status,'EN_FAUTEUIL');
+    record('real status committed but lost ACK leaves same action ID queued');
+    await pocketContext.setOffline(true);await rights('unavailable');
+    assert.equal(await pocket.locator('[data-mob5i-waiting-patient]').count(),0);
+    assert.equal((await queue()).length,1);
+    record('offline hides waiting-room identities and preserves pending action');
+    // Inject old unsafe storage records, not mock endpoints or patient content.
+    const fixtureCount=await pocket.evaluate(async ({target})=>{
+      const d=await new Promise((resolve,reject)=>{const r=indexedDB.open('digital-crown-zka');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('open fixture'));});
+      try{return await new Promise((resolve,reject)=>{
+        const tx=d.transaction('secure_keys','readwrite'),s=tx.objectStore('secure_keys'),r=s.get('zka_action_queue_v2');
+        r.onsuccess=()=>{
+          const q=r.result;if(!Array.isArray(q)||q.length!==1){tx.abort();return;}
+          const a=q[0],base=new URL(a.url).origin;
+          const x=[
+            {...a,id:'r4-legacy-delete',method:'DELETE',url:base+target.replace(/\/status$/,'')},
+            {...a,id:'r4-legacy-clinical',method:'POST',url:base+'/api/mobile/patients',body:{nom:'FORBIDDEN-REPLAY-FIXTURE'}},
+            {...a,id:'r4-foreign-origin',url:'https://invalid.example'+target},
+            {...a,id:'r4-foreign-cabinet',cabinetPublicId:'r4-other-cabinet'},
+            {...a,id:'r4-foreign-device',deviceId:'r4-other-device'}
+          ];
+          s.put([...q,...x],'zka_action_queue_v2');
+        };
+        tx.oncomplete=()=>resolve(6);tx.onabort=()=>reject(Error('fixture transaction aborted'));tx.onerror=()=>reject(Error('fixture transaction failed'));
+      });}finally{d.close();}
+    },{target});
+    assert.equal(fixtureCount,6);
+    assert.equal((await queue()).length,6);
+    record('nonempty legacy queue includes destructive clinical foreign-origin and foreign-scope fixtures');
+    assert.equal((await patch('TERMINE')).status,200);
+    assert.equal(db().status,'TERMINE');
+    record('newer authorized server status commits while original browser disconnected');
+    await pocket.unroute(routePattern,loss);routeInstalled=false;
+    pocket.on('request',onRequest);
+    const replay=pocket.waitForResponse(r=>new URL(r.url()).pathname===target&&r.request().method()==='PATCH',{timeout:30000});
+    await pocketContext.setOffline(false);
+    const response=await replay;
+    assert.equal((await response.request().headerValue('x-mobile-action-id'))===firstId,true,'original action ID not reused');
+    // A safe implementation may acknowledge a duplicate or reject a conflict.
+    assert([200,409].includes(response.status()));
+    await rights('ready');
+    if(response.status()===200)await waitQueue(q=>q.length===0);
+    else await waitQueue(q=>q.length<=1&&q.every(a=>a.id===firstId));
+    assert.equal(observed.filter(x=>x.path===target&&x.method==='PATCH'&&x.action===firstId).length,1);
+    assert.equal(observed.filter(x=>x.action&&x.action.startsWith('r4-')).length,0);
+    assert.equal(observed.filter(x=>x.origin!==new URL(pocket.url()).origin||x.path.startsWith('/api/mobile/patients')||x.method==='DELETE').length,0);
+    record('only allowed original action retried; unsafe legacy entries never transmitted');
+    const final=sameOther();
+    record('no patient media or other appointment changed during replay');
+    // This is an acceptance assertion, not an expected-failure exemption.
+    record('lost-ACK retry preserves newer authoritative appointment status',final.status==='TERMINE',{expected:'TERMINE',actual:final.status,replayHttp:response.status()});
+    await shot(pocket,'cpv2-02e-r4-after-replay');
+  } finally {
+    pocket.off('request',onRequest);
+    if(routeInstalled)await pocket.unroute(routePattern,loss);
+    await pocketContext.setOffline(false);
+    // Restore the synthetic fixture through the real route; never touch live DB.
+    const restored=await patch('PLANIFIE');
+    assert.equal(restored.status,200);
+    assert.equal(sameOther().status,before.status);
+    record('synthetic appointment baseline restored and other table hashes unchanged');
+    await shell.locator('[data-mobile-nav-item="agenda"]').click({timeout:30000});
+    await rights('ready');
+  }
+}
+
 // Generate the exact reused driver outside the large YAML run block.
 // Every insertion must match precisely once; the baseline is never patched in place.
 if (process.argv[2]==='--generate-cpv2-driver') {
@@ -329,11 +482,11 @@ if (process.argv[2]==='--generate-cpv2-driver') {
   const eAnchor="  stage='cpv2-r1-pocket-writes';";
   replaceOnce(eAnchor,"  stage='cpv2-02e-offline';\n  await qualifyPocketOffline({pocket,pocketContext,shell,cardC,cardD,dateKey,shot});\n"+eAnchor);
   const r2Anchor="  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});";
-  replaceOnce(r2Anchor,r2Anchor+"\n  stage='cpv2-02e-session';\n  await qualifyPocketSession({pocket,pocketContext,shell,dateKey,claimResponse:await claimed,api,shot});");
+  replaceOnce(r2Anchor,r2Anchor+"\n  stage='cpv2-02e-replay';\n  await qualifyPocketReplay({pocket,pocketContext,shell,claimResponse:await claimed,api,tenantId:c.employer_id,shot});\n  stage='cpv2-02e-session';\n  await qualifyPocketSession({pocket,pocketContext,shell,dateKey,claimResponse:await claimed,api,shot});");
   const r3Anchor="  await shot(deniedPage,'pocket-restricted-today');";
   replaceOnce(r3Anchor,r3Anchor+"\n  stage='cpv2-02e-permissions';\n  await qualifyPocketPermissions({page:deniedPage,context:deniedContext,shell,claimResponse:await claim,api,owner:C,foreignOwner:A,memberId:restricted.id,ownPatientId:c.id,foreignPatientId:b.id,shot});");
   const eModule=pathToFileURL(path.resolve('frontend/scripts/ci-cpv2-02e-offline.mjs')).href;
   const writeModule=pathToFileURL(path.resolve('frontend/scripts/ci-cpv2-02ab-writes.mjs')).href;
-  source="import {qualifyPocketWrites} from "+JSON.stringify(writeModule)+";\n"+"import {qualifyPocketOffline,qualifyPocketSession,qualifyPocketPermissions} from "+JSON.stringify(eModule)+";\n"+source;
+  source="import {qualifyPocketWrites} from "+JSON.stringify(writeModule)+";\n"+"import {qualifyPocketOffline,qualifyPocketSession,qualifyPocketPermissions,qualifyPocketReplay} from "+JSON.stringify(eModule)+";\n"+source;
   fs.writeFileSync(path.join(process.env.DC_LAB_ROOT,'cpv2-r1-driver.mjs'),source);
 }

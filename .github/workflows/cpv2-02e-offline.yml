@@ -1,4 +1,4 @@
-name: CPV2-02E R3 - Existing Pocket expiry and permission withdrawal
+name: CPV2-02E R4 - Existing Pocket lost ACK replay safety
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -439,7 +439,7 @@ jobs:
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 baseline and 33 E assertions at exact HEAD
+      - name: Require complete 315 baseline and 44 E assertions at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -450,19 +450,19 @@ jobs:
           root = Path(os.environ['DC_EVIDENCE'])
           expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 13}
+                      'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 13, 'cpv2-02e-replay-results.json': 11}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02E_EVIDENCE_348_OF_348_PASS')
+          print('CPV2_02E_EVIDENCE_359_OF_359_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r3-synthetic
+          name: cpv2-02e-r4-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
