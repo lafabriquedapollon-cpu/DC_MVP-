@@ -1,0 +1,147 @@
+name: LOT07 J1 native Windows NVDA and zoom
+on:
+  push:
+    branches: [qualification/lot07-j3-convergence-20261213]
+    paths: ['frontend/tests/lot07/**', '.github/workflows/lot07-j1-nvda.yml']
+permissions:
+  contents: read
+jobs:
+  keyboard-native-zoom:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source and pinned browser tooling
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
+          git merge-base --is-ancestor 5683101d51d4816ef42ca302cd409a179fd3984d HEAD
+          if ($LASTEXITCODE) { throw 'Wrong base' }
+          $expected = @('.github/workflows/lot07-j1-nvda.yml','frontend/tests/lot07/native-a11y.html','frontend/tests/lot07/native-a11y.tsx','frontend/tests/lot07/native-a11y.mjs','backend/services/cephalo_steiner_geometry_v2.py','backend/services/cephalo_tweed_triplet_v2.py','frontend/src/features/ortho/steinerGeometryG2.ts','frontend/src/features/ortho/tweedTripletG2.ts','frontend/tests/lot07/steinerGeometryG2.test.ts','frontend/tests/lot07/tweedTripletG2.test.ts','lab/cephalo_parity_provenance_pdf_lab.py','lab/cephalo_parity_v2_lab.py','lab/cephalo_provenance_v2_lab.py','lab/cephalo_source_v2_lab.py','lab/cephalo_write_v2_lab.py','lab/lot07_d4_parity_provenance_test.py','lab/lot07_d4_parity_test.py','lab/lot07_d4_provenance_test.py','lab/lot07_d4_science_pilot.py','lab/lot07_d4_source_test.py','lab/lot07_d4_steiner_goldset.json','lab/lot07_d4_steiner_test.py','lab/lot07_d4_tweed_goldset.json','lab/lot07_d4_tweed_test.py','lab/lot07_d4_write_process_test.py','lab/lot07_d4_write_test.py','docs/lot07/LOT07-D4-PARITY-02.md','docs/lot07/LOT07-D4-PARITY-03.md','docs/lot07/LOT07-D4-PROVENANCE-02.md','docs/lot07/LOT07-D4-SCIENCE-02.md','docs/lot07/LOT07-D4-SOURCE-02.md','docs/lot07/LOT07-D4-STEINER-01.md','docs/lot07/LOT07-D4-TWEED-01.md','docs/lot07/LOT07-D4-WRITE-02.md','docs/lot07/LOT07-D4-WRITE-03.md','.github/workflows/lot07-j2-d4-convergence.yml')
+          $actual = @(git diff --name-only 5683101d51d4816ef42ca302cd409a179fd3984d ed34a7ce121fc7032a3aaa3b17bdd70b14bf54f0)
+          if (Compare-Object $expected $actual) { throw 'Unexpected delta' }
+          python scripts/ci_lot07_j3_convergence.py
+          if ($LASTEXITCODE) { throw 'J3 convergence scope mismatch' }
+          Write-Host "LOT07_NVDA_HEAD=$env:GITHUB_SHA"
+          Push-Location frontend
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          node --check tests/lot07/native-a11y.mjs
+          if ($LASTEXITCODE) { throw 'Syntax check failed' }
+          Pop-Location
+          $tools = Join-Path $env:RUNNER_TEMP 'lot07-browser-tools'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE) { throw 'Browser tooling failed' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'lot07-browsers'
+          node "$tools/node_modules/playwright-core/cli.js" install chromium
+          if ($LASTEXITCODE) { throw 'Chromium download failed' }
+          "DC_BROWSER_TOOLS=$tools" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
+      - name: Native Chrome zoom and keyboard, synthetic responses only
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "lot07-nvda-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path $root) { throw 'Expected fresh directory' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:DC_LAB_ROOT=$root
+          $env:DC_EVIDENCE=Join-Path $env:RUNNER_TEMP 'lot07-nvda-evidence'
+          New-Item -ItemType Directory -Path $env:DC_EVIDENCE | Out-Null
+          "DC_LAB_ROOT=$root" >> $env:GITHUB_ENV
+          $env:VITE_API_URL='http://127.0.0.1:5198'
+          $env:VITE_ENABLE_HTTPS='false'
+          $installer = Join-Path $root 'nvda-installer.exe'
+          Invoke-WebRequest -Uri 'https://github.com/nvaccess/nvda/releases/download/release-2026.3.2/nvda_2026.3.2.exe' -OutFile $installer
+          $expected = 'daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'NVDA SHA256 mismatch' }
+          Write-Host "CB02_NVDA_OFFICIAL_SHA256=$expected"
+          $portable = Join-Path $root 'nvda-portable'
+          $p = Start-Process -FilePath $installer -ArgumentList @('--create-portable-silent', ('--portable-path="'+$portable+'"')) -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Portable preparation timed out' }
+          if ($p.ExitCode -ne 0) { throw 'Portable preparation failed' }
+          if (-not (Test-Path (Join-Path $portable 'nvda.exe'))) { throw 'Portable executable absent' }
+          $env:CB02_NVDA_EXE=Join-Path $portable 'nvda.exe'
+          $env:CB02_NVDA_LOG = Join-Path $root 'nvda.log'
+          $config = Join-Path $root 'nvda-config'
+          New-Item -ItemType Directory -Path $config | Out-Null
+          @'
+          [general]
+              language = en
+              showWelcomeDialog = False
+          [virtualBuffers]
+              passThroughAudioIndication = False
+          [update]
+              autoCheck = False
+              startupNotification = False
+          '@ | Set-Content -Path (Join-Path $config 'nvda.ini') -Encoding utf8
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Lot07Display {
+            [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Ansi)]
+            public struct Mode {
+              [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string name;
+              public ushort spec,driver,size,extra; public uint fields;
+              public int x,y; public uint orientation,fixedOutput;
+              public short color,duplex,yres,tt,collate;
+              [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string form;
+              public ushort logPixels;
+              public uint bpp,width,height,flags,frequency,icmMethod,icmIntent,media,dither,reserved1,reserved2,panningWidth,panningHeight;
+            }
+            [DllImport("user32.dll",CharSet=CharSet.Ansi)] static extern bool EnumDisplaySettings(string device,int index,ref Mode mode);
+            [DllImport("user32.dll",CharSet=CharSet.Ansi)] static extern int ChangeDisplaySettings(ref Mode mode,uint flags);
+            static Mode Empty(){var m=new Mode();m.size=(ushort)Marshal.SizeOf(typeof(Mode));return m;}
+            public static Mode Current(){var m=Empty();if(!EnumDisplaySettings(null,-1,ref m))throw new Exception("Current display unavailable");return m;}
+            public static bool Ensure(){var old=Current();if(old.width>=1600&&old.height>=900)return false;
+              for(int i=0;i<512;i++){var m=Empty();if(!EnumDisplaySettings(null,i,ref m))break;
+                if(m.width==1920&&m.height==1080&&m.bpp==old.bpp&&ChangeDisplaySettings(ref m,2)==0&&ChangeDisplaySettings(ref m,0)==0)return true;}
+              throw new Exception("Runner has no supported native 1920x1080 display mode");
+            }
+            public static void Restore(Mode old){if(ChangeDisplaySettings(ref old,0)!=0)throw new Exception("Display restore failed");}
+          }
+          '@
+          $originalMode=[Lot07Display]::Current()
+          $displayChanged=$false
+          $vite=$null
+          $nvda=$null
+          try {
+            $displayChanged=[Lot07Display]::Ensure()
+            $mode=[Lot07Display]::Current()
+            Write-Host "LOT07_RUNNER_DISPLAY=$($mode.width)x$($mode.height)"
+            if ($mode.width -lt 1600 -or $mode.height -lt 900) { throw 'Native desktop viewport unavailable' }
+            if (Get-Process -Name nvda -ErrorAction SilentlyContinue) { throw 'Unexpected existing NVDA process' }
+            $nvda = Start-Process -FilePath $env:CB02_NVDA_EXE -ArgumentList @('--minimal','--disable-addons','--log-level=12',('--log-file="'+$env:CB02_NVDA_LOG+'"'),('--config-path="'+$config+'"')) -PassThru
+            Start-Sleep -Seconds 8
+            if (-not (Test-Path $env:CB02_NVDA_LOG)) { throw 'NVDA log missing' }
+            $vite=Start-Process -FilePath (Get-Command node).Source -ArgumentList @('node_modules/vite/bin/vite.js','--config','tests/lot07/visual.config.ts','--host','127.0.0.1','--port','5198','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -PassThru -WindowStyle Hidden
+            node frontend/tests/lot07/native-a11y.mjs
+            if ($LASTEXITCODE) { throw 'Native qualification failed' }
+            git diff --exit-code HEAD
+            if ($LASTEXITCODE) { throw 'Checkout changed' }
+          } finally {
+            if ($vite -and -not $vite.HasExited) { Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue }
+            if ($nvda -and -not $nvda.HasExited) { Stop-Process -Id $nvda.Id -Force -ErrorAction SilentlyContinue }
+            if ($displayChanged) { [Lot07Display]::Restore($originalMode) }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lot07-j1-nvda-synthetic
+          path: ${{ runner.temp }}/lot07-nvda-evidence/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Cleanup isolated LAB
+        if: always()
+        run: |
+          if ($env:DC_LAB_ROOT -and (Test-Path $env:DC_LAB_ROOT)) {
+            $expected=Join-Path $env:RUNNER_TEMP "lot07-nvda-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            if ($env:DC_LAB_ROOT -ne $expected) { throw 'Unexpected cleanup target' }
+            Remove-Item -LiteralPath $expected -Recurse -Force
+          }

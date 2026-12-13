@@ -1,12 +1,12 @@
 name: DC MVP - isolated desktop integration
 on:
   push:
-    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125, lab/lot06-j5-convergence-20261213]
+    branches: [ci/dc-mvp-integration-20261124, ci/r02-conservative-cleanup-20261125, qualification/lot07-j3-convergence-20261213]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.ref_name == 'lab/lot06-j5-convergence-20261213' && 'dc-mvp-desktop-integration-lot06' || 'dc-mvp-desktop-integration' }}
+  group: ${{ github.ref_name == 'qualification/lot07-j3-convergence-20261213' && 'dc-mvp-desktop-integration-lot07-j3' || 'dc-mvp-desktop-integration' }}
   cancel-in-progress: true
 jobs:
   desktop-integration:
@@ -288,7 +288,7 @@ jobs:
           (
             cd frontend
             if [ "$DC_BUILT_REHEARSAL" = true ]; then
-              if [ "$GITHUB_REF_NAME" = lab/lot06-j5-convergence-20261213 ]; then export VITE_B06_REVIEW_REHEARSAL=true; fi
+              if [ "$GITHUB_REF_NAME" = qualification/lot07-j3-convergence-20261213 ]; then export VITE_B06_REVIEW_REHEARSAL=true; fi
               npm run build:rehearsal
               exec ./node_modules/.bin/vite preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort
             fi
@@ -337,7 +337,7 @@ jobs:
           echo R02_DRIVER_RESTART_EXIT_PASS
           LAB
       - name: G4 profile writer runtime and Desktop FUE
-        if: github.ref_name == 'lab/lot06-j5-convergence-20261213'
+        if: github.ref_name == 'qualification/lot07-j3-convergence-20261213'
         shell: bash
         run: |
           set -euo pipefail

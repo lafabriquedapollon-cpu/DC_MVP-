@@ -1,7 +1,7 @@
 name: LOT06 B06 SEC01 SEC02 synthetic boundary
 on:
   push:
-    branches: [lab/lot06-j5-convergence-20261213]
+    branches: [qualification/lot07-j3-convergence-20261213]
     paths:
       - 'backend/services/imaging_acquisition_denial_proof_v15.py'
       - 'lab/test_lot06_b06_boundary.py'
@@ -48,11 +48,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^1)" = d7df8c00f90da1c4b81897e56d4c19131d515b4f
-          test "$(git rev-parse HEAD^2)" = 139f8ff4638007b68ed3d37dcfe04f5a875b05c7
+          python scripts/ci_lot07_j3_convergence.py
+          test "$(git rev-parse 8138ab060596459e28e1397e5011427e0c4fdb6f^1)" = d7df8c00f90da1c4b81897e56d4c19131d515b4f
+          test "$(git rev-parse 8138ab060596459e28e1397e5011427e0c4fdb6f^2)" = 139f8ff4638007b68ed3d37dcfe04f5a875b05c7
           git merge-base --is-ancestor d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD
           git merge-base --is-ancestor 139f8ff4638007b68ed3d37dcfe04f5a875b05c7 HEAD
-          test "$(git diff --no-renames --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py backend/routers/patients.py backend/services/clinical_asset_service.py backend/services/g4_profile_runtime.py scripts/ci_lot06_g4_runtime.py frontend/scripts/ci-lot06-g4-profile.mjs backend/routers/imaging_acquisition_review_rebuild.py backend/services/imaging_acquisition_review_rebuild.py frontend/scripts/build-guard.mjs frontend/src/features/patients/PatientDetailsInner.tsx frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx backend/services/g4_profile_rehearsal_scope.py frontend/scripts/ci-r02-vault.mjs frontend/src/App.tsx frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx | sort)"
+          test "$(git diff --no-renames --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f 8138ab060596459e28e1397e5011427e0c4fdb6f | sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml .github/workflows/lot06-b06-boundary.yml backend/main.py backend/routers/imaging_acquisition_b06.py backend/routers/imaging_acquisition_unassigned_v15.py backend/services/imaging_acquisition_denial_proof_v15.py backend/services/imaging_acquisition_native_client_v15.py frontend/scripts/ci-desktop-integration.mjs lab/test_lot06_b06_boundary.py lab/test_lot06_b06_http.py scripts/ci_lot06_b06_native_authority.py scripts/ci_lot06_b06_product.py scripts/ci_lot06_b06_product_backend.py scripts/lot06_b06_anchor_lab.py scripts/lot06_b06_desktop_lab.py scripts/lot06_b06_http_lab.py scripts/lot06_b06_native_authority.py scripts/lot06_b06_native_rpc.py scripts/ci_lot06_g4_postgres.py backend/routers/patients.py backend/services/clinical_asset_service.py backend/services/g4_profile_runtime.py scripts/ci_lot06_g4_runtime.py frontend/scripts/ci-lot06-g4-profile.mjs backend/routers/imaging_acquisition_review_rebuild.py backend/services/imaging_acquisition_review_rebuild.py frontend/scripts/build-guard.mjs frontend/src/features/patients/PatientDetailsInner.tsx frontend/src/features/patients/components/ImagingAcquisitionProductReviewV15.tsx backend/services/g4_profile_rehearsal_scope.py frontend/scripts/ci-r02-vault.mjs frontend/src/App.tsx frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx | sort)"
           # Windows compatibility: only the exact reviewed App import and byte-identical move.
           test "$(git rev-parse HEAD:frontend/src/App.tsx)" = 20b793863316216b4a9220090009d07efb3e2de2
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx)" = d77bef89217e201ecd10708185a955b26b1be37e

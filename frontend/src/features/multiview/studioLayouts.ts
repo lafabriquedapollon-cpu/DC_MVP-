@@ -21,6 +21,8 @@ const MODULE_POLICY: Readonly<Record<ModuleKey, { patient: boolean; minWidth: nu
   documents: { patient: true, minWidth: 400 }, presentation: { patient: true, minWidth: 680 },
 };
 
+export function moduleMinimumWidth(module: ModuleKey): number { return MODULE_POLICY[module].minWidth; }
+
 /** Nine editable product starting points, NOT nine separately coded clinical UIs. */
 export const PRESETS: readonly Layout[] = [
   { id: 'vue-ensemble', label: 'Vue d’ensemble', geometry: 'hero-two',
