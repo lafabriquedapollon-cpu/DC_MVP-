@@ -9,8 +9,7 @@ assert(process.env.GITHUB_ACTIONS==='true' && process.env.RUNNER_ENVIRONMENT==='
 const req=createRequire(path.join(process.env.DC_G4_BROWSER,'package.json'));
 assert.equal(req('playwright-core/package.json').version,'1.61.0');
 const {chromium}=req('playwright-core');
-const cases=JSON.parse(fs.readFileSync(path.join(root,'cases.json'),'utf8'));
-assert.equal(cases.length,3);
+const launchOnly=process.argv.includes('--launch-only');
 let stage='launch';
 let browser;
 try {
@@ -19,6 +18,16 @@ try {
   console.log('J4D_FULL_CHROMIUM_EXECUTABLE_PASS');
   browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
     args:['--disable-background-networking','--disable-sync','--no-proxy-server']});
+  console.log('J4D_CHROMIUM_LAUNCH_PASS');
+  if(launchOnly) {
+    const page=await browser.newPage();
+    await page.setContent('<main>J4D synthetic browser check</main>');
+    assert.equal(await page.locator('main').textContent(),'J4D synthetic browser check');
+    await page.close();
+    console.log('J4D_BROWSER_PREFLIGHT_PASS');
+  } else {
+  const cases=JSON.parse(fs.readFileSync(path.join(root,'cases.json'),'utf8'));
+  assert.equal(cases.length,3);
   const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
   await ctx.route('**/*',r=>[origin,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
   const page=await ctx.newPage();
@@ -79,7 +88,21 @@ try {
     console.log('J4D_BROWSER_API_UI_PDF_PASS',c.variant);
   }
   await ctx.close();
+  }
 } catch (e) {
-  console.log('J4D_BROWSER_FAILURE',stage,e?.name||'Error');
+  const msg=String(e?.message||'').toLowerCase();
+  const tags=[
+    ['no usable sandbox','NO_USABLE_SANDBOX'],
+    ['failed to move to new namespace','NAMESPACE_FAILURE'],
+    ['operation not permitted','OPERATION_NOT_PERMITTED'],
+    ['permission denied','PERMISSION_DENIED'],
+    ['error while loading shared libraries','NATIVE_LIBRARY'],
+    ['executable doesn\'t exist','EXECUTABLE_MISSING'],
+    ['segmentation fault','SEGFAULT'],
+    ['sigtrap','SIGTRAP'],
+    ['target page, context or browser has been closed','BROWSER_CLOSED']
+  ];
+  const matches=tags.filter(([phrase])=>msg.includes(phrase)).map(([,tag])=>tag);
+  console.log('J4D_BROWSER_FAILURE',stage,e?.name||'Error',matches.join(',')||'UNCLASSIFIED');
   process.exitCode=1;
 } finally { if(browser)await browser.close(); }
