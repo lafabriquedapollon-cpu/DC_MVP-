@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R7 Pocket lab contrast oracle
+name: CPV2-02D D3 R8 Pocket lab raster contrast
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a1c4b3be269ddb77802ab43d7802a4a0bfc350c2"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "e3576990ac69d4250be7765c96404fcffef4e4d1"
+          test "$(git rev-parse HEAD^)" = "058ca74f58500bc2a82a91d910744cfe66f436b1"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "1302cf63b046efcadd4276ab223f5ae9100d3843"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
@@ -52,6 +52,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dc-ui-tools"
           npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
           node --check frontend/scripts/ci-v15-lot02-photo.mjs
+          node --check frontend/scripts/ci-cpv2-02d-lab.mjs
       - name: Validate all Python source syntax
         run: |
           python - <<'PY'
@@ -495,7 +496,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r7-synthetic
+          name: cpv2-02d-d3-r8-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
