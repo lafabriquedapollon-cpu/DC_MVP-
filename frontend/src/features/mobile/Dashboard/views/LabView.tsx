@@ -30,7 +30,7 @@ export function LabView({
   return (
     <section data-mobile-lab className="mx-auto w-full min-w-0 max-w-[720px] space-y-3 pb-8">
       <div className="rounded-[22px] border border-border-main bg-card p-4 shadow-sm">
-        <p className="text-xs font-bold uppercase tracking-[0.14em] text-primary">Laboratoire</p>
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-text-muted">Laboratoire</p>
         <h2 className="mt-1 text-xl font-bold text-text-main">Suivi des envois</h2>
         <p className="mt-2 text-sm font-medium text-text-muted">{pending} travail{pending > 1 ? 'x' : ''} en cours · statut confirmé par le cabinet</p>
         <p className="mt-1 text-sm font-medium text-text-muted">La préparation d’un message ne confirme jamais sa réception par le laboratoire.</p>
@@ -45,7 +45,7 @@ export function LabView({
               <p data-lab-practitioner className="mt-1 break-words text-sm font-medium text-text-muted">Praticien : {job.practitioner_name}</p>
               <p className="mt-1 text-sm font-medium text-text-muted">Échéance : {job.deadline ? new Date(job.deadline).toLocaleDateString('fr-FR') : 'Non renseignée'}</p>
             </div>
-            <span className="max-w-full shrink-0 break-words rounded-full border border-primary/20 bg-primary/5 px-3 py-1 text-xs font-semibold text-primary">
+            <span className="max-w-full shrink-0 break-words rounded-full border border-border-main bg-card px-3 py-1 text-xs font-semibold text-text-main">
               {STATUS_LABELS[job.status] ?? 'Statut à vérifier'}
             </span>
           </div>
@@ -54,7 +54,7 @@ export function LabView({
               type="button"
               disabled={!isOnline}
               onClick={() => handleWhatsAppSend(job)}
-              className="mt-3 min-h-11 w-full whitespace-normal rounded-[14px] border border-primary/20 bg-primary/10 px-4 py-2 text-sm font-semibold text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-40 sm:w-auto sm:min-w-48"
+              className="mt-3 min-h-11 w-full whitespace-normal rounded-[14px] border border-border-main bg-card px-4 py-2 text-sm font-semibold text-text-main focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text-main disabled:opacity-40 sm:w-auto sm:min-w-48"
             >
               Copier le brouillon
             </button>
