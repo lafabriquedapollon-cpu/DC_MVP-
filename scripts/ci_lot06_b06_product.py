@@ -166,7 +166,7 @@ class ProductSession:
         self.token=token
         self.backend=backend
 
-    def exercise(self,call,reject,key,check,fixture,revoke,pipe,*,recovery=None):
+    def exercise(self,call,reject,key,check,fixture,revoke,pipe,*,recovery=None,observation=None):
         from backend.routers.imaging_acquisition_b06 import R9Binding
         from backend.services import imaging_acquisition_denial_proof_v15 as boundary
         from scripts.ci_j5_02c_recovery_lab import assertion
@@ -209,6 +209,9 @@ class ProductSession:
             check("PRODUCT_RAW_ISSUE_DENIED",reject("issue",context=self.context))
             check("PRODUCT_UNSIGNED_CHALLENGE_DENIED",reject("challenge"))
             check("PRODUCT_UNSIGNED_CONSUME_DENIED",reject("consume",payload="",signature=""))
+            if observation is None:
+                check("PRODUCT_OBSERVATION_PROFILE_DENIED",reject("product_exchange",operation="observe_synthetic",
+                      payload={"capture":"0"*32,"sha256":"0"*64}))
             # Independently verify a real signed service reply; changing the
             # result or request nonce must invalidate it before use.
             envelope=call("product_exchange",operation="challenge",payload={})
@@ -245,6 +248,9 @@ class ProductSession:
             if recovery is not None:
                 recovery(proof,post,inert,challenge)
                 g2_recovery(self,key,pipe,check,call)
+            if observation is not None:
+                require(revoke is None and self.backend is not None,"OBSERVATION_PRODUCT_SCOPE")
+                observation()
             # Retain the exact old access token to demonstrate actual logout invalidation.
             token=self.owner.cookies.get("access_token")
             station=self.owner.cookies.get("dc_workstation")

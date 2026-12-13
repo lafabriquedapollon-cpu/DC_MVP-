@@ -34,7 +34,8 @@ from scripts.lot06_b06_desktop_lab import (DesktopProof,SignedDesktopPolicy,veri
 from scripts.lot06_b06_anchor_lab import (Client as AnchorClient,Service as AnchorService,
     protected_create,protected_read,raw_public,raw_private,durable_write)
 
-from scripts.lot06_b06_native_rpc import OPERATIONS,signed_response
+from scripts.lot06_b06_native_rpc import (OPERATIONS,signed_response,EVIDENCE_PROFILE,
+    verify_capture_manifest,observation_digest,observation_bytes,capture_bytes)
 
 NAME="DigitalCrownB06AuthorityLab"
 MODE="B06_SYNTHETIC_ONLY"
@@ -58,7 +59,7 @@ def config(path):
     require(set(c) in ({"mode","client_sid","service_sid","pipe","context"}, {"mode","client_sid","service_sid","pipe","policy","anchor","startup"}) and c["mode"]==MODE,"CONFIG_SCHEMA")
     if "policy" in c:
         require(type(c["policy"]) is dict and (set(c["policy"])=={"public_key"} or
-                (set(c["policy"])=={"public_key","profile"} and c["policy"]["profile"]=="PRODUCT_REHEARSAL"))
+                (set(c["policy"])=={"public_key","profile"} and c["policy"]["profile"] in ("PRODUCT_REHEARSAL",EVIDENCE_PROFILE)))
                 and type(c["anchor"]) is dict and c["startup"] in ("initialize","resume"),"INTEGRATED_CONFIG")
     else:
         require(c["context"]==FIXTURE_CONTEXT,"FIXTURE_ONLY")
@@ -79,7 +80,8 @@ class FixtureAuthority:
     def __init__(self,root,context=None,anchor=None,policy_config=None,client_sid=None,startup="initialize",service_sid=None):
         self.b=load_boundary()
         # Profile is selected by the isolated SCM controller, never by an HTTP/pipe caller.
-        route=PRODUCT_REHEARSAL_ROUTE if policy_config is not None and policy_config.get("profile")=="PRODUCT_REHEARSAL" else LAB_ROUTE
+        self.evidence=policy_config is not None and policy_config.get("profile")==EVIDENCE_PROFILE
+        route=PRODUCT_REHEARSAL_ROUTE if policy_config is not None and policy_config.get("profile") in ("PRODUCT_REHEARSAL",EVIDENCE_PROFILE) else LAB_ROUTE
         self.product=route==PRODUCT_REHEARSAL_ROUTE
         self.policy=SignedDesktopPolicy(root.parent/"desktop-policy.json",policy_config["public_key"],client_sid,self.b,expected_route=route) if policy_config is not None else None
         self.expected=self.policy.context if self.policy is not None else self.b.Context(**context)
@@ -98,14 +100,19 @@ class FixtureAuthority:
             else:
                 raise ValueError("ANCHOR_DIRECT_ACCESS")
         require(root.is_dir() and not root.is_symlink(),"STATE_PATH")
+        self.capture_root=root.parent if self.evidence else None
         self.path=root/"audit.db"
         self.pub=root/"authority.pub"
         sealed=root/"authority.dpapi"
         require(startup in ("initialize","resume"),"AUTHORITY_STARTUP")
         if self.policy is not None:
             from scripts.lot06_b06_desktop_lab import policy_bytes
+            self.admission_digest=hashlib.sha256(policy_bytes(self.policy.baseline)).hexdigest()
             scope=("DC/B06/authority/LAB/"+service_sid+"/"+client_sid+"/"+anchor["public_key"]+"/"+
-                   hashlib.sha256(policy_bytes(self.policy.baseline)).hexdigest()).encode("ascii")
+                   self.admission_digest).encode("ascii")
+            if self.evidence:
+                self.capture_manifest=self.read_capture()
+                scope+=b"/"+EVIDENCE_PROFILE.encode("ascii")+b"/"+hashlib.sha256(capture_bytes(self.capture_manifest)).hexdigest().encode("ascii")
         if startup=="resume":
             require(self.anchor is not None and all(p.is_file() and not p.is_symlink()
                     for p in (self.path,self.pub,sealed)),"AUTHORITY_RESUME_FILES")
@@ -129,6 +136,8 @@ class FixtureAuthority:
             with closing(self.connect()) as db:
                 db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL, epoch INTEGER NOT NULL, used INTEGER NOT NULL CHECK(used IN(0,1)))")
                 db.execute("CREATE TABLE revocation(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, envelope BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL)")
+                if self.evidence:
+                    db.execute("CREATE TABLE observation(id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL, digest TEXT NOT NULL, anchor TEXT NOT NULL)")
                 db.commit()
             if self.anchor is not None:
                 self.checked_state()
@@ -143,12 +152,28 @@ class FixtureAuthority:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
+    def read_capture(self):
+        manifest=self.capture_root/"synthetic-capture.json"
+        image=self.capture_root/"synthetic-capture.png"
+        require(all(p.is_file() and not p.is_symlink() for p in (manifest,image)),"CAPTURE_FILES")
+        with manifest.open("rb") as f:
+            raw=f.read(8193)
+        require(len(raw)<=8192,"CAPTURE_MANIFEST_SIZE")
+        body=verify_capture_manifest(json.loads(raw,object_pairs_hook=unique),self.policy.pin,
+                                     dataclasses.asdict(self.expected),self.admission_digest)
+        with image.open("rb") as f:
+            content=f.read(65537)
+        require(content.startswith(b"\x89PNG\r\n\x1a\n") and len(content)==body["byte_size"] and
+                hashlib.sha256(content).hexdigest()==body["sha256"],"CAPTURE_BYTES")
+        return body
+
     def ledger_state(self):
         """Recompute the entire bounded fixture chain, not just counters."""
         b=self.b
         with closing(self.connect()) as db:
             rows=db.execute("SELECT seq,payload,digest,anchor,epoch,used FROM audit").fetchall()
             revs=db.execute("SELECT id,seq,envelope,digest,anchor FROM revocation").fetchall()
+            observations=db.execute("SELECT id,payload,digest,anchor FROM observation").fetchall() if self.evidence else []
         require(len(rows)<=1 and len(revs)<=1,"LEDGER_CARDINALITY")
         seq,head,total,used=0,"0"*64,len(rows),0
         if rows:
@@ -164,6 +189,14 @@ class FixtureAuthority:
             if used:
                 seq=2
                 head=b.next_anchor(head,seq,hashlib.sha256(b"DC/B06/CONSUMED/LAB/v1\x00"+payload).hexdigest(),1)
+        require(len(observations)<=1,"OBSERVATION_CARDINALITY")
+        if observations:
+            ident,payload,digest,stored=observations[0]
+            manifest=self.read_capture()
+            require(manifest==self.capture_manifest and ident==1 and seq==2 and used==1 and
+                    digest==observation_digest(manifest) and stored==b.next_anchor(head,3,digest,1) and
+                    payload==observation_bytes(manifest,head,stored),"OBSERVATION_LEDGER_INTEGRITY")
+            seq,head=3,stored
         if revs:
             require(self.policy is not None,"REVOCATION_POLICY")
             ident,n,raw,digest,stored=revs[0]
@@ -278,8 +311,31 @@ class FixtureAuthority:
         self.require_active()
         return True
 
+    def observe_capture(self,payload):
+        # Separate LAB evidence only; the earlier denial never grants access.
+        require(self.evidence and set(payload)=={"capture","sha256"},"OBSERVATION_PROFILE")
+        self.require_active()
+        manifest=self.read_capture()
+        require(manifest==self.capture_manifest and payload=={k:manifest[k] for k in ("capture","sha256")},
+                "OBSERVATION_CAPTURE_BINDING")
+        state=self.checked_state()
+        require(state["seq"]==2 and state["used"]==1,"OBSERVATION_ONE_SHOT")
+        digest=observation_digest(manifest)
+        head=self.b.next_anchor(state["anchor"],3,digest,1)
+        raw=observation_bytes(manifest,state["anchor"],head)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO observation VALUES(1,?,?,?)",(raw,digest,head))
+            db.commit()
+        require(self.ledger_state()["anchor"]==head,"OBSERVATION_READBACK")
+        require(self.anchor.extend(3,state["anchor"],digest,1)=={"seq":3,"anchor":head},"OBSERVATION_ANCHOR")
+        self.require_active()
+        return {"payload":raw.hex(),"signature":self.signer.sign(raw).hex()}
+
     def dispatch(self,operation,payload):
         require(type(payload) is dict,"PAYLOAD")
+        if operation=="observe_synthetic" and self.evidence:
+            return self.observe_capture(payload)
         if operation=="status" and not payload:
             return self.status()
         if operation=="revoke" and set(payload)=={"envelope"} and self.desktop is not None:
@@ -359,7 +415,8 @@ class Service(win32serviceutil.ServiceFramework):
                         if req["operation"]=="product_exchange":
                             inner=req["payload"]
                             require(store.product and type(inner) is dict and set(inner)=={"operation","payload"}
-                                    and inner["operation"] in OPERATIONS,"PRODUCT_EXCHANGE_SCOPE")
+                                    and (inner["operation"] in OPERATIONS or
+                                         (store.evidence and inner["operation"]=="observe_synthetic")),"PRODUCT_EXCHANGE_SCOPE")
                             outcome=signed_response(req,store.dispatch(inner["operation"],inner["payload"]),store.signer)
                         else:
                             require(not store.product or req["operation"] in ("status","revoke"),"PRODUCT_SIGNED_EXCHANGE_REQUIRED")

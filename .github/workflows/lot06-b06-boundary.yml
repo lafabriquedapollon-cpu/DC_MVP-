@@ -144,4 +144,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_HTTP_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-revocation
             if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_REVOCATION_FAILED' }
+            python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-synthetic-evidence
+            if ($LASTEXITCODE -ne 0) { throw 'B06_SYNTHETIC_OBSERVATION_FAILED' }
           } finally { Remove-Item -LiteralPath $lab -Recurse -Force }

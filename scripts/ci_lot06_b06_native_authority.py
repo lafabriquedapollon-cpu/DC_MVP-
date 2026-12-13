@@ -1,6 +1,7 @@
 """Native hosted Windows CI fixture, using the existing J5 SCM utilities."""
 import dataclasses
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 import pathlib
@@ -22,7 +23,7 @@ from cryptography.hazmat.primitives import serialization
 from scripts.ci_j5_04c_native_broker import sc,acl,account,request,SC
 from scripts.j5_owner_broker import require,user_sid,sid_text
 from scripts.lot06_b06_native_authority import NAME,MODE,FIXTURE_CONTEXT,load_boundary
-from scripts.lot06_b06_anchor_lab import NAME as ANCHOR_NAME,MODE as ANCHOR_MODE
+from scripts.lot06_b06_anchor_lab import NAME as ANCHOR_NAME,MODE as ANCHOR_MODE,CHECKPOINT_DOMAIN
 
 
 def stopped(name=NAME):
@@ -273,7 +274,8 @@ def main():
     created=False
     anchor_created=False
     checks=[]
-    product_http="--product-http" in sys.argv[2:]
+    evidence="--product-synthetic-evidence" in sys.argv[2:]
+    product_http="--product-http" in sys.argv[2:] or evidence
     product_revocation="--product-revocation" in sys.argv[2:]
     product=product_http or product_revocation
     require(not (product_http and product_revocation),"PRODUCT_SCENARIO")
@@ -352,6 +354,17 @@ def main():
                     terminal=revocation_body(body)
                     return {"body":terminal,"signature":policy_key.sign(revocation_bytes(terminal)).hex()}
                 publish_policy(body)
+                if evidence:
+                    from scripts.ci_lot06_b06_product import g2_sources
+                    from scripts.lot06_b06_native_rpc import capture_bytes
+                    synthetic=g2_sources()[0]
+                    capture={"source":"SYNTHETIC_CONTROLLER","context":context,
+                        "admission_digest":hashlib.sha256(policy_bytes(body)).hexdigest(),
+                        "capture":secrets.token_hex(16),"sha256":hashlib.sha256(synthetic).hexdigest(),
+                        "byte_size":len(synthetic)}
+                    (root/"synthetic-capture.png").write_bytes(synthetic)
+                    (root/"synthetic-capture.json").write_text(json.dumps({"body":capture,
+                        "signature":policy_key.sign(capture_bytes(capture)).hex()}),encoding="utf-8")
                 config.pop("context")
                 config["policy"]={"public_key":policy_key.public_key().public_bytes(
                     serialization.Encoding.Raw,serialization.PublicFormat.Raw).hex()}
@@ -368,7 +381,8 @@ def main():
                 require(len(pin)==32,"ANCHOR_PIN")
                 config["anchor"]={"pipe":anchor_pipe,"public_key":pin.hex()}
                 if product:
-                    config["policy"]["profile"]="PRODUCT_REHEARSAL"
+                    from scripts.lot06_b06_native_rpc import EVIDENCE_PROFILE
+                    config["policy"]["profile"]=EVIDENCE_PROFILE if evidence else "PRODUCT_REHEARSAL"
                 config["startup"]="initialize"
             (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
             sc("start",NAME)
@@ -408,6 +422,10 @@ def main():
             check("ARBITRARY_CONTEXT_DENIED",reject("issue",context=bad))
             check("ARBITRARY_AUDIT_DENIED",reject("audit",context=FIXTURE_CONTEXT))
             check("NO_FALSE_AUDIT",call("status")["audit_count"]==0)
+            if evidence:
+                check("OBSERVATION_BEFORE_PROOF_DENIED",reject("product_exchange",operation="observe_synthetic",
+                    payload={"capture":capture["capture"],"sha256":capture["sha256"]}))
+                check("OBSERVATION_BEFORE_PROOF_INERT",call("status")==expected)
             # Out-of-band pin from service-owned file, not from the untrusted request.
             key=Ed25519PublicKey.from_public_bytes((state/"authority.pub").read_bytes())
             ctx=b.Context(**FIXTURE_CONTEXT)
@@ -415,11 +433,75 @@ def main():
                 # The actual FastAPI app and real IAM supply the context; the separately
                 # pinned SCM service and observer carry out issue and consume. No fake auth.
                 recovery=None
-                if product_http:
+                observation=None
+                if product_http and not evidence:
                     recovery=product_recovery(root,state,anchor_state,config,anchor_config,policy_path,
                                               product_app,key,pipe,call,check,admin)
+                if evidence:
+                    from scripts.lot06_b06_native_rpc import verify_response,observation_bytes,observation_digest
+                    def observation():
+                        check("OBSERVATION_UNSIGNED_DENIED",reject("observe_synthetic",capture=capture["capture"],sha256=capture["sha256"]))
+                        def frame(payload):
+                            return {"operation":"observe_synthetic","payload":payload}
+                        def checkpoint():
+                            raw=(anchor_state/"anchor.checkpoint").read_bytes()
+                            require(raw[64:].startswith(CHECKPOINT_DOMAIN),"OBSERVATION_CHECKPOINT_DOMAIN")
+                            Ed25519PublicKey.from_public_bytes(pin).verify(raw[:64],raw[64:])
+                            return json.loads(raw[64+len(CHECKPOINT_DOMAIN):])
+                        wanted={"capture":capture["capture"],"sha256":capture["sha256"]}
+                        for label,wrong in (("CAPTURE",{"capture":"0"*32,"sha256":wanted["sha256"]}),
+                                            ("DIGEST",{"capture":wanted["capture"],"sha256":"0"*64})):
+                            check("OBSERVATION_WRONG_"+label+"_DENIED",reject("product_exchange",**frame(wrong)))
+                        # Tamper only with the disposable controller-owned image, then restore exact bytes.
+                        image=root/"synthetic-capture.png"
+                        try:
+                            image.write_bytes(synthetic[:-1]+bytes([synthetic[-1]^1]))
+                            check("OBSERVATION_TAMPER_DENIED",reject("product_exchange",**frame(wanted)))
+                        finally:
+                            image.write_bytes(synthetic)
+                        before=checkpoint()
+                        check("OBSERVATION_NEGATIVE_INERT",call("status")["anchor_seq"]==2 and before["seq"]==2)
+                        shutil.copyfile(state/"audit.db",root/"before-observation.db")
+                        req=frame(wanted)
+                        # Existing LAB transport verifies the outer response request id.
+                        # Verify the signed inner frame against that exact id and the original payload.
+                        outer=request(tokens[0],pipe,"product_exchange",req)
+                        require(outer["ok"],"OBSERVATION_RPC")
+                        receipt=verify_response({"operation":"product_exchange","request_id":outer["request_id"],
+                                                 "payload":req},outer["result"],key)
+                        check("OBSERVATION_RPC_BINDING",True)
+                        raw=bytes.fromhex(receipt["payload"]);key.verify(bytes.fromhex(receipt["signature"]),raw)
+                        expected_anchor=b.next_anchor(before["anchor"],3,observation_digest(capture),1)
+                        check("OBSERVATION_SIGNED_CAPTURE",raw==observation_bytes(capture,before["anchor"],expected_anchor))
+                        check("OBSERVATION_INDEPENDENT_CHECKPOINT",checkpoint()=={"seq":3,"anchor":expected_anchor})
+                        terminal=call("status")
+                        check("OBSERVATION_DURABLE",terminal["anchor_seq"]==3 and terminal["anchor_consistent"] is True and
+                              terminal["clinical_enabled"] is False and terminal["consumed"]==1)
+                        check("OBSERVATION_REPLAY_DENIED",reject("product_exchange",**req))
+                        config["startup"]="resume";anchor_config["startup"]="resume"
+                        (root/"config.json").write_text(json.dumps(config),encoding="utf-8")
+                        (root/"anchor.json").write_text(json.dumps(anchor_config),encoding="utf-8")
+                        sc("stop",NAME);stopped();sc("stop",ANCHOR_NAME);stopped(ANCHOR_NAME)
+                        sc("start",ANCHOR_NAME);sc("start",NAME)
+                        check("OBSERVATION_RESTART_DURABLE",call("status")==terminal)
+                        check("OBSERVATION_RESTART_REPLAY_DENIED",reject("product_exchange",**req))
+                        sc("stop",NAME);stopped()
+                        shutil.copyfile(state/"audit.db",root/"latest-observation.db")
+                        shutil.copyfile(root/"before-observation.db",state/"audit.db")
+                        stale=(state/"audit.db").read_bytes()
+                        subprocess.run([str(SC),"start",NAME],capture_output=True,timeout=30)
+                        stopped()
+                        check("OBSERVATION_ROLLBACK_REFUSED", (state/"audit.db").read_bytes()==stale and
+                              checkpoint()=={"seq":3,"anchor":expected_anchor})
+                        shutil.copyfile(root/"latest-observation.db",state/"audit.db")
+                        sc("start",NAME)
+                        check("OBSERVATION_RESTORE_EXACT",call("status")==terminal)
+                        ack=call("revoke",envelope=revoke())
+                        check("OBSERVATION_REVOCATION",ack["anchor_seq"]==4 and call("status")["revoked"] is True)
+                        check("OBSERVATION_REVOKED_DENIED",reject("product_exchange",**req))
+                        print("B06_NATIVE_SYNTHETIC_OBSERVATION_PASS clinical=false server_confirmed=false software_uv_only=true",flush=True)
                 product_app.exercise(call,reject,key,check,f,revoke if revoked else None,pipe,
-                                     recovery=recovery)
+                                     recovery=recovery,observation=observation)
             elif integrated:
                 # Controller closes the explicit provisioning phase outside the restored stores.
                 config["startup"]="resume"
