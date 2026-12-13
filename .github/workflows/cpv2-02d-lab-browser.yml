@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R6 Pocket lab contrast
+name: CPV2-02D D3 R7 Pocket lab contrast oracle
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "a84f7e4079b1d4f69a1098d0e33d26ea4f6104ce"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "2cb1f4e10f1e4ae49b6a384a1d2319ec48d5943f"
+          test "$(git rev-parse HEAD^)" = "a1c4b3be269ddb77802ab43d7802a4a0bfc350c2"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "e3576990ac69d4250be7765c96404fcffef4e4d1"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
@@ -495,7 +495,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r6-synthetic
+          name: cpv2-02d-d3-r7-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
