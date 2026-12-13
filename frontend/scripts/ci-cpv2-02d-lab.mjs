@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 
 // Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
 export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
@@ -236,6 +237,12 @@ print(json.dumps(dict(min=minimum,pixels=count)))
       const sizes=await Promise.all(previous.map(({el,old})=>el.evaluate((node,font)=>Math.abs(parseFloat(getComputedStyle(node).fontSize)-font*2)<0.1,old.font)));
       await card.scrollIntoViewIfNeeded();
       record('text 200% '+name+' '+width+' readable bounded layout',sizes.every(Boolean)&&await layoutCheck());
+      const cta=card.getByRole('button',{name:'Copier le brouillon',exact:true});
+      await cta.click({trial:true,timeout:10000});
+      record('text 200% '+name+' '+width+' CTA reachable by real hit test',await cta.evaluate(el=>{
+       const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+       return !!hit&&el.contains(hit)&&r.width>=44&&r.height>=44;
+      }));
       await shot(pocket,'cpv2-02d-text200-'+name+'-'+width);
      }finally{
       for(const {el,old} of previous)await el.evaluate((node,style)=>{if(style===null)node.removeAttribute('style');else node.setAttribute('style',style);},old.style);
@@ -275,5 +282,113 @@ print(json.dumps(dict(min=minimum,pixels=count)))
   pocket.off('request',watch);
   await pocket.setViewportSize({width:390,height:844});
   fs.writeFileSync(path.join(evidence,'cpv2-02d-ui-results.json'),JSON.stringify(results,null,2));
+ }
+}
+
+/** Independent real Pocket pairing on WebKit, same isolated backend and fixtures.
+ *  No Chromium storage import, no mock, no native Safari or clipboard claim. */
+export async function qualifyPocketLabWebKit({c,C,shot}){
+ const evidence=process.env.DC_EVIDENCE;
+ assert(process.env.GITHUB_ACTIONS==='true'&&process.env.DIGITALCROWN_ISOLATED_RUNTIME==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal');
+ const req=createRequire(path.join(process.env.DC_BROWSER_TOOLS,'package.json'));
+ assert.equal(req('playwright-core/package.json').version,'1.61.0');
+ const {webkit}=req('playwright-core');
+ const origin='https://digitalcrown.local:8005';
+ const results=[],writes=[];
+ const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_WEBKIT_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
+ let browser,context,page,phase='launch';
+ try{
+  browser=await webkit.launch({headless:true});
+  // Ephemeral self-signed certificate in loopback-only LAB. Not a TLS-trust test.
+  context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:true,serviceWorkers:'block'});
+  await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  page=await context.newPage();
+  page.on('request',r=>{if(/^\/api\/mobile\/lab-jobs(?:\/|$)/.test(new URL(r.url()).pathname)&&!['GET','HEAD','OPTIONS'].includes(r.method()))writes.push(r.method())});
+  phase='pairing';
+  const issue=await fetch('http://127.0.0.1:8008/api/mobile/bridge-pairing',{method:'POST',headers:{...C,'Content-Type':'application/json'},body:JSON.stringify({target_user_id:c.employer_id,destination:'agenda'}),signal:AbortSignal.timeout(20000)});
+  assert.equal(issue.status,200);
+  const issued=await issue.json();assert.equal(issued.contains_patient_data,false);
+  await page.goto(origin+'/mobile/onboarding');
+  const code=page.getByLabel("Code d'appairage à 6 chiffres");
+  await code.waitFor({timeout:30000});await code.fill(issued.token_code);
+  const claim=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
+  await page.getByRole('button',{name:"Valider le code d'appairage"}).click();
+  record('WebKit real ECDH claim',(await claim).status()===200);
+  const shell=page.locator('[data-dc-mobile-shell]');
+  await shell.waitFor({timeout:45000});
+  await page.bringToFront();
+  await page.waitForFunction(()=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')==='ready'&&!!window.isSecureContext,{},{timeout:30000});
+  record('WebKit paired rights and secure context',true);
+  phase='lab';
+  const more=shell.locator('[data-mobile-nav-item="more"]');
+  await more.click({timeout:30000});
+  const nav=page.locator('[data-mobile-more-item="lab"]');
+  await nav.waitFor({timeout:15000});
+  const reply=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/lab-jobs'&&r.request().method()==='GET',{timeout:30000});
+  await nav.click({timeout:15000});
+  const response=await reply;
+  record('WebKit real lab GET',response.status()===200);
+  const body=await response.json();
+  record('WebKit encrypted projection and no-store',Object.keys(body).length===1&&typeof body.payload==='string'&&(await response.headerValue('cache-control'))==='no-store');
+  const view=page.locator('[data-mobile-lab]');
+  const card=view.locator('article').filter({hasText:'CPV2 D SYNTH LOCAL'});
+  await card.waitFor({timeout:30000});
+  const expected=JSON.parse(execFileSync(process.env.DC_PYTHON,['-B','-c',[
+   'import json,sys',
+   'from backend import database,models',
+   'with database.SessionLocal() as db:',
+   ' p=db.get(models.Patient,int(sys.argv[1]))',
+   ' u=db.get(models.User,p.employer_id)',
+   ' print(json.dumps({"patient":f"{p.prenom} {p.nom}".strip(),"practitioner":u.nom_complet}))'
+  ].join('\n'),String(c.id)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
+  record('WebKit canonical patient',(await card.locator('[data-lab-patient]').innerText())===expected.patient);
+  record('WebKit canonical practitioner',(await card.locator('[data-lab-practitioner]').innerText())==='Praticien : '+expected.practitioner);
+  record('WebKit foreign order absent',await view.getByText('CPV2 D SYNTH FOREIGN',{exact:false}).count()===0);
+  record('WebKit draft status',await card.getByText('Brouillon',{exact:true}).isVisible());
+  const cta=card.getByRole('button',{name:'Copier le brouillon',exact:true});
+  const check=async()=>{
+   await cta.click({trial:true,timeout:10000});
+   return view.evaluate(root=>{
+    const box=root.getBoundingClientRect(),button=root.querySelector('article button'),r=button?.getBoundingClientRect();
+    const hit=r&&document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+    return box.width>0&&box.width<=721&&document.documentElement.scrollWidth<=innerWidth+1&&!!hit&&button.contains(hit)&&r.width>=44&&r.height>=44&&root.scrollWidth<=root.clientWidth+1;
+   });
+  };
+  phase='responsive';
+  for(const width of [390,430,768,1280]){
+   await page.setViewportSize({width,height:844});
+   record('WebKit responsive and CTA '+width,await check());
+   await shot(page,'cpv2-02d-webkit-'+width);
+  }
+  phase='text200';
+  for(const theme of ['default','dark']){
+   await page.evaluate(value=>{if(value==='default')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',value)},theme);
+   for(const width of [390,1280]){
+    await page.setViewportSize({width,height:844});
+    const elements=await view.locator('p,h2,span,button').elementHandles(),previous=[];
+    try{
+     for(const el of elements){
+      const old=await el.evaluate(node=>({style:node.getAttribute('style'),font:parseFloat(getComputedStyle(node).fontSize)}));previous.push({el,old});
+      await el.evaluate((node,font)=>{node.style.fontSize=(font*2)+'px';node.style.lineHeight='1.35'},old.font);
+     }
+     const sizes=await Promise.all(previous.map(({el,old})=>el.evaluate((node,font)=>Math.abs(parseFloat(getComputedStyle(node).fontSize)-font*2)<.1,old.font)));
+     record('WebKit 200% text and reachable CTA '+theme+' '+width,sizes.every(Boolean)&&await check());
+     await shot(page,'cpv2-02d-webkit-text200-'+theme+'-'+width);
+    }finally{
+     for(const {el,old} of previous)await el.evaluate((node,style)=>{if(style===null)node.removeAttribute('style');else node.setAttribute('style',style)},old.style);
+     for(const el of elements)await el.dispose();
+    }
+   }
+  }
+  record('WebKit read-only lab requests',writes.length===0);
+ }catch(error){
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-diagnostic.json'),JSON.stringify({phase,errorType:error?.name??'Error'},null,2));
+  console.log('CPV2_02D_WEBKIT_FAILURE '+phase+' '+(error?.name??'Error'));
+  if(page)await shot(page,'cpv2-02d-webkit-failure').catch(()=>{});
+  throw error;
+ }finally{
+  if(context)await context.close().catch(()=>{});
+  if(browser)await browser.close().catch(()=>{});
+  fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-results.json'),JSON.stringify(results,null,2));
  }
 }
