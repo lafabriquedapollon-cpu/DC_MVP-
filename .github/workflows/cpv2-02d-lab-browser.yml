@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R16 native 200 percent browser zoom
+name: CPV2-02D D3 R17 targeted native browser zoom
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "516223ee115fc3ec2684d7b07e0b6bc459659d9e"
+          test "$(git rev-parse HEAD^)" = "bde8e992bae5b307ed48b51fb944cf7d2f36a584"
           test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "ded097e00842a4cf05419486ba83a774d2d5da96"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "b3bbf1382e54ed4d0d6124d99dbaa622932871d0"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
@@ -82,7 +82,7 @@ jobs:
           echo PYTHON_DEPENDENCIES_PASS
       - name: Provision verified immutable PDF fonts (reuse LOT04)
         run: python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
-      - name: Prepare full exact-source browser driver
+      - name: Prepare targeted exact-source native browser driver
         shell: bash
         run: |
           set -euo pipefail
@@ -94,22 +94,13 @@ jobs:
           source=Path('frontend/scripts/ci-v15-lot02-photo.mjs').read_text()
           anchor="  await verifyScaledIdentity('Pocket Agenda 320',[cardC.locator('[data-pocket-appointment-name]'),cardD.locator('[data-pocket-appointment-name]')],'pocket-agenda-320-identity-text200');\n  await pocket.setViewportSize({width:390,height:844});"
           assert source.count(anchor)==1
-          module=Path('frontend/scripts/ci-cpv2-02ab-writes.mjs').resolve().as_uri()
-          owner_anchor=" let pocket;const pocketResponses=[];"
-          restricted_anchor="  mark('Pocket restricted real browser ECDH claim');"
-          assert source.count(owner_anchor)==1 and source.count(restricted_anchor)==1
-          source=source.replace(owner_anchor,owner_anchor+"\n let verifyRestrictedWrite;")
-          source=source.replace(anchor,anchor+"\n  stage='cpv2-r1-pocket-writes';\n  verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});")
-          source=source.replace(restricted_anchor,restricted_anchor+"\n  stage='cpv2-r1-restricted-write';\n  assert.equal(typeof verifyRestrictedWrite,'function');\n  await verifyRestrictedWrite(await claim);")
           labmodule=Path('frontend/scripts/ci-cpv2-02d-lab.mjs').resolve().as_uri()
-          call="verifyRestrictedWrite=await qualifyPocketWrites({pocket,shell,c,b,C,dateKey,httpCall,jsonHeaders,jsonBody,mark,shot});"
-          assert source.count(call)==1
-          source=source.replace(call,"stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,extraPatient,shot});\n  stage='cpv2-r1-pocket-writes';\n  "+call)
-          webkit_anchor=" stage='occupied-wall-fixture';"
-          assert source.count(webkit_anchor)==1
-          source=source.replace(webkit_anchor," stage='cpv2-02d-webkit';\n await qualifyPocketLabWebKit({c,C,shot});\n stage='cpv2-02d-native-zoom';\n await qualifyPocketLabNativeZoom({c,C,shot});\n"+webkit_anchor)
-          source="import {qualifyPocketLab,qualifyPocketLabWebKit,qualifyPocketLabNativeZoom} from "+repr(labmodule)+";\n"+source
-          source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
+          tail="} catch(e){check('stage '+stage,false"
+          assert source.count(tail)==1
+          # Native-only campaign: keep real login, fixtures and first paired Pocket;
+          # do not consume the remaining rate-limit budget in unrelated journeys.
+          source=source[:source.index(anchor)+len(anchor)]+"\n  stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,extraPatient,shot});\n  stage='cpv2-02d-native-zoom';\n  await qualifyPocketLabNativeZoom({c,C,shot});\n  }finally{await pocketContext.close()}\n"+source[source.index(tail):]
+          source="import {qualifyPocketLab,qualifyPocketLabNativeZoom} from "+repr(labmodule)+";\n"+source
           Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
           PY
           node --check "$RUNNER_TEMP/cpv2-r1-driver.mjs"
@@ -439,65 +430,9 @@ jobs:
           timeout --kill-after=10s 900s xvfb-run -a -s "-screen 0 1600x1200x24 -nolisten tcp" node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           test_rc=$?
           set -e
-          "$DC_PYTHON" - <<'PY'
-          import os, json, hashlib
-          from pathlib import Path
-          from backend import database, models
-          from backend.models_media_core import ClinicalAsset
-          from backend.services.clinical_asset_storage import read_clinical_asset_bytes
-          root=Path(os.environ['MEDIA_ROOT']).resolve()
-          rows=[]
-          with database.SessionLocal() as db:
-              patients=db.query(models.Patient).filter(models.Patient.nom=='CI-SYNTHETIC').all()
-              assets=db.query(ClinicalAsset).filter(ClinicalAsset.source_ref=='PATIENT_PROFILE_PHOTO').all()
-              rows.append(dict(label='three independently persisted patients',pass_=len(patients)==3))
-              rows.append(dict(label='SQLCipher driver active',pass_=database.engine.dialect.driver=='pysqlcipher'))
-              rows.append(dict(label='profile media assets exist',pass_=len(assets)>=4))
-              for asset in assets:
-                  p=(root/asset.storage_key).resolve()
-                  content=read_clinical_asset_bytes(db,employer_id=asset.employer_id,patient_id=asset.patient_id,asset_id=asset.id)
-                  raw=p.read_bytes()
-                  ok=(p.is_relative_to(root) and asset.storage_format=='AESGCM_V1' and raw!=content and not raw.startswith(b'\xff\xd8') and hashlib.sha256(content).hexdigest()==asset.sha256)
-                  rows.append(dict(label='encrypted local asset integrity',pass_=ok))
-              by={p.prenom:p for p in patients}
-              rows.append(dict(label='exact fixture names',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'}))
-              rows.append(dict(label='A removed in independent DB',pass_='Fixturea' in by and by['Fixturea'].photo_url is None))
-              for name in ['Fixtureb','Fixturec']:
-                  p=by.get(name)
-                  rows.append(dict(label=name+' canonical binding in independent DB',pass_=p is not None and p.photo_url==f'/api/patients/{p.id}/photo'))
-              rows.append(dict(label='A removed, B/C bindings preserved in independent DB',pass_=set(by)=={'Fixturea','Fixtureb','Fixturec'} and by['Fixturea'].photo_url is None and all(by[x].photo_url==f'/api/patients/{by[x].id}/photo' for x in ['Fixtureb','Fixturec'])))
-          output=[{'label':r['label'],'pass':r['pass_']} for r in rows]
-          Path(os.environ['DC_EVIDENCE'],'lot02-db-results.json').write_text(json.dumps(output))
-          for row in output: print('LOT02_DB_CASE '+json.dumps(row))
-          assert all(r['pass'] for r in output)
-          PY
           test "$test_rc" -eq 0
-          "$DC_PYTHON" frontend/scripts/ci-v15-lot02-rollback-check.py
-          cp frontend/scripts/ci-v15-lot02-restart-check.py "$DC_LAB_ROOT/photo-restart-check.py"
-          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" before
-          stop_lab_process BACKEND "$pid"
-          pid=
-          "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-          pid=$!
-          "$DC_PYTHON" - <<'PY'
-          import json,time,urllib.request
-          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-          for attempt in range(60):
-              try:
-                  with opener.open('http://127.0.0.1:8008/health',timeout=2) as r:
-                      body=json.load(r)
-                      assert r.status==200 and body['status']=='ok' and body['db']=='ok'
-                  break
-              except (OSError,AssertionError,ValueError,KeyError):
-                  time.sleep(1)
-          else:
-              raise SystemExit('RESTART_HEALTH_BLOCKED')
-          print('LOT02_BACKEND_RESTART_HEALTH_PASS')
-          PY
-          "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
-          rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 assertion evidence at exact HEAD
+      - name: Require 69 prerequisite UI and 13 targeted native assertions at exact HEAD
         shell: bash
         run: |
           set -euo pipefail
@@ -506,15 +441,10 @@ jobs:
           import json, os
           from pathlib import Path
           root = Path(os.environ['DC_EVIDENCE'])
-          expected = {'lot02-photo-results.json': 260, 'lot02-db-results.json': 30,
-                      'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
-                      'lot02-restart-after-results.json': 6}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
-          for name, count in expected.items():
-              rows = json.loads((root/name).read_text())
-              assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
-              assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02AB_EVIDENCE_315_OF_315_PASS')
+          prefix=json.loads((root/'lot02-photo-results.json').read_text())
+          assert len(prefix)>=35 and all(r['pass'] is True for r in prefix)
+          print('CPV2_02D_TARGETED_PREREQUISITE_PASS; FULL_315_AND_WEBKIT_NOT_RUN')
           rows=json.loads((root/'cpv2-02d-ui-results.json').read_text())
           assert len(rows)==69 and len({r['label'] for r in rows})==69
           assert all(r['pass'] is True for r in rows)
@@ -529,16 +459,6 @@ jobs:
           assert (root/'cpv2-02d-filter-all.png').stat().st_size>0
           assert (root/'cpv2-02d-filter-patient.png').stat().st_size>0
           print('CPV2_02D_UI_69_OF_69_PASS')
-          webkit=json.loads((root/'cpv2-02d-webkit-results.json').read_text())
-          assert len(webkit)==19 and len({r['label'] for r in webkit})==19
-          assert all(r['pass'] is True for r in webkit)
-          for width in (390,430,768,1280):
-              assert (root/f'cpv2-02d-webkit-{width}.png').stat().st_size>0
-          for theme in ('default','dark'):
-              for width in (390,1280):
-                  assert (root/f'cpv2-02d-webkit-text200-{theme}-{width}.png').stat().st_size>0
-          assert (root/'cpv2-02d-webkit-ios-install-guard.png').stat().st_size>0
-          print('CPV2_02D_WEBKIT_19_OF_19_PASS')
           native=json.loads((root/'cpv2-02d-native-zoom-results.json').read_text())
           assert len(native)==13 and len({r['label'] for r in native})==13 and all(r['pass'] is True for r in native)
           measurements=json.loads((root/'cpv2-02d-native-zoom-measurements.json').read_text())
@@ -552,7 +472,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r16-full
+          name: cpv2-02d-d3-r17-native-targeted
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
