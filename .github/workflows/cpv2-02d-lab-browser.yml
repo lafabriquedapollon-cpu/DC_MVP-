@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "d7cd6d6a7dd4967f458b16c063c6cfccb9ce906c"
+          test "$(git rev-parse HEAD^)" = "b8a01a77fcdc0d12566e6498919357113cbd9bfd"
           test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "2c0ba879c755710a5abac79cbbc00cdad8040220"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "d9773d7a4d2a53d486e712a205cbd622f9b64b4e"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
@@ -90,8 +90,6 @@ jobs:
           printf "127.0.0.1 localhost digitalcrown.local\n::1 localhost\n" | sudo tee "/etc/netns/$ns/hosts" >/dev/null
           sudo ip netns exec "$ns" getent hosts digitalcrown.local | grep -q "^127\\.0\\.0\\.1"
           sudo ip netns exec "$ns" ip link set lo up
-          # Both veth endpoints are created INSIDE this namespace. Neither can
-          # reach the host or external network. Native link state is available.
           sudo ip netns exec "$ns" ip link add dc-lab0 type veth peer name dc-lab1
           sudo ip netns exec "$ns" ip addr add 192.0.2.1/32 dev dc-lab0
           sudo ip netns exec "$ns" ip link set dc-lab0 up
@@ -134,9 +132,7 @@ jobs:
           echo LAB_TLS_BACKEND_LOOPBACK_ONLY
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
-          # Prepare only fresh synthetic PREMIUM fixture, with unchanged GOLD tenant.
           "$DC_PYTHON" - < frontend/scripts/ci-v15-lot02-premium-seed.py
-          # Deterministic regression of the receive/deadline contract in the LAB.
           "$DC_PYTHON" - <<'PY'
           import asyncio
           from backend.routers.ai_feedback import _ghost_wait_for_disconnect
@@ -173,7 +169,6 @@ jobs:
               print("GHOST_DISCONNECT_DEADLINE_CANCELLATION_PASS")
           asyncio.run(check())
           PY
-          # Diagnostic launcher exists only in this isolated LAB.
           cat > "$DC_LAB_ROOT/uvicorn-diagnostic.py" <<'PY'
           import asyncio
           import faulthandler
@@ -239,7 +234,6 @@ jobs:
                                      scope.get("method") if scope.get("method") in {"GET","POST","PUT","PATCH","DELETE","OPTIONS","HEAD"} else "other",
                                      int(state.get("disconnect", False)), int(state.get("response_complete", False)),
                                      await_chain(pending)), flush=True)
-                          # Include child coroutines: Starlette task groups can hide the actual handler.
                           if self.server_state.tasks:
                               for child in sorted(asyncio.all_tasks(), key=lambda t: t.get_name()):
                                   if child is not asyncio.current_task() and not child.done():
@@ -331,14 +325,12 @@ jobs:
           assert get('/api/health/storage')['status'] == 'ok'
           print('BACKEND_HTTP_PASS: /health, /api/health, /api/health/db, /api/health/storage')
           PY
-          # Fresh ephemeral certificate for the synthetic hostname only.
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=digitalcrown.local -addext subjectAltName=DNS:digitalcrown.local -keyout "$DC_LAB_ROOT/tls.key" -out "$DC_LAB_ROOT/tls.crt" >/dev/null 2>&1
           export DC_TLS_SPKI="$(openssl x509 -in "$DC_LAB_ROOT/tls.crt" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)"
           export VITE_CB02_NATIVE_A11Y_LAB=true
           export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=digitalcrown.local
           (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
           vite_pid=$!
-          # Only artificial solid-color images, never clinical files.
           "$DC_PYTHON" - <<'PY'
           import os
           from pathlib import Path
@@ -362,7 +354,6 @@ jobs:
           git diff --exit-code
           git diff --cached --exit-code
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
-          # Arrange an occupied public waiting board independently of the runner weekday.
           cat > "$DC_LAB_ROOT/wall-fixture.py" <<'PY'
           import os
           from datetime import datetime
@@ -379,7 +370,6 @@ jobs:
               db.commit()
           print('LOT02_WALL_FIXTURE_READY')
           PY
-          # Reuse the exact historical browser driver; inject only the separately versioned R1 test.
           "$DC_PYTHON" - <<'PY'
           import os
           from pathlib import Path
@@ -443,7 +433,6 @@ jobs:
           PY
           test "$test_rc" -eq 0
           "$DC_PYTHON" frontend/scripts/ci-v15-lot02-rollback-check.py
-          # J4: compare authenticated delivered bytes on both sides of a real backend restart.
           cp frontend/scripts/ci-v15-lot02-restart-check.py "$DC_LAB_ROOT/photo-restart-check.py"
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" before
           stop_lab_process BACKEND "$pid"
