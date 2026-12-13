@@ -97,6 +97,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Pinned native fixture dependencies (isolated virtualenv)
         run: |
           $venv = Join-Path $env:RUNNER_TEMP ('dc-b06-python-' + [guid]::NewGuid().ToString('N'))
@@ -144,6 +147,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_HTTP_FAILED' }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-revocation
             if ($LASTEXITCODE -ne 0) { throw 'B06_PRODUCT_REVOCATION_FAILED' }
+            # Actual compiled rehearsal UI and browser on the same Windows session.
+            python -m pip install --disable-pip-version-check 'playwright==1.61.0'
+            if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_BROWSER_DEPENDENCY' }
+            $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $lab 'browsers'
+            python -m playwright install chromium --no-shell
+            if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_CHROMIUM' }
+            $env:DIGITALCROWN_ISOLATED_RUNTIME = 'true'
+            $env:VITE_B06_REVIEW_REHEARSAL = 'true'
+            $env:VITE_API_URL = 'http://127.0.0.1:8008'
+            Push-Location frontend
+            try {
+              npm ci --ignore-scripts --no-audit --no-fund
+              if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_NPM' }
+              npm run build:rehearsal
+              if ($LASTEXITCODE -ne 0) { throw 'B06_DESKTOP_BUILD' }
+            } finally { Pop-Location }
             python -B -m scripts.ci_lot06_b06_native_authority "$lab/dist/dc-b06-authority" --product-synthetic-evidence
             if ($LASTEXITCODE -ne 0) { throw 'B06_SYNTHETIC_OBSERVATION_FAILED' }
           } finally { Remove-Item -LiteralPath $lab -Recurse -Force }

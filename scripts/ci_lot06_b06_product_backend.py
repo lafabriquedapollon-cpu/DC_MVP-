@@ -87,7 +87,7 @@ def launch_local_user(credentials,executable,command,env,cwd):
 
 
 class ProcessBackend:
-    def __init__(self,runner,lab,token,admin,credentials):
+    def __init__(self,runner,lab,token,admin,credentials,*,desktop=False):
         require(hosted() and lab.parent==runner,"PRODUCT_PROCESS_SCOPE")
         self.runner,self.lab,self.token,self.admin=runner,lab,token,admin
         require(type(credentials) is tuple and len(credentials)==2,"PRODUCT_PROCESS_CREDENTIALS")
@@ -97,8 +97,13 @@ class ProcessBackend:
         self.process=None
         self.control=None
         self.verified=False
+        self.desktop=desktop
+        self.build_head=os.environ.get("GITHUB_SHA") if desktop else None
+        if desktop:
+            require(self.build_head==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+                    "PRODUCT_DESKTOP_CONTROLLER_HEAD")
         with socket.socket() as sock:
-            sock.bind(("127.0.0.1",0))
+            sock.bind(("127.0.0.1",8008 if desktop else 0))
             self.port=sock.getsockname()[1]
         self.url="http://127.0.0.1:"+str(self.port)
 
@@ -136,7 +141,7 @@ class ProcessBackend:
         stop.unlink(missing_ok=True)
         cfg=self.control/"startup.json"
         cfg.write_text(json.dumps({"sid":self.client,"port":self.port,"lab":str(self.lab),
-                                   "binding":binding}),encoding="utf-8")
+                                   "binding":binding,"desktop":self.desktop,"build_head":self.build_head}),encoding="utf-8")
         # Pass only runtime settings and the ephemeral rehearsal keys; never CI
         # job tokens, cloud credentials or the independent authority private key.
         names=("SystemRoot","WINDIR","COMSPEC","PATH","PATHEXT","OS","PROCESSOR_ARCHITECTURE",
@@ -210,7 +215,7 @@ def child():
     cfg=Path(sys.argv[1]).resolve(strict=True)
     require(cfg.parent.parent==runner and cfg.name=="startup.json","PRODUCT_PROCESS_CONFIG")
     config=json.loads(cfg.read_text(encoding="utf-8"))
-    require(set(config)=={"sid","port","lab","binding"},"PRODUCT_PROCESS_SCHEMA")
+    require(set(config)=={"sid","port","lab","binding","desktop","build_head"} and type(config["desktop"]) is bool,"PRODUCT_PROCESS_SCHEMA")
     lab=Path(config["lab"]).resolve(strict=True)
     require(lab.parent==runner and lab==Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True),
             "PRODUCT_PROCESS_LAB")
@@ -240,6 +245,26 @@ def child():
             require(type(b) is dict and set(b)=={"context","public_key","pipe"},"PRODUCT_PROCESS_BINDING")
             app.state.b06_denial_authority=R9Binding.from_native_rehearsal(
                 boundary.Context(**b["context"]),Ed25519PublicKey.from_public_bytes(bytes.fromhex(b["public_key"])),b["pipe"])
+        if config["desktop"]:
+            # Serve only the exact rehearsal build, on the existing disposable HTTP process.
+            # No route injection for business logic and no change to cabinet static resolution.
+            from fastapi import HTTPException
+            from fastapi.responses import FileResponse
+            from fastapi.staticfiles import StaticFiles
+            dist=(Path(__file__).resolve().parents[1]/"frontend"/"dist-rehearsal").resolve(strict=True)
+            manifest=json.loads((dist/"build-manifest.json").read_text(encoding="utf-8"))
+            require(config["port"]==8008 and manifest["mode"]=="rehearsal" and
+                    isinstance(config["build_head"],str) and len(config["build_head"])==40 and
+                    manifest["commit"]==config["build_head"],
+                    "PRODUCT_DESKTOP_BUILD")
+            require(not (dist.parent/"dist").exists() and (dist/"index.html").is_file(),"PRODUCT_DESKTOP_STATIC")
+            app.mount("/assets",StaticFiles(directory=str(dist/"assets")),name="b06-rehearsal-assets")
+            root_files={p.name for p in dist.iterdir() if p.is_file() and not p.is_symlink()}
+            @app.get("/{full_path:path}",include_in_schema=False)
+            async def rehearsal_spa(full_path: str):
+                if full_path.startswith("api/"):
+                    raise HTTPException(404,"API unavailable")
+                return FileResponse(str(dist/(full_path if full_path in root_files else "index.html")))
         server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=config["port"],
                                              access_log=False,log_level="warning"))
         def watch():

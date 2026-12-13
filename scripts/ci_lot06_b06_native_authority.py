@@ -335,7 +335,7 @@ def main():
             if integrated:
                 if product:
                     from scripts.ci_lot06_b06_product import product_session
-                    product_app=product_stack.enter_context(product_session(runner, tokens[0], admin, split=product_http, credentials=process_credentials))
+                    product_app=product_stack.enter_context(product_session(runner, tokens[0], admin, split=product_http, credentials=process_credentials, desktop=evidence))
                     context=product_app.context
                 else:
                     context={"tenant":secrets.randbelow(1000)+100,"staff":secrets.randbelow(1000)+100,
@@ -496,9 +496,11 @@ def main():
                         shutil.copyfile(root/"latest-observation.db",state/"audit.db")
                         sc("start",NAME)
                         check("OBSERVATION_RESTORE_EXACT",call("status")==terminal)
+                        check("DESKTOP_NATIVE_SAME_SESSION",product_app.browser_binding())
                         from scripts.ci_lot06_b06_product import synthetic_observation_media
                         after_revocation=synthetic_observation_media(product_app,key,receipt,capture,synthetic,
                             before["anchor"],checkpoint,call,check,pipe)
+                        check("DESKTOP_MEDIA_SAME_SESSION",product_app.browser_binding())
                         ack=call("revoke",envelope=revoke())
                         check("OBSERVATION_REVOCATION",ack["anchor_seq"]==4 and call("status")["revoked"] is True)
                         check("OBSERVATION_REVOKED_DENIED",reject("product_exchange",**req))

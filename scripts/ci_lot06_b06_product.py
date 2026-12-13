@@ -411,7 +411,7 @@ class ProductSession:
 
 
 @contextmanager
-def product_session(runner,token,admin,*,split=False,credentials=None):
+def product_session(runner,token,admin,*,split=False,credentials=None,desktop=False):
     require(os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true" and
             os.getenv("RUNNER_ENVIRONMENT")=="github-hosted","PRODUCT_HOSTED_WINDOWS_ONLY")
     with tempfile.TemporaryDirectory(prefix="dc-b06-product-",dir=runner) as tmp, ExitStack() as stack:
@@ -441,10 +441,11 @@ def product_session(runner,token,admin,*,split=False,credentials=None):
         from jose import jwt
         app=None
         backend=None
+        require(not desktop or split,"PRODUCT_DESKTOP_SPLIT_REQUIRED")
         if split:
             from scripts.ci_lot06_b06_product_backend import ProcessBackend
             import httpx
-            backend=stack.enter_context(ProcessBackend(runner,lab,token,admin,credentials))
+            backend=stack.enter_context(ProcessBackend(runner,lab,token,admin,credentials,desktop=desktop))
             owner=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
                                                    headers={"Connection":"close"}))
             other=stack.enter_context(httpx.Client(base_url=backend.url,trust_env=False,timeout=30,
@@ -472,7 +473,47 @@ def product_session(runner,token,admin,*,split=False,credentials=None):
             require(mode["defaultExperience"]==station["defaultExperience"]=="cabinet" and
                     station["enrollmentRequired"] is False,"PRODUCT_CABINET")
             return auth,station
-        auth,station=enroll(owner,"ci-owner@example.com")
+        browser_context=None
+        page=None
+        if desktop:
+            from playwright.sync_api import sync_playwright
+            from urllib.parse import urlsplit
+            require(backend.url=="http://127.0.0.1:8008","PRODUCT_DESKTOP_ORIGIN")
+            driver=stack.enter_context(sync_playwright())
+            browser=driver.chromium.launch(headless=True,args=["--disable-background-networking","--disable-sync",
+                "--no-proxy-server","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+            stack.callback(browser.close)
+            browser_context=browser.new_context(viewport={"width":1440,"height":900},service_workers="block")
+            stack.callback(browser_context.close)
+            browser_context.route("**/*",lambda route:route.continue_() if urlsplit(route.request.url).scheme in ("blob","data") or
+                route.request.url.startswith(backend.url+"/") else route.abort())
+            page=browser_context.new_page()
+            page.goto(backend.url+"/login",wait_until="domcontentloaded",timeout=45000)
+            page.locator("input[type=email]").fill("ci-owner@example.com")
+            page.locator("input[type=password]").fill(password)
+            with page.expect_response(lambda r:r.url==backend.url+"/api/auth/login" and r.request.method=="POST",timeout=45000) as login:
+                page.locator("button[type=submit]").first.click()
+            login_response=login.value
+            require(login_response.status==200,"PRODUCT_DESKTOP_LOGIN")
+            auth=login_response.json()
+            def browser_api(method,path,data=None):
+                r=browser_context.request.fetch(backend.url+path,method=method,data=data,timeout=30000)
+                require(r.status==200,"PRODUCT_DESKTOP_WORKSTATION_HTTP_"+str(r.status))
+                return r.json()
+            browser_api("GET","/api/workstation/state")
+            pin=str(secrets.randbelow(900000)+100000)
+            browser_api("POST","/api/workstation/owner-pin",{"accountPassword":password,"newPin":pin})
+            mode=browser_api("POST","/api/workstation/mode",{"mode":"cabinet","ownerPin":pin})
+            station=browser_api("GET","/api/workstation/bootstrap")
+            require(mode["defaultExperience"]==station["defaultExperience"]=="cabinet" and
+                    station["enrollmentRequired"] is False,"PRODUCT_DESKTOP_CABINET")
+            cookies={c["name"]:c["value"] for c in browser_context.cookies(backend.url)}
+            require(cookies.get("access_token")==auth["access_token"] and cookies.get("dc_workstation"),"PRODUCT_DESKTOP_COOKIES")
+            # Copy only the browser-issued synthetic cookies to the controller memory jar; never inject browser auth.
+            for name,value in cookies.items():owner.cookies.set(name,value,domain="127.0.0.1",path="/")
+            print("B06_NATIVE_DESKTOP_REAL_LOGIN_CABINET_PASS",flush=True)
+        else:
+            auth,station=enroll(owner,"ci-owner@example.com")
         enroll(other,"ci-other@example.com")
         me=checked(owner.get("/api/auth/me"),200,"PRODUCT_ME")
         p=owner.post("/api/patients/",json={"nom":"CI-SYNTHETIC","prenom":"Fixture",
@@ -487,4 +528,27 @@ def product_session(runner,token,admin,*,split=False,credentials=None):
              "station":str(station["workstationId"]),
              "session_hash":hashlib.sha256(b"DC/B06/IAM/ACCESS-JTI/v1\x00"+jti.encode("utf-8")).hexdigest(),
              "nonce":secrets.token_hex(32),"route":PRODUCT_REHEARSAL_ROUTE}
-        yield ProductSession(app,owner,other,ctx,auth["refresh_token"],token,backend)
+        session=ProductSession(app,owner,other,ctx,auth["refresh_token"],token,backend)
+        if desktop:
+            with page.expect_response(lambda r:r.url==backend.url+"/api/patients/"+str(patient["id"]) and
+                    r.request.method=="GET" and r.status==200,timeout=45000) as patient_response:
+                page.goto(backend.url+"/patients/"+str(patient["id"])+"?tab=radiology",wait_until="domcontentloaded",timeout=45000)
+            require(patient_response.value.json()["id"]==patient["id"],"PRODUCT_DESKTOP_PATIENT_HTTP")
+            heading=page.get_by_role("heading",name=patient["nom"].upper()+" "+patient["prenom"],exact=True)
+            heading.wait_for(timeout=45000)
+            print("B06_NATIVE_DESKTOP_PATIENT_RENDER_PASS",flush=True)
+            def browser_binding():
+                # Browser must keep its own original login and workstation cookie across native service/backend restart.
+                cookies={c["name"]:c["value"] for c in browser_context.cookies(backend.url)}
+                require(cookies.get("access_token")==auth["access_token"] and
+                        cookies.get("dc_workstation")==owner.cookies.get("dc_workstation"),"PRODUCT_DESKTOP_SESSION_DRIFT")
+                actual=browser_context.request.get(backend.url+"/api/auth/me",timeout=30000)
+                active=browser_context.request.get(backend.url+"/api/workstation/bootstrap",timeout=30000)
+                require(heading.is_visible() and actual.status==active.status==200 and actual.json()["id"]==ctx["staff"] and
+                        str(active.json()["workstationId"])==ctx["station"] and active.json()["defaultExperience"]=="cabinet",
+                        "PRODUCT_DESKTOP_LIVE_BINDING")
+                return True
+            session.browser_binding=browser_binding
+            session.browser_page=page
+            require(browser_binding(),"PRODUCT_DESKTOP_INITIAL_BINDING")
+        yield session
