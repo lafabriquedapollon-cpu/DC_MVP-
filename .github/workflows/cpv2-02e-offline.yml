@@ -39,7 +39,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qualification/cpv2-02e-20261212
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$base" HEAD
-          test "$(git diff --no-renames --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx' 'frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs' 'frontend/src/App.tsx' 'frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx' 'frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx' | sort)"
+          test "$(git diff --no-renames --name-only "$base" HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02e-offline.yml' 'frontend/scripts/ci-cpv2-02e-offline.mjs' 'backend/routers/mobile_legacy.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/types.tsx' 'frontend/src/services/zka/MobileStorage.ts' 'frontend/scripts/ci-cpv2-02e-receipt-restart.py' 'frontend/scripts/ci-cpv2-02e-postgresql.py' 'frontend/scripts/ci-cpv2-02e-pwa.mjs' 'frontend/scripts/ci-cpv2-02e-pwa-tls.sh' 'frontend/src/features/mobile/Security/MobileBiometricGate.tsx' 'frontend/scripts/ci-cpv2-02e-webkit-macos-preflight.mjs' 'frontend/src/App.tsx' 'frontend/src/features/mobile/security/ExternalLabDesktopEntry.tsx' 'frontend/src/features/mobile/Security/ExternalLabDesktopEntry.tsx' 'frontend/package.json' 'frontend/package-lock.json' 'frontend/src/index.css' 'frontend/vite.config.ts' | sort)"
           git diff --exit-code
           git diff --cached --exit-code
           echo CPV2_02E_SCOPE_EXACT_PASS
@@ -587,7 +587,6 @@ jobs:
           if-no-files-found: error
 
   macos-webkit-preflight:
-    if: ${{ false }} # Candidate dependency resolution only; restore before W1 retest
     name: macOS WebKit native events and actual PWA (tooling only)
     runs-on: macos-15
     timeout-minutes: 20
@@ -628,61 +627,4 @@ jobs:
           name: cpv2-e8-macos-tooling-only
           path: ${{ runner.temp }}/dc-e8-macos-evidence/
           if-no-files-found: warn
-          retention-days: 3
-
-  font-lock-candidate:
-    name: Prepare local font dependency lock candidate (no product build)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Resolve six local font packages without lifecycle scripts
-        working-directory: frontend
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/dc-font-candidate"
-          cp package.json "$RUNNER_TEMP/dc-font-candidate/original-package.json"
-          cp package-lock.json "$RUNNER_TEMP/dc-font-candidate/original-lock.json"
-          npm install --package-lock-only --save-exact --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org @fontsource/inter @fontsource/outfit @fontsource/playfair-display @fontsource/jetbrains-mono @fontsource/lora @fontsource/amiri
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          import assert from 'node:assert/strict';
-          const out=process.env.RUNNER_TEMP+'/dc-font-candidate';
-          const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
-          const before=read(out+'/original-lock.json'), after=read('package-lock.json');
-          const oldPkg=read(out+'/original-package.json'), newPkg=read('package.json');
-          const names=['inter','outfit','playfair-display','jetbrains-mono','lora','amiri'].map(x=>'@fontsource/'+x);
-          const expected=new Set(names.map(x=>'node_modules/'+x));
-          const report={head:process.env.GITHUB_SHA,scope:'DEPENDENCY_LOCK_CANDIDATE_ONLY',packages:[]};
-          for(const [key,value] of Object.entries(before.packages))if(key!=='')assert.deepEqual(after.packages[key],value,'existing locked dependency changed: '+key);
-          assert.deepEqual(Object.keys(after.packages).filter(k=>!(k in before.packages)).sort(),[...expected].sort());
-          for(const name of names){
-            const p=after.packages['node_modules/'+name];
-            assert.equal(newPkg.dependencies[name],p.version);
-            assert(p.integrity?.startsWith('sha512-'));
-            assert(p.resolved?.startsWith('https://registry.npmjs.org/'));
-            assert.equal(p.license,'OFL-1.1');
-            report.packages.push({name,version:p.version,integrity:p.integrity,license:p.license});
-            delete newPkg.dependencies[name];
-          }
-          assert.deepEqual(newPkg,oldPkg);
-          fs.writeFileSync(out+'/report.json',JSON.stringify(report,null,2));
-          JS
-          cp package.json package-lock.json "$RUNNER_TEMP/dc-font-candidate/"
-          echo "$GITHUB_SHA" > "$RUNNER_TEMP/dc-font-candidate/head.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cpv2-e8-local-font-lock-candidate
-          path: |
-            ${{ runner.temp }}/dc-font-candidate/package.json
-            ${{ runner.temp }}/dc-font-candidate/package-lock.json
-            ${{ runner.temp }}/dc-font-candidate/report.json
-            ${{ runner.temp }}/dc-font-candidate/head.txt
-          if-no-files-found: error
           retention-days: 3

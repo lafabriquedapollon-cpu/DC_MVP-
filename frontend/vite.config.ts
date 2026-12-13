@@ -49,7 +49,7 @@ export default defineConfig({
         type: 'classic',
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         importScripts: ['push-sw.js'],
         // Les navigations API doivent toujours atteindre FastAPI. Sans cette denylist,
         // Workbox peut servir index.html pour /api/auth/google/authorize et court-circuiter OAuth.

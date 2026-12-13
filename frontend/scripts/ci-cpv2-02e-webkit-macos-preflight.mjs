@@ -78,9 +78,16 @@ try{
   assert.equal(workerReady,true,'native active service worker and controlling document required');
   assert.equal(await page.evaluate(()=>new URL(navigator.serviceWorker.controller.scriptURL).pathname),'/pwa-sw.js');
   pass('actual generated service worker controls document');
+  const verifyFonts=async()=>await page.evaluate(async()=>{
+    const samples=[['Inter','École'],['Outfit','École'],['Playfair Display','École'],['JetBrains Mono','École'],['Lora','École'],['Amiri','العربية']];
+    const loaded=[];
+    for(const [family,sample] of samples){const faces=await document.fonts.load('400 16px "'+family+'"',sample);loaded.push({family,loaded:faces.length>0&&faces.every(face=>face.status==='loaded')});}
+    return loaded;
+  });
   phase='baseline';
   assert.equal(initial.online,true,'native online baseline unavailable');
   assert.equal(await page.evaluate(async()=>{try{return (await fetch('/build-manifest.json?preflight=online',{cache:'no-store'})).ok;}catch{return false;}}),true);
+  report.fontsOnline=await verifyFonts();save();assert(report.fontsOnline.every(f=>f.loaded),'all six local fonts must load online');
   pass('native online baseline and real static HTTP response');
   phase='offline';
   await context.setOffline(true);
@@ -95,6 +102,7 @@ try{
   await page.getByLabel("Code d'appairage à 6 chiffres").waitFor({timeout:45000});
   assert(await page.evaluate(()=>!!navigator.serviceWorker.controller));
   assert.equal(await page.locator('[data-dc-mobile-shell][data-pocket-read-status],[data-patient-avatar],[data-mobile-patient-cockpit]').count(),0);
+  report.fontsOffline=await verifyFonts();save();assert(report.fontsOffline.every(f=>f.loaded),'all six local fonts must load after cold offline reload');
   pass('real generated SW serves cold onboarding offline');
   phase='reconnect';
   await context.setOffline(false);
