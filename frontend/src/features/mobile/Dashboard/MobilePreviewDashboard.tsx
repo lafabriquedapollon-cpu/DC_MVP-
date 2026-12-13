@@ -8,7 +8,7 @@ import { PocketAgendaDay } from './views/PocketAgendaDay';
 import { PocketTodayOverview } from './components/PocketTodayOverview';
 import { WaitingRoomView } from './views/WaitingRoomView';
 import { FinanceView } from './views/FinanceView';
-import { LabView } from './views/LabView';
+import { LabView, type PocketLabJob } from './views/LabView';
 import { MobilePatientsView, type MobilePatientsPreviewData } from './views/MobilePatientsView';
 import { FrontdeskView, type PendingRequest } from './views/FrontdeskView';
 import { NotificationsView, type MobileAlert } from './views/NotificationsView';
@@ -18,7 +18,7 @@ import { MarketplaceView } from './views/MarketplaceView';
 import { MobilePreviewBotView } from './MobilePreviewBotView';
 import { MobilePreviewSecurityView } from './MobilePreviewSecurityView';
 import { applyMobileRuntimeTheme } from './hooks/useMobileRuntimeTheme';
-import { LabJobStatus, type LabJob } from '../../../types/labJob';
+import { LabJobStatus } from '../../../types/labJob';
 import type { MarketplacePreviewData } from '../../partnerMarketplace/usePartnerMarketplace';
 import type { Snapshot, Tab } from './types';
 
@@ -63,7 +63,7 @@ const DEMO_PATIENT_COCKPIT: MobilePatientsPreviewData = {
   resources: { documents: [], panoramics: [] },
 };
 
-const DEMO_LAB_JOBS: LabJob[] = [{ id: 7001, patient_id: 101, act_id: 8001, material: 'Zircone', shade: 'A2', type: 'Couronne', tooth_number: '26', notes: 'Données fictives Preview', deadline: isoDay(3), status: LabJobStatus.PRESCRIPTION, is_remake: false, is_late: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
+const DEMO_LAB_JOBS: PocketLabJob[] = [{ id: 7001, patient_id: 101, patient_name: 'Patient Démo A', practitioner_id: 901, practitioner_name: 'Praticien Démo', act_id: 8001, material: 'Zircone', shade: 'A2', type: 'Couronne', tooth_number: '26', notes: 'Données fictives Preview', deadline: isoDay(3), status: LabJobStatus.PRESCRIPTION, is_remake: false, is_late: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
 
 const DEMO_FRONTDESK: PendingRequest[] = [
   { id: 8101, patient_name: 'Patient fictif E', phone: 'REDACTED_PHONE', datetime_start: `${isoDay(0)}T15:30:00`, duration_minutes: 30, motif: 'Douleur molaire', status: 'EN_ATTENTE_DEMANDE', source: 'frontdesk', expires_at: `${isoDay(0)}T16:00:00`, created_at: new Date().toISOString() },
