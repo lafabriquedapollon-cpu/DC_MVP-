@@ -29,6 +29,7 @@ import { Step2Occlusal } from './components/Step2Occlusal';
 import { Step3Clinical } from './components/Step3Clinical';
 import { Step4Documents } from './components/Step4Documents';
 import { ClinicalScientificStudio } from './components/ClinicalScientificStudio';
+import { CephaloDevCandidatePanel } from './components/CephaloDevCandidatePanel';
 import { LivePreview } from '../admin/DocumentStudio/LivePreview';
 import { StepTab } from './components/StepTab';
 import { SyncBadge } from './components/SyncBadge';
@@ -450,6 +451,7 @@ export const CephaloWorkspace: React.FC<CephaloWorkspaceProps> = ({
               {(step === 3 || step === 4) && (
                 <ClinicalScientificStudio patientId={patientId} analysisId={analysisId} P={P} />
               )}
+              {step === 1 && import.meta.env.MODE === 'rehearsal' && import.meta.env.VITE_LOT07_DEV_CANDIDATE === 'true' && <CephaloDevCandidatePanel patientId={patientId} />}
               {step === 1 && renderStep1()}
               {step === 2 && <Step2Occlusal P={P} patientId={patientId} />}
               {step === 3 && <Step3Clinical P={P} />}

@@ -1,0 +1,82 @@
+// Actual built Digital Crown Desktop, same login/Hub enrollment pattern as G4.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+const root=process.env.DC_LOT07_DEV_V2_ROOT;
+const origin='http://127.0.0.1:5173', api='http://127.0.0.1:8008';
+assert(process.env.GITHUB_ACTIONS==='true' && process.env.RUNNER_ENVIRONMENT==='github-hosted' && root);
+const req=createRequire(path.join(process.env.DC_G4_BROWSER,'package.json'));
+assert.equal(req('playwright-core/package.json').version,'1.61.0');
+const {chromium}=req('playwright-core');
+const cases=JSON.parse(fs.readFileSync(path.join(root,'cases.json'),'utf8'));
+assert.equal(cases.length,3);
+let stage='launch';
+let browser;
+try {
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,
+    args:['--disable-background-networking','--disable-sync','--no-proxy-server']});
+  const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
+  await ctx.route('**/*',r=>[origin,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+  const page=await ctx.newPage();
+  stage='login';
+  await page.goto(origin+'/login');
+  await page.locator('input[type=email]').fill('j4d-owner@example.com');
+  await page.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+  const login=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/login'&&r.request().method()==='POST');
+  await page.locator('button[type=submit]').first().click();
+  const loginResponse=await login;assert.equal(loginResponse.status(),200);
+  const access=(await loginResponse.json()).access_token;
+  assert(typeof access==='string'&&access.length>0);
+  stage='enrollment';
+  await page.goto(origin+'/hub?enroll=1');
+  const enrollment=page.locator('[data-workstation-enrollment]');
+  await enrollment.waitFor({timeout:45000});
+  await enrollment.getByText('Récupération propriétaire sans code',{exact:true}).click();
+  await enrollment.getByLabel('Mot de passe du compte propriétaire').fill(process.env.DC_SYNTH_PASSWORD);
+  const enroll=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/workstation/enroll'&&r.request().method()==='POST');
+  await enrollment.getByRole('button',{name:'Réenregistrer le poste',exact:true}).click();
+  assert.equal((await enroll).status(),200);
+  await enrollment.waitFor({state:'hidden',timeout:30000});
+  const headers={Authorization:'Bearer '+access};
+  const mode=await ctx.request.post(api+'/api/workstation/mode',{headers,data:{mode:'cabinet',ownerPin:process.env.DC_SYNTH_PIN}});
+  assert.equal(mode.status(),200);
+  console.log('J4D_BROWSER_LOGIN_ENROLL_PASS');
+  stage='workspace';
+  await page.goto(origin+'/patients/'+cases[0].patient+'?tab=radiology&radioTab=cephalo');
+  await page.locator('[data-ortho-workspace-title]').waitFor({timeout:45000});
+  for (const c of cases) {
+    stage='study_'+c.variant;
+    const dto=JSON.parse(fs.readFileSync(path.join(root,'api-'+c.study+'.json'),'utf8'));
+    await page.getByRole('button',{name:'Historique',exact:true}).click();
+    const study=page.locator('[data-cephalo-history-analysis-id="'+c.study+'"]');
+    await study.waitFor({timeout:30000});
+    const endpoint='/api/ia/analyses/'+c.study+'/dev-candidate-v2';
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.status()===200,{timeout:30000});
+    await study.click();
+    assert.deepEqual(await (await response).json(),dto);
+    const panel=page.locator('[data-lot07-dev-candidate]');
+    await panel.locator('[data-lot07-variant="'+c.variant+'"]').waitFor({timeout:30000});
+    const values=await panel.locator('[data-lot07-v2-row]').evaluateAll(rows=>rows.map(e=>({
+      method:e.getAttribute('data-lot07-v2-row'),display:e.querySelector('[data-lot07-v2-value]')?.textContent})));
+    assert.deepEqual(values,dto.rows.map(r=>({method:r.candidate_method_id,display:r.display})));
+    assert((await panel.innerText()).includes(dto.notice));
+    stage='pdf_'+c.variant;
+    const pdfResponse=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint+'/pdf'&&r.status()===200,{timeout:30000});
+    await panel.getByRole('button',{name:'Préparer l’aperçu PDF',exact:true}).click();
+    const pdf=await pdfResponse;
+    assert.equal(pdf.headers()['x-dc-candidate-sha256'],dto.presentation_sha256);
+    const link=panel.getByRole('link',{name:'Ouvrir l’aperçu PDF',exact:true});
+    await link.waitFor({timeout:15000});
+    assert((await link.getAttribute('href')).startsWith('blob:'));
+    fs.writeFileSync(path.join(root,'browser-'+c.study+'.pdf'),await pdf.body());
+    await panel.scrollIntoViewIfNeeded();
+    assert(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+2));
+    await page.screenshot({path:path.join(process.env.DC_EVIDENCE,c.variant+'-desktop.png')});
+    console.log('J4D_BROWSER_API_UI_PDF_PASS',c.variant);
+  }
+  await ctx.close();
+} catch (e) {
+  console.log('J4D_BROWSER_FAILURE',stage,e?.name||'Error');
+  process.exitCode=1;
+} finally { if(browser)await browser.close(); }
