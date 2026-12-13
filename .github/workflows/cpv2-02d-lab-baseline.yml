@@ -1,4 +1,4 @@
-name: CPV2-02D R2 secured contextual Pocket lab
+name: CPV2-02D D3 R3 lab PATCH safety baseline
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -26,8 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "848f2a9cc55843561a7cc2eb1676a1b4a084490f"
-          test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' 'backend/routers/mobile.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' | sort)"
+          test "$(git rev-parse HEAD^)" = "e0bc03cca1a7f4ce2941277a7cd9f69ea5698151"
+          test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' 'backend/routers/mobile.py' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' '.github/workflows/cpv2-02d-lab-browser.yml' 'frontend/scripts/ci-cpv2-02d-lab.mjs' | sort)"
           test "$(git rev-parse HEAD:lab/cb06_mobile_http.py)" = "00b24ee721fa1cdd005f189f2e054ec260cd71ec"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "01dbaa36c9bdeaedd8b0dba7e39d8186a573bd86"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts)" = "eab387fe6ab4b77633a7cccbbcf91cc5cc0254e1"
@@ -96,7 +96,7 @@ jobs:
           lines=prefix.splitlines()
           guard=[i for i,l in enumerate(lines) if l.startswith("assert set(subprocess.check_output(")]
           assert len(guard)==1
-          lines[guard[0]]='assert set(subprocess.check_output(["git","diff","--name-only","d7df8c00f90da1c4b81897e56d4c19131d515b4f","HEAD"],text=True).splitlines())=={".github/workflows/cpv2-02d-lab-baseline.yml","backend/routers/mobile.py","frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts","frontend/src/features/mobile/Dashboard/views/LabView.tsx","frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx"}'
+          lines[guard[0]]='assert set(subprocess.check_output(["git","diff","--name-only","d7df8c00f90da1c4b81897e56d4c19131d515b4f","HEAD"],text=True).splitlines())=={".github/workflows/cpv2-02d-lab-baseline.yml","backend/routers/mobile.py","frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts","frontend/src/features/mobile/Dashboard/views/LabView.tsx","frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx",".github/workflows/cpv2-02d-lab-browser.yml","frontend/scripts/ci-cpv2-02d-lab.mjs"}'
           prefix="\n".join(lines)+"\n"
           tail=r'''
           report["verdict"]="RED"
@@ -162,9 +162,34 @@ jobs:
                   denied_responses=[foreign_query,foreign_practitioner,deleted_patient,primary.get(path),s.get(path)]
                   observe(all(r.headers.get("cache-control")=="no-store" and "payload" not in r.json() for r in denied_responses),"DENIALS_NO_STORE_NO_PAYLOAD")
                   observe(snapshot()==before,"READ_ONLY_DB_INVARIANTS")
+                  # The legacy status PATCH is still reachable even though the
+                  # Pocket draft UI does not call it. Test the actual endpoint.
+                  # All mutations below target disposable synthetic fixtures.
+                  def statuses():
+                      with oracle_session() as db:
+                          return {j.id:j.status.name if j.status else None for j in db.query(models.LabJob).all()}
+                  initial=statuses()
+                  def patch(client,jid,body):
+                      return client.patch(f"{path}/{jid}",json=body)
+                  valid={"status":"READY"}
+                  observe(patch(primary,ja,valid).status_code==401,"PATCH_ANONYMOUS_401")
+                  observe(patch(owner,ja,valid).status_code==401,"PATCH_DESKTOP_401")
+                  observe(patch(s,ja,valid).status_code==403,"PATCH_SECRETARY_403")
+                  observe(patch(a,jb,valid).status_code in (403,404),"PATCH_FOREIGN_REFUSED")
+                  observe(patch(a,99999999,valid).status_code==404,"PATCH_MISSING_404")
+                  observe(patch(a,jd,valid).status_code in (403,404),"PATCH_DELETED_REFUSED")
+                  observe(patch(a,ja,{"status":"NOT_A_LAB_STATUS"}).status_code==422,"PATCH_INVALID_STATUS_422")
+                  observe(patch(a,ja,{"status":"READY","patient_id":pb}).status_code==422,"PATCH_EXTRA_FIELD_422")
+                  observe(statuses()==initial,"PATCH_NEGATIVE_NO_STATUS_DELTA")
+                  good=patch(a,ja,valid)
+                  expected=dict(initial);expected[ja]="READY"
+                  observe(good.status_code==200 and statuses()==expected,"PATCH_OWN_EXACT_STATUS")
+                  revoke=a.post("/api/mobile/revoke-device")
+                  observe(revoke.status_code==200 and patch(a,ja,{"status":"DELIVERED"}).status_code==401,"PATCH_REVOKED_401")
+                  observe(statuses()==expected,"PATCH_REVOKED_NO_STATUS_DELTA")
               observe(report.get("apiStopped") is True,"API_STOPPED")
-              cases=[r for r in report["checks"] if r["label"] in {"ANONYMOUS_REFUSED","DESKTOP_TOKEN_REFUSED","SECRETARY_REFUSED","PAIRED_DENTISTS_HTTP","TENANT_ISOLATION","DELETED_PATIENT_EXCLUDED","PATIENT_ORDER_BINDING","NO_STORE","ENCRYPTED_PROJECTION","PATIENT_CONTEXT_FILTER","FOREIGN_PATIENT_CONTEXT_REFUSED","READ_ONLY_DB_INVARIANTS","API_STOPPED","PRACTITIONER_BINDING","PRACTITIONER_CONTEXT_FILTER","FOREIGN_PRACTITIONER_REFUSED","DELETED_PATIENT_CONTEXT_REFUSED","DENIALS_NO_STORE_NO_PAYLOAD"}]
-              assert len(cases)==18
+              cases=[r for r in report["checks"] if r["label"] in {"ANONYMOUS_REFUSED","DESKTOP_TOKEN_REFUSED","SECRETARY_REFUSED","PAIRED_DENTISTS_HTTP","TENANT_ISOLATION","DELETED_PATIENT_EXCLUDED","PATIENT_ORDER_BINDING","NO_STORE","ENCRYPTED_PROJECTION","PATIENT_CONTEXT_FILTER","FOREIGN_PATIENT_CONTEXT_REFUSED","READ_ONLY_DB_INVARIANTS","API_STOPPED","PRACTITIONER_BINDING","PRACTITIONER_CONTEXT_FILTER","FOREIGN_PRACTITIONER_REFUSED","DELETED_PATIENT_CONTEXT_REFUSED","DENIALS_NO_STORE_NO_PAYLOAD","PATCH_ANONYMOUS_401","PATCH_DESKTOP_401","PATCH_SECRETARY_403","PATCH_FOREIGN_REFUSED","PATCH_MISSING_404","PATCH_DELETED_REFUSED","PATCH_INVALID_STATUS_422","PATCH_EXTRA_FIELD_422","PATCH_NEGATIVE_NO_STATUS_DELTA","PATCH_OWN_EXACT_STATUS","PATCH_REVOKED_401","PATCH_REVOKED_NO_STATUS_DELTA"}]
+              assert len(cases)==30
               report["verdict"]="GREEN" if all(r["pass"] for r in report["checks"]) else "RED"
               assert report["verdict"]=="GREEN","CPV2-02D required baseline gaps"
           finally:
