@@ -227,13 +227,23 @@ def http_checks(root):
     with httpx.Client(base_url=base,trust_env=False,timeout=30) as owner, \
          httpx.Client(base_url=base,trust_env=False,timeout=30) as foreign, \
          httpx.Client(base_url=base,trust_env=False,timeout=30) as denied:
-        assert owner.get(path(first),params=params(first)).status_code==401
+        def require_status(response, expected, case):
+            # Safe diagnostics: fixed case label + numeric status only, never body or cookies.
+            print("J4D_HTTP_STATUS",case,response.status_code,flush=True)
+            assert response.status_code == expected
+        require_status(owner.get(path(first),params=params(first)),401,"anonymous")
         login(owner,"owner")
-        assert owner.get(path(first),params=params(first)).status_code==423
+        # The canonical Station contract permits initial access before any
+        # workstation exists. Enroll first, then exercise actual refusal states.
         enroll(owner)
         pin=os.environ["DC_SYNTH_PIN"]
-        assert owner.post("/api/workstation/owner-pin",json={"accountPassword":password,"newPin":pin}).status_code==200
-        assert owner.post("/api/workstation/mode",json={"mode":"cabinet","ownerPin":pin}).status_code==200
+        require_status(owner.post("/api/workstation/owner-pin",json={"accountPassword":password,"newPin":pin}),200,"owner-pin")
+        with httpx.Client(base_url=base,trust_env=False,timeout=30) as unregistered:
+            login(unregistered,"owner")
+            require_status(unregistered.get(path(first),params=params(first)),423,"missing-workstation")
+        require_status(owner.post("/api/workstation/mode",json={"mode":"station","ownerPin":pin}),200,"station-mode")
+        require_status(owner.get(path(first),params=params(first)),423,"station-locked")
+        require_status(owner.post("/api/workstation/mode",json={"mode":"cabinet","ownerPin":pin}),200,"cabinet-mode")
         login(foreign,"other");enroll(foreign)
         assert foreign.get(path(first),params=params(first)).status_code in (403,404)
         login(denied,"denied")
