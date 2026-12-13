@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,25 @@ with tempfile.TemporaryDirectory(prefix="lot07-dev-v2-", dir=runner) as tmp:
     from backend.services.cephalo_candidate_provenance_v2 import DEFAULT, ALTERNATE, VERSION, digest
     from backend.services.cephalo_dev_projection_v2 import SyntheticStudyBinding, project_dev_candidate
 
+    # Service-level proof only: execute the exact canonical auth module, without
+    # booting the unrelated router composition (vision, mobile, network services).
+    # No substitute permission function, no fake package, no dependency override.
+    auth_name = "backend.routers.auth"
+    auth_path = ROOT / "backend" / "routers" / "auth.py"
+    auth_raw = auth_path.read_bytes()
+    from hashlib import sha1
+    assert sha1(b"blob " + str(len(auth_raw)).encode() + b"\0" + auth_raw).hexdigest() == "65b5cfc4a426a426419e92b97ed546500aa90b79"
+    assert auth_name not in sys.modules and "backend.routers" not in sys.modules
+    spec = importlib.util.spec_from_file_location(auth_name, auth_path)
+    assert spec is not None and spec.loader is not None
+    auth = importlib.util.module_from_spec(spec)
+    sys.modules[auth_name] = auth
+    spec.loader.exec_module(auth)
+    from backend.routers.auth import has_permission
+    assert has_permission is auth.has_permission
+    assert "backend.routers" not in sys.modules
+    print("J4C_CANONICAL_AUTH_MODULE_EXACT_NO_ROUTER_BOOT", flush=True)
+
     path = root / "study.db"
     key = secrets.token_hex(32)
     def connect():
@@ -66,6 +86,11 @@ with tempfile.TemporaryDirectory(prefix="lot07-dev-v2-", dir=runner) as tmp:
         v = models.User(email="foreign@example.invalid", hashed_password="disabled-fixture", role=models.UserRole.DENTISTE)
         db.add_all([u,v]); db.flush()
         owner, foreign = u.id, v.id
+        denied = models.User(email="denied@example.invalid", hashed_password="disabled-fixture",
+            role=models.UserRole.DENTISTE, employer_id=owner, permissions={"cephalo":False})
+        db.add(denied); db.flush(); denied_actor=denied.id
+        assert has_permission(u, "cephalo") is True
+        assert has_permission(denied, "cephalo") is False
         p = models.Patient(nom="SYNTHETIC", prenom="J4C", date_naissance=datetime(2000,1,1), sexe="M", employer_id=owner)
         db.add(p); db.flush(); patient=p.id
         asset = ingest_clinical_asset_bytes(db, employer_id=owner, patient_id=patient,
@@ -178,6 +203,8 @@ with tempfile.TemporaryDirectory(prefix="lot07-dev-v2-", dir=runner) as tmp:
             self.blocked(invoke(replace(fixture(),graph_sha256="0"*64)),"STALE_GRAPH")
         def test_foreign_actor(self):
             self.blocked(invoke(fixture(),actor=foreign),"BINDING_SCOPE")
+        def test_cephalo_permission_denied(self):
+            self.blocked(invoke(replace(fixture(),actor=denied_actor),actor=denied_actor),"ACTOR_DENIED")
         def test_wrong_tenant(self):
             self.blocked(invoke(replace(fixture(),tenant=foreign)),"ACTOR_DENIED")
         def test_wrong_receipt(self):
@@ -213,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix="lot07-dev-v2-", dir=runner) as tmp:
 
     try:
         result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Gate))
-        assert result.wasSuccessful() and result.testsRun==18, "J4C candidate qualification incomplete"
-        print("J4C_DEV_TYPED_SQLCIPHER_MEDIA_PASS 18 clinical=false desktop=false",flush=True)
+        assert result.wasSuccessful() and result.testsRun==19, "J4C candidate qualification incomplete"
+        print("J4C_DEV_TYPED_SQLCIPHER_MEDIA_PASS 19 clinical=false desktop=false",flush=True)
     finally:
         engine.dispose()

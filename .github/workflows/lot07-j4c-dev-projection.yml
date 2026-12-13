@@ -25,9 +25,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "6e3494a932d9d7396faab87bdabba8d472100f1c"
+          test "$(git show -s --format=%P HEAD)" = "8ed6baba8ac98f984f64554cab4771825d65e3f6"
+          test "$(git show -s --format=%P 8ed6baba8ac98f984f64554cab4771825d65e3f6)" = "6e3494a932d9d7396faab87bdabba8d472100f1c"
           test "$(git show -s --format=%P 6e3494a932d9d7396faab87bdabba8d472100f1c)" = "d693e9f727c43031adbb872309b899d39ffc3026"
-          test "$(git diff --name-only 6e3494a932d9d7396faab87bdabba8d472100f1c HEAD)" = ".github/workflows/lot07-j4c-dev-projection.yml"
+          test "$(git diff --name-only 6e3494a932d9d7396faab87bdabba8d472100f1c 8ed6baba8ac98f984f64554cab4771825d65e3f6)" = ".github/workflows/lot07-j4c-dev-projection.yml"
+          test "$(git rev-parse HEAD:backend/routers/auth.py)" = "65b5cfc4a426a426419e92b97ed546500aa90b79"
+          python -c 'import subprocess; assert set(subprocess.check_output(["git","diff","--name-only","8ed6baba8ac98f984f64554cab4771825d65e3f6","HEAD"],text=True).splitlines())=={".github/workflows/lot07-j4c-dev-projection.yml","scripts/ci_lot07_j4c_dev_projection.py"}'
           python - <<'PY'
           import ast, subprocess
           from pathlib import Path
