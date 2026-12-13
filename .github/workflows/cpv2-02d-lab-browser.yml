@@ -1,4 +1,4 @@
-name: CPV2-02D D3 R15 contextual filters full regression
+name: CPV2-02D D3 R16 native 200 percent browser zoom
 on:
   push:
     branches: [qualification/cpv2-02d-20261212]
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = "76787deacaa103a268365d20e6155170d454e2b2"
-          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "cac08151cfb22eab34b6e3a1aa7a00b6c31e4c9c"
+          test "$(git rev-parse HEAD^)" = "516223ee115fc3ec2684d7b07e0b6bc459659d9e"
+          test "$(git rev-parse HEAD:frontend/scripts/ci-cpv2-02d-lab.mjs)" = "ded097e00842a4cf05419486ba83a774d2d5da96"
           test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/views/LabView.tsx)" = "b3bbf1382e54ed4d0d6124d99dbaa622932871d0"
           test "$(git rev-parse HEAD:backend/routers/mobile.py)" = "145c2000abdd732184f0bbca6c1be7d774dc2400"
           test "$(git diff --name-only d7df8c00f90da1c4b81897e56d4c19131d515b4f HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
@@ -56,7 +56,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
           node --check frontend/scripts/ci-v15-lot02-photo.mjs
           node --check frontend/scripts/ci-cpv2-02d-lab.mjs
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/node_modules/playwright-core/cli.js" install --with-deps webkit
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" node "$RUNNER_TEMP/dc-ui-tools/node_modules/playwright-core/cli.js" install --with-deps webkit chromium
+          command -v xvfb-run >/dev/null
+          command -v xauth >/dev/null
       - name: Validate all Python source syntax
         run: |
           python - <<'PY'
@@ -105,8 +107,8 @@ jobs:
           source=source.replace(call,"stage='cpv2-02d-lab';\n  await qualifyPocketLab({pocket,shell,c,b,extraPatient,shot});\n  stage='cpv2-r1-pocket-writes';\n  "+call)
           webkit_anchor=" stage='occupied-wall-fixture';"
           assert source.count(webkit_anchor)==1
-          source=source.replace(webkit_anchor," stage='cpv2-02d-webkit';\n await qualifyPocketLabWebKit({c,C,shot});\n"+webkit_anchor)
-          source="import {qualifyPocketLab,qualifyPocketLabWebKit} from "+repr(labmodule)+";\n"+source
+          source=source.replace(webkit_anchor," stage='cpv2-02d-webkit';\n await qualifyPocketLabWebKit({c,C,shot});\n stage='cpv2-02d-native-zoom';\n await qualifyPocketLabNativeZoom({c,C,shot});\n"+webkit_anchor)
+          source="import {qualifyPocketLab,qualifyPocketLabWebKit,qualifyPocketLabNativeZoom} from "+repr(labmodule)+";\n"+source
           source="import {qualifyPocketWrites} from "+repr(module)+";\n"+source
           Path(os.environ['DC_LAB_ROOT'],'cpv2-r1-driver.mjs').write_text(source)
           PY
@@ -434,7 +436,7 @@ jobs:
           cp "$RUNNER_TEMP/cpv2-r1-driver.mjs" "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           node --check "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           set +e
-          timeout --kill-after=10s 900s node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
+          timeout --kill-after=10s 900s xvfb-run -a -s "-screen 0 1600x1200x24 -nolisten tcp" node "$DC_LAB_ROOT/cpv2-r1-driver.mjs"
           test_rc=$?
           set -e
           "$DC_PYTHON" - <<'PY'
@@ -537,12 +539,20 @@ jobs:
                   assert (root/f'cpv2-02d-webkit-text200-{theme}-{width}.png').stat().st_size>0
           assert (root/'cpv2-02d-webkit-ios-install-guard.png').stat().st_size>0
           print('CPV2_02D_WEBKIT_19_OF_19_PASS')
+          native=json.loads((root/'cpv2-02d-native-zoom-results.json').read_text())
+          assert len(native)==13 and len({r['label'] for r in native})==13 and all(r['pass'] is True for r in native)
+          measurements=json.loads((root/'cpv2-02d-native-zoom-measurements.json').read_text())
+          assert [r['zoom'] for r in measurements]==[1,2,1]
+          assert 1.85<=measurements[0]['width']/measurements[1]['width']<=2.15
+          for name in ('native100','native200-default-filters','native200-default-draft','native200-dark-filters','native200-dark-draft'):
+              assert (root/f'cpv2-02d-{name}.png').stat().st_size>0
+          print('CPV2_02D_NATIVE_ZOOM_13_OF_13_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02d-d3-r15-full
+          name: cpv2-02d-d3-r16-full
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
