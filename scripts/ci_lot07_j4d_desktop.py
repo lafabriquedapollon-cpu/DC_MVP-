@@ -261,6 +261,22 @@ def http_checks(root):
         assert data["id"]==first["patient"]
         assert data["dossier"]["is_ortho_active"] is True
         print("J4D_SYNTHETIC_ORTHO_DOSSIER_PASS",flush=True)
+        # Fail early on the exact canonical read used by history selection.
+        # Classify only a fixed known public error, never emit response bodies.
+        for c in cases:
+            detail=owner.get(f"/api/ia/analyses/{c['study']}")
+            detail_tag="OK" if detail.status_code==200 else "OTHER"
+            if detail.status_code==409:
+                try:
+                    if detail.json().get("detail")=="Agenda occupé par une autre opération. Vérifiez le rendez-vous avant de réessayer.":
+                        detail_tag="DB_BUSY"
+                except (ValueError, AttributeError):
+                    pass
+            print("J4D_CANONICAL_DETAIL_STATUS",c["variant"],detail.status_code,detail_tag,flush=True)
+            assert detail.status_code==200
+            canonical=detail.json()
+            assert canonical["id"]==c["study"]
+            assert canonical["angles_data"]["_evidence_graph_v1"]["revision"]==c["revision"]
         for c in cases:
             response=owner.get(path(c),params=params(c))
             assert response.status_code==200 and response.headers.get("cache-control")=="no-store"
@@ -298,6 +314,18 @@ def main():
         from backend.services.cephalo_dev_desktop_v2 import mount_dev_candidate
         import uvicorn
         reader=mount_dev_candidate(app,bindings)
+        # Diagnostic only: no retry, transaction, SQL text or parameter logging.
+        from sqlalchemy import event
+        from backend import database
+        def classify_db_error(ctx):
+            error=ctx.original_exception
+            code=getattr(error,"sqlite_errorcode",None)
+            reason=str(error).lower()
+            if "locked" in reason or "busy" in reason:
+                safe_code=code if isinstance(code,int) else -1
+                print("J4D_SQL_BUSY_DIAGNOSTIC",safe_code,flush=True)
+        event.listen(database.engine,"handle_error",classify_db_error)
+        event.listen(reader,"handle_error",classify_db_error)
         try:
             uvicorn.run(app,host="127.0.0.1",port=8008,lifespan="on",
                         proxy_headers=False,access_log=False,log_level="warning",

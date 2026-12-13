@@ -141,7 +141,7 @@ jobs:
             set +e
             if [ -n "$vite_pid" ]; then kill -TERM "$vite_pid" 2>/dev/null; wait "$vite_pid" 2>/dev/null; fi
             if [ -n "$backend_pid" ]; then kill -TERM "$backend_pid" 2>/dev/null; wait "$backend_pid" 2>/dev/null; fi
-            grep -E '^J4D_(MEDIA_ROOT_GUARD_PASS|MEDIA_ROOT_GUARD_REFUSED|REAL_SQLCIPHER_BASELINE_AND_FIXTURES_PASS|SAFE_FRAME [A-Za-z0-9_.-]+ [0-9]+|FAILURE [A-Za-z0-9_]+)$' "$backend_log" || true
+            grep -E '^J4D_(MEDIA_ROOT_GUARD_PASS|MEDIA_ROOT_GUARD_REFUSED|REAL_SQLCIPHER_BASELINE_AND_FIXTURES_PASS|SAFE_FRAME [A-Za-z0-9_.-]+ [0-9]+|FAILURE [A-Za-z0-9_]+|SQL_BUSY_DIAGNOSTIC -?[0-9]+)$' "$backend_log" || true
             exit "$rc"
           }
           trap cleanup EXIT

@@ -139,6 +139,13 @@ try {
       page.waitForResponse(r=>new URL(r.url()).pathname===detailPath&&r.request().method()==='GET',{timeout:30000}),
       study.click()
     ]);
+    if(detail.status()===409){
+      let tag='OTHER';
+      try {
+        if((await detail.json()).detail==='Agenda occupé par une autre opération. Vérifiez le rendez-vous avant de réessayer.') tag='DB_BUSY';
+      } catch {}
+      console.log('J4D_BROWSER_DETAIL_CONFLICT',c.variant,tag);
+    }
     assert.equal(detail.status(),200);
     const loaded=await detail.json();
     assert.equal(loaded.id,c.study);
