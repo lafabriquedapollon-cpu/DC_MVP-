@@ -496,9 +496,13 @@ def main():
                         shutil.copyfile(root/"latest-observation.db",state/"audit.db")
                         sc("start",NAME)
                         check("OBSERVATION_RESTORE_EXACT",call("status")==terminal)
+                        from scripts.ci_lot06_b06_product import synthetic_observation_media
+                        after_revocation=synthetic_observation_media(product_app,key,receipt,capture,synthetic,
+                            before["anchor"],checkpoint,call,check,pipe)
                         ack=call("revoke",envelope=revoke())
                         check("OBSERVATION_REVOCATION",ack["anchor_seq"]==4 and call("status")["revoked"] is True)
                         check("OBSERVATION_REVOKED_DENIED",reject("product_exchange",**req))
+                        after_revocation()
                         print("B06_NATIVE_SYNTHETIC_OBSERVATION_PASS clinical=false server_confirmed=false software_uv_only=true",flush=True)
                 product_app.exercise(call,reject,key,check,f,revoke if revoked else None,pipe,
                                      recovery=recovery,observation=observation)

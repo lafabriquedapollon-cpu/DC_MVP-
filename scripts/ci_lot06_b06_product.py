@@ -155,7 +155,149 @@ def g2_recovery(session,key,pipe,check,call):
     database.engine.dispose()
     print("B06_G2_PRODUCT_REIMPORT_PASS unknown_orphan_retained=true destructive_actions=false",flush=True)
 
-
+ 
+def synthetic_observation_media(session, key, receipt, capture, content, previous, checkpoint, call, check, pipe):
+    """J4b1: same Windows synthetic session, actual C1/C2, controller only.
+ 
+    This is not a new API, native permission, or replacement for the Desktop review.
+    No clinical runtime path imports this harness.
+    """
+    from cryptography.exceptions import InvalidSignature
+    from jose import jwt
+    from sqlalchemy import text
+    from backend import database, models
+    from backend.config import settings
+    from backend.models_media_core import ClinicalAsset
+    from backend.services.clinical_asset_ingestion import validate_clinical_import_payload
+    from backend.services.clinical_asset_service import create_clinical_asset
+    from backend.services.clinical_asset_storage import store_clinical_asset_bytes, read_clinical_asset_bytes
+    from backend.services import imaging_acquisition_denial_proof_v15 as boundary
+    from scripts.lot06_b06_native_rpc import observation_bytes, observation_digest
+ 
+    root=g2_guard()
+    require(session.backend is not None and session.backend.lab==root and
+            database.engine.dialect.driver=="pysqlcipher","OBS_MEDIA_SCOPE")
+    tenant,patient,staff=(session.context[k] for k in ("tenant","patient","staff"))
+    source="B06_SYNTHETIC_OBSERVATION:"+capture["capture"]
+    media=root/"rehearsal-media"
+    action="B06_SYNTHETIC_OBSERVATION_STORED"
+    anchor=boundary.next_anchor(previous,3,observation_digest(capture),1)
+    proof_raw=bytes.fromhex(receipt["payload"])
+    proof_sig=bytes.fromhex(receipt["signature"])
+    proof_digest=hashlib.sha256(proof_raw+proof_sig).hexdigest()
+    provenance={"synthetic_only":True,"capture":capture["capture"],
+                "native_observation_sha256":proof_digest,"native_anchor":anchor}
+    def live_context():
+        me=checked(session.owner.get("/api/auth/me"),200,"OBS_MEDIA_ME")
+        station=checked(session.owner.get("/api/workstation/bootstrap"),200,"OBS_MEDIA_STATION")
+        record=checked(session.owner.get("/api/patients/"+str(patient)),200,"OBS_MEDIA_PATIENT")
+        token=session.owner.cookies.get("access_token")
+        claims=jwt.decode(token,settings.SECRET_KEY,algorithms=[settings.ALGORITHM])
+        current={**session.context,"staff":me["id"],"tenant":record["employer_id"],
+                 "patient":record["id"],"station":str(station["workstationId"]),
+                 "session_hash":hashlib.sha256(b"DC/B06/IAM/ACCESS-JTI/v1\x00"+claims["jti"].encode()).hexdigest()}
+        require(station["defaultExperience"]=="cabinet" and station["enrollmentRequired"] is False and
+                current==session.context,"OBS_MEDIA_LIVE_BINDING")
+        return current
+    def authorize(evidence, data, expected):
+        if type(evidence) is not dict or set(evidence)!={"payload","signature"}:
+            raise ValueError("OBS_MEDIA_EVIDENCE")
+        raw=bytes.fromhex(evidence["payload"]);sig=bytes.fromhex(evidence["signature"])
+        key.verify(sig,raw)
+        if (raw!=observation_bytes(capture,previous,anchor) or capture["context"]!=expected or
+                expected!=live_context() or len(data)!=capture["byte_size"] or
+                hashlib.sha256(data).hexdigest()!=capture["sha256"]):
+            raise ValueError("OBS_MEDIA_BINDING")
+        state=call("status")
+        if (checkpoint()!={"seq":3,"anchor":anchor} or state["anchor_seq"]!=3 or
+                state["anchor_consistent"] is not True or state["revoked"] is not False or
+                state["clinical_enabled"] is not False or state["consumed"]!=1):
+            raise ValueError("OBS_MEDIA_NATIVE_NOT_ACTIVE")
+        if validate_clinical_import_payload(data,claimed_mime_type="image/png",
+                                             original_filename="synthetic.png").content!=data:
+            raise ValueError("OBS_MEDIA_BYTES")
+    def find(db):
+        return db.query(ClinicalAsset).filter_by(employer_id=tenant,patient_id=patient,
+                  created_by=staff,source_kind="IMPORT",asset_type="RADIOGRAPH",source_ref=source,
+                  parent_asset_id=None).one_or_none()
+    def count_audit(db):
+        return db.execute(text("SELECT count(*) FROM audit_logs WHERE action=:a AND employer_id=:t AND user_id=:u"),
+                          {"a":action,"t":tenant,"u":staff}).scalar_one()
+    def snapshot():
+        with database.SessionLocal() as db:
+            return (tuple(db.query(ClinicalAsset.id,ClinicalAsset.sha256,ClinicalAsset.storage_key)
+                         .order_by(ClinicalAsset.id).all()),count_audit(db))
+    def verify(db,row):
+        require(row is not None and row.provenance_json==provenance and row.sha256==capture["sha256"] and
+                row.byte_size==len(content) and read_clinical_asset_bytes(db,employer_id=tenant,
+                patient_id=patient,asset_id=row.id,media_root=media)==content,"OBS_MEDIA_READBACK")
+        n=db.execute(text("SELECT count(*) FROM audit_logs WHERE action=:a AND employer_id=:t AND user_id=:u "
+                          "AND resource_type='ClinicalAsset' AND resource_id=:i"),
+                     {"a":action,"t":tenant,"u":staff,"i":str(row.id)}).scalar_one()
+        require(n==1,"OBS_MEDIA_AUDIT")
+        return row.id
+    def transfer(evidence, data, expected, *, fail=False):
+        authorize(evidence,data,expected)
+        with database.SessionLocal() as db:
+            row=find(db)
+            if row is None:
+                row=create_clinical_asset(db,employer_id=tenant,patient_id=patient,
+                    created_by=staff,asset_type="RADIOGRAPH",source_kind="IMPORT",source_ref=source,
+                    original_filename="synthetic.png",mime_type="image/png",provenance_json=provenance)
+                store_clinical_asset_bytes(db,employer_id=tenant,patient_id=patient,
+                                          asset_id=row.id,content=data,media_root=media)
+                db.add(models.AuditLog(employer_id=tenant,user_id=staff,action=action,
+                    resource_type="ClinicalAsset",resource_id=str(row.id),severity="INFO",
+                    details="Synthetic observation rehearsal only"))
+                db.flush()
+                verify(db,row)
+                if fail:
+                    db.rollback()
+                    raise ValueError("OBS_MEDIA_TEST_ROLLBACK")
+                db.commit()
+            else:
+                verify(db,row)
+        with database.SessionLocal() as db:
+            return verify(db,find(db))
+    initial=snapshot()
+    require(initial[1]==0,"OBS_MEDIA_FRESH_AUDIT")
+    check("OBS_MEDIA_REAL_SESSION",live_context()==session.context)
+    for label,evidence,data,context in (
+        ("ABSENT",None,content,session.context),
+        ("FORGED",{**receipt,"signature":"00"*64},content,session.context),
+        ("BYTES",receipt,content[:-1]+bytes([content[-1]^1]),session.context),
+        ("CONTEXT",receipt,content,{**session.context,"patient":patient+1}),
+    ):
+        try:transfer(evidence,data,context)
+        except (ValueError,InvalidSignature):check("OBS_MEDIA_"+label+"_DENIED",snapshot()==initial)
+        else:raise RuntimeError("OBS_MEDIA_NEGATIVE_ACCEPTED")
+    try:transfer(receipt,content,session.context,fail=True)
+    except ValueError as exc:check("OBS_MEDIA_ROLLBACK",str(exc)=="OBS_MEDIA_TEST_ROLLBACK" and snapshot()==initial)
+    else:raise RuntimeError("OBS_MEDIA_ROLLBACK_MISSING")
+    asset=transfer(receipt,content,session.context)
+    terminal=snapshot()
+    check("OBS_MEDIA_SINGLE_ASSET",len(terminal[0])==len(initial[0])+1 and terminal[1]==1)
+    check("OBS_MEDIA_SERIAL_RETRY",transfer(receipt,content,session.context)==asset and snapshot()==terminal)
+    database.engine.dispose()
+    session.backend.bind(session.context,key,pipe)
+    check("OBS_MEDIA_RESTART",transfer(receipt,content,session.context)==asset and snapshot()==terminal)
+    with database.SessionLocal() as db:
+        row=find(db)
+        path=media.joinpath(*row.storage_key.split("/"))
+        check("OBS_MEDIA_ENCRYPTED",path.is_relative_to(media) and path.read_bytes().startswith(b"DCM1"))
+        try:read_clinical_asset_bytes(db,employer_id=tenant+1,patient_id=patient,asset_id=asset,media_root=media)
+        except Exception:check("OBS_MEDIA_CROSS_TENANT_DENIED",True)
+        else:raise RuntimeError("OBS_MEDIA_CROSS_TENANT_ACCEPTED")
+    def after_revocation():
+        try:transfer(receipt,content,session.context)
+        except ValueError as exc:
+            check("OBS_MEDIA_REVOKED_DENIED",str(exc)=="OBS_MEDIA_NATIVE_NOT_ACTIVE" and snapshot()==terminal)
+        else:raise RuntimeError("OBS_MEDIA_REVOKED_ACCEPTED")
+        database.engine.dispose()
+        print("B06_NATIVE_MEDIA_SERVICE_FUE_I_PASS clinical=false server_confirmed=false desktop=false",flush=True)
+    return after_revocation
+ 
+ 
 class ProductSession:
     def __init__(self, app, owner, other, context, refresh, token, backend=None):
         self.app=app
