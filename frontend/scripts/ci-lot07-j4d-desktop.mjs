@@ -13,12 +13,32 @@ const launchOnly=process.argv.includes('--launch-only');
 let stage='launch';
 let browser;
 try {
-  const executablePath=chromium.executablePath();
+  // Use the runner's installed stable Chrome, covered by Ubuntu's existing
+  // AppArmor profile. Do not modify host policy or Chromium sandbox settings.
+  const executablePath='/opt/google/chrome/chrome';
+  assert.equal(fs.realpathSync(executablePath),executablePath);
+  const binary=fs.statSync(executablePath);
+  assert(binary.isFile()&&binary.uid===0&&(binary.mode&0o022)===0);
   fs.accessSync(executablePath,fs.constants.X_OK);
-  console.log('J4D_FULL_CHROMIUM_EXECUTABLE_PASS');
+  console.log('J4D_SYSTEM_CHROME_EXECUTABLE_PASS');
   browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
-    args:['--disable-background-networking','--disable-sync','--no-proxy-server']});
-  console.log('J4D_CHROMIUM_LAUNCH_PASS');
+    args:['--disable-background-networking','--disable-sync','--no-proxy-server','--lang=en-US']});
+  const version=browser.version();
+  assert(/^\d+\.\d+\.\d+\.\d+$/.test(version));
+  console.log('J4D_CHROMIUM_LAUNCH_PASS',version);
+  stage='sandbox-proof';
+  const sandboxPage=await browser.newPage({locale:'en-US'});
+  try {
+    await sandboxPage.goto('chrome://sandbox/',{waitUntil:'domcontentloaded',timeout:10000});
+    const status=await sandboxPage.locator('body').innerText({timeout:10000});
+    const pid=/PID namespaces\s+Yes\b/i.test(status);
+    const network=/Network namespaces\s+Yes\b/i.test(status);
+    const seccomp=/Seccomp-BPF sandbox\s+Yes\b/i.test(status);
+    console.log('J4D_SANDBOX_STATUS',Number(pid),Number(network),Number(seccomp));
+    assert(pid&&network&&seccomp);
+    console.log('J4D_ACTIVE_SANDBOX_PASS');
+  } finally { await sandboxPage.close(); }
+  stage='preflight';
   if(launchOnly) {
     const page=await browser.newPage();
     await page.setContent('<main>J4D synthetic browser check</main>');

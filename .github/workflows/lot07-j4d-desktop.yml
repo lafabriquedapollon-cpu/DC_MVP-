@@ -67,15 +67,16 @@ jobs:
           assert "cephalo_dev_desktop_v2" not in Path("backend/main.py").read_text()
           print("J4D_EXACT_SCOPE_PASS",len(expected))
           PY
-      - name: Install pinned Chromium driver (reuse G4)
+      - name: Install pinned Playwright driver and verify runner Chrome
         shell: bash
         run: |
           set -euo pipefail
           export DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser"
           mkdir -p "$DC_G4_BROWSER"
           npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
-          export PLAYWRIGHT_BROWSERS_PATH="$DC_G4_BROWSER/browsers"
-          "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
+          test -x /opt/google/chrome/chrome
+          dpkg-query -W -f='${Version}\n' google-chrome-stable
+          /opt/google/chrome/chrome --version
       - name: Rehearse actual Desktop with SQLCipher and isolated network
         shell: bash
         run: |
@@ -90,7 +91,7 @@ jobs:
           sudo ip netns exec "$ns" ip link set lo up
           evidence="$RUNNER_TEMP/j4d-evidence"
           mkdir -p "$evidence"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DC_LOT07_DEV_V2_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_EVIDENCE="$evidence" DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/j4d-browser/browsers" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DC_LOT07_DEV_V2_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_EVIDENCE="$evidence" DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
