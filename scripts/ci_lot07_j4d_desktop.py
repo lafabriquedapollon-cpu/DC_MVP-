@@ -56,6 +56,9 @@ def snapshot(root):
 
 
 def provision(root):
+    from backend.core.media_paths import get_media_root
+    assert get_media_root() == root / "media"
+    print("J4D_MEDIA_ROOT_GUARD_PASS", flush=True)
     from backend.main import app
     from backend import database, models
     from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
@@ -301,7 +304,12 @@ if __name__=="__main__":
     except BaseException as exc:
         import traceback
         for frame in traceback.extract_tb(exc.__traceback__):
-            if Path(frame.filename).name in {"ci_lot07_j4d_desktop.py","cephalo_dev_desktop_v2.py"}:
+            if Path(frame.filename).name in {"ci_lot07_j4d_desktop.py","cephalo_dev_desktop_v2.py",
+                    "main.py","media_paths.py","runtime_safety.py","env_loader.py","database.py",
+                    "schema_runtime.py","sqlite_alembic_baseline.py","operator_baseline_metadata.py",
+                    "workstation_mode.py","auth.py","clinical_asset_ingestion.py"}:
                 print("J4D_SAFE_FRAME",Path(frame.filename).name,frame.lineno,flush=True)
+        if isinstance(exc, RuntimeError) and str(exc) == "Unsafe MEDIA_ROOT for rehearsal":
+            print("J4D_MEDIA_ROOT_GUARD_REFUSED",flush=True)
         print("J4D_FAILURE",type(exc).__name__,flush=True)
         raise SystemExit(1) from None
