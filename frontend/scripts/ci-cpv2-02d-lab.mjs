@@ -122,28 +122,36 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
     })&&!!target&&target.width>=44&&target.height>=44;
   });
   const contrastCheck=async()=>view.evaluate(root=>{
-   const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
-   if(!ctx)return {pass:false,min:null};
+   // Parse standard computed sRGB directly; do not rely on canvas readback.
    const rgb=value=>{
-    ctx.clearRect(0,0,1,1);ctx.fillStyle=value;ctx.fillRect(0,0,1,1);
-    return Array.from(ctx.getImageData(0,0,1,1).data);
+    const match=/^rgba?\(([^)]+)\)$/.exec(value);
+    if(!match)return null;
+    const parts=match[1].trim().split(/[,\s/]+/).map(Number);
+    if((parts.length!==3&&parts.length!==4)||parts.some(n=>!Number.isFinite(n))||parts.slice(0,3).some(n=>n<0||n>255)||(parts.length===4&&(parts[3]<0||parts[3]>1)))return null;
+    return [parts[0],parts[1],parts[2],parts[3]??1];
    };
-   const over=(fg,bg)=>{const a=fg[3]/255;return fg.slice(0,3).map((x,i)=>x*a+bg[i]*(1-a)).concat(255)};
+   const over=(fg,bg)=>fg.slice(0,3).map((x,i)=>x*fg[3]+bg[i]*(1-fg[3])).concat(1);
    const luminance=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[0.2126,0.7152,0.0722][i],0);
-   const ratios=[...root.querySelectorAll('p,h2,span,button')].filter(el=>el.textContent.trim()).map(el=>{
+   const ratio=(a,b)=>{const l1=luminance(a),l2=luminance(b);return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05)};
+   if(Math.abs(ratio(rgb('rgb(0, 0, 0)'),rgb('rgb(255, 255, 255)'))-21)>1e-9||ratio(rgb('rgb(255, 255, 255)'),rgb('rgb(255, 255, 255)'))!==1||rgb('rgba(0, 0, 0, 0)')[3]!==0)return {pass:false,min:null,errors:[{reason:'oracle-self-test'}]};
+   const errors=[],measured=[];
+   const elements=[...root.querySelectorAll('p,h2,span,button')].filter(el=>el.textContent.trim()&&el.getClientRects().length);
+   for(const [index,el] of elements.entries()){
     const chain=[];for(let node=el;node;node=node.parentElement)chain.unshift(node);
-    // Find nearest opaque surface; no text-on-image/gradient claims.
-    const styles=chain.map(node=>getComputedStyle(node));
-    const colors=styles.map(style=>rgb(style.backgroundColor));
-    let base=colors.findLastIndex(color=>color[3]===255);
-    if(base<0||styles.slice(base).some(style=>style.backgroundImage!=='none'||Number(style.opacity)!==1))return 0;
-    const bg=colors.slice(base+1).reduce((acc,color)=>over(color,acc),colors[base]);
-    const fg=over(rgb(getComputedStyle(el).color),bg);
-    const l1=luminance(fg),l2=luminance(bg);
-    return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
-   });
-   const min=ratios.length?Math.min(...ratios):0;
-   return {pass:min>=4.5,min};
+    const styles=chain.map(node=>{const st=getComputedStyle(node);return {tag:node.tagName,background:st.backgroundColor,image:st.backgroundImage==='none'?'none':'present',opacity:Number(st.opacity),color:st.color}});
+    const colors=styles.map(st=>rgb(st.background));
+    const base=colors.findLastIndex(c=>c&&c[3]===1);
+    const fg=rgb(styles.at(-1).color);
+    const fail=reason=>errors.push({index,tag:el.tagName,reason,styles:styles.slice(Math.max(0,base))});
+    if(base<0){fail('no-opaque-surface');continue}
+    if(styles.some(st=>st.opacity!==1)){fail('ancestor-opacity');continue}
+    if(styles.slice(base).some(st=>st.image!=='none')){fail('background-image');continue}
+    if(!fg||colors.slice(base).some(c=>!c)){fail('unsupported-computed-color');continue}
+    const bg=colors.slice(base+1).reduce((acc,c)=>over(c,acc),colors[base]);
+    measured.push({index,tag:el.tagName,ratio:ratio(over(fg,bg),bg),fg:styles.at(-1).color,bg:bg.slice(0,3)});
+   }
+   const min=measured.length?Math.min(...measured.map(m=>m.ratio)):null;
+   return {pass:errors.length===0&&measured.length===elements.length&&min!==null&&min>=4.5,min,measured,errors};
   });
   try{
    for(const name of themes){
@@ -152,6 +160,14 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
      await pocket.setViewportSize({width,height:844});
      await card.scrollIntoViewIfNeeded();
      record('theme '+name+' '+width+' readable bounded layout',await layoutCheck());
+     // Wait for the real route's fade-in to settle before computing contrast.
+     await pocket.waitForFunction(()=>{
+      const root=document.querySelector('[data-mobile-lab]');
+      if(!root)return false;
+      for(let el=root;el;el=el.parentElement)if(Number(getComputedStyle(el).opacity)!==1)return false;
+      return true;
+     },{},{timeout:10000});
+     await pocket.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
      const contrast=await contrastCheck();
      console.log('CPV2_02D_CONTRAST '+JSON.stringify({theme:name,width,...contrast}));
      record('theme '+name+' '+width+' text contrast at least 4.5:1',contrast.pass);
