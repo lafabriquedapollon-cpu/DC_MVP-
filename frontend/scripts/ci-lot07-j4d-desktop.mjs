@@ -14,7 +14,10 @@ assert.equal(cases.length,3);
 let stage='launch';
 let browser;
 try {
-  browser=await chromium.launch({headless:true,chromiumSandbox:true,
+  const executablePath=chromium.executablePath();
+  fs.accessSync(executablePath,fs.constants.X_OK);
+  console.log('J4D_FULL_CHROMIUM_EXECUTABLE_PASS');
+  browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,
     args:['--disable-background-networking','--disable-sync','--no-proxy-server']});
   const ctx=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
   await ctx.route('**/*',r=>[origin,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
