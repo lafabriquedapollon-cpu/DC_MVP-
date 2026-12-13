@@ -121,38 +121,84 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
       &&(!el.clientHeight||el.scrollHeight<=el.clientHeight+1);
     })&&!!target&&target.width>=44&&target.height>=44;
   });
-  const contrastCheck=async()=>view.evaluate(root=>{
-   // Parse standard computed sRGB directly; do not rely on canvas readback.
-   const rgb=value=>{
-    const match=/^rgba?\(([^)]+)\)$/.exec(value);
-    if(!match)return null;
-    const parts=match[1].trim().split(/[,\s/]+/).map(Number);
-    if((parts.length!==3&&parts.length!==4)||parts.some(n=>!Number.isFinite(n))||parts.slice(0,3).some(n=>n<0||n>255)||(parts.length===4&&(parts[3]<0||parts[3]>1)))return null;
-    return [parts[0],parts[1],parts[2],parts[3]??1];
-   };
-   const over=(fg,bg)=>fg.slice(0,3).map((x,i)=>x*fg[3]+bg[i]*(1-fg[3])).concat(1);
-   const luminance=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[0.2126,0.7152,0.0722][i],0);
-   const ratio=(a,b)=>{const l1=luminance(a),l2=luminance(b);return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05)};
-   if(Math.abs(ratio(rgb('rgb(0, 0, 0)'),rgb('rgb(255, 255, 255)'))-21)>1e-9||ratio(rgb('rgb(255, 255, 255)'),rgb('rgb(255, 255, 255)'))!==1||rgb('rgba(0, 0, 0, 0)')[3]!==0)return {pass:false,min:null,errors:[{reason:'oracle-self-test'}]};
-   const errors=[],measured=[];
-   const elements=[...root.querySelectorAll('p,h2,span,button')].filter(el=>el.textContent.trim()&&el.getClientRects().length);
-   for(const [index,el] of elements.entries()){
-    const chain=[];for(let node=el;node;node=node.parentElement)chain.unshift(node);
-    const styles=chain.map(node=>{const st=getComputedStyle(node);return {tag:node.tagName,background:st.backgroundColor,image:st.backgroundImage==='none'?'none':'present',opacity:Number(st.opacity),color:st.color}});
-    const colors=styles.map(st=>rgb(st.background));
-    const base=colors.findLastIndex(c=>c&&c[3]===1);
-    const fg=rgb(styles.at(-1).color);
-    const fail=reason=>errors.push({index,tag:el.tagName,reason,styles:styles.slice(Math.max(0,base))});
-    if(base<0){fail('no-opaque-surface');continue}
-    if(styles.some(st=>st.opacity!==1)){fail('ancestor-opacity');continue}
-    if(styles.slice(base).some(st=>st.image!=='none')){fail('background-image');continue}
-    if(!fg||colors.slice(base).some(c=>!c)){fail('unsupported-computed-color');continue}
-    const bg=colors.slice(base+1).reduce((acc,c)=>over(c,acc),colors[base]);
-    measured.push({index,tag:el.tagName,ratio:ratio(over(fg,bg),bg),fg:styles.at(-1).color,bg:bg.slice(0,3)});
+  // Independent raster oracle: sample the actual composited background beneath
+  // each text range. Only glyph fill is hidden temporarily; surfaces stay intact.
+  const rasterOracle=String.raw`
+import io,json,math,sys
+from PIL import Image
+def lum(rgb):
+    vals=[c/255 for c in rgb]
+    return sum(w*(v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4) for w,v in zip((.2126,.7152,.0722),vals))
+def ratio(fg,bg):
+    a,b=lum(fg),lum(bg)
+    return (max(a,b)+.05)/(min(a,b)+.05)
+assert abs(ratio((0,0,0),(255,255,255))-21)<1e-9
+assert ratio((255,255,255),(255,255,255))==1
+meta=json.loads(sys.argv[1])
+img=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGB')
+assert abs(img.width-meta['width'])<=2 and abs(img.height-meta['height'])<=2
+fg=meta['fg']
+assert len(fg)==3 and all(0<=v<=255 for v in fg)
+minimum=21.0
+count=0
+for rect in meta['rects']:
+    x0,y0,x1,y1=rect
+    left=max(0,math.floor(x0));top=max(0,math.floor(y0))
+    right=min(img.width,math.ceil(x1));bottom=min(img.height,math.ceil(y1))
+    assert right>left and bottom>top
+    for bg in set(img.crop((left,top,right,bottom)).getdata()):
+        minimum=min(minimum,ratio(fg,bg))
+    count+=(right-left)*(bottom-top)
+assert count>0
+print(json.dumps(dict(min=minimum,pixels=count)))
+`;
+  const contrastCheck=async()=>{
+   const measured=[],errors=[];
+   const locators=view.locator('p,h2,span,button');
+   const count=await locators.count();
+   for(let index=0;index<count;index++){
+    const el=locators.nth(index);
+    if(!(await el.isVisible()))continue;
+    if(!(await el.innerText()).trim())continue;
+    await el.scrollIntoViewIfNeeded();
+    const meta=await el.evaluate(node=>{
+     const st=getComputedStyle(node),box=node.getBoundingClientRect();
+     const m=/^rgb\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)$/.exec(st.webkitTextFillColor||st.color);
+     const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+     const rects=[];let text;
+     while((text=walker.nextNode())){
+      if(!text.textContent.trim())continue;
+      const range=document.createRange();range.selectNodeContents(text);
+      for(const r of range.getClientRects()){
+       if(r.width<=0||r.height<=0)continue;
+       // Prove actual foreground hit-testing, not an obscured screenshot.
+       const x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
+       const hit=document.elementFromPoint(x,y);
+       if(!hit||!node.contains(hit))return {error:'text-obscured',tag:node.tagName};
+       rects.push([r.left-box.left,r.top-box.top,r.right-box.left,r.bottom-box.top]);
+      }
+     }
+     if(!m||!rects.length||st.textShadow!=='none'||parseFloat(st.webkitTextStrokeWidth||'0')!==0)return {error:'unsupported-text-rendering',tag:node.tagName,color:st.color,fill:st.webkitTextFillColor};
+     for(let p=node;p;p=p.parentElement)if(Number(getComputedStyle(p).opacity)!==1)return {error:'ancestor-opacity',tag:node.tagName};
+     return {tag:node.tagName,fg:m.slice(1).map(Number),width:box.width,height:box.height,rects,style:node.getAttribute('style')};
+    });
+    if(meta.error){errors.push({index,...meta});continue}
+    let bytes;
+    try{
+     await el.evaluate(node=>node.style.setProperty('-webkit-text-fill-color','transparent','important'));
+     // Assert the glyph fill was hidden without altering box geometry.
+     const hidden=await el.evaluate(node=>getComputedStyle(node).webkitTextFillColor);
+     assert(hidden==='rgba(0, 0, 0, 0)'||hidden==='transparent','glyph fill not transparent');
+     bytes=await el.screenshot({animations:'disabled',scale:'css',timeout:10000});
+    }finally{
+     await el.evaluate((node,style)=>{if(style===null)node.removeAttribute('style');else node.setAttribute('style',style)},meta.style);
+    }
+    const raster=JSON.parse(execFileSync(process.env.DC_PYTHON,['-B','-c',rasterOracle,JSON.stringify(meta)],{input:bytes,encoding:'utf8',timeout:10000}).trim());
+    measured.push({index,tag:meta.tag,fg:meta.fg,...raster});
    }
-   const min=measured.length?Math.min(...measured.map(m=>m.ratio)):null;
-   return {pass:errors.length===0&&measured.length===elements.length&&min!==null&&min>=4.5,min,measured,errors};
-  });
+   const min=measured.length?Math.min(...measured.map(m=>m.min)):null;
+   return {pass:errors.length===0&&measured.length>0&&min!==null&&min>=4.5,min,measured,errors};
+  };
   try{
    for(const name of themes){
     await theme(name);
@@ -169,6 +215,7 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
      },{},{timeout:10000});
      await pocket.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
      const contrast=await contrastCheck();
+     await card.scrollIntoViewIfNeeded();
      console.log('CPV2_02D_CONTRAST '+JSON.stringify({theme:name,width,...contrast}));
      record('theme '+name+' '+width+' text contrast at least 4.5:1',contrast.pass);
      await shot(pocket,'cpv2-02d-theme-'+name+'-'+width);
