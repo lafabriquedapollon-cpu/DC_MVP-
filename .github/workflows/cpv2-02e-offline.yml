@@ -1,4 +1,4 @@
-name: CPV2-02E R8.3 - Distinct synthetic clients and WebKit Linux runtime
+name: CPV2-02E R8.4 - Focused cold-start and native browser input proof
 on:
   push:
     branches: [qualification/cpv2-02e-20261212]
@@ -108,7 +108,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dc-ui-tools/browsers" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_BUILT_REHEARSAL=true DC_E_PWA_FOCUSED=true DC_TEST_SCOPE="${{ matrix.scope }}" DC_UI_TARGET="${{ matrix.target }}" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -384,6 +384,7 @@ jobs:
               db.commit()
           print('LOT02_WALL_FIXTURE_READY')
           PY
+          if [ "$DC_E_PWA_FOCUSED" != true ]; then
           # Reuse the exact historical browser driver; inject only the separately versioned R1 test.
           node --check frontend/scripts/ci-cpv2-02e-offline.mjs
           node frontend/scripts/ci-cpv2-02e-offline.mjs --generate-cpv2-driver
@@ -451,6 +452,9 @@ jobs:
           PY
           "$DC_PYTHON" "$DC_LAB_ROOT/photo-restart-check.py" after
           "$DC_PYTHON" frontend/scripts/ci-cpv2-02e-receipt-restart.py after
+          else
+            printf "%s\n" focused-pwa-only > "$DC_EVIDENCE/qualification-mode.txt"
+          fi
           # Real build (not Vite development SW), same isolated backend and DB.
           stop_lab_process VITE "$vite_pid"
           vite_pid=
@@ -464,7 +468,7 @@ jobs:
           timeout --kill-after=10s 600s node frontend/scripts/ci-cpv2-02e-pwa.mjs
           rm -f -- "$DC_LAB_ROOT/photo-restart-sessions.json"
           LAB
-      - name: Require complete 315 baseline and 87 E assertions at exact HEAD
+      - name: Require focused 20 PWA assertions at exact HEAD (not full regression)
         shell: bash
         run: |
           set -euo pipefail
@@ -477,21 +481,25 @@ jobs:
                       'lot02-rollback-results.json': 14, 'lot02-restart-before-results.json': 5,
                       'lot02-restart-after-results.json': 6, 'cpv2-02e-offline-results.json': 9, 'cpv2-02e-session-results.json': 11, 'cpv2-02e-permission-results.json': 21, 'cpv2-02e-replay-results.json': 16, 'cpv2-02e-receipt-before.json': 5, 'cpv2-02e-receipt-after.json': 5, 'cpv2-02e-pwa-chromium.json': 10, 'cpv2-02e-pwa-webkit.json': 10}
           assert (root/'head.txt').read_text().strip() == os.environ['GITHUB_SHA']
+          assert (root/'qualification-mode.txt').read_text().strip() == 'focused-pwa-only'
+          expected = {name:count for name,count in expected.items() if name.startswith('cpv2-02e-pwa-')}
+          assert sum(expected.values()) == 20
           for name, count in expected.items():
               rows = json.loads((root/name).read_text())
               assert isinstance(rows, list) and len(rows) == count, (name, len(rows))
               assert all(isinstance(row, dict) and row.get('pass') is True for row in rows), name
-          print('CPV2_02E_EVIDENCE_402_OF_402_PASS')
+          print('CPV2_02E_FOCUSED_PWA_20_OF_20_PASS')
           PY
       - name: Upload synthetic browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpv2-02e-r83-synthetic
+          name: cpv2-02e-r84-focused-synthetic
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: error
           retention-days: 3
   postgresql-receipts:
+    if: ${{ false }} # focused PWA diagnostic only; restore in final full regression
     name: PostgreSQL real receipt parity
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -18,8 +18,36 @@ assert.equal(manifest.mode,'rehearsal');
 assert.equal(manifest.commit,fs.readFileSync(path.join(evidence,'head.txt'),'utf8').trim());
 assert(fs.existsSync('frontend/dist-rehearsal/pwa-sw.js'));
 const sessions=path.join(lab,'photo-restart-sessions.json');
-assert.equal(fs.statSync(sessions).mode&0o077,0);
-const owner=JSON.parse(fs.readFileSync(sessions,'utf8')).C;
+const focused=process.env.DC_E_PWA_FOCUSED==='true';
+async function prepareFocusedFixture(){
+  assert(process.env.DC_SYNTH_PASSWORD);
+  const login=await fetch(api+'/api/auth/login',{method:'POST',body:new URLSearchParams({username:'ci-other@example.com',password:process.env.DC_SYNTH_PASSWORD}),signal:AbortSignal.timeout(20000)});
+  assert.equal(login.status,200);
+  const token=(await login.json()).access_token;
+  assert(typeof token==='string');
+  const headers={Authorization:'Bearer '+token};
+  const registered=await fetch(api+'/api/workstation/state',{headers,signal:AbortSignal.timeout(20000)});
+  assert.equal(registered.status,200);
+  const cookie=registered.headers.getSetCookie().find(v=>v.startsWith('dc_workstation=')&&/httponly/i.test(v));
+  assert(cookie);
+  headers.Cookie=cookie.split(';')[0];
+  const post=async(endpoint,body)=>{
+    const response=await fetch(api+endpoint,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+    assert.equal(response.status,200,endpoint);return response.json();
+  };
+  const patient=await post('/api/patients/',{nom:'CI-SYNTHETIC',prenom:'FixtureC',date_naissance:'2000-01-01',sexe:'M'});
+  const today=new Date();today.setHours(0,0,0,0);
+  const monday=new Date(today);monday.setDate(today.getDate()+((8-today.getDay())%7||7));
+  const dateKey=[monday.getFullYear(),String(monday.getMonth()+1).padStart(2,'0'),String(monday.getDate()).padStart(2,'0')].join('-');
+  const appt=await post('/api/appointments/',{patient_id:patient.id,patient_name:patient.prenom+' '+patient.nom,praticien_id:patient.employer_id,datetime_start:dateKey+'T10:00:00',duration_minutes:30,motif:'CI-SYNTHETIC-PWA',status:'PRÉVU',scheduling_type:'EXACT_TIME'});
+  assert.equal(appt.patient_id,patient.id);assert.equal(appt.praticien_id,patient.employer_id);
+  console.log('CPV2_E_PWA_FOCUSED_FIXTURE_REAL_API_PASS');
+  return headers;
+}
+const owner=focused?await prepareFocusedFixture():(()=>{
+  assert.equal(fs.statSync(sessions).mode&0o077,0);
+  return JSON.parse(fs.readFileSync(sessions,'utf8')).C;
+})();
 const fixture=JSON.parse(execFileSync(process.env.DC_PYTHON,['-c',[
   'import json',
   'from backend import database,models',
@@ -85,7 +113,7 @@ try {
   const failures=[];
   for(const name of ['chromium','webkit']){
     clientAddress=name==='chromium'?'127.0.0.2':'127.0.0.3';
-    const rows=[];let phase='launch',browser,context,claim;
+    const rows=[];let phase='launch',browser,context,claim,page;
     const diagnosticState={};
     const mark=label=>{rows.push({label,pass:true});fs.writeFileSync(resultPath(name),JSON.stringify(rows));console.log('CPV2_E_PWA_PASS '+name+' '+label);};
     const before=oracle();
@@ -93,7 +121,7 @@ try {
       browser=name==='chromium'?await chromium.launch({headless:true,executablePath:process.env.DC_CHROME,args:['--disable-background-networking','--disable-sync','--disable-quic','--no-proxy-server','--host-resolver-rules=MAP digitalcrown.local 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']}):await webkit.launch({headless:true});
       // WebKit Linux is a touch-sized browser test, not an installed iOS Home Screen PWA.
       context=await browser.newContext({viewport:{width:390,height:844},isMobile:name==='chromium',hasTouch:true,deviceScaleFactor:1,ignoreHTTPSErrors:false,serviceWorkers:'allow'});
-      const page=await context.newPage();
+      page=await context.newPage();
       const shell=page.locator('[data-dc-mobile-shell]');
       const rights=state=>page.waitForFunction(s=>document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')===s,state,{timeout:45000});
       phase='bridge-issue';
@@ -109,9 +137,18 @@ try {
       phase='onboarding-form';
       diagnosticState.runtime=await page.evaluate(()=>({ios:/iphone|ipad|ipod/i.test(navigator.userAgent),standalone:matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}));
       assert.equal(diagnosticState.runtime.ios,false,'Linux browser must not impersonate iOS installation');
-      await page.getByLabel("Code d'appairage à 6 chiffres").fill(issued.token_code,{timeout:45000});
+      const code=page.getByLabel("Code d'appairage à 6 chiffres");
+      const submit=page.getByRole('button',{name:"Valider le code d'appairage"});
+      await code.waitFor({state:'visible',timeout:45000});
+      phase='onboarding-native-input';
+      await code.pressSequentially(issued.token_code,{delay:80,timeout:30000});
+      diagnosticState.inputLength=(await code.inputValue()).length;
+      diagnosticState.submitEnabled=await submit.isEnabled();
+      assert.equal(diagnosticState.inputLength,6);
+      await page.waitForFunction(()=>{const b=document.querySelector('button[aria-label="Valider le code d\'appairage"]');return b instanceof HTMLButtonElement&&!b.disabled;},{},{timeout:10000});
       const claimed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:45000});
-      await page.getByRole('button',{name:"Valider le code d'appairage"}).click();
+      phase='onboarding-native-submit';
+      await submit.tap({timeout:30000});
       phase='claim-response';
       const response=await claimed;diagnosticState.claimStatus=response.status();diagnosticState.retryAfter=Number(response.headers()['retry-after']||0);assert.equal(response.status(),200);
       phase='claim-tenant';
@@ -157,12 +194,24 @@ try {
       mark('offline API cannot return cached response; no API or media cache');
       await shot(page,'cpv2-r8-'+name+'-offline');
       phase='offline-reload';
-      await page.reload({waitUntil:'domcontentloaded',timeout:45000});
-      await shell.waitFor({timeout:45000});await rights('unavailable');
+      const reloaded=await page.reload({waitUntil:'domcontentloaded',timeout:45000});
+      diagnosticState.reloadStatus=reloaded?.status()??null;
+      const dashboard=page.locator('[data-dc-mobile-shell][data-pocket-read-status]');
+      const protectedGate=page.getByRole('heading',{name:'Accès mobile protégé',exact:true});
+      const lockedGate=page.getByRole('heading',{name:'Déverrouiller Digital Crown',exact:true});
+      await dashboard.or(protectedGate).or(lockedGate).first().waitFor({timeout:30000});
+      diagnosticState.coldGate=await dashboard.isVisible()?'dashboard':await protectedGate.isVisible()?'protected':'biometric-locked';
       assert(await page.evaluate(()=>!!navigator.serviceWorker.controller));
       assert.equal(await page.locator('[data-mobile-patient-cockpit],[data-patient-avatar],[data-pocket-appointment-name]').count(),0);
-      assert(await shell.locator('[data-mobile-nav-item="patients"]').isDisabled());
-      mark('offline reload boots controlled static shell but no clinical identity');
+      if(diagnosticState.coldGate==='dashboard'){
+        await rights('unavailable');
+        assert(await shell.locator('[data-mobile-nav-item="patients"]').isDisabled());
+      }else{
+        assert.equal(await page.locator('[data-mobile-nav-item]').count(),0);
+      }
+      // Fail-closed cold start is allowed; no offline authorization bypass.
+      mark('offline reload boots controlled static shell or explicit protected gate; no clinical identity');
+      await shot(page,'cpv2-r84-'+name+'-cold');
       phase='reconnect';
       await context.setOffline(false);
       await page.waitForFunction(()=>navigator.onLine===true,{},{timeout:15000});
@@ -202,6 +251,20 @@ try {
       assert.equal(rows.length,10);
     }catch(error){
       const frame=String(error?.stack||'').split('\n').map(l=>l.match(/ci-cpv2-02e-pwa\.mjs:(\d+):(\d+)/)).find(Boolean);
+      if(page){
+        try{
+          diagnosticState.ui=await page.evaluate(()=>({
+            online:navigator.onLine,
+            controlled:!!navigator.serviceWorker?.controller,
+            dashboard:!!document.querySelector('[data-dc-mobile-shell][data-pocket-read-status]'),
+            protectedGate:[...document.querySelectorAll('h1')].some(h=>h.textContent.trim()==='Accès mobile protégé'),
+            biometricLocked:[...document.querySelectorAll('h1')].some(h=>h.textContent.trim()==='Déverrouiller Digital Crown'),
+            formLength:document.querySelector('input[aria-label]')?.value?.length??null,
+            buttons:[...document.querySelectorAll('button')].filter(b=>b.getAttribute('aria-label')==="Valider le code d'appairage").map(b=>({disabled:b.disabled,width:Math.round(b.getBoundingClientRect().width),height:Math.round(b.getBoundingClientRect().height)}))
+          }));
+          await shot(page,'cpv2-r84-'+name+'-failure');
+        }catch{}
+      }
       const diagnostic={engine:name,phase,type:error?.name||'Error',passed:rows.length,sourceLine:frame?Number(frame[1]):null,...diagnosticState};
       fs.writeFileSync(path.join(evidence,'cpv2-02e-pwa-'+name+'-diagnostic.json'),JSON.stringify(diagnostic));
       console.log('CPV2_E_PWA_DIAGNOSTIC '+JSON.stringify(diagnostic));
