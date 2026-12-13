@@ -6,16 +6,9 @@ import {createRequire} from 'node:module';
 import http from 'node:http';
 import net from 'node:net';
 
-// Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
-export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
- const results=[];
- let phase='fixture';
- const enter=next=>{phase=next;console.log('CPV2_02D_PHASE '+next)};
- const evidence=process.env.DC_EVIDENCE;
- assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&evidence);
- const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_UI_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
  const python=(code,...args)=>JSON.parse(execFileSync(process.env.DC_PYTHON,['-B','-c',code,...args.map(String)],{encoding:'utf8',timeout:30000}).trim().split('\n').at(-1));
- const fixture=python([
+export function preparePocketLabFixture({c,b}) {
+ return python([
  'import json,sys,os',
  'from datetime import datetime,timedelta',
  'from backend import database,models',
@@ -38,6 +31,17 @@ export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
  ' db.commit()',
  ' print(json.dumps({"local":x,"foreign":y}))'
  ].join('\n'),c.id,b.id);
+}
+
+// Existing paired Pocket, real HTTPS/API, disposable SQLCipher. No preview or mock.
+export async function qualifyPocketLab({pocket,shell,c,b,shot}) {
+ const results=[];
+ let phase='fixture';
+ const enter=next=>{phase=next;console.log('CPV2_02D_PHASE '+next)};
+ const evidence=process.env.DC_EVIDENCE;
+ assert(process.env.GITHUB_ACTIONS==='true'&&process.env.ENVIRONMENT==='e2e_install_rehearsal'&&evidence);
+ const record=(label,ok)=>{results.push({label,pass:!!ok});console.log('CPV2_02D_UI_CASE '+JSON.stringify(results.at(-1)));assert(ok,label)};
+ const fixture=preparePocketLabFixture({c,b});
  const snapshot=()=>python([
  'import json,hashlib',
  'from backend import database',
@@ -350,13 +354,14 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   const code=page.getByLabel("Code d'appairage à 6 chiffres");
   await code.waitFor({timeout:30000});
   const submit=page.getByRole('button',{name:"Valider le code d'appairage"});
-  const env=await page.evaluate(()=>({ios:/iphone|ipad|ipod/i.test(navigator.userAgent),secure:window.isSecureContext,installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),indexedDB:typeof indexedDB!=='undefined',random:typeof crypto?.getRandomValues==='function'}));
+  const env=await page.evaluate(()=>({online:navigator.onLine,ios:/iphone|ipad|ipod/i.test(navigator.userAgent),secure:window.isSecureContext,installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),indexedDB:typeof indexedDB!=='undefined',random:typeof crypto?.getRandomValues==='function'}));
   console.log('CPV2_02D_WEBKIT_ENV '+JSON.stringify(env));
-  assert(!env.ios&&env.secure&&!env.installGuard&&env.indexedDB&&env.random,'WebKit desktop context preconditions');
+  assert(env.online&&!env.ios&&env.secure&&!env.installGuard&&env.indexedDB&&env.random,'WebKit desktop context preconditions');
   assert(await code.isEnabled(),'pairing input disabled');
   await code.fill(issued.token_code);
   await page.waitForFunction(()=>{const el=document.querySelector('button[aria-label="Valider le code d\'appairage"]');return !!el&&!el.disabled},{},{timeout:10000});
   phase='pairing-claim';
+  await submit.click({trial:true,timeout:10000});
   const [claim]=await Promise.all([
    page.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000}),
    submit.click({timeout:10000})
@@ -433,7 +438,7 @@ export async function qualifyPocketLabWebKit({c,C,shot}){
   record('WebKit read-only lab requests',writes.length===0);
  }catch(error){
   const message=String(error?.message??'');
-  const state=page?await page.evaluate(()=>({secure:window.isSecureContext,ios:/iphone|ipad|ipod/i.test(navigator.userAgent),installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),inputDisabled:document.querySelector('input[aria-label="Code d\'appairage à 6 chiffres"]')?.disabled??null,cryptoError:document.body.innerText.includes('module cryptographique indisponible'),alreadyPaired:document.body.innerText.includes('déjà lié à un cabinet'),rights:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')??null})).catch(()=>null):null;
+  const state=page?await page.evaluate(()=>({online:navigator.onLine,offlineBanner:!!document.querySelector('[data-offline-queue-viewer]'),secure:window.isSecureContext,ios:/iphone|ipad|ipod/i.test(navigator.userAgent),installGuard:!!document.querySelector('[data-dc-pocket-install-first]'),inputDisabled:document.querySelector('input[aria-label="Code d\'appairage à 6 chiffres"]')?.disabled??null,cryptoError:document.body.innerText.includes('module cryptographique indisponible'),alreadyPaired:document.body.innerText.includes('déjà lié à un cabinet'),rights:document.querySelector('[data-dc-mobile-shell]')?.getAttribute('data-pocket-read-status')??null})).catch(()=>null):null;
   const diagnostic={phase,errorType:error?.name??'Error',category:message.match(/ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|SSL|TLS|certificate|connection|resolve|timeout|cancelled|loopback HTTPS navigation|pairing input disabled|desktop context preconditions/i)?.[0]??'other',connects,deniedConnects,network,state};
   fs.writeFileSync(path.join(evidence,'cpv2-02d-webkit-diagnostic.json'),JSON.stringify(diagnostic,null,2));
   console.log('CPV2_02D_WEBKIT_FAILURE '+JSON.stringify(diagnostic));
