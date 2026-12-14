@@ -28,14 +28,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REF_NAME" = "qualification/lot07-j5-convergence-20261214"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
+          test "$(git show -s --format=%P HEAD)" = "8de51f8e68519208cace2be835c658336469c659"
+          test "$(git show -s --format=%P 8de51f8e68519208cace2be835c658336469c659)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
           test "$(git diff --name-only 10cecb7bbe89b394f05737fa233f67ec65047487 HEAD)" = ".github/workflows/lot07-j5-convergence.yml"
           test "$(git merge-base HEAD 991b6c1fed011f2f910798723c4b4e9c7c3fd314)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           tree=$(git merge-tree --write-tree "$GITHUB_SHA" 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           test "$(git cat-file -t "$tree")" = tree
           export GIT_AUTHOR_NAME='CI synthetic convergence' GIT_AUTHOR_EMAIL='ci@example.test'
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z' GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z'
+          export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
           combined=$(printf '%s\n' 'Synthetic LOT07 convergence; never pushed' | git commit-tree "$tree" -p "$GITHUB_SHA" -p 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           git checkout --detach "$combined"
           test "$(git rev-parse HEAD^{tree})" = "$tree"
@@ -118,14 +120,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REF_NAME" = "qualification/lot07-j5-convergence-20261214"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
+          test "$(git show -s --format=%P HEAD)" = "8de51f8e68519208cace2be835c658336469c659"
+          test "$(git show -s --format=%P 8de51f8e68519208cace2be835c658336469c659)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
           test "$(git diff --name-only 10cecb7bbe89b394f05737fa233f67ec65047487 HEAD)" = ".github/workflows/lot07-j5-convergence.yml"
           test "$(git merge-base HEAD 991b6c1fed011f2f910798723c4b4e9c7c3fd314)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           tree=$(git merge-tree --write-tree "$GITHUB_SHA" 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           test "$(git cat-file -t "$tree")" = tree
           export GIT_AUTHOR_NAME='CI synthetic convergence' GIT_AUTHOR_EMAIL='ci@example.test'
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z' GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z'
+          export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
           combined=$(printf '%s\n' 'Synthetic LOT07 convergence; never pushed' | git commit-tree "$tree" -p "$GITHUB_SHA" -p 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           git checkout --detach "$combined"
           test "$(git rev-parse HEAD^{tree})" = "$tree"
@@ -332,14 +336,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REF_NAME" = "qualification/lot07-j5-convergence-20261214"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
+          test "$(git show -s --format=%P HEAD)" = "8de51f8e68519208cace2be835c658336469c659"
+          test "$(git show -s --format=%P 8de51f8e68519208cace2be835c658336469c659)" = "10cecb7bbe89b394f05737fa233f67ec65047487"
           test "$(git diff --name-only 10cecb7bbe89b394f05737fa233f67ec65047487 HEAD)" = ".github/workflows/lot07-j5-convergence.yml"
           test "$(git merge-base HEAD 991b6c1fed011f2f910798723c4b4e9c7c3fd314)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
           tree=$(git merge-tree --write-tree "$GITHUB_SHA" 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           test "$(git cat-file -t "$tree")" = tree
           export GIT_AUTHOR_NAME='CI synthetic convergence' GIT_AUTHOR_EMAIL='ci@example.test'
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z' GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z'
+          export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
           combined=$(printf '%s\n' 'Synthetic LOT07 convergence; never pushed' | git commit-tree "$tree" -p "$GITHUB_SHA" -p 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
           git checkout --detach "$combined"
           test "$(git rev-parse HEAD^{tree})" = "$tree"
