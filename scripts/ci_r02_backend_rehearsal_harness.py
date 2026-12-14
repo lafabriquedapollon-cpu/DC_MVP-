@@ -133,6 +133,29 @@ def main():
             require(branch in {"ci/r02-desktop-final-20261126", "ci/r03-convergence-20261126"},
                     "FINAL_ONLY_BRANCH_REQUIRED")
     source = stage_source(repo, lab)
+    font_assets = None
+    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+        # Reuse LOT04's exact font provisioner in the isolated staged source,
+        # before importing FastAPI. No system fonts or network fallback.
+        source = source.resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
+            root = Path(temp).resolve(strict=True)
+            env = child_env(root, lab)
+            command = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+            )
+            run([sys.executable, "-I", "-B", "-c", command, str(source)],
+                env, root, "PINNED_FONT_ASSETS_PASS 12 faces + notice", 120)
+        font_assets = source / "backend/static/assets/fonts/dc-latin-v1"
+        require(font_assets.is_dir() and not font_assets.is_symlink()
+                and not (font_assets.stat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                "LATIN_FONT_ASSET_DIRECTORY_REQUIRED")
+        require(len(list(font_assets.iterdir())) == 13
+                and all(p.is_file() and not p.is_symlink()
+                        and not (p.stat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                        for p in font_assets.iterdir()), "LATIN_FONT_EXACT_INVENTORY_REQUIRED")
+        print("R02_BACKEND_PINNED_LATIN_FONT_ASSETS_PASS count=13", flush=True)
     assets, asset_manifest = stage_assets(repo, lab)
     with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
         root = Path(temp)
@@ -155,6 +178,8 @@ def main():
     code += "datas = " + repr([(str(source / "backend/templates"), "backend/templates"),
                               (str(assets), "frontend/dist"),
                               (str(asset_manifest), ".")]) + "\n"
+    if font_assets is not None:
+        code += "datas += " + repr([(str(font_assets), "backend/static/assets/fonts/dc-latin-v1")]) + "\n"
     code += "datas += collect_data_files('weasyprint') + collect_data_files('tzdata')\n"
     code += "for package in " + repr(packages) + ":\n    datas += copy_metadata(package)\n"
     code += "a = Analysis(" + repr([str(script)]) + ", pathex=" + repr([str(source), str(script.parent)]) + ", binaries=" + repr([(str(ffi), ".")]) + ", datas=datas, hiddenimports=" + repr(sorted(observed | {"backend.scripts.ci_desktop_integration"})) + ", excludes=['pytest', 'IPython', 'jupyter', 'matplotlib.tests'], noarchive=False)\n"
