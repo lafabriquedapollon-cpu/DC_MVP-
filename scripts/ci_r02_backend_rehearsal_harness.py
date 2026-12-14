@@ -109,7 +109,15 @@ def main():
     portable = os.environ.get("GITHUB_REF_NAME") in {"ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"}
     commissioning = portable or os.environ.get("GITHUB_REF_NAME") == "ci/j5-04c-commissioning-setup-20261127"
     if installer_only:
-        require(os.environ.get("GITHUB_REF_NAME") in {"ci/r02-installer-rehearsal-20261126", "ci/r03-conv04-installer-20261127", "ci/j5-03c-scientific-admission-20261127", "ci/j5-03e-installed-restore-20261127", "ci/j5-04c-commissioning-setup-20261127", "ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"},
+        if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+            require(os.environ.get("GITHUB_REF") == "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
+                    and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+                    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+                    "IPHONE_WINDOWS_CI_CONTEXT_REQUIRED")
+            require(subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                            text=True, timeout=20).strip() == os.environ.get("GITHUB_SHA"),
+                    "IPHONE_WINDOWS_HEAD_REQUIRED")
+        require(os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "ci/r02-installer-rehearsal-20261126", "ci/r03-conv04-installer-20261127", "ci/j5-03c-scientific-admission-20261127", "ci/j5-03e-installed-restore-20261127", "ci/j5-04c-commissioning-setup-20261127", "ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"},
                 "INSTALLER_BRANCH_REQUIRED")
     if final_only:
         branch = os.environ.get("GITHUB_REF_NAME")
