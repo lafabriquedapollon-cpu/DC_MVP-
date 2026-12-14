@@ -1,0 +1,75 @@
+name: LOT07 J5 hosted regression - exact R15 source, no private profiles
+on:
+  push:
+    branches: [qualification/lot07-j5-hosted-20261214]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ENVIRONMENT: lot07_dev_projection_rehearsal
+      DIGITALCROWN_ISOLATED_RUNTIME: 'true'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact R15 parent and CI-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF_NAME" = "qualification/lot07-j5-hosted-20261214"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "8c442dd69590c57a290c6c7a288081f079900145"
+          test "$(git diff --name-only 8c442dd69590c57a290c6c7a288081f079900145 HEAD)" = ".github/workflows/lot07-j5-hosted-regression.yml"
+          test "$(git rev-parse HEAD:backend/routers/auth.py)" = "65b5cfc4a426a426419e92b97ed546500aa90b79"
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+          base="d693e9f727c43031adbb872309b899d39ffc3026"
+          old=subprocess.check_output(["git","show",base+":lab/cephalo_provenance_v2_lab.py"],text=True)
+          new=Path("backend/services/cephalo_candidate_provenance_v2.py").read_text()
+          for mod in ("cephalo_steiner_geometry_v2","cephalo_tweed_triplet_v2"):
+              new=new.replace("from backend.services."+mod+" import","from "+mod+" import")
+          assert old==new,"J2 core behavior drift"
+          for p in ("backend/main.py","backend/routers/cephalo_analysis_read.py"):
+              assert "cephalo_dev_projection_v2" not in Path(p).read_text()
+          assert "cephalo_dev_desktop_v2" not in Path("backend/main.py").read_text()
+          print("J5_R15_EXACT_SOURCE_PARENT_PASS CI_ONLY")
+          PY
+      - name: Verify missing private profiles fail closed without provisioning
+        run: |
+          python -B - <<'PY'
+          from backend.services import cephalo_protocol_projection as p
+          checks=((p._PROFILE_PATH,p.project_steiner_static_protocol),(p._TWEED_MERRIFIELD_PROFILE_PATH,p.project_tweed_merrifield_protocol))
+          for path,fn in checks:
+              assert not path.exists() and not path.is_symlink(),"PRIVATE_PROFILE_REFUSED"
+              try:
+                  fn([])
+              except FileNotFoundError as e:
+                  assert e.filename == str(path)
+              else:
+                  raise AssertionError("MISSING_PRIVATE_PROFILE_ACCEPTED")
+          print("J5_PRIVATE_PROFILE_ABSENCE_FAIL_CLOSED_PASS 2")
+          PY
+      - name: Install same pinned runtime subset with auth dependencies
+        run: python -m pip install 'SQLAlchemy==2.0.28' 'sqlcipher3==0.6.2' 'cryptography==49.0.0' 'pillow==12.2.0' 'PyMuPDF==1.27.2.3' 'pydantic==2.6.3' 'email-validator==2.3.0' 'python-dotenv==1.2.1' 'fastapi==0.115.6' 'httpx==0.28.1' 'pydantic-settings==2.2.1' 'python-jose==3.5.0' 'passlib==1.7.4' 'bcrypt==3.2.2' 'python-multipart==0.0.31'
+      - name: Original J2 geometry and provenance tests
+        run: |
+          python lab/lot07_d4_steiner_test.py
+          python lab/lot07_d4_tweed_test.py
+          python lab/lot07_d4_provenance_test.py
+      - name: Real typed graph, SQLCipher and encrypted source
+        run: python scripts/ci_lot07_j4c_dev_projection.py
+      - name: No product/profile mutation
+        run: |
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
