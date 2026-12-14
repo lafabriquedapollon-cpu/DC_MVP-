@@ -2,6 +2,7 @@
 No tunnel or live session is opened by this module. Never import in product runtime.
 """
 import contextlib
+import html
 import datetime
 import ipaddress
 import ssl
@@ -50,6 +51,8 @@ ENTRY_JS = b"""document.getElementById('admission').addEventListener('submit',as
 ENTRY_MANIFEST = json.dumps({"name":"Crown Pocket - recette synthetique",
  "short_name":"Pocket LAB","start_url":"/_pocket/entry","scope":"/",
  "display":"standalone","lang":"fr"}).encode("utf-8")
+QR_ENTRY = b"""<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Appairage Crown Pocket LAB</title><script src="/_pocket/qr.js" defer></script></head><body><h1>Appairage Crown Pocket - recette synthetique</h1><p>Ouvrez Pocket depuis son icone iPhone avant de generer le PIN. Celui-ci expire apres 5 minutes.</p><button id="issue">Generer le QR et le PIN natifs</button><p id="status" role="status"></p><h2 id="pin"></h2><img id="qr" alt="QR appairage Pocket" hidden><p><a href="/_pocket/entry">Ouvrir la PWA</a></p></body></html>"""
+QR_JS = b"""document.getElementById('issue').addEventListener('click',async()=>{const b=document.getElementById('issue'),s=document.getElementById('status');b.disabled=true;try{const r=await fetch('/_pocket/issue',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}' });if(!r.ok){s.textContent='Session indisponible ou expiree.';return;}const j=await r.json();document.getElementById('pin').textContent=j.pin;const q=document.getElementById('qr');q.src=j.qr;q.hidden=false;s.textContent='PIN natif valable 300 secondes. Saisissez-le dans Pocket.';}catch{s.textContent='Connexion indisponible.';}});"""
 ENTRY_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 READ = {"/mobile/onboarding", "/mobile/dashboard", "/manifest.json",
         "/pwa-sw.js", "/push-sw.js", "/build-manifest.json"}
@@ -97,6 +100,10 @@ class Gateway:
         self.deadline = time.monotonic() + 300
         self.admitted = False
         self.claim_attempts = 0
+        self.human = False
+        self.issuer = None
+        self.issued = None
+        self.native_token = None
         self.lock = threading.Lock()
 
     @staticmethod
@@ -162,7 +169,32 @@ class Gateway:
                         return self.reply(400)
                     body = None
                 if self.command == "GET" and self.path == "/_pocket/entry":
-                    return self.reply(200, ENTRY, "text/html; charset=utf-8", csp=ENTRY_CSP)
+                    page = ENTRY
+                    if state.human:
+                        # The email-authenticated edge is the sole external ingress.
+                        page = page.replace(b'id="capability"', b'id="capability" value="' +
+                                            html.escape(state.capability).encode("ascii") + b'"')
+                    return self.reply(200, page, "text/html; charset=utf-8", csp=ENTRY_CSP)
+                if state.human and self.command == "GET" and self.path == "/_pocket/qr":
+                    return self.reply(200, QR_ENTRY, "text/html; charset=utf-8",
+                                      csp=ENTRY_CSP + "; img-src data:")
+                if state.human and self.command == "GET" and self.path == "/_pocket/qr.js":
+                    return self.reply(200, QR_JS, "application/javascript")
+                if state.human and self.command == "POST" and self.path == "/_pocket/issue":
+                    if parsed != {}:
+                        return self.reply(400)
+                    with state.lock:
+                        if state.issued is not None or not state.admitted or state.issuer is None:
+                            return self.reply(409)
+                        try:
+                            pin, qr, token = state.issuer()
+                            state.issued = time.monotonic()
+                            state.native_token = token
+                        except Exception:
+                            # Never log exception bodies or a credential.
+                            return self.reply(503)
+                    return self.reply(200, json.dumps({"pin": pin, "qr": qr}).encode("ascii"),
+                                      "application/json")
                 if self.command == "GET" and self.path == "/_pocket/entry.js":
                     return self.reply(200, ENTRY_JS, "application/javascript")
                 if self.command == "GET" and self.path == "/manifest.json":
@@ -174,7 +206,7 @@ class Gateway:
                             return self.reply(403)
                         state.admitted = True
                     return self.reply(204, cookie=COOKIE + "=" + state.session
-                                      + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=300")
+                                      + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + ("1800" if state.human else "300"))
                 cookies = self.headers.get_all("Cookie", [])
                 prefix = COOKIE + "="
                 parts = [x.strip() for x in cookies[0].split(";")] if len(cookies) == 1 else []
@@ -182,7 +214,10 @@ class Gateway:
                 if (not state.admitted or len(matches) != 1
                         or not state.matches(matches[0], state.session_hash)):
                     return self.reply(403)
-                if not allowed(self.command, self.path):
+                native_qr = (state.human and self.command == "GET" and
+                             state.native_token is not None and
+                             self.path == "/mobile/onboarding?token=" + state.native_token)
+                if not allowed(self.command, self.path) and not native_qr:
                     return self.reply(404)
                 if self.path == "/api/mobile/claim-token":
                     with state.lock:
@@ -191,7 +226,9 @@ class Gateway:
                             return self.reply(429)
                     if (set(parsed) - {"token", "client_public_key_hex"}
                             or not isinstance(parsed.get("token"), str)
-                            or not re.fullmatch(r"[0-9]{6}", parsed["token"])):
+                            or not (re.fullmatch(r"[0-9]{6}", parsed["token"])
+                                    or (state.human and state.native_token is not None
+                                        and hmac.compare_digest(parsed["token"], state.native_token)))):
                         return self.reply(400)
                 headers = {"Accept": "application/json, text/html, */*",
                            "Origin": "http://127.0.0.1:" + str(state.upstream)}
@@ -223,6 +260,8 @@ class Gateway:
                     ctype = res.getheader("Content-Type", "application/octet-stream")
                     if "\r" in ctype or "\n" in ctype:
                         return self.reply(502)
+                    if state.human and self.path == "/api/mobile/claim-token" and res.status == 200:
+                        print("R02_BACKEND_POCKET_HUMAN_NATIVE_CLAIM_PASS", flush=True)
                     return self.reply(res.status, data, ctype)
                 except (OSError, http.client.HTTPException):
                     return self.reply(502)

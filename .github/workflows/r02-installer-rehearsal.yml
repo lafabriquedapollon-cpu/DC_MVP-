@@ -175,6 +175,8 @@ jobs:
           Write-Host 'R02_MINGW_NATIVE_PROVISION_PASS'
       - name: Reconstruct exact qualified inputs and exercise installed PE only
         shell: pwsh
+        env:
+          DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
         run: |
           $ErrorActionPreference = 'Stop'
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))

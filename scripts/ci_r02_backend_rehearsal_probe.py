@@ -128,7 +128,7 @@ def http(port, path, expected=200):
 
 
 
-def pocket_pairing_check(port, consumer=None, password=None):
+def pocket_pairing_check(port, consumer=None, password=None, issue_only=False):
     """Real installed PE, disposable owner, no external route or secret output."""
     import base64
     import urllib.parse
@@ -175,6 +175,9 @@ def pocket_pairing_check(port, consumer=None, password=None):
             base64.b64decode(qr.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n"),
             "POCKET_QR_PNG_INVALID")
     print("R02_BACKEND_POCKET_REAL_PIN_QR_TTL_PASS", flush=True)
+    if issue_only:
+        require(consumer is None and password is not None and port == 8008, "POCKET_ISSUE_PARENT_ONLY")
+        return issued
     call("/api/mobile/claim-token", expected=400, body={"token": pin})
     key = ec.generate_private_key(ec.SECP256R1())
     public = key.public_key().public_bytes(serialization.Encoding.X962,
@@ -254,7 +257,7 @@ async def exercise_http(app, desktop=False, stop_file=None, pocket=False, extern
             if desktop or external:
                 require(stop_file is not None and not stop_file.exists(), "STALE_STOP_FILE")
                 print("R02_DESKTOP_LOOPBACK_READY", flush=True)
-                for _ in range(3600):
+                for _ in range(20000 if external else 3600):
                     if stop_file.is_file():
                         require(ordinary(stop_file) and stop_file.stat().st_size == 0,
                                 "INVALID_STOP_FILE")
