@@ -2,6 +2,11 @@
 No tunnel or live session is opened by this module. Never import in product runtime.
 """
 import contextlib
+import datetime
+import ipaddress
+import ssl
+import tempfile
+from pathlib import Path
 import hashlib
 import hmac
 import http.client
@@ -18,6 +23,34 @@ MAX_RESPONSE = 16 * 1024 * 1024
 COOKIE = "__Host-dc-pocket-lab"
 ORIGIN = "https://pocket.invalid"
 HOST = "pocket.invalid"
+ENTRY = b"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json"><title>Pocket - recette synthetique</title>
+<script src="/_pocket/entry.js" defer></script></head><body>
+<main><h1>Crown Pocket - recette synthetique</h1>
+<p>Sur iPhone, ajoutez cette page a l'ecran d'accueil puis ouvrez-la depuis son icone avant de saisir le code d'acces.</p>
+<form id="admission"><label for="capability">Code d'acces temporaire</label>
+<input id="capability" type="password" autocomplete="off" required maxlength="128">
+<button type="submit">Continuer</button></form><p id="status" role="status"></p>
+</main></body></html>"""
+ENTRY_JS = b"""document.getElementById('admission').addEventListener('submit',async (e)=>{
+ e.preventDefault();const f=document.getElementById('capability'),s=document.getElementById('status');
+ if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone &&
+     !matchMedia('(display-mode: standalone)').matches) {
+   s.textContent="Ouvrez Pocket depuis l'ecran d'accueil.";return;
+ }
+ const capability=f.value;f.value='';try {
+ const r=await fetch('/_pocket/admit',{method:'POST',credentials:'same-origin',
+ headers:{'Content-Type':'application/json'},body:JSON.stringify({capability})});
+ if(r.status!==204){s.textContent='Acces refuse ou expire.';return;}
+ location.replace('/mobile/onboarding');
+ }catch{ s.textContent='Connexion indisponible.'; }
+});"""
+ENTRY_MANIFEST = json.dumps({"name":"Crown Pocket - recette synthetique",
+ "short_name":"Pocket LAB","start_url":"/_pocket/entry","scope":"/",
+ "display":"standalone","lang":"fr"}).encode("utf-8")
+ENTRY_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 READ = {"/mobile/onboarding", "/mobile/dashboard", "/manifest.json",
         "/pwa-sw.js", "/push-sw.js", "/build-manifest.json"}
 API_GET = {"/api/mobile/ping", "/api/mobile/appointments"}
@@ -55,6 +88,8 @@ class Gateway:
         if not isinstance(upstream, int) or not 1 <= upstream <= 65535:
             raise ValueError("GATEWAY_UPSTREAM_PORT")
         self.upstream = upstream
+        self.host = HOST
+        self.origin = ORIGIN
         self.capability = secrets.token_urlsafe(32)
         self.cap_hash = hashlib.sha256(self.capability.encode()).digest()
         self.session = secrets.token_urlsafe(32)
@@ -82,7 +117,7 @@ class Gateway:
                 super().setup()
                 self.connection.settimeout(5)
 
-            def reply(self, status, body=b"", content_type="text/plain", cookie=None):
+            def reply(self, status, body=b"", content_type="text/plain", cookie=None, csp=None):
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
@@ -90,6 +125,8 @@ class Gateway:
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
+                if csp:
+                    self.send_header("Content-Security-Policy", csp)
                 if cookie:
                     self.send_header("Set-Cookie", cookie)
                 self.end_headers()
@@ -97,13 +134,13 @@ class Gateway:
                     self.wfile.write(body)
 
             def dispatch(self):
-                if (self.headers.get_all("Host") != [HOST]
+                if (self.headers.get_all("Host") != [state.host]
                         or self.headers.get_all("Transfer-Encoding")
                         or self.headers.get_all("Upgrade")
                         or time.monotonic() >= state.deadline):
                     return self.reply(403)
                 origin = self.headers.get_all("Origin", [])
-                if origin not in ([], [ORIGIN]) or (self.command == "POST" and origin != [ORIGIN]):
+                if origin not in ([], [state.origin]) or (self.command == "POST" and origin != [state.origin]):
                     return self.reply(403)
                 lengths = self.headers.get_all("Content-Length", [])
                 if self.command == "POST":
@@ -124,6 +161,12 @@ class Gateway:
                     if lengths not in ([], ["0"]):
                         return self.reply(400)
                     body = None
+                if self.command == "GET" and self.path == "/_pocket/entry":
+                    return self.reply(200, ENTRY, "text/html; charset=utf-8", csp=ENTRY_CSP)
+                if self.command == "GET" and self.path == "/_pocket/entry.js":
+                    return self.reply(200, ENTRY_JS, "application/javascript")
+                if self.command == "GET" and self.path == "/manifest.json":
+                    return self.reply(200, ENTRY_MANIFEST, "application/manifest+json")
                 if self.command == "POST" and self.path == "/_pocket/admit":
                     with state.lock:
                         if (state.admitted or set(parsed) != {"capability"}
@@ -201,9 +244,46 @@ class Gateway:
 
 
 @contextlib.contextmanager
-def running(upstream):
+def ephemeral_tls():
+    # The private key is generated in the disposable runner only, never logged,
+    # committed or uploaded. Trust the exact short-lived self-signed certificate
+    # solely in this test client, not the OS/iPhone trust store.
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    with tempfile.TemporaryDirectory(prefix="pocket-tls-") as root:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Pocket CI loopback")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(minutes=1))
+                .not_valid_after(now + datetime.timedelta(minutes=10))
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        cert_path, key_path = Path(root) / "cert.pem", Path(root) / "key.pem"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                             serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.minimum_version = ssl.TLSVersion.TLSv1_2
+        server.load_cert_chain(str(cert_path), str(key_path))
+        client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client.minimum_version = ssl.TLSVersion.TLSv1_2
+        client.load_verify_locations(cafile=str(cert_path))
+        yield server, client
+
+
+@contextlib.contextmanager
+def running(upstream, tls=None):
     state = Gateway(upstream)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), state.handler()) as server:
+        if tls is not None:
+            state.host = "127.0.0.1:" + str(server.server_address[1])
+            state.origin = "https://" + state.host
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -217,9 +297,20 @@ def running(upstream):
 
 
 def preflight(upstream, claim, require):
-    """Exercise the real installed backend via loopback HTTP; TLS NOT tested."""
-    with running(upstream) as (state, port):
-        def request(method, path, data=None, cookie=None, origin=ORIGIN, host=HOST, bearer=None):
+    """Real installed backend over verified local TLS; public trust/iOS not tested."""
+    with ephemeral_tls() as (server_tls, client_tls), running(upstream, server_tls) as (state, port):
+        untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        bad = http.client.HTTPSConnection("127.0.0.1", port, context=untrusted, timeout=5)
+        try:
+            bad.connect()
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise RuntimeError("GATEWAY_UNTRUSTED_TLS_ACCEPTED")
+        finally:
+            bad.close()
+
+        def request(method, path, data=None, cookie=None, origin=state.origin, host=state.host, bearer=None):
             headers = {"Host": host}
             if origin is not None:
                 headers["Origin"] = origin
@@ -231,7 +322,7 @@ def preflight(upstream, claim, require):
             if data is not None:
                 body = json.dumps(data).encode()
                 headers["Content-Type"] = "application/json"
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+            conn = http.client.HTTPSConnection("127.0.0.1", port, context=client_tls, timeout=12)
             try:
                 conn.request(method, path, body=body, headers=headers)
                 res = conn.getresponse()
@@ -239,6 +330,15 @@ def preflight(upstream, claim, require):
             finally:
                 conn.close()
 
+        code, _, entry = request("GET", "/_pocket/entry", origin=None)
+        require(code == 200 and b'id="admission"' in entry and
+                state.capability.encode() not in entry, "GATEWAY_ENTRY_PUBLIC_SHELL")
+        code, _, script = request("GET", "/_pocket/entry.js", origin=None)
+        require(code == 200 and b"navigator.standalone" in script and
+                state.capability.encode() not in script, "GATEWAY_ENTRY_SCRIPT")
+        code, _, manifest = request("GET", "/manifest.json", origin=None)
+        require(code == 200 and json.loads(manifest)["start_url"] == "/_pocket/entry",
+                "GATEWAY_PWA_START_URL")
         admission = {"capability": state.capability}
         require(request("GET", "/mobile/onboarding")[0] == 403, "GATEWAY_ANON_DENIAL")
         require(request("POST", "/_pocket/admit", admission, origin="https://other.invalid")[0] == 403,
@@ -284,4 +384,5 @@ def preflight(upstream, claim, require):
                 "GATEWAY_NATIVE_PIN_REPLAY")
         state.deadline = 0
         require(request("GET", "/mobile/onboarding", cookie=cookie)[0] == 403, "GATEWAY_EXPIRY_DENIAL")
+    print("R02_BACKEND_POCKET_GATEWAY_TLS_PREFLIGHT_PASS", flush=True)
     print("R02_BACKEND_POCKET_GATEWAY_LOOPBACK_PREFLIGHT_PASS", flush=True)
