@@ -11,6 +11,8 @@ jobs:
   desktop:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +26,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REF_NAME" = "qualification/lot07-j5-desktop-hosted-20261214"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "7030a7de638f982d626f5f75fc49820b70e5c011"
+          test "$(git show -s --format=%P HEAD)" = "a315975e22bb67fee361d93cbf7b8a4ea7e4de02"
+          test "$(git show -s --format=%P a315975e22bb67fee361d93cbf7b8a4ea7e4de02)" = "7030a7de638f982d626f5f75fc49820b70e5c011"
           test "$(git show -s --format=%P 7030a7de638f982d626f5f75fc49820b70e5c011)" = "8de51f8e68519208cace2be835c658336469c659"
           test "$(git diff --name-only 7030a7de638f982d626f5f75fc49820b70e5c011 HEAD)" = ".github/workflows/lot07-j5-desktop-hosted.yml"
           test "$(git merge-base HEAD 991b6c1fed011f2f910798723c4b4e9c7c3fd314)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
@@ -114,7 +117,26 @@ jobs:
               assert not path.exists() and not path.is_symlink()
           print("J5_HOSTED_NO_PRIVATE_PROFILES_PASS")
           PY
-          test -z "$(git status --porcelain)"
+          git diff --exit-code
+          git diff --cached --exit-code
+          # The clean checkout was verified before installation. Allow only
+          # disposable generated dependencies and the verified font inventory.
+          python -B - <<'PY'
+          import subprocess
+          from pathlib import Path
+          from backend.scripts.ci_v15_lot04_latin_fonts import FONT_DIR
+          from backend.services.document_latin_fonts import ASSETS, ASSET_SUBDIR, verified_assets
+          assert len(verified_assets(FONT_DIR)) == 13
+          font_root = (FONT_DIR / ASSET_SUBDIR).relative_to(Path.cwd()).as_posix()
+          font_files = {font_root + "/" + name for name, _ in ASSETS.values()} | {font_root + "/LICENSE_DEJAVU"}
+          paths = subprocess.check_output(["git","ls-files","--others","--exclude-standard","-z"]).decode().split("\0")
+          unexpected = [p for p in paths if p and p not in font_files and not p.startswith("frontend/node_modules/")]
+          if unexpected:
+              print("J5_UNEXPECTED_UNTRACKED_COUNT",len(unexpected))
+              print("J5_UNEXPECTED_UNTRACKED_TOPLEVEL",sorted({p.split("/")[0] for p in unexpected}))
+          assert not unexpected, "UNEXPECTED_UNTRACKED_FILES"
+          print("J5_TRACKED_UNCHANGED_GENERATED_INPUTS_ONLY_PASS")
+          PY
       - name: Rehearse actual Desktop with SQLCipher and isolated network
         shell: bash
         run: |
