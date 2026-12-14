@@ -100,6 +100,7 @@ class Gateway:
         self.deadline = time.monotonic() + 300
         self.admitted = False
         self.claim_attempts = 0
+        self.credential_route_hits = 0
         self.human = False
         self.issuer = None
         self.issued = None
@@ -141,6 +142,9 @@ class Gateway:
                     self.wfile.write(body)
 
             def dispatch(self):
+                if self.path.partition("?")[0] in {"/_pocket/entry", "/_pocket/qr", "/_pocket/issue", "/_pocket/admit"}:
+                    with state.lock:
+                        state.credential_route_hits += 1
                 if (self.headers.get_all("Host") != [state.host]
                         or self.headers.get_all("Transfer-Encoding")
                         or self.headers.get_all("Upgrade")

@@ -30,7 +30,7 @@ def stop(process):
             process.wait(timeout=10)
 
 
-def external_transport(upstream, claim, require, binary, root, email=None, issue=None):
+def external_transport(upstream, claim, require, binary, root, email=None, issue=None, smoke=False):
     # Only the restricted gateway is exposed, never the installed backend.
     # The public host remains unknown/denied until cloudflared supplies it.
     with running(upstream) as (state, port):
@@ -51,9 +51,13 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
         diagnostics = set()
 
         def read():
+            banner = False
             for line in proc.stdout:
+                if "quick Tunnel has been created! Visit it at" in line:
+                    banner = True
                 match = HOST_PATTERN.search(line)
-                if match and hosts.empty():
+                if banner and match and match.group(1) != "login.trycloudflare.com" and hosts.empty():
+                    banner = False
                     try:
                         hosts.put_nowait(match.group(1))
                     except queue.Full:
@@ -105,24 +109,36 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                     res = conn.getresponse()
                     raw = res.read(MAX_RESPONSE + 1)
                     if headers_out:
-                        return res.status, res.getheader("Location", ""), raw
+                        return res.status, res.getheader("Location", ""), raw, res.getheader("Set-Cookie", "")
                     return res.status, res.getheader("Set-Cookie", ""), raw
                 finally:
                     conn.close()
 
             def auth_challenge(method, path, data=None):
-                status, location, raw = request(method, path, data=data,
+                status, location, raw, cookie = request(method, path, data=data,
                                                 origin=state.origin if method == "POST" else None,
                                                 headers_out=True)
-                if status in (301, 302, 303, 307, 308):
-                    u = urllib.parse.urlsplit(urllib.parse.urljoin(state.origin, location))
-                    return (u.scheme == "https" and
-                            (u.hostname == state.host or (u.hostname or "").endswith(".cloudflareaccess.com"))
-                            and any(x in u.path.lower() for x in ("auth", "access", "login", "verify")))
-                lower = raw[:200000].lower()
-                return (status in (200, 401, 403) and b"cloudflare" in lower and b"email" in lower
-                        and any(x in lower for x in (b"one-time", b"verification code", b"sign in", b"pin"))
-                        and b'id="admission"' not in lower and b'id="issue"' not in lower)
+                # Exact cloudflared 2026.12.0 quicktunnelauth/handler.go
+                # and state.go contracts. No redirects followed or OTP sent.
+                if method == "POST":
+                    ok = status == 401 and raw.strip() == b"Unauthorized" and not location
+                else:
+                    u = urllib.parse.urlsplit(location)
+                    q = urllib.parse.parse_qs(u.query)
+                    state_param = q.get("state", [])
+                    ok = (status == 302 and u.scheme == "https"
+                          and u.netloc == "login.trycloudflare.com" and u.path == "/authorize"
+                          and not u.fragment and set(q) == {"hostname", "state"}
+                          and q.get("hostname") == [state.host]
+                          and len(state_param) == 1
+                          and re.fullmatch(r"[A-Za-z0-9_-]{43}", state_param[0]) is not None
+                          and cookie.startswith("__Secure-cloudflared-qt-auth-state-" + state_param[0] + "=")
+                          and all(x in cookie.lower() for x in
+                              ("secure", "httponly", "samesite=none", "path=/.cloudflared/qt-auth/callback")))
+                # No URL, response content, cookie or auth-state disclosure.
+                print("POCKET_EDGE_CHECK method=" + method + " status=" + str(status)
+                      + " contract=" + ("PASS" if ok else "NOT_READY"), flush=True)
+                return ok
 
             for _ in range(20):
                 try:
@@ -133,8 +149,8 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                         status, _, _ = request("GET", "/_pocket/entry", origin=None)
                         if status == 200:
                             break
-                except (OSError, http.client.HTTPException):
-                    pass
+                except (OSError, http.client.HTTPException) as exc:
+                    print("POCKET_EDGE_RETRY type=" + type(exc).__name__, flush=True)
                 time.sleep(2)
             else:
                 raise RuntimeError("POCKET_PUBLIC_HTTPS_NOT_READY")
@@ -145,6 +161,10 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                         and auth_challenge("POST", "/_pocket/issue", {})
                         and auth_challenge("POST", "/_pocket/admit", {}),
                         "POCKET_EMAIL_EDGE_GATE_NOT_PROVEN")
+                require(state.credential_route_hits == 0, "POCKET_EDGE_ORIGIN_BYPASS")
+                if smoke:
+                    print("POCKET_EDGE_ISOLATED_PREFLIGHT_PASS", flush=True)
+                    return
                 state.issuer = lambda: native_qr(issue(), state.origin, require)
                 state.deadline = time.monotonic() + 1800
                 state.human = True
@@ -244,3 +264,28 @@ def exercise_installed(exe, env, root, lab, require):
         print(marker, flush=True)
     log.unlink()
     print("R02_INSTALLER_POCKET_PUBLIC_TRANSPORT_CLEANUP_PASS", flush=True)
+
+if __name__ == "__main__":
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    def require(ok, marker):
+        if not ok:
+            raise RuntimeError(marker)
+
+    require(len(sys.argv) == 2 and os.name == "nt"
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+            and os.environ.get("GITHUB_REF_NAME") == BRANCH
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "POCKET_EDGE_PREFLIGHT_CI_ONLY")
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    require(hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
+    email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
+    require(bool(email), "POCKET_HUMAN_EMAIL_NOT_CONFIGURED")
+    # No real backend, no DB, no PIN, no human window, no origin proxying.
+    # Any attempt to reach a credential route is recorded and fails preflight.
+    with tempfile.TemporaryDirectory(prefix="pocket-edge-smoke-", dir=os.environ["RUNNER_TEMP"]) as temp:
+        external_transport(1, None, require, binary, Path(temp), email=email,
+                           issue=lambda: require(False, "POCKET_EDGE_SMOKE_ISSUANCE_FORBIDDEN"), smoke=True)
+    print("POCKET_EDGE_ISOLATED_CLEANUP_PASS", flush=True)
