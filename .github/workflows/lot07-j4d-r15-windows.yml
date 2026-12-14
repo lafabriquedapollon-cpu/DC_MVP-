@@ -9,6 +9,13 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 100
     steps:
+      - name: Preserve exact Git blob bytes on disposable Windows VM
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_EOL_CONFIG_FAILED' }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_EOL_CONFIG_FAILED' }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -16,6 +23,16 @@ jobs:
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+          # Verify bytes before the original unchanged UI font guard runs.
+          $paths = @(git ls-files -- frontend/src/index.css frontend/src/assets/fonts frontend/public/fonts)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 21) { throw 'FONT_INPUT_INVENTORY_FAILED' }
+          foreach ($path in $paths) {
+            $expected = git rev-parse ("HEAD:" + $path)
+            if ($LASTEXITCODE -ne 0) { throw 'FONT_BLOB_LOOKUP_FAILED' }
+            $actual = git hash-object --no-filters -- $path
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw ("FONT_CHECKOUT_BLOB_MISMATCH " + $path) }
+          }
+          Write-Host 'J4D_R15_WINDOWS_EXACT_FONT_INPUT_BYTES_PASS 21'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
