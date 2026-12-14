@@ -209,7 +209,7 @@ jobs:
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_desktop_proven_versions.py')
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
             # Reconstruct the sidecar using the existing exact native hash lock.
-            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_stage_native_bundle.py')
+            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_lot07_j4d_stage_native_bundle.py')
             if ($LASTEXITCODE -ne 0) { throw 'NATIVE_BUNDLE_CLOSURE_FAILED' }
             # No separate native bundle, storage or preflight reruns.
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_lot07_j4d_windows_installed.py')
