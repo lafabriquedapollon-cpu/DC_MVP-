@@ -67,6 +67,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UNINSTALL_CLOSEOUT_FAILED' }
   installed-runtime:
     needs: [uninstall-closeout, scientific-admission]
+    permissions:
+      contents: read
+      statuses: write # QA link relay; no issues, repository writes, deployments or secrets permissions.
     runs-on: windows-2025
     timeout-minutes: 80
     steps:
@@ -197,8 +200,12 @@ jobs:
         shell: pwsh
         env:
           DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
+          DC_POCKET_STATUS_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          # Keep the ephemeral workflow token out of dependency/build subprocesses.
+          $statusToken = $env:DC_POCKET_STATUS_TOKEN
+          Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
           try {
             python -m venv $lab
@@ -291,10 +298,16 @@ jobs:
               if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba") { throw "POCKET_CLOUDFLARED_HASH_MISMATCH" }
               Write-Host "POCKET_CLOUDFLARED_PINNED_SHA_PASS"
             }
-            # No separate native bundle, storage or preflight reruns.
+            # Only the trusted harness parent receives the status token, on this QA branch.
+            if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:DC_POCKET_STATUS_TOKEN = $statusToken }
+            $statusToken = $null
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_backend_rehearsal_harness.py') --installer-only
-            if ($LASTEXITCODE -ne 0) { throw 'BACKEND_FROZEN_REHEARSAL_FAILED' }
+            $harnessExit = $LASTEXITCODE
+            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
+            if ($harnessExit -ne 0) { throw 'BACKEND_FROZEN_REHEARSAL_FAILED' }
           } finally {
+            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
+            $statusToken = $null
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }
           if (Test-Path -LiteralPath $lab) { throw 'FULL_WINDOWS_LAB_CLEANUP_FAILED' }

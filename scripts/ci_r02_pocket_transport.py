@@ -1,5 +1,6 @@
 """CI-only external HTTPS transport and email-gated human synthetic rehearsal."""
 import hashlib
+import datetime
 import base64
 import io
 import urllib.parse
@@ -30,7 +31,7 @@ def stop(process):
             process.wait(timeout=10)
 
 
-def external_transport(upstream, claim, require, binary, root, email=None, issue=None, smoke=False):
+def external_transport(upstream, claim, require, binary, root, email=None, issue=None, smoke=False, publisher=None):
     # Only the restricted gateway is exposed, never the installed backend.
     # The public host remains unknown/denied until cloudflared supplies it.
     with running(upstream) as (state, port):
@@ -75,6 +76,7 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                 # Never forward cloudflared output, endpoint or credentials.
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
+        published = False
         try:
             deadline = time.monotonic() + 120
             while True:
@@ -167,8 +169,11 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                     return
                 state.issuer = lambda: native_qr(issue(), state.origin, require)
                 state.deadline = time.monotonic() + 1800
+                require(publisher is not None, "POCKET_LIVE_PUBLISHER_REQUIRED")
                 state.human = True
                 print("POCKET_EMAIL_EDGE_UNAUTHENTICATED_DENIAL_PASS", flush=True)
+                published = True # Also revoke both contexts if only one initial POST succeeded.
+                publisher.publish(state.origin, 1800)
                 print("POCKET_IPHONE_PWA_URL=" + state.origin + "/_pocket/entry", flush=True)
                 print("POCKET_IPHONE_QR_PIN_URL=" + state.origin + "/_pocket/qr", flush=True)
                 while time.monotonic() < state.deadline and proc.poll() is None:
@@ -184,6 +189,8 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
             stop(proc)
             reader.join(timeout=10)
             require(proc.poll() is not None and not reader.is_alive(), "POCKET_TUNNEL_CLEANUP_FAILED")
+            if published:
+                publisher.close()
     print("R02_BACKEND_POCKET_TUNNEL_PROCESS_CLEANUP_PASS", flush=True)
 
 
@@ -210,7 +217,78 @@ def native_qr(issued, origin, require):
     return issued["token_code"], "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"), token
 
 
-def exercise_installed(exe, env, root, lab, require):
+class LiveLinks:
+    """Publish only non-credential, email-gated URLs via exact-commit statuses.
+    No arbitrary URL input, no redirects, no response bodies or token in logs.
+    The two statuses describe the QA link relay, not iPhone qualification.
+    """
+    PATHS = {"pwa": "/_pocket/entry", "qr-pin": "/_pocket/qr"}
+
+    def __init__(self, token, require):
+        self.require = require
+        self.token = token
+        self.sha = os.environ.get("GITHUB_SHA", "")
+        self.run = os.environ.get("GITHUB_RUN_ID", "")
+        self.attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+        require(bool(token) and re.fullmatch(r"[0-9a-f]{40}", self.sha)
+                and re.fullmatch(r"[0-9]+", self.run)
+                and re.fullmatch(r"[0-9]+", self.attempt)
+                and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+                and os.environ.get("GITHUB_REF_NAME") == BRANCH,
+                "POCKET_LIVE_STATUS_CONTEXT_REFUSED")
+        self.run_url = "https://github.com/lafabriquedapollon-cpu/DC_MVP-/actions/runs/" + self.run
+
+    def post(self, kind, state, target, description):
+        self.require(kind in self.PATHS and state in {"pending", "success"} and len(description) <= 140,
+                     "POCKET_LIVE_STATUS_PAYLOAD_REFUSED")
+        if state == "pending":
+            parsed = urllib.parse.urlsplit(target)
+            self.require(parsed.scheme == "https" and parsed.netloc != "login.trycloudflare.com"
+                         and re.fullmatch(r"[a-z0-9-]{1,63}\.trycloudflare\.com", parsed.netloc)
+                         and parsed.path == self.PATHS[kind] and not parsed.query and not parsed.fragment,
+                         "POCKET_LIVE_STATUS_URL_REFUSED")
+        else:
+            self.require(target == self.run_url, "POCKET_LIVE_STATUS_CLOSE_URL_REFUSED")
+        body = json.dumps({"state": state, "target_url": target,
+                           "context": "pocket-lab/link-" + kind, "description": description}).encode("ascii")
+        conn = http.client.HTTPSConnection("api.github.com", context=ssl.create_default_context(), timeout=10)
+        try:
+            conn.request("POST", "/repos/lafabriquedapollon-cpu/DC_MVP-/statuses/" + self.sha,
+                         body=body, headers={"Authorization": "Bearer " + self.token,
+                                             "Content-Type": "application/json",
+                                             "Accept": "application/vnd.github+json",
+                                             "X-GitHub-Api-Version": "2022-11-28",
+                                             "User-Agent": "DigitalCrown-Pocket-QA"})
+            res = conn.getresponse()
+            status = res.status
+            res.read(65536)
+        except (OSError, http.client.HTTPException):
+            raise RuntimeError("POCKET_LIVE_STATUS_TRANSPORT_FAILED") from None
+        finally:
+            conn.close()
+        self.require(status == 201, "POCKET_LIVE_STATUS_HTTP_" + str(status))
+
+    def publish(self, origin, duration):
+        expiry = (datetime.datetime.now(datetime.timezone.utc)
+                  + datetime.timedelta(seconds=duration - 5)).strftime("%H:%M UTC")
+        for kind, path in self.PATHS.items():
+            self.post(kind, "pending", origin + path,
+                      "OPEN email-gated synthetic QA until " + expiry + " | attempt " + self.attempt)
+        print("POCKET_LIVE_LINKS_STATUS_PUBLISHED_PASS", flush=True)
+
+    def close(self):
+        failed = False
+        for kind in self.PATHS:
+            try:
+                self.post(kind, "success", self.run_url,
+                          "CLOSED - expired QA link, not iPhone proof | attempt " + self.attempt)
+            except Exception:
+                failed = True
+        self.require(not failed, "POCKET_LIVE_STATUS_CLOSE_FAILED")
+        print("POCKET_LIVE_LINKS_STATUS_CLOSED_PASS", flush=True)
+
+
+def exercise_installed(exe, env, root, lab, require, status_token=''):
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("GITHUB_REF_NAME") == BRANCH
@@ -241,7 +319,8 @@ def exercise_installed(exe, env, root, lab, require):
             try:
                 email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
                 if email:
-                    external_transport(8008, None, require, binary, root, email=email,
+                    publisher = LiveLinks(status_token, require)
+                    external_transport(8008, None, require, binary, root, email=email, publisher=publisher,
                         issue=lambda: pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True))
                 else:
                     print("POCKET_HUMAN_EMAIL_NOT_CONFIGURED", flush=True)

@@ -96,6 +96,8 @@ def stage_source(repo, lab):
 
 
 def main():
+    # Remove the short-lived Actions token before running any child process.
+    status_token = os.environ.pop('DC_POCKET_STATUS_TOKEN', '')
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true", "WINDOWS_CI_ONLY")
     lab = Path(sys.prefix).resolve(strict=True)
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -294,7 +296,7 @@ def main():
                                ALLOWED_ORIGINS="http://127.0.0.1:8008", DC_POCKET_CHECK="true", DC_POCKET_TRANSPORT_CI="true")
                     run([str(installed_exe), "desktop-init"], env, root,
                         "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
-                    exercise_installed(installed_exe, env, root, lab, require)
+                    exercise_installed(installed_exe, env, root, lab, require, status_token=status_token)
                     assert_directory_inventory(installed, installed_dirs)
                 require(not root.exists(), "POCKET_TRANSPORT_LAB_RESIDUE")
 
