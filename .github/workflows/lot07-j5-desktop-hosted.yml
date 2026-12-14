@@ -1,0 +1,225 @@
+name: LOT07 J5 hosted synthetic Desktop full path
+on:
+  push:
+    branches: [qualification/lot07-j5-desktop-hosted-20261214]
+permissions:
+  contents: read
+concurrency:
+  group: lot07-j5-desktop-hosted
+  cancel-in-progress: false
+jobs:
+  desktop:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Materialize exact combined tree on disposable runner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF_NAME" = "qualification/lot07-j5-desktop-hosted-20261214"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "7030a7de638f982d626f5f75fc49820b70e5c011"
+          test "$(git show -s --format=%P 7030a7de638f982d626f5f75fc49820b70e5c011)" = "8de51f8e68519208cace2be835c658336469c659"
+          test "$(git diff --name-only 7030a7de638f982d626f5f75fc49820b70e5c011 HEAD)" = ".github/workflows/lot07-j5-desktop-hosted.yml"
+          test "$(git merge-base HEAD 991b6c1fed011f2f910798723c4b4e9c7c3fd314)" = "8138ab060596459e28e1397e5011427e0c4fdb6f"
+          tree=$(git merge-tree --write-tree "$GITHUB_SHA" 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
+          test "$(git cat-file -t "$tree")" = tree
+          export GIT_AUTHOR_NAME='CI synthetic convergence' GIT_AUTHOR_EMAIL='ci@example.test'
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          export GIT_AUTHOR_DATE='2026-12-14T18:00:00Z'
+          export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+          combined=$(printf '%s\n' 'Synthetic LOT07 convergence; never pushed' | git commit-tree "$tree" -p "$GITHUB_SHA" -p 991b6c1fed011f2f910798723c4b4e9c7c3fd314)
+          git checkout --detach "$combined"
+          test "$(git rev-parse HEAD^{tree})" = "$tree"
+          test "$(git show -s --format=%P HEAD)" = "$GITHUB_SHA 991b6c1fed011f2f910798723c4b4e9c7c3fd314"
+          test "$(git diff --name-only HEAD^1 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx' | sort)"
+          for p in '.github/workflows/cpv2-02d-lab-baseline.yml' '.github/workflows/cpv2-02d-lab-browser.yml' 'backend/routers/mobile.py' 'frontend/scripts/ci-cpv2-02d-lab.mjs' 'frontend/src/features/mobile/Dashboard/MobilePreviewDashboard.tsx' 'frontend/src/features/mobile/Dashboard/hooks/useMobileDashboard.ts' 'frontend/src/features/mobile/Dashboard/views/LabView.tsx'; do
+            test "$(git rev-parse "HEAD:$p")" = "$(git rev-parse "991b6c1fed011f2f910798723c4b4e9c7c3fd314:$p")"
+          done
+          test -z "$(git status --porcelain)"
+          test ! -e backend/.env && test ! -e backend/.env.local
+          echo "J5_COMBINED_HEAD=$combined"
+          echo "J5_COMBINED_TREE=$tree"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install and preflight pinned Chromium on alternate runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          export DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser"
+          test ! -e "$DC_G4_BROWSER"
+          mkdir "$DC_G4_BROWSER"
+          npm install --prefix "$DC_G4_BROWSER" --ignore-scripts --no-audit --no-fund playwright-core@1.61.0
+          export PLAYWRIGHT_BROWSERS_PATH="$DC_G4_BROWSER/browsers"
+          "$DC_G4_BROWSER/node_modules/.bin/playwright-core" install chromium --no-shell
+          node --check frontend/scripts/ci-lot07-j4d-desktop.mjs
+          lab=$(mktemp -d "$RUNNER_TEMP/lot07-dev-v2-rehearsal-preflight-XXXXXXXX")
+          ns="dc-j4d-preflight-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          mkdir -p "$lab/home/config" "$lab/home/runtime" "$lab/home/data"
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" DC_LOT07_DEV_V2_ROOT="$lab" DC_G4_BROWSER="$DC_G4_BROWSER" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" HOME="$lab/home" XDG_CONFIG_HOME="$lab/home/config" XDG_RUNTIME_DIR="$lab/home/runtime" XDG_DATA_HOME="$lab/home/data" bash -c 'set -euo pipefail; test "$(ip -o link show | wc -l)" -eq 1; timeout --kill-after=5s 45s node frontend/scripts/ci-lot07-j4d-desktop.mjs --launch-only'
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate integration driver syntax
+        run: node --check frontend/scripts/ci-lot07-j4d-desktop.mjs
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Provision verified immutable PDF fonts (reuse LOT04)
+        run: python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
+      - name: Exact product harness and absent private profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in scripts/ci_lot07_j4d_desktop.py frontend/scripts/ci-lot07-j4d-desktop.mjs backend/services/cephalo_dev_desktop_v2.py backend/services/cephalo_dev_projection_v2.py backend/main.py; do
+            test "$(git rev-parse "HEAD:$p")" = "$(git rev-parse "8c442dd69590c57a290c6c7a288081f079900145:$p")"
+          done
+          python -B - <<'PY'
+          from backend.services import cephalo_protocol_projection as p
+          for path in (p._PROFILE_PATH,p._TWEED_MERRIFIELD_PROFILE_PATH):
+              assert not path.exists() and not path.is_symlink()
+          print("J5_HOSTED_NO_PRIVATE_PROFILES_PASS")
+          PY
+          test -z "$(git status --porcelain)"
+      - name: Rehearse actual Desktop with SQLCipher and isolated network
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          lab=$(mktemp -d "$RUNNER_TEMP/lot07-dev-v2-rehearsal-XXXXXXXX")
+          ns="dc-j4d-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          evidence="$RUNNER_TEMP/j4d-evidence"
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/head.txt"
+          git rev-parse HEAD^{tree} > "$evidence/tree.txt"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DC_LOT07_DEV_V2_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_EVIDENCE="$evidence" DC_G4_BROWSER="$RUNNER_TEMP/j4d-browser" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/j4d-browser/browsers" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LOT07_DEV_V2_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          export MEDIA_ROOT="$DC_LOT07_DEV_V2_ROOT/media"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$MEDIA_ROOT"
+          test "$(ip -o link show | wc -l)" -eq 1
+          timeout --kill-after=5s 45s node frontend/scripts/ci-lot07-j4d-desktop.mjs --launch-only
+          export DIGITALCROWN_ENV_FILE="$DC_LOT07_DEV_V2_ROOT/empty.env"
+          touch "$DIGITALCROWN_ENV_FILE"
+          export ENVIRONMENT=lot07_dev_projection_rehearsal DC_LOT07_DESKTOP_REHEARSAL=true
+          export DC_LOT07_J4D_ISOLATED_REHEARSAL=true
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false PYTHONDONTWRITEBYTECODE=1
+          export DATABASE_URL="sqlite:///$DC_LOT07_DEV_V2_ROOT/study.db"
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173 VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false
+          export VITE_LOT07_DEV_CANDIDATE=true
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DC_SYNTH_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          export DC_SYNTH_PIN="$(python -c 'import secrets; print(100000+secrets.randbelow(900000))')"
+          export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$(python -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test "$(ip -o link show | wc -l)" -eq 1
+          test ! -e "$DC_LOT07_DEV_V2_ROOT/study.db"
+          echo J4D_LOOPBACK_ONLY
+          backend_log="$DC_LOT07_DEV_V2_ROOT/backend.log"
+          vite_log="$DC_LOT07_DEV_V2_ROOT/vite.log"
+          python -B scripts/ci_lot07_j4d_desktop.py serve >"$backend_log" 2>&1 &
+          backend_pid=$!
+          vite_pid=
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            set +e
+            if [ -n "$vite_pid" ]; then kill -TERM "$vite_pid" 2>/dev/null; wait "$vite_pid" 2>/dev/null; fi
+            if [ -n "$backend_pid" ]; then kill -TERM "$backend_pid" 2>/dev/null; wait "$backend_pid" 2>/dev/null; fi
+            grep -E '^J4D_(MEDIA_ROOT_GUARD_PASS|MEDIA_ROOT_GUARD_REFUSED|REAL_SQLCIPHER_BASELINE_AND_FIXTURES_PASS|SAFE_FRAME [A-Za-z0-9_.-]+ [0-9]+|FAILURE [A-Za-z0-9_]+|SQL_BUSY_DIAGNOSTIC -?[0-9]+)$' "$backend_log" || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          ready=false
+          for i in $(seq 1 120); do
+            kill -0 "$backend_pid" || break
+            if curl --noproxy '*' --fail --silent http://127.0.0.1:8008/api/health > "$DC_LOT07_DEV_V2_ROOT/health.json"; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          python -c 'import json,os; from pathlib import Path; h=json.loads((Path(os.environ["DC_LOT07_DEV_V2_ROOT"])/"health.json").read_text()); assert h["status"]=="ok" and h["database"]=="ok" and h["environment"]==os.environ["ENVIRONMENT"]'
+          echo J4D_REAL_APP_HEALTH_PASS
+          python -B scripts/ci_lot07_j4d_desktop.py http
+          (
+            cd frontend
+            npm run build:rehearsal
+            exec ./node_modules/.bin/vite preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort
+          ) >"$vite_log" 2>&1 &
+          vite_pid=$!
+          ready=false
+          for i in $(seq 1 180); do
+            kill -0 "$vite_pid" || break
+            if curl --noproxy '*' --fail --silent http://127.0.0.1:5173/login >/dev/null; then ready=true; break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then grep -E 'error TS[0-9]+|Build failed' "$vite_log" | head -n 20 || true; exit 1; fi
+          timeout --kill-after=10s 300s node frontend/scripts/ci-lot07-j4d-desktop.mjs
+          python -B scripts/ci_lot07_j4d_desktop.py verify
+          kill -TERM "$backend_pid"
+          wait "$backend_pid"
+          backend_pid=
+          echo J4D_REAL_APP_SHUTDOWN_PASS
+          LAB
+      - name: Verify complete synthetic evidence and unchanged product
+        run: |
+          set -euo pipefail
+          test "$(find "$RUNNER_TEMP/j4d-evidence" -maxdepth 1 -name '*.png' -type f | wc -l)" -eq 9
+          git diff --exit-code
+          git diff --cached --exit-code
+          echo J5_HOSTED_THREE_VARIANTS_NINE_CAPTURES_PASS
+      - name: Upload synthetic UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot07-j5-desktop-hosted-synthetic
+          path: |
+            ${{ runner.temp }}/j4d-evidence/*.png
+            ${{ runner.temp }}/j4d-evidence/head.txt
+            ${{ runner.temp }}/j4d-evidence/tree.txt
+          if-no-files-found: error
+          retention-days: 3
