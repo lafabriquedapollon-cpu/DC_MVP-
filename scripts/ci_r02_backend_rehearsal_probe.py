@@ -128,7 +128,7 @@ def http(port, path, expected=200):
 
 
 
-def pocket_pairing_check(port):
+def pocket_pairing_check(port, consumer=None, password=None):
     """Real installed PE, disposable owner, no external route or secret output."""
     import base64
     import urllib.parse
@@ -156,7 +156,7 @@ def pocket_pairing_check(port):
         return json.loads(raw) if status == 200 else None
 
     login = call("/api/auth/login", body={"username": "ci-owner@example.com",
-                    "password": os.environ["DC_SYNTH_PASSWORD"]}, form=True)
+                    "password": password if password is not None else os.environ["DC_SYNTH_PASSWORD"]}, form=True)
     owner = login["access_token"]
     me = call("/api/auth/me", bearer=owner)
     options = call("/api/mobile/bridge-options", bearer=owner)
@@ -182,12 +182,12 @@ def pocket_pairing_check(port):
     claim = {"token": pin, "client_public_key_hex": public}
     # Reuse the real native PIN and claim through the restrictive loopback gateway.
     from ci_r02_pocket_gateway import preflight
-    preflight(port, claim, require)
+    (consumer or preflight)(port, claim, require)
     print("R02_BACKEND_POCKET_ECDH_ONE_SHOT_PASS", flush=True)
     # No credentials, QR, raw body, access token, or capability in logs/artifacts.
 
 
-async def exercise_http(app, desktop=False, stop_file=None, pocket=False):
+async def exercise_http(app, desktop=False, stop_file=None, pocket=False, external=False):
     import uvicorn
     from backend.services.panoramic_service import panoramic_engine
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -249,9 +249,9 @@ async def exercise_http(app, desktop=False, stop_file=None, pocket=False):
                         and medication_dict.search_regulatory_presentations("SYNTHETIC") == [],
                         "INSTALLED_UNAPPROVED_AMMPS_EXPOSED")
                 print("R02_INSTALLER_SERVED_FRONTEND_AMMPS_DENIAL_PASS", flush=True)
-            if pocket:
+            if pocket and not external:
                 await asyncio.to_thread(pocket_pairing_check, port)
-            if desktop:
+            if desktop or external:
                 require(stop_file is not None and not stop_file.exists(), "STALE_STOP_FILE")
                 print("R02_DESKTOP_LOOPBACK_READY", flush=True)
                 for _ in range(3600):
@@ -277,7 +277,10 @@ def main():
     require(len(sys.argv) == (2 if frozen else 4), "INVALID_ARGUMENTS")
     stage = sys.argv[1]
     desktop = stage in {"desktop-init", "desktop-serve", "desktop-restart"}
-    pocket = stage == "pocket-check" and frozen and os.environ.get("DC_POCKET_CHECK") == "true" and os.environ.get("DC_INSTALLER_REHEARSAL") == "true"
+    pocket = stage in {"pocket-check", "pocket-serve"} and frozen and os.environ.get("DC_POCKET_CHECK") == "true" and os.environ.get("DC_INSTALLER_REHEARSAL") == "true"
+    external = pocket and stage == "pocket-serve"
+    if external:
+        require(os.environ.get("DC_POCKET_TRANSPORT_CI") == "true", "POCKET_TRANSPORT_CI_REQUIRED")
     restore = stage in {"restore-lab", "restore-health", "restore-fail-health"}
     require(stage in {"init", "serve", "restart"} or pocket or (desktop and frozen)
             or (restore and frozen and os.environ.get("DC_RESTORE_LAB") == "true"
@@ -377,7 +380,7 @@ def main():
                     ))
         else:
             assert_database_at_current_head(database.engine)
-            asyncio.run(exercise_http(app, desktop=desktop, stop_file=root / ("stop-" + stage), pocket=pocket))
+            asyncio.run(exercise_http(app, desktop=desktop, stop_file=root / ("stop-" + stage), pocket=pocket, external=external))
             if desktop:
                 from backend.scripts.ci_desktop_integration import main as fixture
                 old = sys.argv[:]

@@ -263,6 +263,12 @@ jobs:
             # Reconstruct the sidecar using the existing exact native hash lock.
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_stage_native_bundle.py')
             if ($LASTEXITCODE -ne 0) { throw 'NATIVE_BUNDLE_CLOSURE_FAILED' }
+            if ($env:GITHUB_REF_NAME -eq "qualification/cpv2-02e-iphone-windows-20261214") {
+              $cf = Join-Path $lab "cloudflared.exe"
+              Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe" -OutFile $cf
+              if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba") { throw "POCKET_CLOUDFLARED_HASH_MISMATCH" }
+              Write-Host "POCKET_CLOUDFLARED_PINNED_SHA_PASS"
+            }
             # No separate native bundle, storage or preflight reruns.
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_backend_rehearsal_harness.py') --installer-only
             if ($LASTEXITCODE -ne 0) { throw 'BACKEND_FROZEN_REHEARSAL_FAILED' }

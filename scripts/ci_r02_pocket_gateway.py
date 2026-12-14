@@ -330,59 +330,64 @@ def preflight(upstream, claim, require):
             finally:
                 conn.close()
 
-        code, _, entry = request("GET", "/_pocket/entry", origin=None)
-        require(code == 200 and b'id="admission"' in entry and
-                state.capability.encode() not in entry, "GATEWAY_ENTRY_PUBLIC_SHELL")
-        code, _, script = request("GET", "/_pocket/entry.js", origin=None)
-        require(code == 200 and b"navigator.standalone" in script and
-                state.capability.encode() not in script, "GATEWAY_ENTRY_SCRIPT")
-        code, _, manifest = request("GET", "/manifest.json", origin=None)
-        require(code == 200 and json.loads(manifest)["start_url"] == "/_pocket/entry",
-                "GATEWAY_PWA_START_URL")
-        admission = {"capability": state.capability}
-        require(request("GET", "/mobile/onboarding")[0] == 403, "GATEWAY_ANON_DENIAL")
-        require(request("POST", "/_pocket/admit", admission, origin="https://other.invalid")[0] == 403,
-                "GATEWAY_CROSS_ORIGIN_DENIAL")
-        require(request("POST", "/_pocket/admit", {"capability": "wrong"})[0] == 403,
-                "GATEWAY_CAPABILITY_DENIAL")
-        require(request("POST", "/_pocket/admit", admission, host="other.invalid")[0] == 403,
-                "GATEWAY_HOST_DENIAL")
-        code, header, _ = request("POST", "/_pocket/admit", admission)
-        require(code == 204 and header.startswith(COOKIE + "=") and all(
-            x in header for x in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/")), "GATEWAY_ADMISSION")
-        cookie = header.split(";", 1)[0]
-        require(request("POST", "/_pocket/admit", admission)[0] == 403, "GATEWAY_ADMISSION_REPLAY")
-        for target in ("/api/auth/login", "/api/mobile/bridge-pairing", "/api/patients/",
-                       "/api/mobile/patients", "/api/mobile/stock/items", "/api/static/archives/1",
-                       "/docs", "/mobile/superadmin", "/assets/../index.html", "/api%2fmobile/ping"):
-            require(request("GET", target, cookie=cookie)[0] == 404, "GATEWAY_PATH_DENIAL")
-        require(request("POST", "/api/auth/login", {}, cookie=cookie)[0] == 404, "GATEWAY_OWNER_DENIAL")
-        require(request("PATCH", "/api/mobile/appointments/1/status", cookie=cookie)[0] == 405,
-                "GATEWAY_MUTATION_DENIAL")
-        require(request("GET", "/mobile/onboarding", cookie=cookie + "x")[0] == 403, "GATEWAY_COOKIE_DENIAL")
-        agenda = "/api/mobile/appointments?start_date=2026-12-14&end_date=2026-12-14"
-        status = request("GET", agenda, cookie=cookie)[0]
-        require(status == 401, "GATEWAY_MISSING_BEARER_DENIAL_" + str(status))
-        status = request("GET", agenda, cookie=cookie, bearer="invalid.synthetic.token")[0]
-        require(status == 401, "GATEWAY_BACKEND_INVALID_BEARER_DENIAL_" + str(status))
-        for destination in ("/api/mobile/bridge-destination", "/api/mobile/resource-bridge-destination"):
-            require(request("POST", destination, {}, cookie=cookie)[0] == 401,
-                    "GATEWAY_DESTINATION_MISSING_BEARER_DENIAL")
-        code, _, html = request("GET", "/mobile/onboarding", cookie=cookie, origin=None)
-        require(code == 200 and b'id="root"' in html, "GATEWAY_REAL_FRONTEND")
-        require(request("POST", "/api/mobile/claim-token", {"token": claim["token"]}, cookie=cookie)[0] == 400,
-                "GATEWAY_ECDH_REQUIRED")
-        code, _, raw = request("POST", "/api/mobile/claim-token", claim, cookie=cookie)
-        require(code == 200, "GATEWAY_NATIVE_CLAIM_FAILED")
-        paired = json.loads(raw)
-        require(all(isinstance(paired.get(k), str) and paired[k] for k in
-                    ("access_token", "refresh_token", "device_id", "server_public_key_hex",
-                     "encrypted_master_key_hex")), "GATEWAY_NATIVE_CLAIM_CONTRACT")
-        status, _, agenda_body = request("GET", agenda, cookie=cookie, bearer=paired["access_token"])
-        require(status == 200 and bool(agenda_body), "GATEWAY_NATIVE_AGENDA_AUTH_" + str(status))
-        require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
-                "GATEWAY_NATIVE_PIN_REPLAY")
-        state.deadline = 0
-        require(request("GET", "/mobile/onboarding", cookie=cookie)[0] == 403, "GATEWAY_EXPIRY_DENIAL")
+        exercise_gateway(state, request, claim, require)
     print("R02_BACKEND_POCKET_GATEWAY_TLS_PREFLIGHT_PASS", flush=True)
     print("R02_BACKEND_POCKET_GATEWAY_LOOPBACK_PREFLIGHT_PASS", flush=True)
+
+
+def exercise_gateway(state, request, claim, require, check_host=True):
+    code, _, entry = request("GET", "/_pocket/entry", origin=None)
+    require(code == 200 and b'id="admission"' in entry and
+            state.capability.encode() not in entry, "GATEWAY_ENTRY_PUBLIC_SHELL")
+    code, _, script = request("GET", "/_pocket/entry.js", origin=None)
+    require(code == 200 and b"navigator.standalone" in script and
+            state.capability.encode() not in script, "GATEWAY_ENTRY_SCRIPT")
+    code, _, manifest = request("GET", "/manifest.json", origin=None)
+    require(code == 200 and json.loads(manifest)["start_url"] == "/_pocket/entry",
+            "GATEWAY_PWA_START_URL")
+    admission = {"capability": state.capability}
+    require(request("GET", "/mobile/onboarding")[0] == 403, "GATEWAY_ANON_DENIAL")
+    require(request("POST", "/_pocket/admit", admission, origin="https://other.invalid")[0] == 403,
+            "GATEWAY_CROSS_ORIGIN_DENIAL")
+    require(request("POST", "/_pocket/admit", {"capability": "wrong"})[0] == 403,
+            "GATEWAY_CAPABILITY_DENIAL")
+    if check_host:
+        require(request("POST", "/_pocket/admit", admission, host="other.invalid")[0] == 403,
+                "GATEWAY_HOST_DENIAL")
+    code, header, _ = request("POST", "/_pocket/admit", admission)
+    require(code == 204 and header.startswith(COOKIE + "=") and all(
+        x in header for x in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/")), "GATEWAY_ADMISSION")
+    cookie = header.split(";", 1)[0]
+    require(request("POST", "/_pocket/admit", admission)[0] == 403, "GATEWAY_ADMISSION_REPLAY")
+    for target in ("/api/auth/login", "/api/mobile/bridge-pairing", "/api/patients/",
+                   "/api/mobile/patients", "/api/mobile/stock/items", "/api/static/archives/1",
+                   "/docs", "/mobile/superadmin", "/assets/../index.html", "/api%2fmobile/ping"):
+        require(request("GET", target, cookie=cookie)[0] == 404, "GATEWAY_PATH_DENIAL")
+    require(request("POST", "/api/auth/login", {}, cookie=cookie)[0] == 404, "GATEWAY_OWNER_DENIAL")
+    require(request("PATCH", "/api/mobile/appointments/1/status", cookie=cookie)[0] == 405,
+            "GATEWAY_MUTATION_DENIAL")
+    require(request("GET", "/mobile/onboarding", cookie=cookie + "x")[0] == 403, "GATEWAY_COOKIE_DENIAL")
+    agenda = "/api/mobile/appointments?start_date=2026-12-14&end_date=2026-12-14"
+    status = request("GET", agenda, cookie=cookie)[0]
+    require(status == 401, "GATEWAY_MISSING_BEARER_DENIAL_" + str(status))
+    status = request("GET", agenda, cookie=cookie, bearer="invalid.synthetic.token")[0]
+    require(status == 401, "GATEWAY_BACKEND_INVALID_BEARER_DENIAL_" + str(status))
+    for destination in ("/api/mobile/bridge-destination", "/api/mobile/resource-bridge-destination"):
+        require(request("POST", destination, {}, cookie=cookie)[0] == 401,
+                "GATEWAY_DESTINATION_MISSING_BEARER_DENIAL")
+    code, _, html = request("GET", "/mobile/onboarding", cookie=cookie, origin=None)
+    require(code == 200 and b'id="root"' in html, "GATEWAY_REAL_FRONTEND")
+    require(request("POST", "/api/mobile/claim-token", {"token": claim["token"]}, cookie=cookie)[0] == 400,
+            "GATEWAY_ECDH_REQUIRED")
+    code, _, raw = request("POST", "/api/mobile/claim-token", claim, cookie=cookie)
+    require(code == 200, "GATEWAY_NATIVE_CLAIM_FAILED")
+    paired = json.loads(raw)
+    require(all(isinstance(paired.get(k), str) and paired[k] for k in
+                ("access_token", "refresh_token", "device_id", "server_public_key_hex",
+                 "encrypted_master_key_hex")), "GATEWAY_NATIVE_CLAIM_CONTRACT")
+    status, _, agenda_body = request("GET", agenda, cookie=cookie, bearer=paired["access_token"])
+    require(status == 200 and bool(agenda_body), "GATEWAY_NATIVE_AGENDA_AUTH_" + str(status))
+    require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
+            "GATEWAY_NATIVE_PIN_REPLAY")
+    state.deadline = 0
+    require(request("GET", "/mobile/onboarding", cookie=cookie)[0] == 403, "GATEWAY_EXPIRY_DENIAL")
