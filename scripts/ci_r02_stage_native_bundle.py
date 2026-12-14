@@ -133,12 +133,111 @@ def qualify_shared_ffi(root, entries):
             "consumers": sorted(consumers + ["_ctypes.pyd"])}
 
 
+
+def reconstruct_locked_prefix(lab, source, lock):
+    """Restore only qualified files from signed official packages, without installing
+    old packages into the runner or changing the package trust policy."""
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    require(os.environ.get("GITHUB_REF") ==
+            "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
+            and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+            "ARCHIVE_CI_CONTEXT_REQUIRED")
+    require(lock["schema"] == 1 and lock["scope"] == "synthetic-native-rehearsal",
+            "ARCHIVE_LOCK_SCOPE")
+    prefix = lab / "qualified-native-prefix"
+    prefix.mkdir(exist_ok=False)
+    archives = lab / "qualified-native-archives"
+    archives.mkdir(exist_ok=False)
+    groups = {}
+    owners = {}
+    for entry in lock["files"]:
+        rel, identity = entry["path"], entry["package"]
+        require(re.fullmatch(r"(?:bin/[a-z0-9_.+-]+\.dll|share/misc/magic\.mgc)", rel)
+                and rel not in owners, "ARCHIVE_LOCK_PATH")
+        require(re.fullmatch(r"mingw-w64-x86_64-[A-Za-z0-9_.+-]+ [A-Za-z0-9_.+:-]+", identity),
+                "ARCHIVE_PACKAGE_IDENTITY")
+        owners[rel] = identity
+        groups.setdefault(identity, []).append(entry)
+    bash = r"C:\msys64\usr\bin\bash.exe"
+    def msys(command, *args):
+        return subprocess.run([bash, "-lc", command, "dc-archive", *map(str, args)],
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=120, check=True).stdout
+    def fetch(url, dest):
+        with urllib.request.urlopen(url, timeout=60) as response:
+            final = urlsplit(response.geturl())
+            require(final.scheme == "https" and final.hostname == "repo.msys2.org",
+                    "ARCHIVE_ORIGIN_REFUSED")
+            with dest.open("xb") as output:
+                shutil.copyfileobj(response, output)
+    for identity, rows in sorted(groups.items()):
+        name, version = identity.split(" ", 1)
+        # Existing bytes are accepted only if the entire package subset matches
+        # the old lock, including the installed package database identity.
+        installed = all(ordinary(source / e["path"])
+                        and digest(source / e["path"]) == e["sha256"]
+                        and (source / e["path"]).stat().st_size == e["bytes"]
+                        and package_owner(e["path"]) == identity for e in rows)
+        if installed:
+            for e in rows:
+                target = prefix / e["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source / e["path"], target)
+            print("R02_ARCHIVE_EXISTING_LOCKED_PACKAGE_PASS " + identity, flush=True)
+            continue
+        archive = archives / (name + "-" + version.split(":")[-1] + "-any.pkg.tar.zst")
+        signature = archives / (archive.name + ".sig")
+        url = "https://repo.msys2.org/mingw/mingw64/" + archive.name
+        fetch(url, archive)
+        fetch(url + ".sig", signature)
+        # Verify with the existing MSYS2 keyring; never import new keys here or
+        # relax signature settings. Require valid signature AND full trust.
+        status = msys('gpg --batch --homedir /etc/pacman.d/gnupg --status-fd 1 --verify "$(cygpath -u "$1")" "$(cygpath -u "$2")"',
+                      signature, archive).decode("utf-8", "replace")
+        require("[GNUPG:] VALIDSIG " in status and
+                any("[GNUPG:] TRUST_" + level in status for level in ("FULLY", "ULTIMATE"))
+                and not any("[GNUPG:] " + marker in status for marker in
+                            ("BADSIG", "ERRSIG", "REVKEYSIG", "EXPKEYSIG", "EXPSIG")),
+                "ARCHIVE_SIGNATURE_NOT_TRUSTED " + name)
+        members = set(msys('tar -tf "$(cygpath -u "$1")"', archive).decode("utf-8").splitlines())
+        def member(rel):
+            candidates = [value for value in (rel, "./" + rel) if value in members]
+            require(len(candidates) == 1, "ARCHIVE_MEMBER_MISSING " + rel)
+            return candidates[0]
+        def extract(rel):
+            return msys('tar -xOf "$(cygpath -u "$1")" -- "$2"', archive, member(rel))
+        info = extract(".PKGINFO").decode("utf-8")
+        require("pkgname = " + name in info.splitlines()
+                and "pkgver = " + version in info.splitlines(), "ARCHIVE_METADATA_MISMATCH")
+        for e in rows:
+            target = prefix / e["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = extract("mingw64/" + e["path"])
+            require(len(payload) == e["bytes"]
+                    and hashlib.sha256(payload).hexdigest() == e["sha256"],
+                    "ARCHIVE_LOCKED_BYTES_MISMATCH " + e["path"])
+            with target.open("xb") as output:
+                output.write(payload)
+        print("R02_ARCHIVE_SIGNED_LOCKED_PACKAGE_PASS " + identity, flush=True)
+    require({p.relative_to(prefix).as_posix() for p in prefix.rglob("*") if p.is_file()}
+            == set(owners), "ARCHIVE_PREFIX_INVENTORY_MISMATCH")
+    print("R02_ARCHIVE_EXACT_PREFIX_PASS files=" + str(len(owners)), flush=True)
+    return prefix, owners
+
+
 def main():
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true", "WINDOWS_CI_ONLY")
     lab = Path(sys.prefix).resolve(strict=True)
     require(lab.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
             and lab.name.startswith("dc-full-deps-"), "INVALID_LAB")
     source = Path(r"C:\msys64\mingw64").resolve(strict=True)
+    lock = json.loads(Path(__file__).resolve().with_name("r02-native-bundle-lock.json").read_text(encoding="utf-8"))
+    archive_owners = None
+    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+        source, archive_owners = reconstruct_locked_prefix(lab, source, lock)
     root = lab / "native-bundle"
     root.mkdir(exist_ok=False)
     (root / "bin").mkdir()
@@ -167,7 +266,7 @@ def main():
         target = root / rel
         shutil.copyfile(path, target)
         require(digest(target) == sha, "COPY_HASH_MISMATCH")
-        owner = package_owner(rel)
+        owner = archive_owners[rel] if archive_owners is not None else package_owner(rel)
         entries.append({"path": rel, "sha256": sha, "bytes": target.stat().st_size,
                         "package": owner, "imports": imports})
         processed.add(name)
@@ -177,9 +276,8 @@ def main():
     shutil.copyfile(db, root / rel)
     require(digest(db) == digest(root / rel), "MAGIC_DATABASE_COPY_MISMATCH")
     entries.append({"path": rel, "sha256": digest(db), "bytes": db.stat().st_size,
-                    "package": package_owner(rel), "imports": []})
+                    "package": archive_owners[rel] if archive_owners is not None else package_owner(rel), "imports": []})
     manifest = {"schema": 1, "scope": "synthetic-native-rehearsal", "files": entries}
-    lock = json.loads(Path(__file__).resolve().with_name("r02-native-bundle-lock.json").read_text(encoding="utf-8"))
     actual = {entry["path"]: entry for entry in entries}
     expected = {entry["path"]: entry for entry in lock["files"]}
     require(lock["schema"] == 1 and lock["scope"] == manifest["scope"]
