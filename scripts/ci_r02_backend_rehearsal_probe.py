@@ -180,11 +180,9 @@ def pocket_pairing_check(port):
     public = key.public_key().public_bytes(serialization.Encoding.X962,
                                             serialization.PublicFormat.UncompressedPoint).hex()
     claim = {"token": pin, "client_public_key_hex": public}
-    paired = call("/api/mobile/claim-token", body=claim)
-    require(all(isinstance(paired.get(k), str) and paired[k] for k in
-                ("access_token", "refresh_token", "device_id", "server_public_key_hex",
-                 "encrypted_master_key_hex")), "POCKET_REAL_ECDH_CLAIM_INVALID")
-    call("/api/mobile/claim-token", expected=404, body=claim)
+    # Reuse the real native PIN and claim through the restrictive loopback gateway.
+    from ci_r02_pocket_gateway import preflight
+    preflight(port, claim, require)
     print("R02_BACKEND_POCKET_ECDH_ONE_SHOT_PASS", flush=True)
     # No credentials, QR, raw body, access token, or capability in logs/artifacts.
 

@@ -116,6 +116,7 @@ jobs:
           VITE_ENABLE_HTTPS: 'false'
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:VITE_MOBILE_API_PORT = '443' }
           foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
             if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
           }
