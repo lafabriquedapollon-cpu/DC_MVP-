@@ -265,6 +265,27 @@ def main():
                     print("R02_INSTALLER_DIRECTORY_TREE_PASS stage=" + stage, flush=True)
                 print("R02_INSTALLER_INSTALLED_BACKEND_RESTART_PASS", flush=True)
             require(not root.exists(), "INSTALLED_DATA_LAB_RESIDUE")
+
+            if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+                # Only the same installed PE and a separate freshly seeded SQLCipher DB.
+                # No tunnel, external network, code upload, or clinical activation.
+                with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
+                    root = Path(temp).resolve(strict=True)
+                    env = child_env(root, lab)
+                    env.update(DC_INSTALLER_REHEARSAL="true",
+                               DC_DESKTOP_HEAD=os.environ["GITHUB_SHA"],
+                               DC_SYNTH_PASSWORD=secrets.token_urlsafe(24),
+                               CABINET_HOST="127.0.0.1", CABINET_PORT="8008",
+                               ALLOWED_ORIGINS="http://127.0.0.1:8008",
+                               DC_POCKET_CHECK="true")
+                    run([str(installed_exe), "desktop-init"], env, root,
+                        "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
+                    run([str(installed_exe), "pocket-check"], env, root,
+                        "R02_BACKEND_FROZEN_POCKET-CHECK_PASS", 180)
+                    assert_directory_inventory(installed, installed_dirs)
+                require(not root.exists(), "POCKET_SYNTHETIC_LAB_RESIDUE")
+                print("R02_INSTALLER_POCKET_REAL_PAIRING_PREFLIGHT_PASS", flush=True)
+
             if commissioning or os.environ.get("GITHUB_REF_NAME") == "ci/j5-03e-installed-restore-20261127":
                 for scenario in ("success", "rollback"):
                     with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:

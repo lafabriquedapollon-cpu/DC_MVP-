@@ -127,11 +127,73 @@ def http(port, path, expected=200):
     return json.loads(payload)
 
 
-async def exercise_http(app, desktop=False, stop_file=None):
+
+def pocket_pairing_check(port):
+    """Real installed PE, disposable owner, no external route or secret output."""
+    import base64
+    import urllib.parse
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import serialization
+    origin = f"http://127.0.0.1:{port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(path, expected=200, body=None, bearer=None, form=False):
+        headers = {"Origin": origin, "Accept": "application/json"}
+        if bearer:
+            headers["Authorization"] = "Bearer " + bearer
+        if body is not None:
+            headers["Content-Type"] = ("application/x-www-form-urlencoded"
+                                       if form else "application/json")
+            body = (urllib.parse.urlencode(body).encode("ascii") if form
+                    else json.dumps(body).encode("utf-8"))
+        req = urllib.request.Request(origin + path, data=body, headers=headers)
+        try:
+            with opener.open(req, timeout=15) as response:
+                status, raw = response.status, response.read(2 * 1024 * 1024)
+        except urllib.error.HTTPError as exc:
+            status, raw = exc.code, exc.read(65536)
+        require(status == expected, "POCKET_HTTP_STATUS_" + str(status))
+        return json.loads(raw) if status == 200 else None
+
+    login = call("/api/auth/login", body={"username": "ci-owner@example.com",
+                    "password": os.environ["DC_SYNTH_PASSWORD"]}, form=True)
+    owner = login["access_token"]
+    me = call("/api/auth/me", bearer=owner)
+    options = call("/api/mobile/bridge-options", bearer=owner)
+    require(any(x["id"] == me["id"] and
+                any(d["id"] == "agenda" for d in x["destinations"])
+                for x in options["targets"]), "POCKET_OWNER_TARGET_NOT_ALLOWED")
+    body = {"target_user_id": me["id"], "destination": "agenda"}
+    issued = call("/api/mobile/bridge-pairing", body=body, bearer=owner)
+    pin = issued["token_code"]
+    qr = issued["qr_code"]
+    require(re.fullmatch(r"[0-9]{6}", pin) and issued["expires_in"] == 300
+            and issued["target_user_id"] == me["id"]
+            and issued["contains_patient_data"] is False
+            and issued["lan_url"] == origin, "POCKET_ISSUE_CONTRACT")
+    require(qr.startswith("data:image/png;base64,") and
+            base64.b64decode(qr.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n"),
+            "POCKET_QR_PNG_INVALID")
+    print("R02_BACKEND_POCKET_REAL_PIN_QR_TTL_PASS", flush=True)
+    call("/api/mobile/claim-token", expected=400, body={"token": pin})
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962,
+                                            serialization.PublicFormat.UncompressedPoint).hex()
+    claim = {"token": pin, "client_public_key_hex": public}
+    paired = call("/api/mobile/claim-token", body=claim)
+    require(all(isinstance(paired.get(k), str) and paired[k] for k in
+                ("access_token", "refresh_token", "device_id", "server_public_key_hex",
+                 "encrypted_master_key_hex")), "POCKET_REAL_ECDH_CLAIM_INVALID")
+    call("/api/mobile/claim-token", expected=404, body=claim)
+    print("R02_BACKEND_POCKET_ECDH_ONE_SHOT_PASS", flush=True)
+    # No credentials, QR, raw body, access token, or capability in logs/artifacts.
+
+
+async def exercise_http(app, desktop=False, stop_file=None, pocket=False):
     import uvicorn
     from backend.services.panoramic_service import panoramic_engine
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 8008 if desktop else 0))
+        listener.bind(("127.0.0.1", 8008 if desktop or pocket else 0))
         port = listener.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
                                                lifespan="on", loop="asyncio",
@@ -189,6 +251,8 @@ async def exercise_http(app, desktop=False, stop_file=None):
                         and medication_dict.search_regulatory_presentations("SYNTHETIC") == [],
                         "INSTALLED_UNAPPROVED_AMMPS_EXPOSED")
                 print("R02_INSTALLER_SERVED_FRONTEND_AMMPS_DENIAL_PASS", flush=True)
+            if pocket:
+                await asyncio.to_thread(pocket_pairing_check, port)
             if desktop:
                 require(stop_file is not None and not stop_file.exists(), "STALE_STOP_FILE")
                 print("R02_DESKTOP_LOOPBACK_READY", flush=True)
@@ -215,8 +279,9 @@ def main():
     require(len(sys.argv) == (2 if frozen else 4), "INVALID_ARGUMENTS")
     stage = sys.argv[1]
     desktop = stage in {"desktop-init", "desktop-serve", "desktop-restart"}
+    pocket = stage == "pocket-check" and frozen and os.environ.get("DC_POCKET_CHECK") == "true" and os.environ.get("DC_INSTALLER_REHEARSAL") == "true"
     restore = stage in {"restore-lab", "restore-health", "restore-fail-health"}
-    require(stage in {"init", "serve", "restart"} or (desktop and frozen)
+    require(stage in {"init", "serve", "restart"} or pocket or (desktop and frozen)
             or (restore and frozen and os.environ.get("DC_RESTORE_LAB") == "true"
                 and os.environ.get("DC_INSTALLER_REHEARSAL") == "true"), "INVALID_STAGE")
     if restore:
@@ -314,7 +379,7 @@ def main():
                     ))
         else:
             assert_database_at_current_head(database.engine)
-            asyncio.run(exercise_http(app, desktop=desktop, stop_file=root / ("stop-" + stage)))
+            asyncio.run(exercise_http(app, desktop=desktop, stop_file=root / ("stop-" + stage), pocket=pocket))
             if desktop:
                 from backend.scripts.ci_desktop_integration import main as fixture
                 old = sys.argv[:]
@@ -328,9 +393,9 @@ def main():
             require(conn.execute(text("PRAGMA foreign_keys")).scalar() == 1, "FK_DISABLED")
             require(conn.execute(text("PRAGMA integrity_check")).scalar() == "ok", "DB_INTEGRITY_FAILED")
             require(not conn.execute(text("PRAGMA foreign_key_check")).all(), "FK_INTEGRITY_FAILED")
-            if desktop:
+            if desktop or pocket:
                 require(conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 3
-                        and conn.execute(text("SELECT COUNT(*) FROM patients")).scalar() == (0 if initial else 1),
+                        and conn.execute(text("SELECT COUNT(*) FROM patients")).scalar() == (0 if initial or pocket else 1),
                         "DESKTOP_SYNTHETIC_PERSISTENCE_FAILED")
             else:
                 require(conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 1
