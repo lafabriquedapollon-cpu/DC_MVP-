@@ -106,7 +106,7 @@ export const CephaloDevCandidatePanel = ({ patientId }: { patientId: number }) =
   };
 
   return <section data-lot07-dev-candidate aria-label="Candidat V2 non clinique"
-      className="mb-4 min-w-0 rounded-xl border border-border-main bg-card-bg p-4 text-main">
+      className="mb-4 min-w-0 rounded-xl border border-border-main bg-card p-4 text-text-main">
     <h3 className="text-base font-bold">Candidat céphalométrique V2 — prévisualisation DEV</h3>
     <p className="mt-1 text-sm font-semibold">{NOTICE}</p>
     <p className="mt-1 text-sm text-text-muted">Calculs candidats uniquement. Aucune norme, classification, décision clinique ni archivage.</p>

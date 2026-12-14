@@ -698,6 +698,52 @@ async def security_headers_middleware(request: Request, call_next):
 from backend.config import settings as _settings
 ALLOWED_ORIGINS = [o.strip() for o in _settings.ALLOWED_ORIGINS.split(",") if o.strip()]
 _RUNTIME_ENV = str(_settings.ENVIRONMENT).strip().lower()
+
+
+def _is_j4d_isolated_rehearsal() -> bool:
+    """Expose the candidate digest only inside the sealed synthetic J4-D lab."""
+    if (
+        _RUNTIME_ENV != "lot07_dev_projection_rehearsal"
+        or os.environ.get("DC_LOT07_DESKTOP_REHEARSAL") != "true"
+        or os.environ.get("DC_LOT07_J4D_ISOLATED_REHEARSAL") != "true"
+        or os.environ.get("DIGITALCROWN_ISOLATED_RUNTIME") != "true"
+        or _IMPORT_BOOT_POLICY != REHEARSAL_MIGRATION_ONLY
+    ):
+        return False
+    try:
+        raw_root = Path(os.environ["DC_LOT07_DEV_V2_ROOT"])
+        runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        root = raw_root.resolve(strict=True)
+        media = Path(os.environ["MEDIA_ROOT"]).resolve(strict=True)
+        database_url = f"sqlite:///{root / 'study.db'}"
+        # The SQLCipher file is intentionally absent during this module import;
+        # this guard authorizes its later creation only at the exact isolated URL.
+        return (
+            raw_root.is_absolute()
+            and root == raw_root
+            and root.parent == runner
+            and root.name.startswith("lot07-dev-v2-")
+            and "rehearsal" in root.name
+            and root.stat().st_mode & 0o077 == 0
+            and app_settings.DATABASE_URL == database_url
+            and media == root / "media"
+        )
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+_CORS_EXPOSE_HEADERS = [
+    "X-Total-Count",
+    "X-Cephalo-Analysis-Id",
+    "X-Cephalo-Revision",
+    "X-Cephalo-Archive-Replayed",
+    "Content-Disposition",
+]
+if _is_j4d_isolated_rehearsal():
+    # Browser-side digest verification is available only in the sealed J4-D lab.
+    _CORS_EXPOSE_HEADERS.append("X-DC-Candidate-SHA256")
+
+
 _DEV_LAN_ORIGIN_REGEX = (
     r"https?://((192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}):5173"
     if _RUNTIME_ENV in {"development", "local", "test"}
@@ -712,7 +758,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "X-Platform-Approval"],
-    expose_headers=["X-Total-Count", "X-Cephalo-Analysis-Id", "X-Cephalo-Revision", "X-Cephalo-Archive-Replayed", "Content-Disposition"],
+    expose_headers=_CORS_EXPOSE_HEADERS,
 )
 from backend.routers import (
     auth, clinics, patients, ia, documents, stats, admin,

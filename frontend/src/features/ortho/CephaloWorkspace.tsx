@@ -30,6 +30,7 @@ import { Step3Clinical } from './components/Step3Clinical';
 import { Step4Documents } from './components/Step4Documents';
 import { ClinicalScientificStudio } from './components/ClinicalScientificStudio';
 import { CephaloDevCandidatePanel } from './components/CephaloDevCandidatePanel';
+import { OfflineQueueCephaloSlot } from '../../components/mobile/OfflineQueueViewer';
 import { LivePreview } from '../admin/DocumentStudio/LivePreview';
 import { StepTab } from './components/StepTab';
 import { SyncBadge } from './components/SyncBadge';
@@ -446,6 +447,7 @@ export const CephaloWorkspace: React.FC<CephaloWorkspaceProps> = ({
 
       <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-auto p-3 scroll-smooth sm:p-6" style={{ background: P.bg }}>
         <div className={`mx-auto w-full min-w-0 ${workspaceWidthClass}`}>
+          <OfflineQueueCephaloSlot />
           {viewMode === 'studio' ? (
             <>
               {(step === 3 || step === 4) && (

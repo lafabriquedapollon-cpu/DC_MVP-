@@ -6,14 +6,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 
 // The review slot belongs to the current route tree, never to persisted state.
-const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void; documentTarget: HTMLDivElement | null; setDocumentTarget: (target: HTMLDivElement | null) => void; clinicalTarget: HTMLDivElement | null; setClinicalTarget: (target: HTMLDivElement | null) => void; dashboardTarget: HTMLDivElement | null; setDashboardTarget: (target: HTMLDivElement | null) => void; briefingTarget: HTMLDivElement | null; setBriefingTarget: (target: HTMLDivElement | null) => void } | null>(null);
+const ReviewQueueContext = createContext<{ target: HTMLDivElement | null; setTarget: (target: HTMLDivElement | null) => void; documentTarget: HTMLDivElement | null; setDocumentTarget: (target: HTMLDivElement | null) => void; clinicalTarget: HTMLDivElement | null; setClinicalTarget: (target: HTMLDivElement | null) => void; dashboardTarget: HTMLDivElement | null; setDashboardTarget: (target: HTMLDivElement | null) => void; briefingTarget: HTMLDivElement | null; setBriefingTarget: (target: HTMLDivElement | null) => void; cephaloTarget: HTMLDivElement | null; setCephaloTarget: (target: HTMLDivElement | null) => void } | null>(null);
 export const OfflineQueueReviewProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const [documentTarget, setDocumentTarget] = useState<HTMLDivElement | null>(null);
   const [clinicalTarget, setClinicalTarget] = useState<HTMLDivElement | null>(null);
   const [dashboardTarget, setDashboardTarget] = useState<HTMLDivElement | null>(null);
   const [briefingTarget, setBriefingTarget] = useState<HTMLDivElement | null>(null);
-  return <ReviewQueueContext.Provider value={{ target, setTarget, documentTarget, setDocumentTarget, clinicalTarget, setClinicalTarget, dashboardTarget, setDashboardTarget, briefingTarget, setBriefingTarget }}>{children}</ReviewQueueContext.Provider>;
+  const [cephaloTarget, setCephaloTarget] = useState<HTMLDivElement | null>(null);
+  return <ReviewQueueContext.Provider value={{ target, setTarget, documentTarget, setDocumentTarget, clinicalTarget, setClinicalTarget, dashboardTarget, setDashboardTarget, briefingTarget, setBriefingTarget, cephaloTarget, setCephaloTarget }}>{children}</ReviewQueueContext.Provider>;
 };
 export const OfflineQueueReviewSlot: React.FC = () => {
   const placement = useContext(ReviewQueueContext);
@@ -29,6 +30,12 @@ export const OfflineQueueDocumentSlot: React.FC = () => {
 export const OfflineQueueClinicalSlot: React.FC = () => {
   const placement = useContext(ReviewQueueContext);
   return <div ref={placement?.setClinicalTarget} data-offline-queue-clinical-slot className="min-w-0 shrink-0 max-h-[35dvh] overflow-y-auto px-3 sm:px-4 lg:px-8 pb-2 empty:hidden" />;
+};
+
+// The cephalometry notice scrolls with its own workspace, never over measurements.
+export const OfflineQueueCephaloSlot: React.FC = () => {
+  const placement = useContext(ReviewQueueContext);
+  return <div ref={placement?.setCephaloTarget} data-offline-queue-cephalo-slot className="min-w-0 mb-3 empty:hidden" />;
 };
 
 // CB04 reserves normal-flow space rather than stacking a viewport-wide banner
@@ -169,6 +176,11 @@ export const OfflineQueueViewer: React.FC = () => {
     : null;
   const patientRoute = /^\/patients\/\d+$/.test(pathname);
   const tab = new URLSearchParams(location.search).get('tab');
+  const cephaloRoute = patientRoute && tab === 'radiology' &&
+    (new URLSearchParams(location.search).get('radioTab') === 'cephalo' || placement?.cephaloTarget?.isConnected);
+  if (cephaloRoute) return placement?.cephaloTarget?.isConnected
+    ? createPortal(<OfflineQueueViewerContent key="cephalo-inline" compactable inline clinical />, placement.cephaloTarget)
+    : null;
   const clinicalRoute = patientRoute && tab === 'clinical';
   const documentRoute = patientRoute && tab === 'admin';
   // Do not briefly fall back to an overlay while the protected clinical shell mounts.
