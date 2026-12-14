@@ -80,7 +80,7 @@ jobs:
           python - <<'PY'
           import ast,subprocess
           from pathlib import Path
-          expected=set([".github/workflows/lot07-j4d-desktop.yml","backend/services/cephalo_dev_desktop_v2.py","frontend/scripts/ci-lot07-j4d-desktop.mjs","frontend/src/features/ortho/CephaloWorkspace.tsx","frontend/src/features/ortho/cephaloRepository.ts","frontend/src/features/ortho/components/CephaloDevCandidatePanel.tsx","scripts/ci_lot07_j4d_desktop.py"])
+          expected=set([".github/workflows/lot07-j4d-desktop.yml","backend/main.py","backend/services/cephalo_dev_desktop_v2.py","frontend/src/components/mobile/OfflineQueueViewer.tsx",".github/workflows/lot07-j4d-r15-windows.yml","scripts/ci_lot07_j4d_windows_installed.py","frontend/scripts/build-guard.mjs","frontend/scripts/ci-lot07-j4d-desktop.mjs","frontend/src/features/ortho/CephaloWorkspace.tsx","frontend/src/features/ortho/cephaloRepository.ts","frontend/src/features/ortho/components/CephaloDevCandidatePanel.tsx","scripts/ci_lot07_j4d_desktop.py"])
           actual=set(subprocess.check_output(["git","diff","--name-only","e4babada7a8b79bdc0924d4ed7511f66c64e761e","HEAD"],text=True).splitlines())
           assert actual==expected,(actual,expected)
           for path in expected:
@@ -115,6 +115,7 @@ jobs:
           export DIGITALCROWN_ENV_FILE="$DC_LOT07_DEV_V2_ROOT/empty.env"
           touch "$DIGITALCROWN_ENV_FILE"
           export ENVIRONMENT=lot07_dev_projection_rehearsal DC_LOT07_DESKTOP_REHEARSAL=true
+          export DC_LOT07_J4D_ISOLATED_REHEARSAL=true
           export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false PYTHONDONTWRITEBYTECODE=1
           export DATABASE_URL="sqlite:///$DC_LOT07_DEV_V2_ROOT/study.db"
           export ALLOWED_ORIGINS=http://127.0.0.1:5173 VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false

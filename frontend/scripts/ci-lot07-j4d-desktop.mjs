@@ -177,7 +177,45 @@ try {
     fs.writeFileSync(path.join(root,'browser-'+c.study+'.pdf'),await pdf.body());
     await panel.scrollIntoViewIfNeeded();
     assert(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+2));
-    await page.screenshot({path:path.join(process.env.DC_EVIDENCE,c.variant+'-desktop.png')});
+    // The R14 DOM/overflow oracle missed dark contrast and fixed-overlay occlusion.
+    const originalTheme=await page.evaluate(()=>document.body.getAttribute('data-theme'));
+    const checkVisual=async(theme,width,height,suffix)=>{
+      await page.setViewportSize({width,height});
+      await page.evaluate(t=>document.body.setAttribute('data-theme',t),theme);
+      const targets=panel.locator('h3, p, dt, dt span, dd, button, a');
+      for(const target of await targets.all()){
+        await target.scrollIntoViewIfNeeded();
+        const result=await target.evaluate(el=>{
+          const rgb=color=>{const m=color.match(/^rgba?\(([^)]+)\)$/);if(!m)return null;const n=m[1].split(',').map(Number);return n.length>=3&&n.every(Number.isFinite)&&(n.length===3||n[3]===1)?n.slice(0,3):null};
+          const lum=c=>c.map(v=>{const x=v/255;return x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4}).reduce((s,x,i)=>s+x*[0.2126,0.7152,0.0722][i],0);
+          const foreground=rgb(getComputedStyle(el).color);
+          let bg=null, current=el;
+          while(current&&!bg){bg=rgb(getComputedStyle(current).backgroundColor);current=current.parentElement}
+          const rect=el.getBoundingClientRect();
+          const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+          const hit=document.elementFromPoint(x,y);
+          const shown=rect.width>0&&rect.height>0&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&!!hit&&(el===hit||el.contains(hit));
+          const contrast=foreground&&bg?(Math.max(lum(foreground),lum(bg))+0.05)/(Math.min(lum(foreground),lum(bg))+0.05):0;
+          return {shown,contrast};
+        });
+        assert(result.shown,'R15_TEXT_OCCLUDED '+suffix);
+        assert(result.contrast>=4.5,'R15_CONTRAST_BELOW_AA '+suffix+' '+result.contrast);
+      }
+      assert(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+2),'R15_PANEL_OVERFLOW');
+      const notice=page.locator('[data-offline-queue-viewer]');
+      if(await notice.count()) assert.equal(await notice.evaluate(e=>!!e.closest('[data-offline-queue-cephalo-slot]')),true,'R15_NOTICE_NOT_INLINE');
+      await panel.scrollIntoViewIfNeeded();
+      await page.screenshot({path:path.join(process.env.DC_EVIDENCE,c.variant+'-'+suffix+'.png')});
+      console.log('J4D_R15_CONTRAST_VISIBILITY_PASS',c.variant,suffix);
+    };
+    try{
+      await checkVisual('light',1440,900,'light-1440x900');
+      await checkVisual('dark',1440,900,'dark-1440x900');
+      await checkVisual('light',720,450,'zoom200-720x450');
+    }finally{
+      await page.setViewportSize({width:1440,height:900});
+      await page.evaluate(t=>t===null?document.body.removeAttribute('data-theme'):document.body.setAttribute('data-theme',t),originalTheme);
+    }
     console.log('J4D_BROWSER_API_UI_PDF_PASS',c.variant);
   }
   await ctx.close();

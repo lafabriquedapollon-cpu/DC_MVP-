@@ -21,6 +21,7 @@ def guard():
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     assert os.environ.get("DC_LOT07_DESKTOP_REHEARSAL") == "true"
+    assert os.environ.get("DC_LOT07_J4D_ISOLATED_REHEARSAL") == "true"
     assert os.environ.get("ENVIRONMENT") == ENV
     root = Path(os.environ["DC_LOT07_DEV_V2_ROOT"])
     assert root.resolve(strict=True) == root and root.parent == Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
