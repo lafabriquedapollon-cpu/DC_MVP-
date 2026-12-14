@@ -21,6 +21,41 @@ HOST_PATTERN = re.compile(r"https://([a-z0-9-]{1,63}\.trycloudflare\.com)(?![a-z
 BRANCH = "qualification/cpv2-02e-iphone-windows-20261214"
 
 
+def callback_diagnostic(line):
+    # Upstream cloudflared 2026.12.0 proxy/proxy.go logs authorization
+    # errors at WARN. Never emit the raw message or any variable fields.
+    low = line.lower()
+    if "http request authorization failed before origin selection" not in low:
+        return None
+    if "authentication state expired" in low:
+        return "STATE_EXPIRED"
+    if "browser state does not match callback state" in low:
+        return "STATE_MISMATCH"
+    if "verify authentication-state cookie" in low:
+        if "request contains 0 authentication-state cookies" in low:
+            return "STATE_COOKIE_MISSING"
+        return "STATE_COOKIE_INVALID"
+    if "validate callback request" in low or "parse callback form" in low or "callback state is not canonical" in low:
+        return "CALLBACK_REQUEST_INVALID"
+    return "AUTHORIZATION_OTHER"
+
+
+def callback_diagnostic_selftest(require):
+    prefix = "HTTP request authorization failed before origin selection "
+    cases = (
+        ("verify authentication-state cookie: request contains 0 authentication-state cookies, expected one", "STATE_COOKIE_MISSING"),
+        ("verify authentication-state cookie: malformed authentication-state cookie", "STATE_COOKIE_INVALID"),
+        ("authentication state expired", "STATE_EXPIRED"),
+        ("browser state does not match callback state", "STATE_MISMATCH"),
+        ("parse callback form: synthetic-private-value", "CALLBACK_REQUEST_INVALID"),
+        ("synthetic-private-value", "AUTHORIZATION_OTHER"),
+    )
+    for message, expected in cases:
+        require(callback_diagnostic(prefix + message) == expected, "POCKET_AUTH_DIAGNOSTIC_SELFTEST_FAILED")
+    require(callback_diagnostic("unrelated synthetic-private-value") is None, "POCKET_AUTH_DIAGNOSTIC_SELFTEST_FAILED")
+    print("POCKET_AUTH_DIAGNOSTIC_SELFTEST_PASS", flush=True)
+
+
 def stop(process):
     if process.poll() is None:
         process.terminate()
@@ -50,6 +85,7 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                                 encoding="utf-8", errors="replace")
         hosts = queue.Queue(maxsize=1)
         diagnostics = set()
+        auth_diagnostics = set()
 
         def read():
             banner = False
@@ -64,6 +100,10 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                     except queue.Full:
                         pass
                 low = line.lower()
+                auth_reason = callback_diagnostic(line)
+                if auth_reason is not None and auth_reason not in auth_diagnostics:
+                    auth_diagnostics.add(auth_reason)
+                    print("POCKET_AUTH_DIAGNOSTIC " + auth_reason, flush=True)
                 for label, words in {"DNS": ("no such host", "lookup", "dns"),
                                      "TIMEOUT": ("timeout", "deadline exceeded"),
                                      "CONNECT": ("connection refused", "connectex", "failed to connect"),
@@ -358,6 +398,7 @@ if __name__ == "__main__":
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("GITHUB_REF_NAME") == BRANCH
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "POCKET_EDGE_PREFLIGHT_CI_ONLY")
+    callback_diagnostic_selftest(require)
     binary = Path(sys.argv[1]).resolve(strict=True)
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
     email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
