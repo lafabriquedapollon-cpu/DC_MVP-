@@ -155,6 +155,14 @@ class Gateway:
                 if body is not None:
                     headers["Content-Type"] = "application/json"
                 auth = self.headers.get_all("Authorization", [])
+                # Protected Pocket calls must carry a bearer before proxying.
+                # Backend Header(...) reports missing headers as 422, so enforce
+                # a deliberate 401 here; the backend still validates identity.
+                protected = self.path.partition("?")[0] in {
+                    "/api/mobile/appointments", "/api/mobile/bridge-destination",
+                    "/api/mobile/resource-bridge-destination"}
+                if protected and not auth:
+                    return self.reply(401)
                 if auth:
                     if (len(auth) != 1 or not self.path.startswith("/api/mobile/")
                             or not re.fullmatch(r"Bearer [A-Za-z0-9_.-]{1,8192}", auth[0])):
@@ -252,8 +260,14 @@ def preflight(upstream, claim, require):
         require(request("PATCH", "/api/mobile/appointments/1/status", cookie=cookie)[0] == 405,
                 "GATEWAY_MUTATION_DENIAL")
         require(request("GET", "/mobile/onboarding", cookie=cookie + "x")[0] == 403, "GATEWAY_COOKIE_DENIAL")
-        require(request("GET", "/api/mobile/appointments?start_date=2026-12-14&end_date=2026-12-14",
-                        cookie=cookie)[0] in (401, 403), "GATEWAY_BACKEND_AUTH_DENIAL")
+        agenda = "/api/mobile/appointments?start_date=2026-12-14&end_date=2026-12-14"
+        status = request("GET", agenda, cookie=cookie)[0]
+        require(status == 401, "GATEWAY_MISSING_BEARER_DENIAL_" + str(status))
+        status = request("GET", agenda, cookie=cookie, bearer="invalid.synthetic.token")[0]
+        require(status == 401, "GATEWAY_BACKEND_INVALID_BEARER_DENIAL_" + str(status))
+        for destination in ("/api/mobile/bridge-destination", "/api/mobile/resource-bridge-destination"):
+            require(request("POST", destination, {}, cookie=cookie)[0] == 401,
+                    "GATEWAY_DESTINATION_MISSING_BEARER_DENIAL")
         code, _, html = request("GET", "/mobile/onboarding", cookie=cookie, origin=None)
         require(code == 200 and b'id="root"' in html, "GATEWAY_REAL_FRONTEND")
         require(request("POST", "/api/mobile/claim-token", {"token": claim["token"]}, cookie=cookie)[0] == 400,
@@ -264,6 +278,8 @@ def preflight(upstream, claim, require):
         require(all(isinstance(paired.get(k), str) and paired[k] for k in
                     ("access_token", "refresh_token", "device_id", "server_public_key_hex",
                      "encrypted_master_key_hex")), "GATEWAY_NATIVE_CLAIM_CONTRACT")
+        status, _, agenda_body = request("GET", agenda, cookie=cookie, bearer=paired["access_token"])
+        require(status == 200 and bool(agenda_body), "GATEWAY_NATIVE_AGENDA_AUTH_" + str(status))
         require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
                 "GATEWAY_NATIVE_PIN_REPLAY")
         state.deadline = 0
