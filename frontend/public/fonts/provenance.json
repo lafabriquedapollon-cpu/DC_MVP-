@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "source": "https://github.com/google/fonts",
+  "commit": "4662aa00aa3cbe69de11428b65ead922c2ab9683",
+  "license": "OFL-1.1",
+  "faces": [
+    {
+      "source": "ofl/inter/Inter[opsz,wght].ttf",
+      "file": "inter.ttf",
+      "family": "Inter",
+      "style": "normal",
+      "weight": "100 900",
+      "gitBlob": "047c92f6e2212473dc436020afed689527076d44",
+      "bytes": 876576,
+      "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+    },
+    {
+      "source": "ofl/inter/Inter-Italic[opsz,wght].ttf",
+      "file": "inter-italic.ttf",
+      "family": "Inter",
+      "style": "italic",
+      "weight": "100 900",
+      "gitBlob": "c177578428248f08eedcc60e292acc6f414c2167",
+      "bytes": 906596,
+      "sha256": "acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6"
+    },
+    {
+      "source": "ofl/outfit/Outfit[wght].ttf",
+      "file": "outfit.ttf",
+      "family": "Outfit",
+      "style": "normal",
+      "weight": "100 900",
+      "gitBlob": "466d6245f9582df39bf73da91a8b3c938fd061cd",
+      "bytes": 110884,
+      "sha256": "fc7287273e66929776e2ba54f144fe699080bec29f61bf649d70d871468aeade"
+    },
+    {
+      "source": "ofl/playfairdisplay/PlayfairDisplay[wght].ttf",
+      "file": "playfair.ttf",
+      "family": "Playfair Display",
+      "style": "normal",
+      "weight": "400 900",
+      "gitBlob": "7a09eb71f10622fd083134ac9ed46f59b21bee18",
+      "bytes": 300724,
+      "sha256": "c40f2293766a503bc70cce9e512ef844a4ccb7cbcde792fe2ea31d191917d8d6"
+    },
+    {
+      "source": "ofl/playfairdisplay/PlayfairDisplay-Italic[wght].ttf",
+      "file": "playfair-italic.ttf",
+      "family": "Playfair Display",
+      "style": "italic",
+      "weight": "400 900",
+      "gitBlob": "94fae1f2853dd325b1a3602370780d154ffc8c89",
+      "bytes": 278688,
+      "sha256": "a5e26dc5e2e77fb2803a0bf02fd4f81ee136ec8dea863ccdb0c59a263b21378b"
+    },
+    {
+      "source": "ofl/jetbrainsmono/JetBrainsMono[wght].ttf",
+      "file": "jetbrains-mono.ttf",
+      "family": "JetBrains Mono",
+      "style": "normal",
+      "weight": "100 800",
+      "gitBlob": "aa310be8b717fe3774f9444dd89d5f4101cc6d10",
+      "bytes": 187208,
+      "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+    },
+    {
+      "source": "ofl/jetbrainsmono/JetBrainsMono-Italic[wght].ttf",
+      "file": "jetbrains-mono-italic.ttf",
+      "family": "JetBrains Mono",
+      "style": "italic",
+      "weight": "100 800",
+      "gitBlob": "5210f7350c95eef62d53de85b5953f4d5ff022ec",
+      "bytes": 191556,
+      "sha256": "85ae2a5cd3f56baf1ce1c21a851322c58e3d8fbe8e8ad4a4d090a820dd7fe558"
+    },
+    {
+      "source": "ofl/lora/Lora[wght].ttf",
+      "file": "lora.ttf",
+      "family": "Lora",
+      "style": "normal",
+      "weight": "400 700",
+      "gitBlob": "ee1914c3746140523de2940d267ec2215bd85d5b",
+      "bytes": 212196,
+      "sha256": "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7"
+    },
+    {
+      "source": "ofl/lora/Lora-Italic[wght].ttf",
+      "file": "lora-italic.ttf",
+      "family": "Lora",
+      "style": "italic",
+      "weight": "400 700",
+      "gitBlob": "e973ccf7e5c69a831090c729a0dc2c592f42f4cc",
+      "bytes": 221232,
+      "sha256": "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3"
+    },
+    {
+      "source": "ofl/amiri/Amiri-Regular.ttf",
+      "file": "amiri.ttf",
+      "family": "Amiri",
+      "style": "normal",
+      "weight": "400",
+      "gitBlob": "14dfa0d6c80db50460d23daa306a7ac92e74676f",
+      "bytes": 431116,
+      "sha256": "ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7"
+    },
+    {
+      "source": "ofl/amiri/Amiri-Bold.ttf",
+      "file": "amiri-bold.ttf",
+      "family": "Amiri",
+      "style": "normal",
+      "weight": "700",
+      "gitBlob": "017afa9adb8ce417b08796d22d9204569ad211c7",
+      "bytes": 413480,
+      "sha256": "cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827"
+    },
+    {
+      "source": "ofl/amiri/Amiri-Italic.ttf",
+      "file": "amiri-italic.ttf",
+      "family": "Amiri",
+      "style": "italic",
+      "weight": "400",
+      "gitBlob": "df72bf385ad8229c4e5c9103603d148358e76f32",
+      "bytes": 428532,
+      "sha256": "770e4da44d0459c0ddd6484483d475b95f2d088dd27ce472427624081eb68c70"
+    },
+    {
+      "source": "ofl/amiri/Amiri-BoldItalic.ttf",
+      "file": "amiri-bold-italic.ttf",
+      "family": "Amiri",
+      "style": "italic",
+      "weight": "700",
+      "gitBlob": "9ddad061cf954ec089fe45f386c772fc16c297dc",
+      "bytes": 409692,
+      "sha256": "241300e2dcb2c541ac3617872960d99683d261e4f526dc4691d0727e7bef130b"
+    }
+  ],
+  "notices": [
+    {
+      "source": "ofl/inter/OFL.txt",
+      "file": "inter-OFL.txt",
+      "gitBlob": "21f6aff961064c2e429f570995e446bcdd555422",
+      "bytes": 4377
+    },
+    {
+      "source": "ofl/outfit/OFL.txt",
+      "file": "outfit-OFL.txt",
+      "gitBlob": "723cd447edee83ed3bb07c3343f478d352aa7440",
+      "bytes": 4389
+    },
+    {
+      "source": "ofl/playfairdisplay/OFL.txt",
+      "file": "playfairdisplay-OFL.txt",
+      "gitBlob": "13153890847ba9bde8a852596d1515261156e474",
+      "bytes": 4449
+    },
+    {
+      "source": "ofl/jetbrainsmono/OFL.txt",
+      "file": "jetbrainsmono-OFL.txt",
+      "gitBlob": "821a3dac22aff15a1f1c9689a1d79c45bb58ca39",
+      "bytes": 4399
+    },
+    {
+      "source": "ofl/lora/OFL.txt",
+      "file": "lora-OFL.txt",
+      "gitBlob": "d0ce7fe062e60eaa92c4af3ee1bebe81c5141b4e",
+      "bytes": 4423
+    },
+    {
+      "source": "ofl/amiri/OFL.txt",
+      "file": "amiri-OFL.txt",
+      "gitBlob": "a6051797e5f1910347b586dc06d4c1130f00da28",
+      "bytes": 4389
+    }
+  ]
+}

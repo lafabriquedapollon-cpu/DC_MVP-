@@ -107,7 +107,8 @@ async function main() {
   execSync('tsc -b', { stdio: 'inherit', cwd: ROOT });
   // Real release uses runtime origin rather than a baked-in development API.
   const buildEnv = MODE === 'real' ? { ...process.env, VITE_API_URL: '' } : process.env;
-  execSync(`vite build --outDir ${outDir}`, { stdio: 'inherit', cwd: ROOT, env: buildEnv });
+  const viteModeArgs = MODE === 'rehearsal' ? '--mode rehearsal ' : '';
+  execSync(`vite build ${viteModeArgs}--outDir ${outDir}`, { stdio: 'inherit', cwd: ROOT, env: buildEnv });
 
   writeManifest(outDir, MODE);
 }

@@ -30,6 +30,31 @@ export const cephaloRepository = {
     return res.data;
   },
 
+  /** Synthetic DEV V2 only; no clinical GET or archive fallback. */
+  async getDevCandidate(analysisId: number, patientId: number, revision: number, signal: AbortSignal) {
+    if (![analysisId, patientId, revision].every(n => Number.isSafeInteger(n) && n > 0)) {
+      throw new Error("Identité ou révision source non vérifiée");
+    }
+    const res = await api.get('/ia/analyses/' + analysisId + '/dev-candidate-v2', {
+      params: { expected_patient: patientId, expected_revision: revision }, signal,
+    });
+    return res.data as unknown;
+  },
+
+  async getDevCandidatePDF(analysisId: number, patientId: number, revision: number,
+      variant: string, digest: string, signal: AbortSignal): Promise<Blob> {
+    const res = await api.get('/ia/analyses/' + analysisId + '/dev-candidate-v2/pdf', {
+      params: { expected_patient: patientId, expected_revision: revision,
+        expected_variant: variant, expected_digest: digest },
+      responseType: 'blob', signal,
+    });
+    if (res.headers['x-dc-candidate-sha256'] !== digest
+        || !(res.data instanceof Blob) || res.data.type !== 'application/pdf') {
+      throw new Error("Aperçu V2 non concordant");
+    }
+    return res.data;
+  },
+
   /**
    * Upload une radiographie et lance l'analyse géométrique automatique.
    */
