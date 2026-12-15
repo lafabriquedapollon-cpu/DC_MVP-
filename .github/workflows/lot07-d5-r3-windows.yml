@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/lot07-d5-r3-windows.yml'
       - 'lab/lot07_d5_windows_r3.py'
+      - 'lab/lot07_d5_stage_locked_native.py'
       - 'lab/lot07_d5_lease_http.py'
       - 'lab/lot07_d5_authority_browser.py'
       - 'lab/lot07_d5_native_*.py'
@@ -134,7 +135,7 @@ jobs:
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_desktop_proven_versions.py')
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
             # Reconstruct the sidecar using the existing exact native hash lock.
-            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_stage_native_bundle.py')
+            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_stage_locked_native.py')
             if ($LASTEXITCODE -ne 0) { throw 'NATIVE_BUNDLE_CLOSURE_FAILED' }
             # Browser-driver dependencies are LAB-only, not a certified installed runtime graph.
             & $py -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple 'playwright==1.51.0'
