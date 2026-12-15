@@ -1,0 +1,60 @@
+name: LOT07 J6 backup exact source delta
+on:
+  push:
+    branches: [qualification/lot07-j6-backup-20261215]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%P HEAD)" = "4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed"
+          test "$(git diff --name-only 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed HEAD)" = ".github/workflows/lot07-j6-backup.yml"
+          python3 - <<'PY'
+          import subprocess as sp, pathlib, json, zipfile, hashlib, re
+          def git(*args): return sp.check_output(['git',*args])
+          base='991b6c1fed011f2f910798723c4b4e9c7c3fd314'
+          head='4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed'
+          tree='e1c3bbe930f847808a00980c99cc7de53aeffa93'
+          expected=[".github/workflows/dc-mvp-desktop-integration.yml",".github/workflows/lot06-b06-boundary.yml",".github/workflows/lot07-d1-d3-fue0.yml",".github/workflows/lot07-j1-nvda.yml",".github/workflows/lot07-j2-d4-convergence.yml",".github/workflows/lot07-j4c-dev-projection.yml",".github/workflows/lot07-j4d-desktop.yml",".github/workflows/lot07-j4d-r15-windows.yml",".github/workflows/lot07-j5-cross-02.yml",".github/workflows/lot07-j5-cross-theme.yml",".github/workflows/lot07-j5-preview-render.yml","backend/main.py","backend/routers/r5_preferences.py","backend/services/cephalo_candidate_provenance_v2.py","backend/services/cephalo_dev_desktop_v2.py","backend/services/cephalo_dev_projection_v2.py","backend/services/cephalo_steiner_geometry_v2.py","backend/services/cephalo_tweed_triplet_v2.py","docs/lot07/LOT07-D4-PARITY-02.md","docs/lot07/LOT07-D4-PARITY-03.md","docs/lot07/LOT07-D4-PROVENANCE-02.md","docs/lot07/LOT07-D4-SCIENCE-02.md","docs/lot07/LOT07-D4-SOURCE-02.md","docs/lot07/LOT07-D4-STEINER-01.md","docs/lot07/LOT07-D4-TWEED-01.md","docs/lot07/LOT07-D4-WRITE-02.md","docs/lot07/LOT07-D4-WRITE-03.md","frontend/public/fonts/amiri-OFL.txt","frontend/public/fonts/inter-OFL.txt","frontend/public/fonts/jetbrainsmono-OFL.txt","frontend/public/fonts/lora-OFL.txt","frontend/public/fonts/outfit-OFL.txt","frontend/public/fonts/playfairdisplay-OFL.txt","frontend/public/fonts/provenance.json","frontend/scripts/build-guard.mjs","frontend/scripts/ci-lot07-j4d-desktop.mjs","frontend/scripts/verify-ui-fonts.mjs","frontend/src/assets/fonts/amiri-bold-italic.ttf","frontend/src/assets/fonts/amiri-bold.ttf","frontend/src/assets/fonts/amiri-italic.ttf","frontend/src/assets/fonts/amiri.ttf","frontend/src/assets/fonts/inter-italic.ttf","frontend/src/assets/fonts/inter.ttf","frontend/src/assets/fonts/jetbrains-mono-italic.ttf","frontend/src/assets/fonts/jetbrains-mono.ttf","frontend/src/assets/fonts/lora-italic.ttf","frontend/src/assets/fonts/lora.ttf","frontend/src/assets/fonts/outfit.ttf","frontend/src/assets/fonts/playfair-italic.ttf","frontend/src/assets/fonts/playfair.ttf","frontend/src/components/mobile/OfflineQueueViewer.tsx","frontend/src/features/desktop-experience/R5SignaturePreferencesPanel.tsx","frontend/src/features/desktop-experience/SignatureIconicCabinetPreview.css","frontend/src/features/multiview/CabinetMultiViewLab.css","frontend/src/features/multiview/CabinetMultiViewLab.tsx","frontend/src/features/multiview/R3SplitWorkspace.tsx","frontend/src/features/multiview/R5MultiViewPreferencesPanel.tsx","frontend/src/features/multiview/R5PreferencesPolicy.ts","frontend/src/features/multiview/R5PreferencesService.ts","frontend/src/features/multiview/studioGeometry.ts","frontend/src/features/multiview/studioLayouts.ts","frontend/src/features/ortho/CephaloWorkspace.tsx","frontend/src/features/ortho/cephaloRepository.ts","frontend/src/features/ortho/components/CephaloDevCandidatePanel.tsx","frontend/src/features/ortho/steinerGeometryG2.ts","frontend/src/features/ortho/tweedTripletG2.ts","frontend/src/index.css","frontend/src/services/runtimeTheme.ts","frontend/tests/lot07/browser.config.ts","frontend/tests/lot07/browser.mjs","frontend/tests/lot07/browser.tsx","frontend/tests/lot07/d3-contract.test.ts","frontend/tests/lot07/fonts-offline.mjs","frontend/tests/lot07/fue0.test.ts","frontend/tests/lot07/index.html","frontend/tests/lot07/j3a.test.ts","frontend/tests/lot07/j4a.test.ts","frontend/tests/lot07/j4b-r5.test.ts","frontend/tests/lot07/j4c-race.py","frontend/tests/lot07/j4c-restart.config.ts","frontend/tests/lot07/j4c-restart.html","frontend/tests/lot07/j4c-restart.mjs","frontend/tests/lot07/j4c-restart.py","frontend/tests/lot07/j4c-restart.tsx","frontend/tests/lot07/native-a11y.html","frontend/tests/lot07/native-a11y.mjs","frontend/tests/lot07/native-a11y.tsx","frontend/tests/lot07/native-zoom.mjs","frontend/tests/lot07/steinerGeometryG2.test.ts","frontend/tests/lot07/tsconfig.j3.json","frontend/tests/lot07/tweedTripletG2.test.ts","frontend/tests/lot07/visual.config.ts","frontend/tests/lot07/visual.html","frontend/tests/lot07/visual.mjs","frontend/tests/lot07/visual.tsx","frontend/tests/lot07/vitest.config.ts","frontend/vite.config.ts","lab/cephalo_parity_provenance_pdf_lab.py","lab/cephalo_parity_v2_lab.py","lab/cephalo_provenance_v2_lab.py","lab/cephalo_source_v2_lab.py","lab/cephalo_write_v2_lab.py","lab/lot07_d4_parity_provenance_test.py","lab/lot07_d4_parity_test.py","lab/lot07_d4_provenance_test.py","lab/lot07_d4_science_pilot.py","lab/lot07_d4_source_test.py","lab/lot07_d4_steiner_goldset.json","lab/lot07_d4_steiner_test.py","lab/lot07_d4_tweed_goldset.json","lab/lot07_d4_tweed_test.py","lab/lot07_d4_write_process_test.py","lab/lot07_d4_write_test.py","scripts/ci_lot07_j3_convergence.py","scripts/ci_lot07_j4c_dev_projection.py","scripts/ci_lot07_j4d_backend_harness.py","scripts/ci_lot07_j4d_desktop.py","scripts/ci_lot07_j4d_desktop_assets.py","scripts/ci_lot07_j4d_stage_native_bundle.py","scripts/ci_lot07_j4d_windows_installed.py"]
+          assert git('rev-parse',head+'^{tree}').decode().strip()==tree
+          assert git('rev-parse',base+'^{tree}').decode().strip()=='c1b36da1209212d3ac21feeb409315a3303333ed'
+          actual=sorted(git('diff','--name-only','-z',base,head).decode().rstrip('\0').split('\0'))
+          assert actual==expected
+          records=[]
+          for line in git('ls-tree','-rz',head).split(b'\0'):
+           if not line: continue
+           meta,p=line.split(b'\t',1); mode,kind,oid=meta.decode().split()
+           assert kind=='blob'
+           records.append(dict(path=p.decode(),mode=mode,oid=oid))
+          index={r['path']:r for r in records}
+          out=pathlib.Path('export'); out.mkdir()
+          manifest=[]
+          with zipfile.ZipFile(out/'source-delta.zip','w',zipfile.ZIP_DEFLATED) as z:
+           for p in expected:
+            b=git('show',head+':'+p)
+            assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==index[p]['oid']
+            if p.endswith(('.py','.ts','.tsx','.mjs','.json','.yml','.md','.txt','.css','.html')):
+             assert not re.search(rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{70,}|AKIA[A-Z0-9]{16}',b)
+            z.writestr('delta/'+p,b)
+            manifest.append({**index[p],'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+           z.writestr('delta-manifest.json',json.dumps(dict(base=base,head=head,tree=tree,files=manifest),sort_keys=True,indent=2))
+           z.writestr('main-tree.json',json.dumps(records,sort_keys=True))
+          with zipfile.ZipFile(out/'source-delta.zip') as z: assert z.testzip() is None
+          print('J6_BACKUP_EXPORT_PASS',len(expected),len(records),tree,hashlib.sha256((out/'source-delta.zip').read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lot07-j6-exact-source-delta
+          path: export/source-delta.zip
+          if-no-files-found: error
+          retention-days: 7
