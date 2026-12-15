@@ -49,6 +49,7 @@ jobs:
         timeout-minutes: 9
         env:
           DC_POCKET_STATUS_TOKEN: ${{ github.token }}
+          DC_POCKET_IPHONE_IPV4: ${{ secrets.DC_POCKET_IPHONE_IPV4 }}
           DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -56,6 +57,10 @@ jobs:
           $client = $env:DC_POCKET_OIDC_CLIENT_ID
           if ($client -notmatch '^[A-Za-z0-9_-]{10,128}$') { throw 'POCKET_TAILNET_CLIENT_ID_INVALID' }
           $aud = 'api.tailscale.com/' + $client
+          $phone = $env:DC_POCKET_IPHONE_IPV4
+          if ($phone -notmatch '^100\.(?:6[4-9]|[789][0-9]|1[01][0-9]|12[0-7])\.(?:[0-9]{1,3})\.(?:[0-9]{1,3})$') { throw 'POCKET_TAILNET_IPHONE_IP_NOT_CONFIGURED' }
+          $phoneAddress = [System.Net.IPAddress]::Parse($phone)
+          if ($phoneAddress.ToString() -cne $phone) { throw 'POCKET_TAILNET_IPHONE_IP_INVALID' }
           $node = 'dc-pocket-qa-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
           try {
             $PSNativeCommandUseErrorActionPreference = $false
@@ -71,10 +76,7 @@ jobs:
             $ip = @($status.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' })[0]
             $dns = ([string]$status.Self.DNSName).TrimEnd('.')
             if ($dns -notmatch '^dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net$') { throw 'POCKET_TAILNET_DNS_NAME_REFUSED' }
-            $phones = @($status.Peer.PSObject.Properties.Value | Where-Object { $_.OS -eq 'iOS' -and $_.Online -and $_.HostName -eq 'iphone-14-pro-max' })
-            if ($phones.Count -ne 1) { throw 'POCKET_TAILNET_IPHONE_PEER_NOT_UNIQUE' }
-            $phone = @($phones[0].TailscaleIPs | Where-Object { $_ -match '^100\.' })
-            if ($phone.Count -ne 1) { throw 'POCKET_TAILNET_IPHONE_IPV4_MISSING' }
+            if ($phone -eq $ip) { throw 'POCKET_TAILNET_IPHONE_IP_INVALID' }
             $root = Join-Path $env:RUNNER_TEMP ('pocket-tls-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $root | Out-Null
             $rule = 'PocketQA-' + [guid]::NewGuid().ToString('N')
@@ -84,8 +86,8 @@ jobs:
               $env:DC_TLS_ROOT = $root
               $env:DC_TLS_IP = $ip
               $env:DC_TLS_DNS = $dns
-              $env:DC_TLS_PHONE = $phone[0]
-              $null = New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8005 -LocalAddress $ip -RemoteAddress $phone[0] -Profile Any
+              $env:DC_TLS_PHONE = $phone
+              $null = New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8005 -LocalAddress $ip -RemoteAddress $phone -Profile Any
               @'
           import http.server, ssl, socket, os, json, urllib.request, re, threading, time, ipaddress
           from pathlib import Path
@@ -121,7 +123,17 @@ jobs:
               def get_request(self):
                   conn, addr = super().get_request()
                   conn.settimeout(5)
+                  if addr[0] not in (ip, phone):
+                      conn.close()
+                      raise OSError('peer denied')
                   return conn,addr
+              def process_request_thread(self, request, client_address):
+                  try:
+                      request = ctx.wrap_socket(request,server_side=True)
+                  except (OSError,ssl.SSLError):
+                      request.close()
+                      return
+                  super().process_request_thread(request,client_address)
               def handle_error(self,*args): pass
           def post(state,target,description):
               req = urllib.request.Request("https://api.github.com/repos/lafabriquedapollon-cpu/DC_MVP-/statuses/"+sha,
@@ -137,7 +149,6 @@ jobs:
           ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
           ctx.minimum_version = ssl.TLSVersion.TLSv1_2
           ctx.load_cert_chain(root/"cert.pem",root/"key.pem")
-          server.socket = ctx.wrap_socket(server.socket,server_side=True)
           t = threading.Thread(target=server.serve_forever,daemon=True)
           t.start()
           published = False
