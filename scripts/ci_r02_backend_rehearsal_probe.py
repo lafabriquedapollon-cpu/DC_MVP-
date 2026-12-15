@@ -159,6 +159,44 @@ def pocket_pairing_check(port, consumer=None, password=None, issue_only=False, e
                     "password": password if password is not None else os.environ["DC_SYNTH_PASSWORD"]}, form=True)
     owner = login["access_token"]
     me = call("/api/auth/me", bearer=owner)
+    topology = None
+    if expected_origin is not None:
+        require(issue_only and os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215",
+                "POCKET_NATIVE_ORIGIN_CI_ONLY")
+
+        def report_origin(label, value):
+            # Fixed categories only: never print a host, QR, token or response body.
+            try:
+                actual = urllib.parse.urlsplit(value) if isinstance(value, str) else None
+                expected = urllib.parse.urlsplit(expected_origin)
+                fields = (
+                    ("PRESENT", actual is not None and bool(value)),
+                    ("SCHEME", actual is not None and actual.scheme == expected.scheme),
+                    ("HOST", actual is not None and actual.hostname == expected.hostname),
+                    ("PORT", actual is not None and actual.port == expected.port),
+                    ("SHAPE", actual is not None and not (actual.username or actual.password
+                                                         or actual.path or actual.query or actual.fragment)),
+                    ("EXACT", value == expected_origin),
+                )
+            except ValueError:
+                print("POCKET_NATIVE_" + label + "_MALFORMED", flush=True)
+                return
+            print("POCKET_NATIVE_" + label + " " + " ".join(
+                name + "=" + ("MATCH" if ok else "MISMATCH") for name, ok in fields), flush=True)
+
+        # Existing product endpoint: observes the installed server, not the parent env.
+        topology = call("/api/health/topology", bearer=owner)
+        report_origin("TOPOLOGY", topology.get("connectionUrl"))
+        print("POCKET_NATIVE_TOPOLOGY_FLAGS " + " ".join(
+            name + "=" + ("MATCH" if topology.get(field) == expected else "MISMATCH")
+            for name, field, expected in (
+                ("ENV", "environment", "e2e_install_rehearsal"),
+                ("SCHEME", "scheme", "https"),
+                ("PORT", "port", 8005),
+                ("TLS", "tlsEnabled", True),
+                ("TLS_READY", "tlsReady", True),
+                ("LAN", "lanExposed", True),
+            )), flush=True)
     options = call("/api/mobile/bridge-options", bearer=owner)
     require(any(x["id"] == me["id"] and
                 any(d["id"] == "agenda" for d in x["destinations"])
@@ -171,7 +209,13 @@ def pocket_pairing_check(port, consumer=None, password=None, issue_only=False, e
     require(issued["expires_in"] == 300, "POCKET_ISSUE_TTL")
     require(issued["target_user_id"] == me["id"], "POCKET_ISSUE_TARGET")
     require(issued["contains_patient_data"] is False, "POCKET_ISSUE_PRIVACY")
+    if expected_origin is not None:
+        report_origin("ISSUED", issued.get("lan_url"))
     require(issued["lan_url"] == (expected_origin or origin), "POCKET_ISSUE_ORIGIN")
+    if expected_origin is not None:
+        require(topology.get("connectionUrl") == expected_origin
+                and topology.get("tlsEnabled") is True and topology.get("tlsReady") is True,
+                "POCKET_NATIVE_TOPOLOGY_ORIGIN_CONTRACT")
     require(qr.startswith("data:image/png;base64,") and
             base64.b64decode(qr.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n"),
             "POCKET_QR_PNG_INVALID")
