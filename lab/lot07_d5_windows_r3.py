@@ -1,0 +1,70 @@
+"""Run existing R6 authority harness using qualified Windows source dependencies.
+Only synthetic disposable hosted runner; no installation, release or physical test."""
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import secrets
+import subprocess
+
+def main():
+    repo=Path(__file__).resolve().parents[1]
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    lab=Path(sys.prefix).resolve(strict=True)
+    head=os.environ["GITHUB_SHA"]
+    assert os.name=="nt" and os.environ["GITHUB_ACTIONS"]=="true" and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+    assert os.environ["GITHUB_REPOSITORY"]=="lafabriquedapollon-cpu/DC_MVP-" and os.environ["GITHUB_REF_NAME"]=="qualification/lot07-d5-r1-20261215"
+    assert lab.parent==runner and lab.name.startswith("dc-full-deps-")
+    assert subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()==head
+    assert not any((repo/x).exists() for x in (".env",".env.local","backend/.env","backend/.env.local"))
+    evidence=runner/"d5-r3-evidence";evidence.mkdir()
+    sys.path.insert(0,str(repo))
+    sys.path.insert(0,str(repo/"scripts"))
+    from ci_r02_relocated_native_probe import verify
+    native=lab/"native-bundle";verify(native)
+    dll=native/"bin"
+    # Keep only runtime necessities; no CI credentials or private config.
+    keep={"SYSTEMROOT","WINDIR","COMSPEC","PATHEXT","SYSTEMDRIVE","PROCESSOR_ARCHITECTURE",
+          "NUMBER_OF_PROCESSORS","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC","PLAYWRIGHT_BROWSERS_PATH"}
+    env={k:v for k,v in os.environ.items() if k.upper() in keep}
+    with tempfile.TemporaryDirectory(prefix="dc-r6auth.",dir=runner) as tmp:
+        root=Path(tmp)
+        for d in ("media","home","config","appdata","localappdata","temp"):(root/d).mkdir()
+        empty=root/"empty.env";empty.touch()
+        env.update(GITHUB_ACTIONS="true",GITHUB_SHA=head,RUNNER_TEMP=str(runner),DC_LAB_ROOT=str(root),
+                   DC_EVIDENCE=str(evidence),DC_D5_ALT03="1",DC_D5_R3="1",
+                   ENVIRONMENT="test",SUPERADMIN_EMAIL="ci-platform-admin@example.invalid",
+                   ALLOWED_ORIGINS="http://127.0.0.1:5173",DATABASE_URL="sqlite:///"+str(root/"r6-fresh.db"),
+                   DIGITALCROWN_ISOLATED_RUNTIME="true",TELEMETRY_ENABLED="false",
+                   HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_DATASETS_OFFLINE="1",
+                   DIGITALCROWN_ENV_FILE=str(empty),MEDIA_ROOT=str(root/"media"),
+                   HOME=str(root/"home"),USERPROFILE=str(root/"home"),APPDATA=str(root/"appdata"),
+                   LOCALAPPDATA=str(root/"localappdata"),TEMP=str(root/"temp"),TMP=str(root/"temp"),
+                   DIGITALCROWN_USER_DATA_DIR=str(root/"home"),DIGITALCROWN_CONFIG_DIR=str(root/"config"),
+                   DIGITALCROWN_LOG_DIR=str(root/"home"),DIGITALCROWN_RUNTIME_DIR=str(root/"temp"),
+                   GOOGLE_CLIENT_ID="",GOOGLE_CLIENT_SECRET="",SMTP_HOST="",PATIENT_COMPANION_RELAY_URL="",
+                   PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET="",PATH=os.pathsep.join([str(dll),str(Path(os.environ["SystemRoot"])/"System32"),os.environ["SystemRoot"]]),
+                   MAGIC=str(native/"share"/"misc"/"magic.mgc"),WEASYPRINT_DLL_DIRECTORIES=str(dll))
+        for key in ("SECRET_KEY","CABINET_MASTER_KEY_HEX","SQLCIPHER_KEY_HEX","MOBILE_PAIRING_KEY_HEX"):env[key]=secrets.token_hex(32)
+        os.environ.clear();os.environ.update(env)
+        with os.add_dll_directory(str(dll)):
+            from backend.core.runtime_safety import database_target_fingerprint
+            os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=database_target_fingerprint(env["DATABASE_URL"])
+            # Python audit guard; browser separately uses private Playwright pipe
+            # and deny-by-default proxy. Not OS-wide egress isolation.
+            def guard(event,args):
+                if event in ("socket.connect","socket.bind"):
+                    address=args[1]
+                    if not isinstance(address,tuple) or address[0] not in ("127.0.0.1","::1"):
+                        raise RuntimeError("D5_R3_NONLOOPBACK_DENIED")
+            sys.addaudithook(guard)
+            from backend.scripts.ci_v15_lot04_latin_fonts import provision
+            provision()
+            try:runpy.run_path(str(repo/"lab"/"lot07_d5_authority_browser.py"),run_name="__main__")
+            except SystemExit as e:
+                if e.code!=0:raise
+    assert not root.exists()
+    print("D5_R3_SYNTHETIC_DATA_CLEANUP_PASS",flush=True)
+
+if __name__=="__main__":main()

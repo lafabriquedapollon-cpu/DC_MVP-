@@ -49,8 +49,9 @@ class TargetGate:
     A trusted native caller would supply fresh bound observations and authority.
     Never persist handles, coordinates or payload. Never auto-reopen."""
     def __init__(self, owner_pid, practitioner_hwnd, recipient_hwnd,
-                 clear, show, clock=time.monotonic):
+                 clear, show, clock=time.monotonic, *, practitioner_pid=None):
         self.pid = owner_pid
+        self.practitioner_pid = owner_pid if practitioner_pid is None else practitioner_pid
         self.parent = practitioner_hwnd
         self.child = recipient_hwnd
         self.clear = clear
@@ -79,7 +80,7 @@ class TargetGate:
         p, c = obs.practitioner, obs.recipient
         if (not self.parent or not self.child or self.parent == self.child
                 or p.hwnd != self.parent or c.hwnd != self.child
-                or p.pid != self.pid or c.pid != self.pid
+                or p.pid != self.practitioner_pid or c.pid != self.pid
                 or p.monitor == c.monitor or min(p.dpi, c.dpi) <= 0):
             raise ValueError("WINDOW_IDENTITY")
         monitors = {m.handle: m for m in ms}
@@ -224,10 +225,13 @@ class NativeWindows:
     def state(self, hwnd):
         if hwnd not in self.handles:
             raise ValueError("NOT_OWNED")
+        return self._read_state(hwnd, self.pid)
+
+    def _read_state(self, hwnd, expected_pid):
         pid = self.wt.DWORD()
         rect = self.wt.RECT()
         if (not self.u.GetWindowThreadProcessId(hwnd, self.ct.byref(pid))
-                or pid.value != self.pid
+                or pid.value != expected_pid
                 or not self.u.GetWindowRect(hwnd, self.ct.byref(rect))):
             raise RuntimeError("NATIVE_WINDOW_LOST")
         monitor = self.u.MonitorFromWindow(hwnd, 0)  # no nearest-monitor fallback
@@ -271,3 +275,41 @@ class NativeWindows:
             self.handles.discard(hwnd)
         if failures:
             raise RuntimeError("NATIVE_WINDOW_CLEANUP_FAILED")
+
+class PractitionerAnchor:
+    """Read-only, lifetime-pinned external HWND. Never mutates browser windows.
+    The supervisor must independently establish browser ownership; this class
+    checks the actual OS process/window identity and same Windows session."""
+    def __init__(self, native, hwnd, pid):
+        if type(hwnd) is not int or type(pid) is not int or min(hwnd,pid)<=0:
+            raise ValueError("PRACTITIONER_ID")
+        self.n,self.hwnd,self.pid=native,hwnd,pid
+        n=native; ct,wt=n.ct,n.wt
+        n._sig(n.k,"OpenProcess",[wt.DWORD,wt.BOOL,wt.DWORD],wt.HANDLE)
+        n._sig(n.k,"CloseHandle",[wt.HANDLE],wt.BOOL)
+        n._sig(n.k,"WaitForSingleObject",[wt.HANDLE,wt.DWORD],wt.DWORD)
+        n._sig(n.k,"ProcessIdToSessionId",[wt.DWORD,ct.POINTER(wt.DWORD)],wt.BOOL)
+        n._sig(n.u,"GetAncestor",[wt.HWND,wt.UINT],wt.HWND)
+        self.handle=n.k.OpenProcess(0x00101000,False,pid) # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not self.handle:raise RuntimeError("PRACTITIONER_PROCESS_UNAVAILABLE")
+        try:
+            a,b=wt.DWORD(),wt.DWORD()
+            if not n.k.ProcessIdToSessionId(pid,ct.byref(a)) or not n.k.ProcessIdToSessionId(n.pid,ct.byref(b)) or a.value!=b.value:
+                raise RuntimeError("PRACTITIONER_SESSION_MISMATCH")
+            self.state()
+        except BaseException:
+            self.close()
+            raise
+
+    def state(self):
+        n=self.n
+        if (not self.handle or n.k.WaitForSingleObject(self.handle,0)!=258 or
+                not n.u.IsWindowVisible(self.hwnd) or
+                n.u.GetAncestor(self.hwnd,2)!=self.hwnd):
+            raise RuntimeError("PRACTITIONER_WINDOW_LOST")
+        return n._read_state(self.hwnd,self.pid)
+
+    def close(self):
+        if self.handle:
+            self.n.k.CloseHandle(self.handle)
+            self.handle=None

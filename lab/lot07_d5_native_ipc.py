@@ -8,7 +8,7 @@ import secrets
 import sys
 import threading
 import time
-from lot07_d5_native_target import Rect, Monitor, WindowState, Observation, TargetGate, NativeWindows
+from lot07_d5_native_target import Rect, Monitor, WindowState, Observation, TargetGate, NativeWindows, PractitionerAnchor
 
 MAX = 16384
 LEASE = 2.0
@@ -150,9 +150,75 @@ class Surface:
     def destroy(self):
         self.n.destroy_all()
 
+def bound_child():
+    """R3: private inherited pipe, real external practitioner HWND, hidden recipient.
+    The caller is the trusted synthetic supervisor; no browser-provided HWND or
+    clinical payload is accepted. Positive rendering stays out of scope."""
+    n=NativeWindows()
+    out=sys.stdout.buffer
+    inbox=Inbox(sys.stdin.buffer)
+    nonce=secrets.token_hex(32)
+    anchor=gate=recipient=None
+    reason="ERROR"; staged=False; cleanup=False; failure=False
+    try:
+        send(out,{"event":"hello","pid":os.getpid(),"nonce":nonce,"mode":"bound"})
+        frame=inbox.get(10)
+        if (set(frame)!={"v","nonce","seq","op","hwnd","pid"} or
+            type(frame["v"]) is not int or frame["v"]!=2 or
+            type(frame["seq"]) is not int or frame["seq"]!=1 or
+            frame["nonce"]!=nonce or frame["op"]!="arm"):
+            reason="INVALID_FRAME"
+        else:
+            try:
+                anchor=PractitionerAnchor(n,frame["hwnd"],frame["pid"])
+                p=anchor.state()
+                ms=n.monitors()
+                other=[m for m in ms if m.handle!=p.monitor]
+                selected=other[0] if len(ms)==2 and len(other)==1 else next(m for m in ms if m.handle==p.monitor)
+                a=selected.work
+                recipient=n.create_hidden(Rect(a.left+10,a.top+10,a.left+100,a.top+100))
+                def observe():
+                    return Observation(n.monitors(),anchor.state(),n.state(recipient))
+                def stage(marker):
+                    nonlocal staged
+                    n.stage_hidden_marker(recipient,marker)
+                    staged=True
+                gate=TargetGate(n.pid,anchor.hwnd,recipient,lambda:n.clear(recipient),stage,practitioner_pid=anchor.pid)
+                if not gate.begin(observe(),explicit=True,authority=True):
+                    reason="TARGET_DENIED"
+                elif not gate.publish(observe,authority=True):
+                    reason="PUBLISH_DENIED"
+                else:
+                    send(out,{"event":"armed","seq":1})
+                    while gate.verify(observe(),authority=True):
+                        try: msg=inbox.get(.025)
+                        except queue.Empty:continue
+                        except EOFError:
+                            reason="EOF";break
+                        reason="REVOKED" if msg=={"v":2,"nonce":nonce,"seq":2,"op":"revoke"} else "INVALID_FRAME"
+                        break
+                    else:reason="TARGET_OR_LEASE_LOST"
+            except (ValueError,RuntimeError,StopIteration,OSError):
+                reason="ANCHOR_OR_TARGET_DENIED"
+    except (EOFError,queue.Empty,ValueError):
+        reason="NO_VALID_ARM"
+    except Exception:
+        failure=True
+        reason="SUPERVISOR_ERROR"
+    finally:
+        try:
+            if gate:gate.close()
+        finally:
+            if anchor:anchor.close()
+            n.destroy_all()
+            cleanup=True
+        send(out,{"event":"terminal","reason":reason,"staged":staged,"cleanup":cleanup,"failure":failure})
+    return int(failure)
+
 def child(mode):
     if sys.platform != "win32":
         raise RuntimeError("WINDOWS_ONLY")
+    if mode=="bound":return bound_child()
     surface = Surface(mode)
     nonce = secrets.token_hex(32)
     out = sys.stdout.buffer
@@ -239,6 +305,6 @@ def child(mode):
 
 if __name__ == "__main__":
     if len(sys.argv)!=3 or sys.argv[1]!="--child" or sys.argv[2] not in (
-            "fixture","native","stall","clearfail"):
+            "fixture","native","stall","clearfail","bound"):
         raise SystemExit("LAB_ONLY")
     raise SystemExit(child(sys.argv[2]))

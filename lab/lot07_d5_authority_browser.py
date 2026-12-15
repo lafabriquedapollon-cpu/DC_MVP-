@@ -39,6 +39,8 @@ assert unmounted
 original_route_count=len(app.routes)
 app.include_router(ortho_presenter_authority.router,prefix="/api/ortho")
 ALT03 = os.environ.get("DC_D5_ALT03") == "1"
+R3 = os.environ.get("DC_D5_R3") == "1"
+assert not R3 or ALT03
 if ALT03:
     from lab.lot07_d5_lease_http import router as lease_router, run_lease_tests
     assert not any("/presenter-lease/" in getattr(r,"path","") for r in app.routes)
@@ -214,8 +216,12 @@ try:
     # negative fixtures. The original snapshot is restored before browser tests.
     check("SERVER_FIXTURE_RESTORED",clinical_digest()==before)
     if ALT03:
-        run_lease_tests(base,h,hdr,t,raw,raw2,ft,fraw,lt,p,cid,p2,cid2,
-                        aid,sid,login_password,token,clinical_digest,before)
+        if R3:
+            from lab.lot07_d5_lease_http import run_native_binding
+            run_native_binding(base,raw,login_password,p,cid,aid,clinical_digest,before)
+        else:
+            run_lease_tests(base,h,hdr,t,raw,raw2,ft,fraw,lt,p,cid,p2,cid2,
+                            aid,sid,login_password,token,clinical_digest,before)
         with engine.connect() as conn:
             assert conn.execute(sa.text("PRAGMA integrity_check")).scalar()=="ok"
             assert not conn.execute(sa.text("PRAGMA foreign_key_check")).fetchall()

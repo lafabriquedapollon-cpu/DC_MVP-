@@ -249,3 +249,143 @@ def run_lease_tests(base,h,hdr,t,raw,raw2,ft,fraw,lt,p,cid,p2,cid2,
                 "nativePayload":False,"physical":False}
         out.write_text(json.dumps(report,indent=2))
         print("D5_ALT03_REPORT",json.dumps(report,sort_keys=True),flush=True)
+
+
+def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
+    """R3 actual R6 HTTP login -> one-use lease on owned Windows IPC child.
+    Real headful browser HWND from its private process tree, not page input.
+    No clinical payload, no physical display certification, no production route."""
+    import ctypes
+    import psutil
+    from playwright.sync_api import sync_playwright
+    from backend.routers.workstation_mode import WORKSTATION_COOKIE
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from lot07_d5_native_target import NativeWindows,PractitionerAnchor
+    from lot07_d5_native_ipc import Inbox,send
+    assert os.name=="nt" and os.environ.get("DC_D5_R3")=="1"
+    n=NativeWindows(); results={}; peers=[]; anchor=None
+    report={"head":os.environ["GITHUB_SHA"],"scope":"R3_WINDOWS_REAL_HTTP_NATIVE_HIDDEN","checks":results,
+            "physical":False,"visiblePatientRendering":False,"clinicalPayload":False,"standardUser":not bool(ctypes.windll.shell32.IsUserAnAdmin())}
+    out=Path(os.environ["DC_EVIDENCE"])/"d5-r3.json"
+    def check(name,ok):
+        results[name]=bool(ok)
+        print("D5_R3_"+name+"="+("PASS" if ok else "FAIL"),flush=True)
+        assert ok,name
+    def spawn():
+        keep={"SYSTEMROOT","WINDIR","PATH","TEMP","TMP","SYSTEMDRIVE","COMSPEC"}
+        q=subprocess.Popen([sys.executable,"-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
+            env={k:v for k,v in os.environ.items() if k.upper() in keep})
+        peers.append(q)
+        box=Inbox(q.stdout); hello=box.get(5)
+        assert hello["event"]=="hello" and hello["pid"]==q.pid and hello["mode"]=="bound" and HEX.fullmatch(hello["nonce"])
+        return q,box,hello["nonce"]
+    def stop(q):
+        if q.stdin and not q.stdin.closed:q.stdin.close()
+        try:q.wait(timeout=5)
+        except subprocess.TimeoutExpired:q.kill();q.wait(timeout=5)
+        if q.stdout and not q.stdout.closed:q.stdout.close()
+    def arm(q,nonce,hwnd,pid):
+        send(q.stdin,{"v":2,"nonce":nonce,"seq":1,"op":"arm","hwnd":hwnd,"pid":pid})
+    try:
+        with sync_playwright() as pw:
+            parent=psutil.Process()
+            prior={x.pid for x in parent.children(recursive=True)}
+            exe=Path(pw.chromium.executable_path).resolve()
+            browser_env={k:v for k,v in os.environ.items() if k.upper() in {"SYSTEMROOT","WINDIR","COMSPEC","PATH","PATHEXT","SYSTEMDRIVE","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","TEMP","TMP","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC"}}
+            browser=pw.chromium.launch(headless=False,chromium_sandbox=True,env=browser_env,
+              proxy={"server":"http://127.0.0.1:1","bypass":"127.0.0.1,localhost"},
+              args=["--disable-background-networking","--disable-sync","--disable-quic",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+                    "--window-position=40,40","--window-size=800,600"])
+            try:
+                ctx=browser.new_context(no_viewport=True,service_workers="block")
+                ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(base+"/") else route.abort())
+                ctx.add_cookies([{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
+                login=ctx.request.post(base+"/api/auth/login",form={"username":"d5-actor@example.com","password":password})
+                check("REAL_BROWSER_LOGIN",login.status==200 and ctx.request.get(base+"/api/auth/me").json()["id"]==aid)
+                page=ctx.new_page();page.goto(base+"/health")
+                check("PAGE_AUTHENTICATED_SAME_CONTEXT",page.evaluate("async()=>{const r=await fetch('/api/auth/me',{cache:'no-store'});return r.ok?(await r.json()).id:null}")==aid)
+                title="DC-D5-SYNTHETIC-"+secrets.token_hex(16)
+                page.evaluate("(value)=>document.title=value",title)
+                def locate():
+                    ct,wt=n.ct,n.wt
+                    cb=ct.WINFUNCTYPE(wt.BOOL,wt.HWND,wt.LPARAM)
+                    n._sig(n.u,"EnumWindows",[cb,wt.LPARAM],wt.BOOL)
+                    n._sig(n.u,"GetWindowTextW",[wt.HWND,wt.LPWSTR,ct.c_int],ct.c_int)
+                    pids=set()
+                    for proc in parent.children(recursive=True):
+                        try:
+                            if proc.pid not in prior and Path(proc.exe()).resolve()==exe and not any(x.startswith("--type=") for x in proc.cmdline()):
+                                pids.add(proc.pid)
+                        except (psutil.NoSuchProcess,psutil.AccessDenied):continue
+                    matches=[]
+                    @cb
+                    def collect(hwnd,_):
+                        pid=wt.DWORD();n.u.GetWindowThreadProcessId(hwnd,ct.byref(pid))
+                        text=ct.create_unicode_buffer(512);n.u.GetWindowTextW(hwnd,text,512)
+                        if pid.value in pids and n.u.IsWindowVisible(hwnd) and text.value.startswith(title):
+                            matches.append((int(hwnd),pid.value))
+                        return True
+                    if not n.u.EnumWindows(collect,0):raise RuntimeError("ENUM_WINDOWS_FAILED")
+                    return matches
+                deadline=time.monotonic()+8
+                while time.monotonic()<deadline:
+                    matches=locate()
+                    if len(matches)==1:break
+                    page.wait_for_timeout(100)
+                check("UNIQUE_OWNED_BROWSER_HWND",len(matches)==1)
+                hwnd,pid=matches[0]
+                anchor=PractitionerAnchor(n,hwnd,pid)
+                state=anchor.state()
+                check("KERNEL_PID_HWND_SESSION",state.pid==pid and state.hwnd==hwnd)
+                report["monitorCount"]=len(n.monitors())
+                def post(op,key,client=ctx.request):
+                    return client.post(base+f"/api/ortho/presenter-lease/{op}/{p}/{cid}",data={"challenge":key,"from_ordinal":0,"to_ordinal":1})
+                q,box,nonce=spawn()
+                key=book.register(q)
+                unauth=pw.request.new_context()
+                try:check("UNAUTHENTICATED_LEASE_DENIED",post("issue",key,unauth).status==401)
+                finally:unauth.dispose()
+                issued=post("issue",key)
+                check("OWNED_NATIVE_PEER_LEASE",issued.status==200 and set(issued.json())=={"lease","expiresInMs"})
+                lease=issued.json()["lease"]
+                consumed=post("consume",lease)
+                check("LEASE_CONSUMED_BEFORE_ARM",consumed.status==200 and consumed.json()=={"accepted":True})
+                assert anchor.state()==state
+                arm(q,nonce,hwnd,pid)
+                result=box.get(5)
+                if report["monitorCount"]==1:
+                    check("MONO_NATIVE_DENIED",result=={"event":"terminal","reason":"TARGET_DENIED","staged":False,"cleanup":True,"failure":False})
+                elif result.get("event")=="armed":
+                    send(q.stdin,{"v":2,"nonce":nonce,"seq":2,"op":"revoke"})
+                    terminal=box.get(5)
+                    check("DUAL_HIDDEN_REVOKE",terminal["event"]=="terminal" and terminal["reason"] in ("REVOKED","TARGET_OR_LEASE_LOST") and terminal["cleanup"] and not terminal["failure"])
+                else:
+                    check("AMBIGUOUS_TARGET_DENIED",result["event"]=="terminal" and not result["staged"] and result["cleanup"] and not result["failure"])
+                stop(q)
+                check("LEASE_REPLAY_DENIED",post("consume",lease).status==409)
+                q,box,nonce=spawn()
+                # A genuine kernel HWND paired with the wrong PID must fail closed.
+                arm(q,nonce,hwnd,q.pid)
+                bad=box.get(5)
+                check("WRONG_PRACTITIONER_PID_DENIED",bad=={"event":"terminal","reason":"ANCHOR_OR_TARGET_DENIED","staged":False,"cleanup":True,"failure":False})
+                stop(q)
+                q,box,nonce=spawn()
+                issued=post("issue",book.register(q))
+                assert issued.status==200
+                logout=ctx.request.post(base+"/api/auth/logout",data={"refresh_token":login.json()["refresh_token"]})
+                check("REAL_LOGOUT_DENIES_NATIVE_LEASE",logout.status==204 and post("consume",issued.json()["lease"]).status==401)
+                q.stdin.close()
+                check("NO_ARM_WITHOUT_LEASE",box.get(5)=={"event":"terminal","reason":"NO_VALID_ARM","staged":False,"cleanup":True,"failure":False})
+                stop(q)
+                ctx.close()
+            finally:browser.close()
+        check("CLINICAL_DIGEST_UNCHANGED",clinical_digest()==before)
+    finally:
+        if anchor:anchor.close()
+        book.invalidate()
+        for q in peers:stop(q)
+        report["peerCleanup"]=all(q.poll() is not None for q in peers)
+        out.write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print("D5_R3_REPORT",json.dumps(report,sort_keys=True),flush=True)
