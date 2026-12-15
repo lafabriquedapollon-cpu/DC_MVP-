@@ -11,6 +11,9 @@ jobs:
   windows-client:
     runs-on: windows-2025
     timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Verify exact branch and install signed pinned Windows client
         shell: pwsh
@@ -36,6 +39,34 @@ jobs:
             Write-Host 'POCKET_TAILNET_NO_ADMISSION_NO_CERT_NO_SERVICE'
           } finally {
             Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
+          }
+      - name: Admit ephemeral tagged Windows node and verify cleanup
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+          $client = $env:DC_POCKET_OIDC_CLIENT_ID
+          if ($client -notmatch '^[A-Za-z0-9_-]{10,128}$') { throw 'POCKET_TAILNET_CLIENT_ID_INVALID' }
+          $aud = 'api.tailscale.com/' + $client
+          $node = 'dc-pocket-qa-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
+          try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $ts up "--client-id=$client`?ephemeral=true&preauthorized=false" "--audience=$aud" '--advertise-tags=tag:dc-pocket-qa' "--hostname=$node" --unattended --accept-routes=false --accept-dns=false --shields-up=true --timeout=60s *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_ADMISSION_FAILED' }
+            $raw = & $ts status --json 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_STATUS_FAILED' }
+            $status = $raw | ConvertFrom-Json
+            if ($status.BackendState -ne 'Running' -or -not $status.Self.Online -or @($status.Self.Tags).Count -ne 1 -or $status.Self.Tags[0] -cne 'tag:dc-pocket-qa') { throw 'POCKET_TAILNET_IDENTITY_REFUSED' }
+            if (@($status.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' }).Count -ne 1) { throw 'POCKET_TAILNET_IPV4_MISSING' }
+            Write-Host 'POCKET_TAILNET_EPHEMERAL_ADMISSION_PASS'
+            Write-Host 'POCKET_TAILNET_TAG_PASS'
+          } finally {
+            & $ts logout *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_LOGOUT_FAILED' }
+            Write-Host 'POCKET_TAILNET_LOGOUT_PASS'
           }
   oidc-subject:
     runs-on: ubuntu-24.04
