@@ -1,5 +1,8 @@
 """Build the D5 synthetic PE with the qualified R02 packaging primitives."""
 from importlib import metadata
+import hashlib
+import json
+import stat
 import os
 from pathlib import Path
 import re
@@ -7,6 +10,75 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+# D5-local adaptation of R02 stage_assets (blob 5f5a692e0c5c66d36fb8613893ebbb0ee3b5306f).
+# Keep shared packaging unchanged until convergence.
+def require(ok, marker):
+    if not ok:raise RuntimeError(marker)
+
+def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def stage_assets(repo, lab):
+    source = repo / "frontend" / "dist-rehearsal"
+    manifest = json.loads((source / "build-manifest.json").read_text(encoding="utf-8"))
+    head = os.environ["GITHUB_SHA"]
+    require(re.fullmatch(r"[0-9a-f]{40}", head) and manifest["commit"] == head
+            and manifest["mode"] == "rehearsal", "UNQUALIFIED_FRONTEND_BUILD")
+    # R02's historical extension allowlist predates the 13 locked UI fonts.
+    # Reuse its staging contract with only exact provenance-approved additions.
+    font_manifest = json.loads((repo / "frontend/public/fonts/provenance.json").read_text(encoding="utf-8"))
+    require(font_manifest["version"] == 1 and len(font_manifest["faces"]) == 13 and len(font_manifest["notices"]) == 6, "D5_FONT_MANIFEST_INVALID")
+    faces = {f["sha256"]: f for f in font_manifest["faces"]}
+    notices = {"fonts/" + f["file"]: f for f in font_manifest["notices"]}
+    require(len(faces) == 13 and len(notices) == 6, "D5_FONT_MANIFEST_DUPLICATE")
+    found_faces, found_notices = set(), set()
+    provenance = source / "fonts/provenance.json"
+    require(provenance.is_file() and sha(provenance) == sha(repo / "frontend/public/fonts/provenance.json"), "D5_FONT_PROVENANCE_COPY_MISMATCH")
+    allowed = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".png", ".ico",
+               ".woff", ".woff2", ".wasm", ".webp", ".jpg", ".jpeg"}
+    target = lab / "desktop-assets"
+    target.mkdir()
+    files = {}
+    for file in sorted(source.rglob("*")):
+        require(not file.is_symlink() and not (
+            getattr(file.stat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+            "UNSAFE_FRONTEND_ASSET")
+        if file.is_dir():
+            continue
+        rel = file.relative_to(source)
+        approved = file.suffix.lower() in allowed
+        if file.suffix.lower() == ".ttf":
+            digest = sha(file)
+            f = faces.get(digest)
+            require(f is not None and digest not in found_faces and rel.parent.as_posix() == "assets"
+                    and re.fullmatch(re.escape(Path(f["file"]).stem) + r"-[A-Za-z0-9_-]+\.ttf", rel.name)
+                    and file.stat().st_size == f["bytes"], "D5_UNAPPROVED_FONT_ASSET")
+            found_faces.add(digest)
+            approved = True
+        elif rel.as_posix() in notices:
+            f = notices[rel.as_posix()]
+            data = file.read_bytes()
+            blob = hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+            require(len(data) == f["bytes"] and blob == f["gitBlob"]
+                    and data == (repo / "frontend/public" / rel).read_bytes(), "D5_FONT_NOTICE_MISMATCH")
+            found_notices.add(rel.as_posix())
+            approved = True
+        require(file.is_file() and approved
+                and not any(part.startswith(".") for part in rel.parts), "UNAPPROVED_FRONTEND_ASSET_TYPE")
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, dest)
+        require(sha(dest) == sha(file), "ASSET_COPY_MISMATCH")
+        files[rel.as_posix()] = sha(dest)
+    require({"index.html", "pwa-sw.js", "push-sw.js", "manifest.json", "build-manifest.json"} <= files.keys()
+            and any(p.startswith("assets/") and p.endswith(".js") for p in files), "INCOMPLETE_FRONTEND_ASSETS")
+    require(found_faces == set(faces) and found_notices == set(notices), "D5_FONT_ASSETS_INCOMPLETE")
+    print("D5_R9_FONT_ASSET_INVENTORY_19_OF_19_PASS", flush=True)
+    identity = lab / "desktop-assets.json"
+    identity.write_text(json.dumps({"sha": head, "files": files}, sort_keys=True), encoding="utf-8")
+    print(f"R02_DESKTOP_STAGED_ASSETS_PASS files={len(files)} sha256={sha(identity)}", flush=True)
+    return target, identity
+
 
 def main():
     repo=Path(__file__).resolve().parents[1]
@@ -18,21 +90,10 @@ def main():
     assert subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()==os.environ["GITHUB_SHA"]
     sys.path.insert(0,str(repo/"scripts"))
     from ci_r02_backend_rehearsal_harness import stage_source,child_env,run
-    from ci_r02_windows_desktop import stage_assets
     from ci_j5_03c_asset_exclusion import scan
     source=stage_source(repo,lab)
     assets,manifest=stage_assets(repo,lab)
     native=lab/"native-bundle"
-    # Same qualified source init/serve/restart observations as the existing PE.
-    probe=repo/"scripts"/"ci_r02_backend_rehearsal_probe.py"
-    with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-",dir=runner) as tmp:
-        root=Path(tmp)
-        env=child_env(root,lab)
-        observed=set()
-        for stage in ("init","serve","restart"):
-            observed.update(run([sys.executable,"-I","-B",str(probe),stage,str(source),str(native)],
-                                env,root,"R02_BACKEND_SOURCE_"+stage.upper()+"_PASS",180))
-        assert {"backend.main","backend.database","sqlcipher3.dbapi2","uvicorn"}<=observed
     sys.path.insert(0,str(source))
     from backend.scripts.ci_v15_lot04_latin_fonts import provision,FONT_DIR
     assert FONT_DIR.is_relative_to(source)
@@ -46,6 +107,16 @@ def main():
         dst=source/rel;dst.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(f,dst)
     provision()
+    # Same qualified source init/serve/restart observations as the existing PE.
+    probe=repo/"scripts"/"ci_r02_backend_rehearsal_probe.py"
+    with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-",dir=runner) as tmp:
+        root=Path(tmp)
+        env=child_env(root,lab)
+        observed=set()
+        for stage in ("init","serve","restart"):
+            observed.update(run([sys.executable,"-I","-B",str(probe),stage,str(source),str(native)],
+                                env,root,"R02_BACKEND_SOURCE_"+stage.upper()+"_PASS",180))
+        assert {"backend.main","backend.database","sqlcipher3.dbapi2","uvicorn"}<=observed
     stage_lab=source/"lab";stage_lab.mkdir()
     names=("lot07_d5_installed_entry.py","lot07_d5_authority_browser.py","lot07_d5_integrated_browser.py",
            "lot07_d5_screen_fixture.py","lot07_d5_lease_http.py","lot07_d5_native_target.py","lot07_d5_native_ipc.py")

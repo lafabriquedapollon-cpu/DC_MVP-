@@ -17,6 +17,12 @@ jobs:
   binding:
     runs-on: windows-2025
     timeout-minutes: 90
+    # Preserve exact Git bytes on Windows, including CSS and OFL notices.
+    # Job-local Git configuration; no host/repository-wide policy change.
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,6 +49,15 @@ jobs:
           foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
             if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
           }
+          if ((git config --get core.autocrlf) -ne 'false') { throw 'D5_GIT_CHECKOUT_CONFIG' }
+          $fonts=Get-Content -LiteralPath 'public/fonts/provenance.json' -Raw | ConvertFrom-Json
+          $paths=@('src/index.css','public/fonts/provenance.json') + @($fonts.faces | ForEach-Object { 'src/assets/fonts/'+$_.file }) + @($fonts.notices | ForEach-Object { 'public/fonts/'+$_.file })
+          foreach ($rel in $paths) {
+            $expected=(git rev-parse ('HEAD:frontend/'+$rel)).Trim()
+            $actual=(git hash-object --no-filters -- $rel).Trim()
+            if ($expected -ne $actual) { throw ('D5_CHECKOUT_BLOB_MISMATCH '+$rel) }
+          }
+          Write-Host 'D5_R9_FONT_CHECKOUT_BLOBS_PASS'
           npm ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_DEPS_FAILED' }
           npm run build:rehearsal
