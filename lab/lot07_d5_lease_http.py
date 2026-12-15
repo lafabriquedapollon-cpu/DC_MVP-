@@ -294,12 +294,16 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
             exe=Path(pw.chromium.executable_path).resolve()
             browser_env={k:v for k,v in os.environ.items() if k.upper() in {"SYSTEMROOT","WINDIR","COMSPEC","PATH","PATHEXT","SYSTEMDRIVE","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","TEMP","TMP","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC"}}
             browser=pw.chromium.launch(headless=False,chromium_sandbox=True,env=browser_env,
-              proxy={"server":"http://127.0.0.1:1","bypass":"127.0.0.1,localhost"},
-              args=["--disable-background-networking","--disable-sync","--disable-quic",
+              # Explicit Chromium policy: do not let Playwright translate the bypass list.
+              # Remove implicit loopback bypass, then allow only the exact synthetic origin.
+              args=["--proxy-server=http://127.0.0.1:1",
+                    "--proxy-bypass-list=<-loopback>;"+base.removeprefix("http://"),
+                    "--disable-background-networking","--disable-sync","--disable-quic",
                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
                     "--window-position=40,40","--window-size=800,600"])
             try:
                 ctx=browser.new_context(no_viewport=True,service_workers="block")
+                # The browser route guard remains independent of the native proxy policy.
                 ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(base+"/") else route.abort())
                 ctx.add_cookies([{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
                 login=ctx.request.post(base+"/api/auth/login",form={"username":"d5-actor@example.com","password":password})

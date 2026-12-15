@@ -47,24 +47,53 @@ def main():
                    PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET="",PATH=os.pathsep.join([str(dll),str(Path(os.environ["SystemRoot"])/"System32"),os.environ["SystemRoot"]]),
                    MAGIC=str(native/"share"/"misc"/"magic.mgc"),WEASYPRINT_DLL_DIRECTORIES=str(dll))
         for key in ("SECRET_KEY","CABINET_MASTER_KEY_HEX","SQLCIPHER_KEY_HEX","MOBILE_PAIRING_KEY_HEX"):env[key]=secrets.token_hex(32)
-        os.environ.clear();os.environ.update(env)
-        with os.add_dll_directory(str(dll)):
-            from backend.core.runtime_safety import database_target_fingerprint
-            os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=database_target_fingerprint(env["DATABASE_URL"])
-            # Python audit guard; browser separately uses private Playwright pipe
-            # and deny-by-default proxy. Not OS-wide egress isolation.
-            def guard(event,args):
-                if event in ("socket.connect","socket.bind"):
-                    address=args[1]
-                    if not isinstance(address,tuple) or address[0] not in ("127.0.0.1","::1"):
-                        raise RuntimeError("D5_R3_NONLOOPBACK_DENIED")
-            sys.addaudithook(guard)
-            from backend.scripts.ci_v15_lot04_latin_fonts import provision
-            provision()
-            try:runpy.run_path(str(repo/"lab"/"lot07_d5_authority_browser.py"),run_name="__main__")
-            except SystemExit as e:
-                if e.code!=0:raise
+        # The DB-owning process must exit before the supervisor removes its
+        # synthetic directory. SQLAlchemy/SQLCipher/native finalizers may hold
+        # Windows file handles beyond engine.dispose() in the same interpreter.
+        proc=subprocess.Popen([sys.executable,"-I","-B",str(Path(__file__).resolve()),"--runtime"],
+                              env=env,cwd=repo,stdin=subprocess.DEVNULL,close_fds=True)
+        try:
+            rc=proc.wait(timeout=300)
+        except subprocess.TimeoutExpired:
+            # Only the exact owned child tree, never unrelated host processes.
+            subprocess.run([str(Path(os.environ["SystemRoot"])/"System32"/"taskkill.exe"),
+                            "/PID",str(proc.pid),"/T","/F"],check=True,timeout=30,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            proc.wait(timeout=20)
+            raise RuntimeError("D5_R3_OWNED_RUNTIME_TIMEOUT")
     assert not root.exists()
     print("D5_R3_SYNTHETIC_DATA_CLEANUP_PASS",flush=True)
+    if rc:raise SystemExit(rc)
 
-if __name__=="__main__":main()
+def runtime():
+    repo=Path(__file__).resolve().parents[1]
+    root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
+    runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    lab=Path(sys.prefix).resolve(strict=True)
+    assert os.name=="nt" and os.environ["GITHUB_ACTIONS"]=="true"
+    assert os.environ["DC_D5_R3"]=="1" and os.environ["DC_D5_ALT03"]=="1"
+    assert root.parent==runner and root.name.startswith("dc-r6auth.")
+    assert lab.parent==runner and lab.name.startswith("dc-full-deps-")
+    assert os.environ["DATABASE_URL"]=="sqlite:///"+str(root/"r6-fresh.db")
+    assert not (root/"r6-fresh.db").exists()
+    sys.path.insert(0,str(repo))
+    dll=lab/"native-bundle"/"bin"
+    with os.add_dll_directory(str(dll)):
+        from backend.core.runtime_safety import database_target_fingerprint
+        os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=database_target_fingerprint(os.environ["DATABASE_URL"])
+        def guard(event,args):
+            if event in ("socket.connect","socket.bind"):
+                address=args[1]
+                if not isinstance(address,tuple) or address[0] not in ("127.0.0.1","::1"):
+                    raise RuntimeError("D5_R3_NONLOOPBACK_DENIED")
+        sys.addaudithook(guard)
+        from backend.scripts.ci_v15_lot04_latin_fonts import provision
+        provision()
+        try:runpy.run_path(str(repo/"lab"/"lot07_d5_authority_browser.py"),run_name="__main__")
+        except SystemExit as e:
+            if e.code!=0:raise
+
+if __name__=="__main__":
+    if sys.argv[1:]==["--runtime"]:runtime()
+    elif not sys.argv[1:]:main()
+    else:raise SystemExit("D5_R3_ARGUMENTS_REFUSED")
