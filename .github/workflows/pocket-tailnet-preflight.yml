@@ -10,10 +10,11 @@ concurrency:
 jobs:
   windows-client:
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 12
     permissions:
       contents: read
       id-token: write
+      statuses: write
     steps:
       - name: Verify exact branch and install signed pinned Windows client
         shell: pwsh
@@ -40,10 +41,14 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
           }
-      - name: Admit ephemeral tagged Windows node and verify cleanup
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Admit ephemeral Windows node and qualify private TLS
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 9
         env:
+          DC_POCKET_STATUS_TOKEN: ${{ github.token }}
           DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -63,6 +68,111 @@ jobs:
             if (@($status.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' }).Count -ne 1) { throw 'POCKET_TAILNET_IPV4_MISSING' }
             Write-Host 'POCKET_TAILNET_EPHEMERAL_ADMISSION_PASS'
             Write-Host 'POCKET_TAILNET_TAG_PASS'
+            $ip = @($status.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' })[0]
+            $dns = ([string]$status.Self.DNSName).TrimEnd('.')
+            if ($dns -notmatch '^dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net$') { throw 'POCKET_TAILNET_DNS_NAME_REFUSED' }
+            $phones = @($status.Peer.PSObject.Properties.Value | Where-Object { $_.OS -eq 'iOS' -and $_.Online -and $_.HostName -eq 'iphone-14-pro-max' })
+            if ($phones.Count -ne 1) { throw 'POCKET_TAILNET_IPHONE_PEER_NOT_UNIQUE' }
+            $phone = @($phones[0].TailscaleIPs | Where-Object { $_ -match '^100\.' })
+            if ($phone.Count -ne 1) { throw 'POCKET_TAILNET_IPHONE_IPV4_MISSING' }
+            $root = Join-Path $env:RUNNER_TEMP ('pocket-tls-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $rule = 'PocketQA-' + [guid]::NewGuid().ToString('N')
+            try {
+              & $ts cert "--cert-file=$root\cert.pem" "--key-file=$root\key.pem" $dns *> $null
+              if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$root\cert.pem") -or -not (Test-Path "$root\key.pem")) { throw 'POCKET_TAILNET_CERT_FAILED' }
+              $env:DC_TLS_ROOT = $root
+              $env:DC_TLS_IP = $ip
+              $env:DC_TLS_DNS = $dns
+              $env:DC_TLS_PHONE = $phone[0]
+              $null = New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8005 -LocalAddress $ip -RemoteAddress $phone[0] -Profile Any
+              @'
+          import http.server, ssl, socket, os, json, urllib.request, re, threading, time, ipaddress
+          from pathlib import Path
+          root = Path(os.environ["DC_TLS_ROOT"])
+          ip, dns, phone = (os.environ[x] for x in ("DC_TLS_IP","DC_TLS_DNS","DC_TLS_PHONE"))
+          token = os.environ.pop("DC_POCKET_STATUS_TOKEN")
+          sha = os.environ["GITHUB_SHA"]
+          run = os.environ["GITHUB_RUN_ID"]
+          assert re.fullmatch(r"[0-9a-f]{40}",sha) and re.fullmatch(r"[0-9]+",run)
+          assert ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+          assert ipaddress.ip_address(phone) in ipaddress.ip_network("100.64.0.0/10") and ip != phone
+          assert re.fullmatch(r"dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net",dns)
+          origin = "https://" + dns + ":8005"
+          run_url = "https://github.com/lafabriquedapollon-cpu/DC_MVP-/actions/runs/" + run
+          observed = threading.Event()
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def do_GET(self):
+                  good = self.client_address[0] in (ip,phone) and self.path == "/qa" and self.headers.get_all("Host") == [dns + ":8005"]
+                  body = b"<!doctype html><meta name=viewport content='width=device-width'><h1>Pocket QA - HTTPS OK</h1><p>Test reseau uniquement.</p>" if good else b"Denied"
+                  self.send_response(200 if good else 403)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.send_header("Content-Length",str(len(body)))
+                  self.send_header("Cache-Control","no-store")
+                  self.send_header("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'")
+                  self.end_headers()
+                  self.wfile.write(body)
+                  self.wfile.flush()
+                  if good and self.client_address[0] == phone: observed.set()
+              def do_POST(self): self.send_error(405)
+          class Server(http.server.ThreadingHTTPServer):
+              daemon_threads = True
+              def get_request(self):
+                  conn, addr = super().get_request()
+                  conn.settimeout(5)
+                  return conn,addr
+              def handle_error(self,*args): pass
+          def post(state,target,description):
+              req = urllib.request.Request("https://api.github.com/repos/lafabriquedapollon-cpu/DC_MVP-/statuses/"+sha,
+                  data=json.dumps(dict(state=state,target_url=target,description=description,context="pocket-lab/link-private-https")).encode(),
+                  headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"Pocket-QA"},method="POST")
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args): return None
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=10) as response:
+                      assert response.status == 201
+              except Exception: raise RuntimeError("POCKET_TAILNET_STATUS_PUBLICATION_FAILED") from None
+          server = Server((ip,8005),Handler)
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+          ctx.load_cert_chain(root/"cert.pem",root/"key.pem")
+          server.socket = ctx.wrap_socket(server.socket,server_side=True)
+          t = threading.Thread(target=server.serve_forever,daemon=True)
+          t.start()
+          published = False
+          try:
+              with socket.create_connection((ip,8005),timeout=10) as raw:
+                  with ssl.create_default_context().wrap_socket(raw,server_hostname=dns) as conn:
+                      conn.sendall(("GET /qa HTTP/1.0\r\nHost: "+dns+":8005\r\n\r\n").encode())
+                      assert b" 200 " in conn.recv(1024).split(b"\r\n",1)[0]
+              print("POCKET_TAILNET_TLS_TRUST_PASS",flush=True)
+              published = True
+              post("pending",origin+"/qa","OPEN private synthetic HTTPS QA - 5 min")
+              print("POCKET_TAILNET_HTTPS_OPEN",flush=True)
+              if not observed.wait(300): raise RuntimeError("POCKET_TAILNET_IPHONE_NO_PROOF")
+              print("POCKET_TAILNET_IPHONE_HTTPS_PASS",flush=True)
+              time.sleep(3)
+          finally:
+              server.shutdown()
+              server.server_close()
+              t.join(5)
+              if published: post("success",run_url,"CLOSED - private QA link expired")
+              print("POCKET_TAILNET_HTTPS_SERVER_CLEANUP_PASS",flush=True)
+          '@ | Set-Content -LiteralPath "$root\qa.py" -Encoding utf8
+              & $ts set --shields-up=false *> $null
+              if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_INBOUND_FAILED' }
+              python -B "$root\qa.py"
+              if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_HTTPS_TEST_FAILED' }
+            } finally {
+              & $ts set --shields-up=true *> $null
+              $shieldResult = $LASTEXITCODE
+              Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+              if ($shieldResult -ne 0) { throw 'POCKET_TAILNET_SHIELDS_RESTORE_FAILED' }
+              if (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) { throw 'POCKET_TAILNET_FIREWALL_CLEANUP_FAILED' }
+              Write-Host 'POCKET_TAILNET_TLS_FILES_FIREWALL_CLEANUP_PASS'
+            }
           } finally {
             & $ts logout *> $null
             if ($LASTEXITCODE -ne 0) { throw 'POCKET_TAILNET_LOGOUT_FAILED' }
