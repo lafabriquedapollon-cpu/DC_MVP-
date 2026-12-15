@@ -1,7 +1,7 @@
 name: R0.2 - nonclinical Windows installer rehearsal
 on:
   push:
-    branches: [ci/r02-installer-rehearsal-20261126, ci/r03-conv04-installer-20261127, ci/j5-03c-scientific-admission-20261127, ci/j5-03e-installed-restore-20261127, ci/j5-04c-commissioning-setup-20261127, ci/j5-04c-portable-commissioning-20261127, ci/j5-04c-private-delivery-20261127, qualification/cpv2-02e-iphone-windows-20261214]
+    branches: [ci/r02-installer-rehearsal-20261126, ci/r03-conv04-installer-20261127, ci/j5-03c-scientific-admission-20261127, ci/j5-03e-installed-restore-20261127, ci/j5-04c-commissioning-setup-20261127, ci/j5-04c-portable-commissioning-20261127, ci/j5-04c-private-delivery-20261127, qualification/cpv2-02e-iphone-windows-20261214, qualification/cpv2-02e-tailnet-20261215]
 permissions:
   contents: read
 jobs:
@@ -70,6 +70,7 @@ jobs:
     permissions:
       contents: read
       statuses: write # QA link relay; no issues, repository writes, deployments or secrets permissions.
+      id-token: write # exact-branch Tailscale federation for isolated QA
     runs-on: windows-2025
     timeout-minutes: 80
     steps:
@@ -201,11 +202,16 @@ jobs:
         env:
           DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
           DC_POCKET_STATUS_TOKEN: ${{ github.token }}
+          DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
         run: |
           $ErrorActionPreference = 'Stop'
           # Keep the ephemeral workflow token out of dependency/build subprocesses.
           $statusToken = $env:DC_POCKET_STATUS_TOKEN
-          Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
+          $oidcClient = $env:DC_POCKET_OIDC_CLIENT_ID
+          Remove-Item Env:DC_POCKET_STATUS_TOKEN,Env:DC_POCKET_OIDC_CLIENT_ID -ErrorAction SilentlyContinue
+          $qaRoot = $null
+          $ts = $null
+          $attemptedAdmission = $false
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
           try {
             python -m venv $lab
@@ -298,6 +304,36 @@ jobs:
               if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba") { throw "POCKET_CLOUDFLARED_HASH_MISMATCH" }
               Write-Host "POCKET_CLOUDFLARED_PINNED_SHA_PASS"
             }
+            if ($env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215') {
+              if ($env:GITHUB_REPOSITORY -cne 'lafabriquedapollon-cpu/DC_MVP-' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $oidcClient -notmatch '^[A-Za-z0-9_-]{10,128}$') { throw 'POCKET_NATIVE_CI_CONTEXT_REFUSED' }
+              $qaRoot = Join-Path $env:RUNNER_TEMP ('pocket-native-qr-' + [guid]::NewGuid().ToString('N'))
+              New-Item -ItemType Directory -Path $qaRoot | Out-Null
+              $msi = Join-Path $qaRoot 'tailscale.msi'
+              Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-1.106.6-amd64.msi' -OutFile $msi
+              $sig = Get-AuthenticodeSignature -LiteralPath $msi
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?i)(?:^|,\s*)CN=Tailscale(?: Inc\.?|, Inc\.?)?(?:,|$)') { throw 'POCKET_NATIVE_SIGNATURE_REFUSED' }
+              $p = Start-Process msiexec.exe -ArgumentList "/i $msi /qn /norestart TS_WINUI=0" -Wait -PassThru
+              if ($p.ExitCode -ne 0) { throw 'POCKET_NATIVE_MSI_FAILED' }
+              $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+              $ver = & $ts version
+              if ($LASTEXITCODE -ne 0 -or $ver[0] -notmatch '^1\.106\.6(?:\s|$)') { throw 'POCKET_NATIVE_CLIENT_VERSION_MISMATCH' }
+              $node = 'dc-pocket-qa-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
+              $aud = 'api.tailscale.com/' + $oidcClient
+              $attemptedAdmission = $true
+              & $ts up ("--client-id=" + $oidcClient + '?ephemeral=true&preauthorized=false') "--audience=$aud" '--advertise-tags=tag:dc-pocket-qa' "--hostname=$node" --unattended --accept-routes=false --accept-dns=false --shields-up=true --timeout=60s *> $null
+              $oidcClient = $null
+              if ($LASTEXITCODE -ne 0) { throw 'POCKET_NATIVE_ADMISSION_FAILED' }
+              $state = (& $ts status --json 2>$null) | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $state.BackendState -ne 'Running' -or -not $state.Self.Online -or @($state.Self.Tags).Count -ne 1 -or $state.Self.Tags[0] -cne 'tag:dc-pocket-qa') { throw 'POCKET_NATIVE_IDENTITY_REFUSED' }
+              $dns = ([string]$state.Self.DNSName).TrimEnd('.')
+              if ($dns -notmatch '^dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net$') { throw 'POCKET_NATIVE_DNS_REFUSED' }
+              & $ts cert "--cert-file=$qaRoot\cert.pem" "--key-file=$qaRoot\key.pem" $dns *> $null
+              if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$qaRoot\cert.pem") -or -not (Test-Path "$qaRoot\key.pem")) { throw 'POCKET_NATIVE_CERT_FAILED' }
+              $env:DC_POCKET_NATIVE_ORIGIN = 'https://' + $dns + ':8005'
+              $env:DC_POCKET_NATIVE_CERT = "$qaRoot\cert.pem"
+              $env:DC_POCKET_NATIVE_KEY = "$qaRoot\key.pem"
+              Write-Host 'POCKET_NATIVE_CERT_AND_SHIELDED_NODE_PASS'
+            }
             # Only the trusted harness parent receives the status token, on this QA branch.
             if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:DC_POCKET_STATUS_TOKEN = $statusToken }
             $statusToken = $null
@@ -308,7 +344,18 @@ jobs:
           } finally {
             Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
             $statusToken = $null
-            if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+            $oidcClient = $null
+            Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY -ErrorAction SilentlyContinue
+            try {
+              if ($attemptedAdmission) {
+                & $ts logout *> $null
+                if ($LASTEXITCODE -ne 0) { throw 'POCKET_NATIVE_LOGOUT_FAILED' }
+                Write-Host 'POCKET_NATIVE_LOGOUT_PASS'
+              }
+            } finally {
+              if ($qaRoot -and (Test-Path -LiteralPath $qaRoot)) { Remove-Item -LiteralPath $qaRoot -Recurse -Force }
+              if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+            }
           }
           if (Test-Path -LiteralPath $lab) { throw 'FULL_WINDOWS_LAB_CLEANUP_FAILED' }
           Write-Host 'R02_FULL_WINDOWS_DEPENDENCY_REHEARSAL_CLEANUP_PASS'
