@@ -1,7 +1,6 @@
 name: Pocket - Windows private network preflight
 on:
-  push:
-    branches: [qualification/cpv2-02e-tailnet-20261215]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
