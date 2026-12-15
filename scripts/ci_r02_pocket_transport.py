@@ -1,5 +1,8 @@
 """CI-only external HTTPS transport and email-gated human synthetic rehearsal."""
 import hashlib
+import contextlib
+import http.server
+from types import SimpleNamespace
 import datetime
 import base64
 import io
@@ -19,6 +22,8 @@ from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE
 SHA = "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
 HOST_PATTERN = re.compile(r"https://([a-z0-9-]{1,63}\.trycloudflare\.com)(?![a-z0-9.-])")
 BRANCH = "qualification/cpv2-02e-iphone-windows-20261214"
+AUTH_BRANCH = "qualification/cpv2-02e-auth-only-20261215"
+AUTH_WINDOW = 300
 
 
 def callback_diagnostic(line):
@@ -66,17 +71,77 @@ def stop(process):
             process.wait(timeout=10)
 
 
-def external_transport(upstream, claim, require, binary, root, email=None, issue=None, smoke=False, publisher=None):
+@contextlib.contextmanager
+def running_auth_only():
+    """No PE, database, PIN, gateway session, upstream or application access."""
+    state = SimpleNamespace(host="", origin="", deadline=0, credential_route_hits=0,
+                            authenticated=threading.Event(), lock=threading.Lock())
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5)
+
+        def respond(self):
+            with state.lock:
+                state.credential_route_hits += 1
+            ok = (self.command == "GET" and self.path == "/_pocket/entry"
+                  and self.headers.get_all("Host") == [state.host]
+                  and not self.headers.get_all("Transfer-Encoding")
+                  and not self.headers.get_all("Upgrade")
+                  and self.headers.get_all("Content-Length", []) in ([], ["0"])
+                  and time.monotonic() < state.deadline)
+            body = (b"<!doctype html><html lang='fr'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Digital Crown - test auth</title><h1>Authentification reussie</h1><p>Test isole, aucune donnee clinique ni appairage.</p></html>"
+                    if ok else b"Denied")
+            self.send_response(200 if ok else 403)
+            self.send_header("Content-Type", "text/html; charset=utf-8" if ok else "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+            if ok:
+                state.authenticated.set()
+
+        do_GET = do_POST = do_HEAD = do_OPTIONS = do_PUT = do_DELETE = do_PATCH = do_CONNECT = do_TRACE = respond
+
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield state, server.server_port
+    finally:
+        state.deadline = 0
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        if thread.is_alive():
+            raise RuntimeError("POCKET_AUTH_ONLY_SERVER_CLEANUP_FAILED")
+
+
+def external_transport(upstream, claim, require, binary, root, email=None, issue=None, smoke=False, publisher=None, auth_only=False):
     # Only the restricted gateway is exposed, never the installed backend.
     # The public host remains unknown/denied until cloudflared supplies it.
-    with running(upstream) as (state, port):
+    require(not auth_only or (email and not smoke and upstream == 1 and issue is None and publisher is not None),
+            "POCKET_AUTH_ONLY_CONTRACT")
+    with (running_auth_only() if auth_only else running(upstream)) as (state, port):
         cf_env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATH") if k in os.environ}
         for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
             cf_env[k] = str(root)
         args = [str(binary), "tunnel", "--no-autoupdate", "--protocol", "auto",
                 "--loglevel", "info", "--url", "http://127.0.0.1:" + str(port)]
         if email:
-            require(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) is not None and issue is not None,
+            require(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) is not None and (auth_only or issue is not None),
                     "POCKET_QA_EMAIL_INVALID")
             args.extend(["--allowed-mail", email])
         proc = subprocess.Popen(args,
@@ -86,6 +151,7 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
         hosts = queue.Queue(maxsize=1)
         diagnostics = set()
         auth_diagnostics = set()
+        auth_failure = threading.Event()
 
         def read():
             banner = False
@@ -104,6 +170,7 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                 if auth_reason is not None and auth_reason not in auth_diagnostics:
                     auth_diagnostics.add(auth_reason)
                     print("POCKET_AUTH_DIAGNOSTIC " + auth_reason, flush=True)
+                    auth_failure.set()
                 for label, words in {"DNS": ("no such host", "lookup", "dns"),
                                      "TIMEOUT": ("timeout", "deadline exceeded"),
                                      "CONNECT": ("connection refused", "connectex", "failed to connect"),
@@ -207,6 +274,25 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                 if smoke:
                     print("POCKET_EDGE_ISOLATED_PREFLIGHT_PASS", flush=True)
                     return
+                if auth_only:
+                    require(not auth_failure.is_set(), "POCKET_AUTH_ONLY_PREFLIGHT_DIAGNOSTIC")
+                    state.deadline = time.monotonic() + AUTH_WINDOW
+                    published = True
+                    publisher.publish(state.origin, AUTH_WINDOW)
+                    print("POCKET_AUTH_ONLY_OPEN", flush=True)
+                    failure_at = None
+                    while time.monotonic() < state.deadline and proc.poll() is None:
+                        if state.authenticated.wait(timeout=0.25):
+                            print("POCKET_AUTH_ONLY_POSITIVE_PASS", flush=True)
+                            # Let the browser finish receiving the static success page.
+                            time.sleep(3)
+                            return
+                        if auth_failure.is_set() and failure_at is None:
+                            failure_at = time.monotonic()
+                        if failure_at is not None and time.monotonic() - failure_at >= 12:
+                            raise RuntimeError("POCKET_AUTH_ONLY_CALLBACK_REJECTED")
+                    require(proc.poll() is None, "POCKET_TUNNEL_EARLY_EXIT")
+                    raise RuntimeError("POCKET_AUTH_ONLY_NO_POSITIVE_PROOF")
                 state.issuer = lambda: native_qr(issue(), state.origin, require)
                 state.deadline = time.monotonic() + 1800
                 require(publisher is not None, "POCKET_LIVE_PUBLISHER_REQUIRED")
@@ -264,7 +350,9 @@ class LiveLinks:
     """
     PATHS = {"pwa": "/_pocket/entry", "qr-pin": "/_pocket/qr"}
 
-    def __init__(self, token, require):
+    def __init__(self, token, require, auth_only=False):
+        self.PATHS = {"auth-test": "/_pocket/entry"} if auth_only else type(self).PATHS
+        expected_branch = AUTH_BRANCH if auth_only else BRANCH
         self.require = require
         self.token = token
         self.sha = os.environ.get("GITHUB_SHA", "")
@@ -274,7 +362,7 @@ class LiveLinks:
                 and re.fullmatch(r"[0-9]+", self.run)
                 and re.fullmatch(r"[0-9]+", self.attempt)
                 and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
-                and os.environ.get("GITHUB_REF_NAME") == BRANCH,
+                and os.environ.get("GITHUB_REF_NAME") == expected_branch,
                 "POCKET_LIVE_STATUS_CONTEXT_REFUSED")
         self.run_url = "https://github.com/lafabriquedapollon-cpu/DC_MVP-/actions/runs/" + self.run
 
@@ -393,16 +481,31 @@ if __name__ == "__main__":
         if not ok:
             raise RuntimeError(marker)
 
-    require(len(sys.argv) == 2 and os.name == "nt"
+    auth_only = len(sys.argv) == 3 and sys.argv[2] == "--auth-only"
+    expected_branch = AUTH_BRANCH if auth_only else BRANCH
+    require((len(sys.argv) == 2 or auth_only) and os.name == "nt"
             and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
-            and os.environ.get("GITHUB_REF_NAME") == BRANCH
+            and os.environ.get("GITHUB_REF_NAME") == expected_branch
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "POCKET_EDGE_PREFLIGHT_CI_ONLY")
     callback_diagnostic_selftest(require)
     binary = Path(sys.argv[1]).resolve(strict=True)
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
     email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
     require(bool(email), "POCKET_HUMAN_EMAIL_NOT_CONFIGURED")
+    if auth_only:
+        token = os.environ.pop("DC_POCKET_STATUS_TOKEN", "")
+        with tempfile.TemporaryDirectory(prefix="pocket-auth-only-", dir=os.environ["RUNNER_TEMP"]) as temp:
+            try:
+                external_transport(1, None, require, binary, Path(temp), email=email,
+                                   publisher=LiveLinks(token, require, auth_only=True), auth_only=True)
+            except Exception as exc:
+                marker = str(exc)
+                if re.fullmatch(r"POCKET_[A-Z0-9_]+", marker):
+                    raise RuntimeError(marker) from None
+                raise RuntimeError("POCKET_AUTH_ONLY_FAILED_" + type(exc).__name__) from None
+        print("POCKET_AUTH_ONLY_CLEANUP_PASS", flush=True)
+        sys.exit(0)
     # No real backend, no DB, no PIN, no human window, no origin proxying.
     # Any attempt to reach a credential route is recorded and fails preflight.
     with tempfile.TemporaryDirectory(prefix="pocket-edge-smoke-", dir=os.environ["RUNNER_TEMP"]) as temp:
