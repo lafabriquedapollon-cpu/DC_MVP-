@@ -167,10 +167,11 @@ def pocket_pairing_check(port, consumer=None, password=None, issue_only=False, e
     issued = call("/api/mobile/bridge-pairing", body=body, bearer=owner)
     pin = issued["token_code"]
     qr = issued["qr_code"]
-    require(re.fullmatch(r"[0-9]{6}", pin) and issued["expires_in"] == 300
-            and issued["target_user_id"] == me["id"]
-            and issued["contains_patient_data"] is False
-            and issued["lan_url"] == (expected_origin or origin), "POCKET_ISSUE_CONTRACT")
+    require(re.fullmatch(r"[0-9]{6}", pin), "POCKET_ISSUE_PIN_FORMAT")
+    require(issued["expires_in"] == 300, "POCKET_ISSUE_TTL")
+    require(issued["target_user_id"] == me["id"], "POCKET_ISSUE_TARGET")
+    require(issued["contains_patient_data"] is False, "POCKET_ISSUE_PRIVACY")
+    require(issued["lan_url"] == (expected_origin or origin), "POCKET_ISSUE_ORIGIN")
     require(qr.startswith("data:image/png;base64,") and
             base64.b64decode(qr.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n"),
             "POCKET_QR_PNG_INVALID")
