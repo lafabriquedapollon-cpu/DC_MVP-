@@ -304,8 +304,11 @@ def main():
                         key = Path(os.environ["DC_POCKET_NATIVE_KEY"]).resolve(strict=True)
                         require(cert.parent == key.parent and cert.parent.is_relative_to(runner)
                                 and cert.name == "cert.pem" and key.name == "key.pem", "POCKET_NATIVE_TLS_PATH_REFUSED")
+                        # The stable WebAuthn origin also owns the native mobile QR URL.
+                        # Configure both from the admitted ephemeral QA hostname, never from a request.
                         env.update(CABINET_HOST=host, CABINET_PORT="8005", DIGITALCROWN_ENABLE_HTTPS="true",
-                                   DIGITALCROWN_TLS_CERT_FILE=str(cert), DIGITALCROWN_TLS_KEY_FILE=str(key))
+                                   DIGITALCROWN_TLS_CERT_FILE=str(cert), DIGITALCROWN_TLS_KEY_FILE=str(key),
+                                   DIGITALCROWN_WEBAUTHN_RP_ID=host, DIGITALCROWN_WEBAUTHN_ORIGIN=native_origin)
                     run([str(installed_exe), "desktop-init"], env, root,
                         "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
                     exercise_installed(installed_exe, env, root, lab, require, status_token=status_token, native_origin=native_origin)
