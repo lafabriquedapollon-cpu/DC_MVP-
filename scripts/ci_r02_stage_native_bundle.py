@@ -140,8 +140,8 @@ def reconstruct_locked_prefix(lab, source, lock):
     import urllib.request
     from urllib.parse import urlsplit
 
-    require(os.environ.get("GITHUB_REF") ==
-            "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
+    require(os.environ.get("GITHUB_REF") in {
+            "refs/heads/qualification/cpv2-02e-iphone-windows-20261214", "refs/heads/qualification/cpv2-02e-tailnet-20261215"}
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
             "ARCHIVE_CI_CONTEXT_REQUIRED")
@@ -236,7 +236,7 @@ def main():
     source = Path(r"C:\msys64\mingw64").resolve(strict=True)
     lock = json.loads(Path(__file__).resolve().with_name("r02-native-bundle-lock.json").read_text(encoding="utf-8"))
     archive_owners = None
-    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+    if os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "qualification/cpv2-02e-tailnet-20261215"}:
         source, archive_owners = reconstruct_locked_prefix(lab, source, lock)
     root = lab / "native-bundle"
     root.mkdir(exist_ok=False)
