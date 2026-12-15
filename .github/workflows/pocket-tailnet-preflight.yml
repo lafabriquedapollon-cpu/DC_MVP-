@@ -1,0 +1,39 @@
+name: Pocket - Windows private network preflight
+on:
+  push:
+    branches: [qualification/cpv2-02e-tailnet-20261215]
+permissions:
+  contents: read
+concurrency:
+  group: pocket-tailnet-qa
+  cancel-in-progress: false
+jobs:
+  windows-client:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact branch and install signed pinned Windows client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'lafabriquedapollon-cpu/DC_MVP-' -or $env:GITHUB_REF_NAME -cne 'qualification/cpv2-02e-tailnet-20261215' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'POCKET_TAILNET_CONTEXT_REFUSED' }
+          $msi = Join-Path $env:RUNNER_TEMP 'tailscale-setup-1.106.6-amd64.msi'
+          try {
+            Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-1.106.6-amd64.msi' -OutFile $msi
+            $sig = Get-AuthenticodeSignature -LiteralPath $msi
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?i)(?:^|,\s*)CN=Tailscale(?: Inc\.?|, Inc\.?)?(?:,|$)') { throw 'POCKET_TAILNET_SIGNATURE_REFUSED' }
+            $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart TS_WINUI=0" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'POCKET_TAILNET_MSI_FAILED' }
+            $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+            if (-not (Test-Path -LiteralPath $ts -PathType Leaf)) { throw 'POCKET_TAILNET_CLI_MISSING' }
+            $ver = & $ts version
+            if ($LASTEXITCODE -ne 0 -or $ver[0] -notmatch '^1\.106\.6(?:\s|$)') { throw 'POCKET_TAILNET_VERSION_MISMATCH' }
+            $helpText = (& $ts up --help 2>&1 | Out-String)
+            foreach ($flag in @('--client-id','--audience','--advertise-tags','--accept-routes','--unattended')) {
+              if (-not $helpText.Contains($flag)) { throw 'POCKET_TAILNET_REQUIRED_FLAG_MISSING' }
+            }
+            Write-Host 'POCKET_TAILNET_WINDOWS_CLIENT_PREFLIGHT_PASS'
+            Write-Host 'POCKET_TAILNET_NO_ADMISSION_NO_CERT_NO_SERVICE'
+          } finally {
+            Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
+          }
