@@ -1,0 +1,49 @@
+name: Pocket - isolated email authentication QA
+on:
+  push:
+    branches: [qualification/cpv2-02e-auth-only-20261215]
+permissions:
+  contents: read
+concurrency:
+  group: pocket-auth-only
+  cancel-in-progress: false
+jobs:
+  auth-only:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify HEAD and pinned transport
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+          $cf = Join-Path $env:RUNNER_TEMP 'pocket-auth-cloudflared.exe'
+          Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe' -OutFile $cf
+          if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba') { throw 'POCKET_CLOUDFLARED_HASH_MISMATCH' }
+      - name: Protected static page - real email callback
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
+          DC_POCKET_STATUS_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cf = Join-Path $env:RUNNER_TEMP 'pocket-auth-cloudflared.exe'
+          try {
+            python -B scripts/ci_r02_pocket_transport.py $cf --auth-only
+            if ($LASTEXITCODE -ne 0) { throw 'POCKET_AUTH_ONLY_FAILED' }
+          } finally {
+            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:DC_POCKET_QA_EMAIL -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $cf) { Remove-Item -LiteralPath $cf -Force }
+          }
