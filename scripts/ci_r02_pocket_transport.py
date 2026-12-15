@@ -19,6 +19,7 @@ from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE
 SHA = "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
 HOST_PATTERN = re.compile(r"https://([a-z0-9-]{1,63}\.trycloudflare\.com)(?![a-z0-9.-])")
 BRANCH = "qualification/cpv2-02e-iphone-windows-20261214"
+TAILNET_BRANCH = "qualification/cpv2-02e-tailnet-20261215"
 
 
 def callback_diagnostic(line):
@@ -328,14 +329,41 @@ class LiveLinks:
         print("POCKET_LIVE_LINKS_STATUS_CLOSED_PASS", flush=True)
 
 
-def exercise_installed(exe, env, root, lab, require, status_token=''):
+def verify_native_qr(issued, origin, require):
+    # Inspect the exact image returned by the installed product API. Never re-encode.
+    import cv2
+    import numpy
+    raw = base64.b64decode(issued['qr_code'].split(',', 1)[1], validate=True)
+    img = cv2.imdecode(numpy.frombuffer(raw, dtype=numpy.uint8), cv2.IMREAD_GRAYSCALE)
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+    url = urllib.parse.urlsplit(decoded)
+    q = urllib.parse.parse_qs(url.query, strict_parsing=True)
+    require(url.scheme == 'https' and 'https://' + url.netloc == origin
+            and url.path == '/mobile/onboarding' and not url.fragment
+            and set(q) == {'token'} and len(q['token']) == 1
+            and re.fullmatch(r'[A-Za-z0-9_-]{1,16}\.[A-Za-z0-9_-]{32}', q['token'][0]) is not None,
+            'POCKET_NATIVE_HTTPS_QR_DECODE_REFUSED')
+    require(issued['lan_url'] == origin and issued['contains_patient_data'] is False,
+            'POCKET_NATIVE_HTTPS_ORIGIN_REFUSED')
+    print('POCKET_INSTALLED_NATIVE_HTTPS_QR_PASS', flush=True)
+    return q['token'][0]
+
+
+def exercise_installed(exe, env, root, lab, require, status_token='', native_origin=None):
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
-            and os.environ.get("GITHUB_REF_NAME") == BRANCH
+            and os.environ.get("GITHUB_REF_NAME") == (TAILNET_BRANCH if native_origin else BRANCH)
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "POCKET_TRANSPORT_CI_ONLY")
     binary = lab / "cloudflared.exe"
-    require(binary.is_file() and not binary.is_symlink()
-            and hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
+    if native_origin:
+        require(re.fullmatch(r"https://dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net:8005", native_origin) is not None,
+                "POCKET_NATIVE_ORIGIN_REFUSED")
+        require(env.get("DIGITALCROWN_ENABLE_HTTPS") == "true" and env.get("CABINET_PORT") == "8005"
+                and "https://" + env.get("CABINET_HOST", "") + ":8005" == native_origin,
+                "POCKET_NATIVE_ORIGIN_ENV_REFUSED")
+    else:
+        require(binary.is_file() and not binary.is_symlink()
+                and hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
     from ci_r02_backend_rehearsal_probe import pocket_pairing_check
     log = root / "transport-probe.log"
     # Backend remains subject to the unchanged loopback-only network audit hook.
@@ -358,7 +386,11 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
                 raise RuntimeError("POCKET_INSTALLED_START_TIMEOUT")
             try:
                 email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
-                if email:
+                if native_origin:
+                    issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True, expected_origin=native_origin)
+                    verify_native_qr(issued, native_origin, require)
+                    del issued
+                elif email:
                     publisher = LiveLinks(status_token, require)
                     external_transport(8008, None, require, binary, root, email=email, publisher=publisher,
                         issue=lambda: pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True))
@@ -382,7 +414,7 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
         require(marker in observed, "POCKET_INSTALLED_PROOF_MISSING")
         print(marker, flush=True)
     log.unlink()
-    print("R02_INSTALLER_POCKET_PUBLIC_TRANSPORT_CLEANUP_PASS", flush=True)
+    print("R02_INSTALLER_POCKET_NATIVE_ORIGIN_CLEANUP_PASS" if native_origin else "R02_INSTALLER_POCKET_PUBLIC_TRANSPORT_CLEANUP_PASS", flush=True)
 
 if __name__ == "__main__":
     import sys
