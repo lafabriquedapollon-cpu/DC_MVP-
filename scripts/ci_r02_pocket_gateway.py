@@ -218,7 +218,7 @@ class Gateway:
                 if (not state.admitted or len(matches) != 1
                         or not state.matches(matches[0], state.session_hash)):
                     return self.reply(403)
-                native_qr = (state.human and self.command == "GET" and
+                native_qr = (self.command == "GET" and
                              state.native_token is not None and
                              self.path == "/mobile/onboarding?token=" + state.native_token)
                 if not allowed(self.command, self.path) and not native_qr:
@@ -231,7 +231,7 @@ class Gateway:
                     if (set(parsed) - {"token", "client_public_key_hex"}
                             or not isinstance(parsed.get("token"), str)
                             or not (re.fullmatch(r"[0-9]{6}", parsed["token"])
-                                    or (state.human and state.native_token is not None
+                                    or (state.native_token is not None
                                         and hmac.compare_digest(parsed["token"], state.native_token)))):
                         return self.reply(400)
                 headers = {"Accept": "application/json, text/html, */*",
@@ -320,9 +320,9 @@ def ephemeral_tls():
 
 
 @contextlib.contextmanager
-def running(upstream, tls=None):
+def running(upstream, tls=None, bind_port=0):
     state = Gateway(upstream)
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), state.handler()) as server:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", bind_port), state.handler()) as server:
         if tls is not None:
             state.host = "127.0.0.1:" + str(server.server_address[1])
             state.origin = "https://" + state.host
@@ -378,7 +378,7 @@ def preflight(upstream, claim, require):
     print("R02_BACKEND_POCKET_GATEWAY_LOOPBACK_PREFLIGHT_PASS", flush=True)
 
 
-def exercise_gateway(state, request, claim, require, check_host=True):
+def exercise_gateway(state, request, claim, require, check_host=True, native_pin=None):
     code, _, entry = request("GET", "/_pocket/entry", origin=None)
     require(code == 200 and b'id="admission"' in entry and
             state.capability.encode() not in entry, "GATEWAY_ENTRY_PUBLIC_SHELL")
@@ -420,6 +420,14 @@ def exercise_gateway(state, request, claim, require, check_host=True):
                 "GATEWAY_DESTINATION_MISSING_BEARER_DENIAL")
     code, _, html = request("GET", "/mobile/onboarding", cookie=cookie, origin=None)
     require(code == 200 and b'id="root"' in html, "GATEWAY_REAL_FRONTEND")
+    if native_pin is not None:
+        require(state.native_token == claim["token"], "GATEWAY_NATIVE_QR_CONTRACT")
+        qr_path = "/mobile/onboarding?token=" + state.native_token
+        require(request("GET", qr_path, origin=None)[0] == 403, "GATEWAY_NATIVE_QR_ANON_DENIAL")
+        code, _, html = request("GET", qr_path, cookie=cookie, origin=None)
+        require(code == 200 and b'id="root"' in html, "GATEWAY_NATIVE_QR_REAL_FRONTEND")
+        require(request("GET", qr_path + "x", cookie=cookie, origin=None)[0] == 404,
+                "GATEWAY_NATIVE_QR_WRONG_TOKEN_DENIAL")
     require(request("POST", "/api/mobile/claim-token", {"token": claim["token"]}, cookie=cookie)[0] == 400,
             "GATEWAY_ECDH_REQUIRED")
     code, _, raw = request("POST", "/api/mobile/claim-token", claim, cookie=cookie)
@@ -432,5 +440,10 @@ def exercise_gateway(state, request, claim, require, check_host=True):
     require(status == 200 and bool(agenda_body), "GATEWAY_NATIVE_AGENDA_AUTH_" + str(status))
     require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
             "GATEWAY_NATIVE_PIN_REPLAY")
+    if native_pin is not None:
+        require(request("POST", "/api/mobile/claim-token",
+                        {**claim, "token": native_pin}, cookie=cookie)[0] == 404,
+                "GATEWAY_NATIVE_QR_PIN_SHARED_ONE_SHOT")
+        print("POCKET_NATIVE_GATEWAY_QR_CLAIM_AGENDA_REPLAY_PASS", flush=True)
     state.deadline = 0
     require(request("GET", "/mobile/onboarding", cookie=cookie)[0] == 403, "GATEWAY_EXPIRY_DENIAL")

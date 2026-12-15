@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import ssl
+import socket
 import subprocess
 import threading
 import time
@@ -349,6 +350,78 @@ def verify_native_qr(issued, origin, require):
     return q['token'][0]
 
 
+def native_gateway_preflight(upstream, env, issued, origin, require):
+    """Real installed QR claim via public-trust TLS on loopback only; no phone ingress."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import serialization
+
+    url = urllib.parse.urlsplit(origin)
+    require(url.port == 8005 and url.hostname == env["CABINET_HOST"]
+            and env["DIGITALCROWN_WEBAUTHN_ORIGIN"] == origin,
+            "POCKET_NATIVE_GATEWAY_ORIGIN_REFUSED")
+    native_token = verify_native_qr(issued, origin, require)
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962,
+                                            serialization.PublicFormat.UncompressedPoint).hex()
+    claim = {"token": native_token, "client_public_key_hex": public}
+    server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    server_tls.load_cert_chain(env["DIGITALCROWN_TLS_CERT_FILE"], env["DIGITALCROWN_TLS_KEY_FILE"])
+    client_tls = ssl.create_default_context()
+    client_tls.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    with running(upstream, server_tls, bind_port=8005) as (state, port):
+        state.host = url.netloc
+        state.origin = origin
+        state.native_token = native_token
+        # Connect directly to loopback while validating the original DNS SNI and
+        # certificate chain. No DNS override, trust-store change, or open tailnet.
+        class NativeConnection(http.client.HTTPSConnection):
+            def connect(self):
+                raw = socket.create_connection(("127.0.0.1", port), timeout=self.timeout)
+                try:
+                    self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+                except BaseException:
+                    raw.close()
+                    raise
+
+        bad = NativeConnection("wrong.invalid", port, context=client_tls, timeout=5)
+        try:
+            bad.connect()
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise RuntimeError("POCKET_NATIVE_GATEWAY_WRONG_SNI_ACCEPTED")
+        finally:
+            bad.close()
+
+        def request(method, path, data=None, cookie=None, origin=state.origin, host=state.host, bearer=None):
+            headers = {"Host": host}
+            if origin is not None:
+                headers["Origin"] = origin
+            if cookie is not None:
+                headers["Cookie"] = cookie
+            if bearer:
+                headers["Authorization"] = "Bearer " + bearer
+            body = None
+            if data is not None:
+                body = json.dumps(data).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            conn = NativeConnection(url.hostname, port, context=client_tls, timeout=12)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                res = conn.getresponse()
+                raw = res.read(MAX_RESPONSE + 1)
+                require(len(raw) <= MAX_RESPONSE, "POCKET_NATIVE_GATEWAY_RESPONSE_LIMIT")
+                return res.status, res.getheader("Set-Cookie", ""), raw
+            finally:
+                conn.close()
+
+        exercise_gateway(state, request, claim, require, native_pin=issued["token_code"])
+        print("POCKET_NATIVE_GATEWAY_PUBLIC_TRUST_LOOPBACK_PASS", flush=True)
+    print("POCKET_NATIVE_GATEWAY_CLEANUP_PASS", flush=True)
+
+
 def exercise_installed(exe, env, root, lab, require, status_token='', native_origin=None):
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
@@ -388,7 +461,7 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
                 email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
                 if native_origin:
                     issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True, expected_origin=native_origin)
-                    verify_native_qr(issued, native_origin, require)
+                    native_gateway_preflight(8008, env, issued, native_origin, require)
                     del issued
                 elif email:
                     publisher = LiveLinks(status_token, require)
