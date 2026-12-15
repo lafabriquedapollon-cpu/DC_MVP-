@@ -264,6 +264,9 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
     from lot07_d5_native_ipc import Inbox,send
     assert os.name=="nt" and os.environ.get("DC_D5_R3")=="1"
     n=NativeWindows(); results={}; peers=[]; anchor=None
+    standard_required=bool(os.environ.get("DC_D5_STANDARD_SID"))
+    owner=psutil.Process().username().casefold()
+    if standard_required:assert not ctypes.windll.shell32.IsUserAnAdmin()
     report={"head":os.environ["GITHUB_SHA"],"scope":"R3_WINDOWS_REAL_HTTP_NATIVE_HIDDEN","checks":results,
             "physical":False,"visiblePatientRendering":False,"clinicalPayload":False,"standardUser":not bool(ctypes.windll.shell32.IsUserAnAdmin())}
     out=Path(os.environ["DC_EVIDENCE"])/"d5-r3.json"
@@ -293,6 +296,7 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
         print("D5_R3_IPC_HELLO_CHECK "+json.dumps({"schema":valid_schema,"pid":pid_match,"nonce":nonce_valid,"executable":executable_match}),flush=True)
         assert valid_schema and pid_match and nonce_valid and executable_match,"IPC_HELLO_IDENTITY"
         check("NATIVE_PEER_EXACT_PROCESS",q.poll() is None)
+        if standard_required:check("NATIVE_PEER_SAME_STANDARD_ACCOUNT",psutil.Process(q.pid).username().casefold()==owner)
         return q,box,hello["nonce"]
     def stop(q):
         if q.stdin and not q.stdin.closed:q.stdin.close()
@@ -354,6 +358,7 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
                     page.wait_for_timeout(100)
                 check("UNIQUE_OWNED_BROWSER_HWND",len(matches)==1)
                 hwnd,pid=matches[0]
+                if standard_required:check("BROWSER_SAME_STANDARD_ACCOUNT",psutil.Process(pid).username().casefold()==owner)
                 anchor=PractitionerAnchor(n,hwnd,pid)
                 state=anchor.state()
                 check("KERNEL_PID_HWND_SESSION",state.pid==pid and state.hwnd==hwnd)

@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/lot07-d5-r3-windows.yml'
       - 'lab/lot07_d5_windows_r3.py'
+      - 'lab/lot07_d5_integrated_standard_user.ps1'
       - 'lab/lot07_d5_stage_locked_native.py'
       - 'lab/lot07_d5_lease_http.py'
       - 'lab/lot07_d5_authority_browser.py'
@@ -145,8 +146,8 @@ jobs:
             $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $lab 'browsers'
             & $py -m playwright install chromium
             if ($LASTEXITCODE -ne 0) { throw 'CHROMIUM_INSTALL_FAILED' }
-            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_windows_r3.py')
-            if ($LASTEXITCODE -ne 0) { throw 'D5_R3_FAILED' }
+            & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_integrated_standard_user.ps1') -QualifiedLab $lab
+            if ($LASTEXITCODE -ne 0) { throw 'D5_R7_FAILED' }
           } finally {
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }

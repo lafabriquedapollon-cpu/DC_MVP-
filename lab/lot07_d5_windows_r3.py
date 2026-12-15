@@ -7,6 +7,34 @@ import sys
 import tempfile
 import secrets
 import subprocess
+import csv
+import ctypes
+import json
+import hashlib
+
+
+def standard_identity():
+    sid=os.environ.get('DC_D5_STANDARD_SID')
+    if not sid:return False
+    exe=Path(os.environ['SystemRoot'])/'System32'/'whoami.exe'
+    row=next(csv.reader([subprocess.check_output([str(exe),'/user','/fo','csv','/nh'],text=True).strip()]))
+    assert len(row)==2 and row[1]==sid and not ctypes.windll.shell32.IsUserAnAdmin(), 'D5_STANDARD_TOKEN_REQUIRED'
+    return True
+
+
+def staged_scope(repo,runner,lab):
+    assert standard_identity()
+    stage=runner.parent
+    assert stage.parent==Path(os.environ['PUBLIC']).resolve(strict=True) and stage.name.startswith('dc-d5-integrated-')
+    assert runner.name=='work' and repo==stage/'code' and lab.parent==stage
+    manifest=json.loads((repo/'d5-source-manifest.json').read_text(encoding='utf-8-sig'))
+    assert manifest['head']==os.environ['GITHUB_SHA'] and len(manifest['files'])>400
+    for item in manifest['files']:
+        rel=Path(item['path'])
+        assert not rel.is_absolute() and '..' not in rel.parts
+        f=repo/rel
+        assert f.is_file() and not f.is_symlink() and hashlib.sha256(f.read_bytes()).hexdigest()==item['sha256'].lower()
+    print('D5_R7_STAGED_SOURCE_AND_STANDARD_TOKEN_PASS',flush=True)
 
 def main():
     repo=Path(__file__).resolve().parents[1]
@@ -15,8 +43,11 @@ def main():
     head=os.environ["GITHUB_SHA"]
     assert os.name=="nt" and os.environ["GITHUB_ACTIONS"]=="true" and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
     assert os.environ["GITHUB_REPOSITORY"]=="lafabriquedapollon-cpu/DC_MVP-" and os.environ["GITHUB_REF_NAME"]=="qualification/lot07-d5-r1-20261215"
-    assert lab.parent==runner and lab.name.startswith("dc-full-deps-")
-    assert subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()==head
+    assert lab.name.startswith("dc-full-deps-")
+    if os.environ.get("DC_D5_STANDARD_SID"):staged_scope(repo,runner,lab)
+    else:
+        assert lab.parent==runner
+        assert subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()==head
     assert not any((repo/x).exists() for x in (".env",".env.local","backend/.env","backend/.env.local"))
     evidence=runner/"d5-r3-evidence";evidence.mkdir()
     sys.path.insert(0,str(repo))
@@ -26,7 +57,7 @@ def main():
     dll=native/"bin"
     # Keep only runtime necessities; no CI credentials or private config.
     keep={"SYSTEMROOT","WINDIR","COMSPEC","PATHEXT","SYSTEMDRIVE","PROCESSOR_ARCHITECTURE",
-          "NUMBER_OF_PROCESSORS","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC","PLAYWRIGHT_BROWSERS_PATH"}
+          "NUMBER_OF_PROCESSORS","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC","PLAYWRIGHT_BROWSERS_PATH","DC_D5_STANDARD_SID"}
     env={k:v for k,v in os.environ.items() if k.upper() in keep}
     with tempfile.TemporaryDirectory(prefix="dc-r6auth.",dir=runner) as tmp:
         root=Path(tmp)
@@ -73,7 +104,11 @@ def runtime():
     assert os.name=="nt" and os.environ["GITHUB_ACTIONS"]=="true"
     assert os.environ["DC_D5_R3"]=="1" and os.environ["DC_D5_ALT03"]=="1"
     assert root.parent==runner and root.name.startswith("dc-r6auth.")
-    assert lab.parent==runner and lab.name.startswith("dc-full-deps-")
+    assert lab.name.startswith("dc-full-deps-")
+    if os.environ.get("DC_D5_STANDARD_SID"):
+        staged_scope(repo,runner,lab)
+        print("D5_R7_RUNTIME_STANDARD_TOKEN_PASS",flush=True)
+    else:assert lab.parent==runner
     assert os.environ["DATABASE_URL"]=="sqlite:///"+str(root/"r6-fresh.db")
     assert not (root/"r6-fresh.db").exists()
     sys.path.insert(0,str(repo))
