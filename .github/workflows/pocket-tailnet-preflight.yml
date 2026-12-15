@@ -78,3 +78,41 @@ jobs:
           print("POCKET_OIDC_SUBJECT=" + subject)
           print("POCKET_OIDC_SUBJECT_PASS")
           PY
+      - name: Verify Tailscale federation without creating a node or auth key
+        shell: bash
+        env:
+          DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
+        run: |
+          python - <<'PY'
+          import os, re, json, urllib.request, urllib.parse, urllib.error
+          client = os.environ.get("DC_POCKET_OIDC_CLIENT_ID", "")
+          if not client:
+              raise SystemExit("POCKET_TAILNET_CLIENT_ID_NOT_CONFIGURED")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", client):
+              raise SystemExit("POCKET_TAILNET_CLIENT_ID_INVALID")
+          audience = "api.tailscale.com/" + client
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + urllib.parse.urlencode({"audience": audience}), headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          try:
+              with opener.open(req, timeout=15) as response:
+                  jwt = json.load(response)["value"]
+              request = urllib.request.Request("https://api.tailscale.com/api/v2/oauth/token-exchange",
+                  data=urllib.parse.urlencode({"client_id": client, "jwt": jwt}).encode("ascii"),
+                  headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+              with opener.open(request, timeout=20) as response:
+                  result = json.load(response)
+              if not isinstance(result.get("access_token"), str) or not result["access_token"]:
+                  raise SystemExit("POCKET_TAILNET_EXCHANGE_TOKEN_MISSING")
+              del result, jwt, request
+          except urllib.error.HTTPError as exc:
+              raise SystemExit("POCKET_TAILNET_EXCHANGE_HTTP_" + str(exc.code)) from None
+          except Exception:
+              raise SystemExit("POCKET_TAILNET_EXCHANGE_FAILED") from None
+          print("POCKET_TAILNET_FEDERATION_PASS")
+          print("POCKET_TAILNET_NO_KEY_NO_NODE")
+          PY
