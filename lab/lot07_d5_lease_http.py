@@ -265,27 +265,47 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
     assert os.name=="nt" and os.environ.get("DC_D5_R3")=="1"
     n=NativeWindows(); results={}; peers=[]; anchor=None
     standard_required=bool(os.environ.get("DC_D5_STANDARD_SID"))
+    installed=bool(getattr(sys,"frozen",False))
+    assert installed==(os.environ.get("DC_D5_INSTALLED")=="1")
     owner=psutil.Process().username().casefold()
     if standard_required:assert not ctypes.windll.shell32.IsUserAnAdmin()
     report={"head":os.environ["GITHUB_SHA"],"scope":"R3_WINDOWS_REAL_HTTP_NATIVE_HIDDEN","checks":results,
-            "physical":False,"visiblePatientRendering":False,"clinicalPayload":False,"standardUser":not bool(ctypes.windll.shell32.IsUserAnAdmin())}
+            "physical":False,"visiblePatientRendering":False,"clinicalPayload":False,"standardUser":not bool(ctypes.windll.shell32.IsUserAnAdmin()),"installedRuntime":installed}
     out=Path(os.environ["DC_EVIDENCE"])/"d5-r3.json"
     def check(name,ok):
         results[name]=bool(ok)
         print("D5_R3_"+name+"="+("PASS" if ok else "FAIL"),flush=True)
         assert ok,name
+    from contextlib import contextmanager, ExitStack
+    @contextmanager
+    def external_dll_search():
+        if not installed:
+            yield
+            return
+        kernel=ctypes.windll.kernel32
+        setdir=kernel.SetDllDirectoryW
+        setdir.argtypes=[ctypes.c_wchar_p];setdir.restype=ctypes.c_int
+        assert setdir(None),"D5_R8_EXTERNAL_DLL_RESET"
+        try:yield
+        finally:assert setdir(str(Path(sys._MEIPASS))),"D5_R8_INTERNAL_DLL_RESTORE"
     def spawn():
         keep={"SYSTEMROOT","WINDIR","PATH","TEMP","TMP","SYSTEMDRIVE","COMSPEC"}
         # The Windows venv python.exe is a redirector: Popen may identify
         # that launcher rather than the process which owns the Win32 HWND.
         # The IPC child requires only the standard library. Launch the exact
         # qualified base CPython directly; never accept a self-reported alternate PID.
-        interpreter=(Path(sys.base_prefix)/"python.exe").resolve(strict=True)
-        assert interpreter==Path(sys._base_executable).resolve(strict=True)
+        if installed:
+            interpreter=Path(os.environ["DC_D5_BASE_PYTHON"]).resolve(strict=True)
+            assert interpreter.name.lower()=="python.exe"
+            assert hashlib.sha256(interpreter.read_bytes()).hexdigest()==os.environ["DC_D5_BASE_PYTHON_SHA256"]
+        else:
+            interpreter=(Path(sys.base_prefix)/"python.exe").resolve(strict=True)
+            assert interpreter==Path(sys._base_executable).resolve(strict=True)
         assert sys.version_info[:3]==(3,12,10)
-        q=subprocess.Popen([str(interpreter),"-E","-s","-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
-            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
-            env={k:v for k,v in os.environ.items() if k.upper() in keep})
+        with external_dll_search():
+            q=subprocess.Popen([str(interpreter),"-E","-s","-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
+                env={k:v for k,v in os.environ.items() if k.upper() in keep})
         peers.append(q)
         box=Inbox(q.stdout); hello=box.get(5)
         valid_schema=set(hello)=={"event","pid","nonce","mode"} and hello.get("event")=="hello" and hello.get("mode")=="bound"
@@ -306,7 +326,8 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
     def arm(q,nonce,hwnd,pid):
         send(q.stdin,{"v":2,"nonce":nonce,"seq":1,"op":"arm","hwnd":hwnd,"pid":pid})
     try:
-        with sync_playwright() as pw:
+        with ExitStack() as stack:
+            with external_dll_search():pw=stack.enter_context(sync_playwright())
             parent=psutil.Process()
             prior={x.pid for x in parent.children(recursive=True)}
             exe=Path(pw.chromium.executable_path).resolve()
@@ -326,7 +347,15 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
                 ctx.add_cookies([{"name":WORKSTATION_COOKIE,"value":raw,"url":base,"httpOnly":True}])
                 login=ctx.request.post(base+"/api/auth/login",form={"username":"d5-actor@example.com","password":password})
                 check("REAL_BROWSER_LOGIN",login.status==200 and ctx.request.get(base+"/api/auth/me").json()["id"]==aid)
-                page=ctx.new_page();page.goto(base+"/health")
+                page=ctx.new_page()
+                if installed:
+                    manifest=ctx.request.get(base+"/build-manifest.json")
+                    check("INSTALLED_FRONTEND_HEAD",manifest.status==200 and manifest.json()["commit"]==os.environ["GITHUB_SHA"] and manifest.json()["mode"]=="rehearsal")
+                    response=page.goto(base+"/login",wait_until="domcontentloaded")
+                    page.locator("#root").wait_for(state="attached",timeout=15000)
+                    page.wait_for_function("()=>document.querySelector('#root')?.childElementCount>0",timeout=15000)
+                    check("INSTALLED_PRODUCT_SHELL",response is not None and response.ok and page.url.startswith(base+"/"))
+                page.goto(base+"/health")
                 check("PAGE_AUTHENTICATED_SAME_CONTEXT",page.evaluate("async()=>{const r=await fetch('/api/auth/me',{cache:'no-store'});return r.ok?(await r.json()).id:null}")==aid)
                 title="DC-D5-SYNTHETIC-"+secrets.token_hex(16)
                 page.evaluate("(value)=>document.title=value",title)

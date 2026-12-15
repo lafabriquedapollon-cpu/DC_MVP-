@@ -1,6 +1,6 @@
 # R7: reuse the exact R6 source qualification under a genuine standard account.
 # Hosted CI only. Source and dependencies immutable to the test user; synthetic work only writable.
-param([Parameter(Mandatory=$true)][string]$QualifiedLab)
+param([Parameter(Mandatory=$true)][string]$QualifiedLab,[string]$InstalledBundle="")
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'lafabriquedapollon-cpu/DC_MVP-' -or
@@ -43,7 +43,7 @@ try {
     # No .env, DB, patient media, repository metadata, or untracked files.
     & git diff --quiet HEAD --
     if ($LASTEXITCODE -ne 0) { throw 'D5_R7_TRACKED_DIRTY' }
-    $names=@(git ls-files -- backend dc_release_gate relay lab scripts/ci_r02_relocated_native_probe.py)
+    $names=@(git ls-files -- backend dc_release_gate relay lab scripts/ci_r02_relocated_native_probe.py scripts/ci_r02_installer_rehearsal.py)
     if ($LASTEXITCODE -ne 0) { throw 'D5_R7_GIT_LIST_FAILED' }
     $manifest=@()
     foreach ($rel in $names) {
@@ -52,7 +52,7 @@ try {
             ($rel -match '^backend/static/assets/fonts/[A-Za-z0-9_. /-]+\.(ttf|otf)$') -or
             ($rel -match '^lab/lot07_d5_[A-Za-z0-9_]+\.py$' -and $rel -notmatch '_test\.py$') -or
             ($rel -eq 'backend/static/assets/fonts/dc-latin-v1/LICENSE_DEJAVU') -or
-            ($rel -eq 'scripts/ci_r02_relocated_native_probe.py') -or ($rel -eq 'backend/alembic.ini')
+            ($rel -in @('scripts/ci_r02_relocated_native_probe.py','scripts/ci_r02_installer_rehearsal.py')) -or ($rel -eq 'backend/alembic.ini')
         if (!$allowed) { continue }
         if ($rel -notmatch '^[A-Za-z0-9_. /-]+$' -or $rel -match '(^|/)\.\.(/|$)') { throw 'D5_R7_UNSAFE_PATH' }
         $src=Join-Path $env:GITHUB_WORKSPACE $rel; $dst=Join-Path $code $rel
@@ -80,6 +80,22 @@ try {
     # Public pinned font assets provisioned as admin before immutable user replay.
     & $py -I -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from backend.scripts.ci_v15_lot04_latin_fonts import provision;provision()' $code
     if ($LASTEXITCODE -ne 0) { throw 'D5_R7_FONT_PROVISION_FAILED' }
+    if ($InstalledBundle) {
+        $InstalledBundle=(Resolve-Path -LiteralPath $InstalledBundle).Path
+        if ($InstalledBundle -ne (Join-Path $QualifiedLab 'dist\dc_d5_rehearsal')) { throw 'D5_R8_BUNDLE_SCOPE' }
+        $bundle=Join-Path $work 'bundle'
+        New-Item -ItemType Directory -Path $bundle | Out-Null
+        Set-TestAcl $bundle @("*$($admin):(OI)(CI)F",'*S-1-5-18:(OI)(CI)F',"*$($sid):(OI)(CI)RX")
+        & robocopy.exe $InstalledBundle $bundle /E /COPY:DAT /DCOPY:DAT /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw 'D5_R8_BUNDLE_COPY_FAILED' }
+        $sourceFiles=@(Get-ChildItem -LiteralPath $InstalledBundle -Recurse -File)
+        if ($sourceFiles.Count -ne @(Get-ChildItem -LiteralPath $bundle -Recurse -File).Count) { throw 'D5_R8_BUNDLE_COUNT' }
+        foreach ($item in $sourceFiles) {
+            $dest=Join-Path $bundle ($item.FullName.Substring($InstalledBundle.Length+1))
+            if ((Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash) { throw 'D5_R8_BUNDLE_HASH' }
+        }
+        Write-Host 'D5_R8_BUNDLE_STAGE_HASH_PASS'
+    }
     $bootstrap=Join-Path $code 'd5_standard_bootstrap.py'
     @'
 import csv
@@ -105,12 +121,16 @@ for directory in (root,code,lab,lab/"Lib",lab/"native-bundle"):
         (directory/"d5-write-probe.tmp").unlink()
         raise RuntimeError("D5_R7_CODE_OR_DEPENDENCY_WRITABLE")
 print("D5_R7_IMMUTABLE_STAGE_PASS",flush=True)
-keep={"SYSTEMROOT","WINDIR","COMSPEC","PATHEXT","SYSTEMDRIVE","PROCESSOR_ARCHITECTURE","NUMBER_OF_PROCESSORS","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC"}
+keep={"SYSTEMROOT","WINDIR","COMSPEC","PATHEXT","SYSTEMDRIVE","PROCESSOR_ARCHITECTURE","NUMBER_OF_PROCESSORS","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMDATA","PUBLIC","COMPUTERNAME","USERNAME"}
 env={k:v for k,v in os.environ.items() if k.upper() in keep}
-env.update(GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",GITHUB_REPOSITORY="lafabriquedapollon-cpu/DC_MVP-",GITHUB_REF_NAME="qualification/lot07-d5-r1-20261215",GITHUB_SHA=head,
+env.update(PATH=os.pathsep.join([str(system),os.environ["SystemRoot"]]),GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",GITHUB_REPOSITORY="lafabriquedapollon-cpu/DC_MVP-",GITHUB_REF_NAME="qualification/lot07-d5-r1-20261215",GITHUB_SHA=head,
            RUNNER_TEMP=str(work),DC_D5_STANDARD_SID=sid,PLAYWRIGHT_BROWSERS_PATH=str(lab/"browsers"),
            HOME=str(work),USERPROFILE=str(work),APPDATA=str(work),LOCALAPPDATA=str(work),TEMP=str(work),TMP=str(work))
-result=subprocess.run([str(lab/"Scripts"/"python.exe"),"-I","-B",str(code/"lab"/"lot07_d5_windows_r3.py")],
+entry="lot07_d5_windows_r3.py"
+if (work/"bundle").is_dir():
+    entry="lot07_d5_installed_supervisor.py"
+    env.update(DC_INNO_VERSION="6.7.1",DC_D5_INSTALLED_BUNDLE=str(work/"bundle"))
+result=subprocess.run([str(lab/"Scripts"/"python.exe"),"-I","-B",str(code/"lab"/entry)],
                       env=env,cwd=code,stdin=subprocess.DEVNULL,check=False)
 if result.returncode:raise SystemExit(result.returncode)
 (work/"standard-user.json").write_text(json.dumps({"head":head,"distinctAccountToken":True,"isAdmin":False,"immutableStage":True}),encoding="utf-8")
@@ -118,7 +138,7 @@ if result.returncode:raise SystemExit(result.returncode)
     $credential=[PSCredential]::new(('.\'+$name),$password)
     $arguments='-I -B "'+$bootstrap+'" "'+$head+'" "'+$sid+'" "'+$root+'" "'+$lab+'"'
     $process=Start-Process -FilePath $base -ArgumentList $arguments -Credential $credential -UseNewEnvironment -WorkingDirectory $code -WindowStyle Hidden -PassThru
-    if (!$process.WaitForExit(360000)) { throw 'D5_R7_STANDARD_TIMEOUT' }
+    if (!$process.WaitForExit($(if ($InstalledBundle) { 2400000 } else { 360000 }))) { throw 'D5_R7_STANDARD_TIMEOUT' }
     $reportPath=Join-Path $work 'd5-r3-evidence\d5-r3.json'
     $out=Join-Path $originalTemp 'd5-r3-evidence'
     New-Item -ItemType Directory -Path $out -Force | Out-Null
@@ -133,7 +153,13 @@ if result.returncode:raise SystemExit(result.returncode)
     foreach ($check in $required) {
         if ($report.checks.$check -ne $true) { throw "D5_R7_CHECK_MISSING $check" }
     }
-    Write-Host 'D5_R7_INTEGRATED_STANDARD_16_OF_16_PASS'
+    if ($InstalledBundle) {
+        if ($report.installedRuntime -ne $true -or $report.checks.INSTALLED_FRONTEND_HEAD -ne $true -or $report.checks.INSTALLED_PRODUCT_SHELL -ne $true) { throw 'D5_R8_INSTALLED_PROOF_MISSING' }
+        $installedProof=Get-Content -LiteralPath (Join-Path $work 'd5-installed-closeout.json') -Raw | ConvertFrom-Json
+        if ($installedProof.head -ne $head -or $installedProof.uninstall -ne $true -or $installedProof.immutable -ne $true) { throw 'D5_R8_CLOSEOUT_MISSING' }
+        Copy-Item -LiteralPath (Join-Path $work 'd5-installed-closeout.json') -Destination $out
+        Write-Host 'D5_R8_INSTALLED_STANDARD_18_OF_18_PASS'
+    } else { Write-Host 'D5_R7_INTEGRATED_STANDARD_16_OF_16_PASS' }
 }
 finally {
     try {

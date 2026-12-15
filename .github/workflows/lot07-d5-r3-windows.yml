@@ -6,6 +6,7 @@ on:
       - '.github/workflows/lot07-d5-r3-windows.yml'
       - 'lab/lot07_d5_windows_r3.py'
       - 'lab/lot07_d5_integrated_standard_user.ps1'
+      - 'lab/lot07_d5_installed_*.py'
       - 'lab/lot07_d5_stage_locked_native.py'
       - 'lab/lot07_d5_lease_http.py'
       - 'lab/lot07_d5_authority_browser.py'
@@ -15,7 +16,7 @@ permissions:
 jobs:
   binding:
     runs-on: windows-2025
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +29,41 @@ jobs:
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Build guarded synthetic Desktop frontend
+        working-directory: frontend
+        shell: pwsh
+        env:
+          VITE_API_URL: http://127.0.0.1:8005
+          VITE_ENABLE_HTTPS: 'false'
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
+            if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
+          }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_DEPS_FAILED' }
+          npm run build:rehearsal
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_BUILD_FAILED' }
+          node scripts/ci-pwa-assets.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'PWA_ASSET_CONTRACT_FAILED' }
+      - name: Verify exact Inno compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'INNO_COMPILER_MISSING' }
+          $probe=Join-Path $env:RUNNER_TEMP ('dc-d5-inno-'+[Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          try {
+            $iss=Join-Path $probe 'version.iss'
+            @('[Setup]','AppName=Digital Crown synthetic tool probe','AppVersion=0.0.0','CreateAppDir=no','Uninstallable=no','Output=no','PrivilegesRequired=lowest') | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner=(& $iscc $iss 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $banner -notmatch '(?m)^\s*Compiler engine version:\s*Inno Setup 6\.7\.1(?:\s|\(|$)') { throw 'INNO_VERSION_MISMATCH' }
+            Write-Host 'D5_R8_INNO_6_7_1_PASS'
+          } finally { Remove-Item -LiteralPath $probe -Recurse -Force }
       - name: Provision native MinGW64 libraries on disposable GitHub runner
         shell: pwsh
         timeout-minutes: 15
@@ -146,8 +182,10 @@ jobs:
             $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $lab 'browsers'
             & $py -m playwright install chromium
             if ($LASTEXITCODE -ne 0) { throw 'CHROMIUM_INSTALL_FAILED' }
-            & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_integrated_standard_user.ps1') -QualifiedLab $lab
-            if ($LASTEXITCODE -ne 0) { throw 'D5_R7_FAILED' }
+            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_installed_build.py')
+            if ($LASTEXITCODE -ne 0) { throw 'D5_R8_BUILD_FAILED' }
+            & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_integrated_standard_user.ps1') -QualifiedLab $lab -InstalledBundle (Join-Path $lab 'dist\dc_d5_rehearsal')
+            if ($LASTEXITCODE -ne 0) { throw 'D5_R8_FAILED' }
           } finally {
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }
@@ -157,6 +195,6 @@ jobs:
         if: always()
         with:
           name: d5-r3-native-binding
-          path: ${{ runner.temp }}/d5-r3-evidence/d5-r3.json
+          path: ${{ runner.temp }}/d5-r3-evidence/*.json
           if-no-files-found: error
           retention-days: 7

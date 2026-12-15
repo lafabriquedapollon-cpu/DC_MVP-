@@ -81,8 +81,23 @@ def main():
         # The DB-owning process must exit before the supervisor removes its
         # synthetic directory. SQLAlchemy/SQLCipher/native finalizers may hold
         # Windows file handles beyond engine.dispose() in the same interpreter.
-        proc=subprocess.Popen([sys.executable,"-I","-B",str(Path(__file__).resolve()),"--runtime"],
-                              env=env,cwd=repo,stdin=subprocess.DEVNULL,close_fds=True)
+        installed=os.environ.get("DC_D5_INSTALLED_EXE")
+        if installed:
+            exe=Path(installed).resolve(strict=True)
+            assert standard_identity() and exe.name=="dc_d5_rehearsal.exe"
+            assert exe.parent.name=="installed" and exe.parent.parent.parent==runner
+            assert exe.parent.parent.name.startswith("dc-installer-rehearsal-")
+            interpreter=Path(sys._base_executable).resolve(strict=True)
+            assert interpreter==Path(sys.base_prefix,"python.exe").resolve(strict=True)
+            assert sys.version_info[:3]==(3,12,10)
+            env.update(DC_D5_INSTALLED="1",DC_D5_BASE_PYTHON=str(interpreter),
+                       DC_D5_BASE_PYTHON_SHA256=hashlib.sha256(interpreter.read_bytes()).hexdigest(),
+                       GITHUB_REPOSITORY="lafabriquedapollon-cpu/DC_MVP-",
+                       GITHUB_REF_NAME="qualification/lot07-d5-r1-20261215",RUNNER_ENVIRONMENT="github-hosted")
+            command=[str(exe),"--runtime"]
+        else:command=[sys.executable,"-I","-B",str(Path(__file__).resolve()),"--runtime"]
+        proc=subprocess.Popen(command,env=env,cwd=root if installed else repo,
+                              stdin=subprocess.DEVNULL,close_fds=True)
         try:
             rc=proc.wait(timeout=300)
         except subprocess.TimeoutExpired:
