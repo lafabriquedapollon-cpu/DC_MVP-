@@ -376,7 +376,43 @@ def main():
         require(assert_runtime_startup_allowed(SimpleNamespace(
             ENVIRONMENT=os.environ["ENVIRONMENT"], DATABASE_URL=os.environ["DATABASE_URL"]
         )) == REHEARSAL_MIGRATION_ONLY, "BOOT_POLICY_FAILED")
+        # Check the actual frozen process, not the parent harness configuration.
+        # This executes before any fixture is seeded or pairing token is issued.
+        native_qa = (frozen and os.environ.get("DC_POCKET_TRANSPORT_CI") == "true"
+                     and os.environ.get("DIGITALCROWN_ENABLE_HTTPS") == "true")
+        if native_qa:
+            from backend.core.cabinet_topology import resolve_cabinet_network
+            native_network = resolve_cabinet_network()
+            native_expected = native_network.base_url
+            require(re.fullmatch(r"dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net",
+                                 native_network.host) is not None, "POCKET_NATIVE_CHILD_HOST_REFUSED")
+            print("R02_BACKEND_POCKET_NATIVE_CHILD_ENV_RP " +
+                  ("MATCH" if os.environ.get("DIGITALCROWN_WEBAUTHN_RP_ID") == native_network.host else "MISMATCH"),
+                  flush=True)
+            print("R02_BACKEND_POCKET_NATIVE_CHILD_ENV_ORIGIN " +
+                  ("MATCH" if os.environ.get("DIGITALCROWN_WEBAUTHN_ORIGIN") == native_expected else "MISMATCH"),
+                  flush=True)
         from backend.main import app
+        if native_qa:
+            from backend.services import mobile_biometric
+            from backend.routers import mobile, mobile_legacy, mobile_passkey
+            handlers = [r.endpoint for r in app.routes
+                        if getattr(r, "path", None) == "/api/mobile/bridge-pairing"
+                        and "POST" in (getattr(r, "methods", None) or set())]
+            checks = (
+                ("ENV_RP", os.environ.get("DIGITALCROWN_WEBAUTHN_RP_ID") == native_network.host),
+                ("ENV_ORIGIN", os.environ.get("DIGITALCROWN_WEBAUTHN_ORIGIN") == native_expected),
+                ("SERVICE_RP", mobile_biometric.WEBAUTHN_RP_ID == native_network.host),
+                ("SERVICE_ORIGIN", mobile_biometric.WEBAUTHN_ORIGIN == native_expected),
+                ("ROUTER_ORIGIN", mobile_passkey.WEBAUTHN_ORIGIN == native_expected),
+                ("LEGACY_URL", mobile_legacy.get_lan_base_url() == native_expected),
+                ("EXPORTED_URL", mobile.get_lan_base_url() == native_expected),
+                ("HANDLER", handlers == [mobile.create_mobile_bridge_pairing]),
+            )
+            for label, ok in checks:
+                print("R02_BACKEND_POCKET_NATIVE_CHILD_" + label + " " +
+                      ("MATCH" if ok else "MISMATCH"), flush=True)
+            require(all(ok for _, ok in checks), "POCKET_NATIVE_CHILD_AUTHORITY_MISMATCH")
         from backend import database, models
         from backend.core.schema_runtime import assert_database_at_current_head
         from sqlalchemy import text
