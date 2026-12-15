@@ -128,7 +128,7 @@ def http(port, path, expected=200):
 
 
 
-def pocket_pairing_check(port, consumer=None, password=None, issue_only=False):
+def pocket_pairing_check(port, consumer=None, password=None, issue_only=False, expected_origin=None):
     """Real installed PE, disposable owner, no external route or secret output."""
     import base64
     import urllib.parse
@@ -170,11 +170,13 @@ def pocket_pairing_check(port, consumer=None, password=None, issue_only=False):
     require(re.fullmatch(r"[0-9]{6}", pin) and issued["expires_in"] == 300
             and issued["target_user_id"] == me["id"]
             and issued["contains_patient_data"] is False
-            and issued["lan_url"] == origin, "POCKET_ISSUE_CONTRACT")
+            and issued["lan_url"] == (expected_origin or origin), "POCKET_ISSUE_CONTRACT")
     require(qr.startswith("data:image/png;base64,") and
             base64.b64decode(qr.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n"),
             "POCKET_QR_PNG_INVALID")
     print("R02_BACKEND_POCKET_REAL_PIN_QR_TTL_PASS", flush=True)
+    if expected_origin is not None:
+        require(issue_only and os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215", "POCKET_NATIVE_ORIGIN_CI_ONLY")
     if issue_only:
         require(consumer is None and password is not None and port == 8008, "POCKET_ISSUE_PARENT_ONLY")
         return issued
