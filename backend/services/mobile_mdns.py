@@ -37,12 +37,12 @@ def install_stable_lan_url_overrides() -> None:
     """Route pairing/frontend URLs through the same trusted HTTPS origin as WebAuthn."""
     if not _secure_lan_enabled():
         return
-    # Delayed import avoids a module cycle: mobile_passkey imports this service after
-    # mobile_legacy itself has already been imported.
-    from backend.routers import mobile_legacy as legacy
+    # The passkey router owns the configured WebAuthn origin. Reuse its
+    # installer at startup instead of replacing that origin with the mDNS default.
+    # Delayed import avoids the mobile_passkey -> mobile_mdns module cycle.
+    from backend.routers.mobile_passkey import install_stable_lan_url_overrides as install_webauthn_origin
 
-    legacy.get_lan_base_url = lambda: STABLE_HTTPS_ORIGIN
-    legacy.get_lan_frontend_url = lambda: STABLE_HTTPS_ORIGIN
+    install_webauthn_origin()
 
 
 def _close_mdns_sync(zc, info) -> None:
@@ -113,6 +113,13 @@ def start_mdns_if_secure() -> None:
     # The stable URL must be installed even if mDNS publication itself later fails.
     # That avoids HTTPS pages receiving an HTTP/IP API base URL (mixed content).
     install_stable_lan_url_overrides()
+
+    # This publisher advertises only the historical local mDNS name. A configured
+    # non-local WebAuthn origin (e.g. private DNS) must not advertise that alias.
+    from backend.services.mobile_biometric import WEBAUTHN_ORIGIN, WEBAUTHN_RP_ID
+    if WEBAUTHN_RP_ID != STABLE_LAN_HOSTNAME or WEBAUTHN_ORIGIN != STABLE_HTTPS_ORIGIN:
+        logger.info("M6-I mDNS non démarré: origine WebAuthn non mDNS.")
+        return
 
     with _lock:
         if _zeroconf is not None or _starting:
