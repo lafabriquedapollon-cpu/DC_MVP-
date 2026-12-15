@@ -111,15 +111,15 @@ def main():
     portable = os.environ.get("GITHUB_REF_NAME") in {"ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"}
     commissioning = portable or os.environ.get("GITHUB_REF_NAME") == "ci/j5-04c-commissioning-setup-20261127"
     if installer_only:
-        if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
-            require(os.environ.get("GITHUB_REF") == "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
+        if os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "qualification/cpv2-02e-tailnet-20261215"}:
+            require(os.environ.get("GITHUB_REF") == "refs/heads/" + os.environ["GITHUB_REF_NAME"]
                     and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
                     and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
                     "IPHONE_WINDOWS_CI_CONTEXT_REQUIRED")
             require(subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"],
                                             text=True, timeout=20).strip() == os.environ.get("GITHUB_SHA"),
                     "IPHONE_WINDOWS_HEAD_REQUIRED")
-        require(os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "ci/r02-installer-rehearsal-20261126", "ci/r03-conv04-installer-20261127", "ci/j5-03c-scientific-admission-20261127", "ci/j5-03e-installed-restore-20261127", "ci/j5-04c-commissioning-setup-20261127", "ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"},
+        require(os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "qualification/cpv2-02e-tailnet-20261215", "ci/r02-installer-rehearsal-20261126", "ci/r03-conv04-installer-20261127", "ci/j5-03c-scientific-admission-20261127", "ci/j5-03e-installed-restore-20261127", "ci/j5-04c-commissioning-setup-20261127", "ci/j5-04c-portable-commissioning-20261127", "ci/j5-04c-private-delivery-20261127"},
                 "INSTALLER_BRANCH_REQUIRED")
     if final_only:
         branch = os.environ.get("GITHUB_REF_NAME")
@@ -136,7 +136,7 @@ def main():
                     "FINAL_ONLY_BRANCH_REQUIRED")
     source = stage_source(repo, lab)
     font_assets = None
-    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+    if os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "qualification/cpv2-02e-tailnet-20261215"}:
         # Reuse LOT04's exact font provisioner in the isolated staged source,
         # before importing FastAPI. No system fonts or network fallback.
         source = source.resolve(strict=True)
@@ -268,7 +268,7 @@ def main():
                 print("R02_INSTALLER_INSTALLED_BACKEND_RESTART_PASS", flush=True)
             require(not root.exists(), "INSTALLED_DATA_LAB_RESIDUE")
 
-            if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214":
+            if os.environ.get("GITHUB_REF_NAME") in {"qualification/cpv2-02e-iphone-windows-20261214", "qualification/cpv2-02e-tailnet-20261215"}:
                 # Only the same installed PE and a separate freshly seeded SQLCipher DB.
                 # No tunnel, external network, code upload, or clinical activation.
                 with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
@@ -294,9 +294,21 @@ def main():
                     env.update(DC_INSTALLER_REHEARSAL="true", DC_DESKTOP_HEAD=os.environ["GITHUB_SHA"],
                                DC_SYNTH_PASSWORD=secrets.token_urlsafe(24), CABINET_HOST="127.0.0.1", CABINET_PORT="8008",
                                ALLOWED_ORIGINS="http://127.0.0.1:8008", DC_POCKET_CHECK="true", DC_POCKET_TRANSPORT_CI="true")
+                    native_origin = None
+                    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215":
+                        from urllib.parse import urlsplit
+                        native_origin = os.environ["DC_POCKET_NATIVE_ORIGIN"]
+                        host = urlsplit(native_origin).hostname
+                        require(host is not None and native_origin == "https://" + host + ":8005", "POCKET_NATIVE_ORIGIN_INVALID")
+                        cert = Path(os.environ["DC_POCKET_NATIVE_CERT"]).resolve(strict=True)
+                        key = Path(os.environ["DC_POCKET_NATIVE_KEY"]).resolve(strict=True)
+                        require(cert.parent == key.parent and cert.parent.is_relative_to(runner)
+                                and cert.name == "cert.pem" and key.name == "key.pem", "POCKET_NATIVE_TLS_PATH_REFUSED")
+                        env.update(CABINET_HOST=host, CABINET_PORT="8005", DIGITALCROWN_ENABLE_HTTPS="true",
+                                   DIGITALCROWN_TLS_CERT_FILE=str(cert), DIGITALCROWN_TLS_KEY_FILE=str(key))
                     run([str(installed_exe), "desktop-init"], env, root,
                         "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
-                    exercise_installed(installed_exe, env, root, lab, require, status_token=status_token)
+                    exercise_installed(installed_exe, env, root, lab, require, status_token=status_token, native_origin=native_origin)
                     assert_directory_inventory(installed, installed_dirs)
                 require(not root.exists(), "POCKET_TRANSPORT_LAB_RESIDUE")
 
