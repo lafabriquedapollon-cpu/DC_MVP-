@@ -408,6 +408,17 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
             require(process.wait(timeout=30) == 0, "POCKET_INSTALLED_EXIT_FAILED")
         finally:
             stop(process)
+            # Publish only exact, fixed diagnostics from the real serving PE, even
+            # on failure. Never print the raw process log or response contents.
+            if native_origin:
+                for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if re.fullmatch(
+                        r"(?:R02_BACKEND_POCKET_NATIVE_CHILD_[A-Z_]+|POCKET_NATIVE_SERVER_[A-Z_]+) (?:MATCH|MISMATCH)"
+                        r"|POCKET_NATIVE_SERVER_(?:BEFORE_LEGACY_ERROR|AFTER_LEGACY_ERROR|RESPONSE_PARSE_ERROR|RESPONSE_NOT_OBSERVED)"
+                        r"|R02_BACKEND_PROBE_FAIL type=[A-Za-z_]+ module=[A-Za-z_.]+ marker=POCKET_NATIVE_CHILD_[A-Z_]+",
+                        line,
+                    ):
+                        print(line, flush=True)
     observed = log.read_text(encoding="utf-8", errors="replace").splitlines()
     for marker in ("R02_BACKEND_PYTHON_EGRESS_DENIED_PASS", "R02_BACKEND_SQLCIPHER_PERSISTENCE_PASS",
                    "R02_BACKEND_FROZEN_POCKET-SERVE_PASS"):

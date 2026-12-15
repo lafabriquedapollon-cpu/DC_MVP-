@@ -240,10 +240,71 @@ def pocket_pairing_check(port, consumer=None, password=None, issue_only=False, e
 async def exercise_http(app, desktop=False, stop_file=None, pocket=False, external=False):
     import uvicorn
     from backend.services.panoramic_service import panoramic_engine
+    served_app = app
+    if external and os.environ.get("DIGITALCROWN_ENABLE_HTTPS") == "true":
+        # Observe the exact HTTP exchange in the installed CI process, not a second
+        # fixture or a parent-side reconstruction. Forward ASGI messages unchanged.
+        from backend.routers import mobile, mobile_legacy
+        from backend.services import mobile_biometric
+        from backend.core.cabinet_topology import resolve_cabinet_network
+
+        expected = resolve_cabinet_network().base_url
+
+        def mark(label, value):
+            print("POCKET_NATIVE_SERVER_" + label + " " +
+                  ("MATCH" if value else "MISMATCH"), flush=True)
+
+        def authorities(label):
+            mark(label + "_ENV", os.environ.get("DIGITALCROWN_WEBAUTHN_ORIGIN") == expected)
+            mark(label + "_SERVICE", mobile_biometric.WEBAUTHN_ORIGIN == expected)
+            try:
+                mark(label + "_LEGACY", mobile_legacy.get_lan_base_url() == expected)
+            except Exception:
+                print("POCKET_NATIVE_SERVER_" + label + "_LEGACY_ERROR", flush=True)
+
+        async def observed_app(scope, receive, send):
+            if (scope.get("type"), scope.get("method"), scope.get("path")) != (
+                    "http", "POST", "/api/mobile/bridge-pairing"):
+                return await app(scope, receive, send)
+            authorities("BEFORE")
+            body = bytearray()
+            overflow = False
+            status = None
+
+            async def observed_send(message):
+                nonlocal overflow, status
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                elif message["type"] == "http.response.body":
+                    chunk = message.get("body", b"")
+                    if not overflow and len(body) + len(chunk) <= 2 * 1024 * 1024:
+                        body.extend(chunk)
+                    else:
+                        overflow = True
+                        body.clear()
+                await send(message)
+
+            try:
+                await app(scope, receive, observed_send)
+                authorities("AFTER")
+                mark("HANDLER", scope.get("endpoint") is mobile.create_mobile_bridge_pairing)
+                if status == 200 and not overflow:
+                    try:
+                        value = json.loads(body).get("lan_url")
+                        mark("RESPONSE", value == expected)
+                        mark("DEFAULT_ORIGIN", value == "https://digitalcrown.local:8005")
+                    except (ValueError, AttributeError, TypeError):
+                        print("POCKET_NATIVE_SERVER_RESPONSE_PARSE_ERROR", flush=True)
+                else:
+                    print("POCKET_NATIVE_SERVER_RESPONSE_NOT_OBSERVED", flush=True)
+            finally:
+                body.clear()
+
+        served_app = observed_app
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 8008 if desktop or pocket else 0))
         port = listener.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+        server = uvicorn.Server(uvicorn.Config(served_app, host="127.0.0.1", port=port,
                                                lifespan="on", loop="asyncio",
                                                http="h11", ws="websockets",
                                                timeout_graceful_shutdown=5,
