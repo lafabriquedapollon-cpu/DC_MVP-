@@ -37,3 +37,44 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
           }
+  oidc-subject:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Verify exact immutable or legacy subject without logging token
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, json, base64, urllib.request, urllib.parse
+          repo = "lafabriquedapollon-cpu/DC_MVP-"
+          branch = "qualification/cpv2-02e-tailnet-20261215"
+          ref = "refs/heads/" + branch
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == ref
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + urllib.parse.urlencode({"audience": "dc-pocket-qa-subject-check"}), headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          try:
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  token = json.load(response)["value"]
+              part = token.split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          except Exception:
+              raise SystemExit("POCKET_OIDC_FETCH_OR_DECODE_FAILED")
+          assert claims.get("repository") == repo
+          assert claims.get("ref") == ref
+          assert claims.get("iss") == "https://token.actions.githubusercontent.com"
+          assert claims.get("aud") == "dc-pocket-qa-subject-check"
+          assert claims.get("repository_id") == "1468617084"
+          assert claims.get("repository_owner_id") == "262976758"
+          legacy = "repo:" + repo + ":ref:" + ref
+          immutable = "repo:lafabriquedapollon-cpu@262976758/DC_MVP-@1468617084:ref:" + ref
+          subject = claims.get("sub")
+          if subject not in (legacy, immutable):
+              raise SystemExit("POCKET_OIDC_CUSTOM_SUBJECT_REQUIRES_REVIEW")
+          print("POCKET_OIDC_SUBJECT=" + subject)
+          print("POCKET_OIDC_SUBJECT_PASS")
+          PY
