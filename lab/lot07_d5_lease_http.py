@@ -273,12 +273,26 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
         assert ok,name
     def spawn():
         keep={"SYSTEMROOT","WINDIR","PATH","TEMP","TMP","SYSTEMDRIVE","COMSPEC"}
-        q=subprocess.Popen([sys.executable,"-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
+        # The Windows venv python.exe is a redirector: Popen may identify
+        # that launcher rather than the process which owns the Win32 HWND.
+        # The IPC child requires only the standard library. Launch the exact
+        # qualified base CPython directly; never accept a self-reported alternate PID.
+        interpreter=(Path(sys.base_prefix)/"python.exe").resolve(strict=True)
+        assert interpreter==Path(sys._base_executable).resolve(strict=True)
+        assert sys.version_info[:3]==(3,12,10)
+        q=subprocess.Popen([str(interpreter),"-E","-s","-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
             env={k:v for k,v in os.environ.items() if k.upper() in keep})
         peers.append(q)
         box=Inbox(q.stdout); hello=box.get(5)
-        assert hello["event"]=="hello" and hello["pid"]==q.pid and hello["mode"]=="bound" and HEX.fullmatch(hello["nonce"])
+        valid_schema=set(hello)=={"event","pid","nonce","mode"} and hello.get("event")=="hello" and hello.get("mode")=="bound"
+        pid_match=type(hello.get("pid")) is int and hello["pid"]==q.pid
+        nonce_valid=isinstance(hello.get("nonce"),str) and HEX.fullmatch(hello["nonce"]) is not None
+        executable_match=Path(psutil.Process(q.pid).exe()).resolve()==interpreter
+        # Diagnostics contain booleans only; never log the IPC nonce.
+        print("D5_R3_IPC_HELLO_CHECK "+json.dumps({"schema":valid_schema,"pid":pid_match,"nonce":nonce_valid,"executable":executable_match}),flush=True)
+        assert valid_schema and pid_match and nonce_valid and executable_match,"IPC_HELLO_IDENTITY"
+        check("NATIVE_PEER_EXACT_PROCESS",q.poll() is None)
         return q,box,hello["nonce"]
     def stop(q):
         if q.stdin and not q.stdin.closed:q.stdin.close()
