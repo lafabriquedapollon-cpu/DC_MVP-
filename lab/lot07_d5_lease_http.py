@@ -288,7 +288,9 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
         assert setdir(None),"D5_R8_EXTERNAL_DLL_RESET"
         try:yield
         finally:assert setdir(str(Path(sys._MEIPASS))),"D5_R8_INTERNAL_DLL_RESTORE"
-    def spawn():
+    def spawn(mode="bound"):
+        assert mode in ("bound","bound-logical-fixture")
+        if mode!="bound":assert installed and standard_required and report.get("monitorCount")==1
         keep={"SYSTEMROOT","WINDIR","PATH","TEMP","TMP","SYSTEMDRIVE","COMSPEC"}
         # The Windows venv python.exe is a redirector: Popen may identify
         # that launcher rather than the process which owns the Win32 HWND.
@@ -303,12 +305,12 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
             assert interpreter==Path(sys._base_executable).resolve(strict=True)
         assert sys.version_info[:3]==(3,12,10)
         with external_dll_search():
-            q=subprocess.Popen([str(interpreter),"-E","-s","-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child","bound"],
+            q=subprocess.Popen([str(interpreter),"-E","-s","-B",str(Path(__file__).with_name("lot07_d5_native_ipc.py")),"--child",mode],
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True,
                 env={k:v for k,v in os.environ.items() if k.upper() in keep})
         peers.append(q)
         box=Inbox(q.stdout); hello=box.get(5)
-        valid_schema=set(hello)=={"event","pid","nonce","mode"} and hello.get("event")=="hello" and hello.get("mode")=="bound"
+        valid_schema=set(hello)=={"event","pid","nonce","mode"} and hello.get("event")=="hello" and hello.get("mode")==mode
         pid_match=type(hello.get("pid")) is int and hello["pid"]==q.pid
         nonce_valid=isinstance(hello.get("nonce"),str) and HEX.fullmatch(hello["nonce"]) is not None
         executable_match=Path(psutil.Process(q.pid).exe()).resolve()==interpreter
@@ -417,6 +419,42 @@ def run_native_binding(base,raw,password,p,cid,aid,clinical_digest,before):
                     check("AMBIGUOUS_TARGET_DENIED",result["event"]=="terminal" and not result["staged"] and result["cleanup"] and not result["failure"])
                 stop(q)
                 check("LEASE_REPLAY_DENIED",post("consume",lease).status==409)
+                if installed and standard_required and report["monitorCount"]==1:
+                    # R11: positive logical topology, same real HTTP/session,
+                    # installed PE, private IPC and actual hidden Win32 readback.
+                    # Never substitute this for native recipient attestation.
+                    report["logicalFixtureDual"]=True
+                    report["nativeDualVerified"]=False
+                    def logical_roundtrip(action,reason):
+                        peer,inbox,nonce=spawn("bound-logical-fixture")
+                        issued=post("issue",book.register(peer))
+                        assert issued.status==200
+                        ticket=issued.json()["lease"]
+                        consumed=post("consume",ticket)
+                        assert consumed.status==200 and consumed.json()=={"accepted":True}
+                        assert anchor.state()==state
+                        arm(peer,nonce,hwnd,pid)
+                        assert inbox.get(5)=={"event":"armed","seq":1}
+                        if action is not None:
+                            send(peer.stdin,{"v":2,"nonce":nonce,"seq":2,"op":action})
+                        terminal=inbox.get(5)
+                        assert terminal=={"event":"terminal","reason":reason,"staged":True,
+                                          "cleanup":True,"failure":False,"logicalFixture":True,
+                                          "markerReadback":True,"clearReadback":True},terminal
+                        assert peer.wait(timeout=5)==0
+                        stop(peer)
+                        assert post("consume",ticket).status==409
+                        return True
+                    check("LOGICAL_DUAL_LEASE_STAGE_REVOKE_CLEAR",logical_roundtrip("revoke","REVOKED"))
+                    check("LOGICAL_DUAL_LEASE_EXPIRY_CLEAR",logical_roundtrip(None,"TARGET_OR_LEASE_LOST"))
+                    check("LOGICAL_DUAL_REAL_MOVE_CLEAR",logical_roundtrip("move-hidden","REAL_NATIVE_CHANGE"))
+                    # The native branch must still reject, including after fixture success.
+                    peer,inbox,nonce=spawn()
+                    issued=post("issue",book.register(peer));assert issued.status==200
+                    consumed=post("consume",issued.json()["lease"]);assert consumed.status==200
+                    arm(peer,nonce,hwnd,pid)
+                    check("NATIVE_MONO_STILL_DENIED_AFTER_LOGICAL_DUAL",inbox.get(5)=={"event":"terminal","reason":"TARGET_DENIED","staged":False,"cleanup":True,"failure":False})
+                    stop(peer)
                 q,box,nonce=spawn()
                 # A genuine kernel HWND paired with the wrong PID must fail closed.
                 arm(q,nonce,hwnd,q.pid)

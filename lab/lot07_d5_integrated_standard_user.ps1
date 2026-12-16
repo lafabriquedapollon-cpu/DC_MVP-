@@ -158,7 +158,12 @@ if result.returncode:raise SystemExit(result.returncode)
         $installedProof=Get-Content -LiteralPath (Join-Path $work 'd5-installed-closeout.json') -Raw | ConvertFrom-Json
         if ($installedProof.head -ne $head -or $installedProof.uninstall -ne $true -or $installedProof.immutable -ne $true) { throw 'D5_R8_CLOSEOUT_MISSING' }
         Copy-Item -LiteralPath (Join-Path $work 'd5-installed-closeout.json') -Destination $out
+        if ($report.logicalFixtureDual -ne $true -or $report.nativeDualVerified -ne $false) { throw 'D5_R11_LOGICAL_BOUNDARY_MISSING' }
+        foreach ($check in @('LOGICAL_DUAL_LEASE_STAGE_REVOKE_CLEAR','LOGICAL_DUAL_LEASE_EXPIRY_CLEAR','LOGICAL_DUAL_REAL_MOVE_CLEAR','NATIVE_MONO_STILL_DENIED_AFTER_LOGICAL_DUAL')) {
+            if ($report.checks.$check -ne $true) { throw "D5_R11_LOGICAL_CHECK_MISSING $check" }
+        }
         Write-Host 'D5_R8_INSTALLED_STANDARD_18_OF_18_PASS'
+        Write-Host 'D5_R11_LOGICAL_DUAL_4_OF_4_PASS NATIVE_DUAL_UNTESTABLE'
     } else { Write-Host 'D5_R7_INTEGRATED_STANDARD_16_OF_16_PASS' }
 }
 finally {

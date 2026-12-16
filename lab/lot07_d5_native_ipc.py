@@ -150,7 +150,7 @@ class Surface:
     def destroy(self):
         self.n.destroy_all()
 
-def bound_child():
+def bound_child(*, logical_fixture=False):
     """R3: private inherited pipe, real external practitioner HWND, hidden recipient.
     The caller is the trusted synthetic supervisor; no browser-provided HWND or
     clinical payload is accepted. Positive rendering stays out of scope."""
@@ -160,8 +160,16 @@ def bound_child():
     nonce=secrets.token_hex(32)
     anchor=gate=recipient=None
     reason="ERROR"; staged=False; cleanup=False; failure=False
+    marker_readback=False; clear_readback=False
+    mode="bound-logical-fixture" if logical_fixture else "bound"
+    def text_is(hwnd, expected):
+        buf=n.ct.create_unicode_buffer(128)
+        n.u.GetWindowTextW(hwnd,buf,len(buf))
+        return buf.value==expected and not n.u.IsWindowVisible(hwnd)
+    if logical_fixture:
+        n._sig(n.u,"GetWindowTextW",[n.wt.HWND,n.wt.LPWSTR,n.ct.c_int],n.ct.c_int)
     try:
-        send(out,{"event":"hello","pid":os.getpid(),"nonce":nonce,"mode":"bound"})
+        send(out,{"event":"hello","pid":os.getpid(),"nonce":nonce,"mode":mode})
         frame=inbox.get(10)
         if (set(frame)!={"v","nonce","seq","op","hwnd","pid"} or
             type(frame["v"]) is not int or frame["v"]!=2 or
@@ -177,13 +185,40 @@ def bound_child():
                 selected=other[0] if len(ms)==2 and len(other)==1 else next(m for m in ms if m.handle==p.monitor)
                 a=selected.work
                 recipient=n.create_hidden(Rect(a.left+10,a.top+10,a.left+100,a.top+100))
-                def observe():
+                def real_observe():
                     return Observation(n.monitors(),anchor.state(),n.state(recipient))
+                if logical_fixture:
+                    # Explicitly artificial topology only. No production caller,
+                    # no visible rendering, no native dual authority or fallback.
+                    baseline=real_observe()
+                    if len(baseline.monitors)!=1 or baseline.practitioner.monitor!=baseline.recipient.monitor:
+                        raise RuntimeError("LOGICAL_FIXTURE_REQUIRES_MONO_NATIVE")
+                    if not text_is(recipient,""):raise RuntimeError("FIXTURE_NOT_EMPTY_HIDDEN")
+                    fm=(Monitor(1,Rect(0,0,1000,800),Rect(0,0,1000,760)),
+                        Monitor(2,Rect(-1200,0,0,900),Rect(-1200,0,0,860)))
+                    def observe():
+                        # The actual authenticated browser and child HWNDs must
+                        # remain stable. Only the monitor geometry is artificial.
+                        live=real_observe()
+                        if live!=baseline or n.u.IsWindowVisible(recipient):
+                            raise RuntimeError("FIXTURE_REAL_NATIVE_CHANGE")
+                        return Observation(fm,WindowState(live.practitioner.hwnd,live.practitioner.pid,1,Rect(10,10,800,700),96),
+                            WindowState(live.recipient.hwnd,live.recipient.pid,2,Rect(-1100,20,-100,700),144))
+                else:observe=real_observe
                 def stage(marker):
-                    nonlocal staged
+                    nonlocal staged,marker_readback
                     n.stage_hidden_marker(recipient,marker)
                     staged=True
-                gate=TargetGate(n.pid,anchor.hwnd,recipient,lambda:n.clear(recipient),stage,practitioner_pid=anchor.pid)
+                    if logical_fixture:
+                        marker_readback=text_is(recipient,MARKER)
+                        if not marker_readback:raise RuntimeError("FIXTURE_MARKER_READBACK")
+                def clear():
+                    nonlocal clear_readback
+                    n.clear(recipient)
+                    if logical_fixture:
+                        clear_readback=text_is(recipient,"")
+                        if not clear_readback:raise RuntimeError("FIXTURE_CLEAR_READBACK")
+                gate=TargetGate(n.pid,anchor.hwnd,recipient,clear,stage,practitioner_pid=anchor.pid)
                 if not gate.begin(observe(),explicit=True,authority=True):
                     reason="TARGET_DENIED"
                 elif not gate.publish(observe,authority=True):
@@ -195,7 +230,15 @@ def bound_child():
                         except queue.Empty:continue
                         except EOFError:
                             reason="EOF";break
-                        reason="REVOKED" if msg=={"v":2,"nonce":nonce,"seq":2,"op":"revoke"} else "INVALID_FRAME"
+                        if logical_fixture and msg=={"v":2,"nonce":nonce,"seq":2,"op":"move-hidden"}:
+                            # Actual hidden HWND movement on the single native
+                            # screen, not a forged topology or visible frame.
+                            old=n.state(recipient).rect
+                            n.move_hidden(recipient,Rect(old.left+1,old.top,old.right+1,old.bottom))
+                            try:observe()
+                            except RuntimeError:gate.close();reason="REAL_NATIVE_CHANGE"
+                            else:raise RuntimeError("FIXTURE_MOVE_NOT_DETECTED")
+                        else:reason="REVOKED" if msg=={"v":2,"nonce":nonce,"seq":2,"op":"revoke"} else "INVALID_FRAME"
                         break
                     else:reason="TARGET_OR_LEASE_LOST"
             except (ValueError,RuntimeError,StopIteration,OSError):
@@ -212,13 +255,16 @@ def bound_child():
             if anchor:anchor.close()
             n.destroy_all()
             cleanup=True
-        send(out,{"event":"terminal","reason":reason,"staged":staged,"cleanup":cleanup,"failure":failure})
+        terminal={"event":"terminal","reason":reason,"staged":staged,"cleanup":cleanup,"failure":failure}
+        if logical_fixture:terminal.update(logicalFixture=True,markerReadback=marker_readback,clearReadback=clear_readback)
+        send(out,terminal)
     return int(failure)
 
 def child(mode):
     if sys.platform != "win32":
         raise RuntimeError("WINDOWS_ONLY")
     if mode=="bound":return bound_child()
+    if mode=="bound-logical-fixture":return bound_child(logical_fixture=True)
     surface = Surface(mode)
     nonce = secrets.token_hex(32)
     out = sys.stdout.buffer
@@ -305,6 +351,6 @@ def child(mode):
 
 if __name__ == "__main__":
     if len(sys.argv)!=3 or sys.argv[1]!="--child" or sys.argv[2] not in (
-            "fixture","native","stall","clearfail","bound"):
+            "fixture","native","stall","clearfail","bound","bound-logical-fixture"):
         raise SystemExit("LAB_ONLY")
     raise SystemExit(child(sys.argv[2]))
