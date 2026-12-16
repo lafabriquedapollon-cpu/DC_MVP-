@@ -505,11 +505,7 @@ def check_human_authorization_contract(require):
     print("POCKET_R46_RUN_AUTHORIZATION_CONTRACT_PASS", flush=True)
 
 
-def private_human_window(upstream, env, origin, bind_ip, peer_ip, process, issue, require):
-    """Only an exact authorized rerun may enter here; no public relay."""
-    from ci_r02_pocket_gateway import check_private_peer_contract, check_private_human_contract
-    check_private_peer_contract()
-    check_private_human_contract()
+def tailscale_status_reader(require):
     ts = Path(os.environ["ProgramFiles"]) / "Tailscale" / "tailscale.exe"
     require(ts.is_file(), "POCKET_R46_TAILSCALE_MISSING")
 
@@ -517,9 +513,55 @@ def private_human_window(upstream, env, origin, bind_ip, peer_ip, process, issue
         p = subprocess.run([str(ts), *args], capture_output=True, timeout=15, check=False)
         require(p.returncode == 0, "POCKET_R46_TAILSCALE_QUERY_FAILED")
         try:
-            return json.loads(p.stdout)
+            value = json.loads(p.stdout)
         except (ValueError, UnicodeError):
             raise RuntimeError("POCKET_R46_TAILSCALE_QUERY_FORMAT") from None
+        require(isinstance(value, dict), "POCKET_R46_TAILSCALE_QUERY_FORMAT")
+        return value
+    return ts, read_json
+
+
+def check_node_identity(status, bind_ip, require):
+    """Separate fixed diagnostics; never print IPs, names or raw status."""
+    own = status.get("Self")
+    require(isinstance(own, dict), "POCKET_R47_SELF_FORMAT_REFUSED")
+    checks = (
+        ("BACKEND", status.get("BackendState") == "Running"),
+        ("SELF_ONLINE", own.get("Online") is True),
+        ("SELF_TAG", own.get("Tags") == ["tag:dc-pocket-qa"]),
+        ("SELF_IPV4", isinstance(own.get("TailscaleIPs"), list)
+         and bind_ip in own["TailscaleIPs"]),
+    )
+    for name, ok in checks:
+        print("POCKET_R47_" + name + ("_PASS" if ok else "_FAIL"), flush=True)
+    for name, ok in checks:
+        require(ok, "POCKET_R47_" + name + "_REFUSED")
+    peers = status.get("Peer")
+    if peers is None:
+        print("POCKET_R47_PEER_MAP_NULL", flush=True)
+        return {}
+    require(isinstance(peers, dict), "POCKET_R47_PEER_MAP_FORMAT_REFUSED")
+    print("POCKET_R47_PEER_MAP_" + ("PRESENT" if peers else "EMPTY"), flush=True)
+    return peers
+
+
+def check_iphone_identity(peers, peer_ip, require):
+    candidates = [p for p in peers.values() if isinstance(p, dict)
+                  and isinstance(p.get("TailscaleIPs"), list) and peer_ip in p["TailscaleIPs"]]
+    require(len(candidates) == 1, "POCKET_R47_IPHONE_NOT_UNIQUE_OR_VISIBLE")
+    peer = candidates[0]
+    require(peer.get("Online") is True, "POCKET_R47_IPHONE_OFFLINE")
+    require(str(peer.get("OS", "")).lower() == "ios", "POCKET_R47_IPHONE_OS_REFUSED")
+    require(not peer.get("Tags"), "POCKET_R47_IPHONE_TAG_REFUSED")
+    print("POCKET_R47_IPHONE_IDENTITY_PASS", flush=True)
+
+
+def private_human_window(upstream, env, origin, bind_ip, peer_ip, process, issue, require):
+    """Only an exact authorized rerun may enter here; no public relay."""
+    from ci_r02_pocket_gateway import check_private_peer_contract, check_private_human_contract
+    check_private_peer_contract()
+    check_private_human_contract()
+    ts, read_json = tailscale_status_reader(require)
 
     def shields(enabled):
         p = subprocess.run([str(ts), "set", "--shields-up=" + ("true" if enabled else "false")],
@@ -528,18 +570,10 @@ def private_human_window(upstream, env, origin, bind_ip, peer_ip, process, issue
         require(read_json("debug", "prefs").get("ShieldsUp") is enabled,
                 "POCKET_R46_SHIELDS_STATE_REFUSED")
 
-    status = read_json("status", "--json")
-    own = status.get("Self", {})
-    peers = status.get("Peer", {})
-    require(isinstance(peers, dict) and status.get("BackendState") == "Running"
-            and own.get("Online") is True and own.get("Tags") == ["tag:dc-pocket-qa"]
-            and bind_ip in own.get("TailscaleIPs", []), "POCKET_R46_NODE_IDENTITY_REFUSED")
-    candidates = [p for p in peers.values() if peer_ip in p.get("TailscaleIPs", [])]
-    require(len(candidates) == 1 and candidates[0].get("Online") is True
-            and str(candidates[0].get("OS", "")).lower() == "ios"
-            and not candidates[0].get("Tags"), "POCKET_R46_IPHONE_IDENTITY_REFUSED")
     require(read_json("debug", "prefs").get("ShieldsUp") is True,
             "POCKET_R46_INITIAL_SHIELDS_REFUSED")
+    peers = check_node_identity(read_json("status", "--json", "--peers=true"), bind_ip, require)
+    check_iphone_identity(peers, peer_ip, require)
     url = urllib.parse.urlsplit(origin)
     require(url.port == 8005 and url.hostname == env["CABINET_HOST"]
             and env["DIGITALCROWN_WEBAUTHN_ORIGIN"] == origin, "POCKET_R46_ORIGIN_REFUSED")
@@ -621,6 +655,11 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
                     check_human_authorization_contract(require)
                     peer = authorized_human_peer(human_auth, os.environ, private_ip, require)
                     if peer is None:
+                        _, read_status = tailscale_status_reader(require)
+                        check_node_identity(read_status("status", "--json", "--peers=true"), private_ip, require)
+                        require(read_status("debug", "prefs").get("ShieldsUp") is True,
+                                "POCKET_R47_PREFLIGHT_SHIELDS_REFUSED")
+                        print("POCKET_R47_SHIELDED_DIAGNOSTIC_PASS", flush=True)
                         issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
                                                      issue_only=True, expected_origin=native_origin)
                         native_gateway_preflight(8008, env, issued, native_origin, require,
