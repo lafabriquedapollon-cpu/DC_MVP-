@@ -1,0 +1,359 @@
+name: DC-AUDIT-360 J0 R8 paired mobile surfaces
+on:
+  push:
+    branches: [audit/dc-audit-360-j0-20261216]
+    paths: ['.github/workflows/dc-audit-360-j0-r8.yml']
+permissions:
+  contents: read
+concurrency:
+  group: dc-audit-360-j0-r8
+  cancel-in-progress: false
+jobs:
+  role-recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        cohort: [pocket, companion]
+    runs-on: ubuntu-latest
+    env:
+      DC_COHORT: ${{ matrix.cohort }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned UI and browser harness
+        run: |
+          npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/dc-ui-tools" --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.61.0
+          test -x "$(command -v google-chrome || command -v chromium)"
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Create fresh encrypted synthetic DB and inspect actual Desktop UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
+          ns="dc-rehearsal-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          export DC_LAB_ROOT="$lab"
+          export DC_PYTHON="$(command -v python)"
+          export DC_CHECKOUT="$GITHUB_WORKSPACE"
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
+          mkdir -p "$DC_EVIDENCE"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_COHORT="$DC_COHORT" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export ENVIRONMENT=e2e_install_rehearsal
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DC_SYNTH_PASSWORD="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          export VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          echo LAB_LOOPBACK_ONLY
+          test "$(git rev-parse HEAD)" = '4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed'
+          export PYTHONPATH="$DC_CHECKOUT"
+          export SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          test -z "$(ip -4 route show default)" && test -z "$(ip -6 route show default)"
+          "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          export DC_TEST_SCOPE=ui-before
+          "$DC_PYTHON" -m backend.scripts.ci_v15_lot01_stock_seed seed
+          "$DC_PYTHON" - < frontend/scripts/ci-v15-lot02-premium-seed.py
+          "$DC_PYTHON" -m uvicorn backend.main:app --host 127.0.0.1 --port 8008 --no-access-log > "$DC_LAB_ROOT/backend.log" 2>&1 &
+          backend_pid=$!
+          if [ "$DC_COHORT" = pocket ] || [ "$DC_COHORT" = companion ]; then
+            npm run --prefix frontend build:rehearsal
+            (cd frontend && exec node node_modules/vite/bin/vite.js preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort) > "$DC_LAB_ROOT/vite.log" 2>&1 &
+          else
+            (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173) > "$DC_LAB_ROOT/vite.log" 2>&1 &
+          fi
+          vite_pid=$!
+          trap 'kill -TERM "$vite_pid" "$backend_pid" 2>/dev/null || true; wait "$vite_pid" "$backend_pid" 2>/dev/null || true' EXIT
+          for port in 8008 5173; do
+            url="http://127.0.0.1:$port"
+            if [ "$port" = 8008 ]; then url="$url/health"; fi
+            for i in $(seq 1 90); do
+              if curl --noproxy '*' -fsS --max-time 2 "$url" >/dev/null 2>&1; then break; fi
+              kill -0 "$backend_pid" "$vite_pid" 2>/dev/null || { echo PRODUCT_START_FAILED; exit 1; }
+              sleep 1
+            done
+            curl --noproxy '*' -fsS --max-time 2 "$url" >/dev/null
+          done
+          cat > "$DC_LAB_ROOT/discover-ui.cjs" <<'JS'
+          const {chromium}=require(process.env.DC_BROWSER_TOOLS+'/node_modules/playwright-core');
+          const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+          const WEB='http://127.0.0.1:5173', API='http://127.0.0.1:8008';
+          const out=process.env.DC_EVIDENCE;
+          const cohort=process.env.DC_COHORT;
+          const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
+          const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],cohort,scope:'R8 official one-use pairing and paired UI on exact rehearsal build; no physical claim'};
+          const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
+          async function settle(p){
+            await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
+            await p.waitForTimeout(1000);
+            let last='',same=0;
+            for(let i=0;i<12;i++){
+              const next=await p.evaluate(()=>location.pathname+'|'+location.search+'|'+document.querySelectorAll('button,a,input,select,textarea,[role=button],[role=tab]').length+'|'+document.body.innerText.length);
+              if(next===last){same++;if(same>=3)return true;}else same=0;
+              last=next;await p.waitForTimeout(350);
+            }return false;
+          }
+          async function capture(p,role,request,tag,network){
+            let stable=false;
+            try{stable=await settle(p);}catch{}
+            const view=await p.evaluate(()=>{
+              const clean=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,180);
+              const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox]')].map((e,index)=>{
+                const rect=e.getBoundingClientRect(), style=getComputedStyle(e);
+                const visible=!!e.getClientRects().length&&style.visibility!=='hidden'&&style.display!=='none'&&!e.closest('[hidden],[aria-hidden=true], [inert]');
+                const labelled=(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent||'').join(' ');
+                const labels=e.labels?[...e.labels].map(l=>l.textContent).join(' '):'';
+                const raw=e.getAttribute('href');let href=null;if(raw){try{const u=new URL(raw,location.origin);if(u.origin===location.origin)href=u.pathname;}catch{}}
+                return {index,tag:e.tagName.toLowerCase(),role:e.getAttribute('role'),label:clean(e.getAttribute('aria-label')||labelled||labels||e.getAttribute('title')||e.innerText||e.getAttribute('placeholder')),id:e.id||null,testid:e.getAttribute('data-testid'),name:e.getAttribute('name'),type:e.getAttribute('type'),href,visible,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',inViewport:visible&&rect.bottom>0&&rect.right>0&&rect.left<innerWidth&&rect.top<innerHeight};
+              });
+              return {actual:location.pathname+location.search,headings:[...document.querySelectorAll('h1,h2,h3')].filter(e=>e.getClientRects().length).map(e=>clean(e.innerText)).slice(0,35),controls};
+            });
+            let screenshot=null;
+            if(!view.actual.startsWith('/login')&&view.controls.every(c=>c.type!=='password')){
+              screenshot=role+'-'+tag+'.png';await p.screenshot({path:path.join(out,screenshot),timeout:10000,animations:'disabled'}).catch(()=>{screenshot=null;});
+            }
+            return {requested:request,stable, ...view,screenshot,network:network.slice(-160),visibleControls:view.controls.filter(c=>c.visible).length,disabledVisible:view.controls.filter(c=>c.visible&&c.disabled).length};
+          }
+
+          const crypto=require('node:crypto');
+          const PIN=String(crypto.randomInt(100000,1000000));
+          let browser;
+          async function login(role,email){
+            const rec={role,login:'NOT_RUN',views:[],checks:{}}; result.roles.push(rec);save();
+            const ctx=await browser.newContext({viewport:{width:1440,height:900},locale:'fr-FR'});
+            const p=await ctx.newPage();const net=[];
+            p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+            await p.goto(WEB+'/login',{waitUntil:'domcontentloaded',timeout:45000});
+            await p.locator('input[type=email]').fill(email,{timeout:30000});
+            await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+            const pending=p.waitForResponse(r=>r.url().startsWith(API+'/api/auth/login')&&r.request().method()==='POST',{timeout:30000});
+            await p.locator('form button[type=submit]').click();
+            rec.loginHttp=(await pending).status();save();assert.equal(rec.loginHttp,200,'LOGIN_HTTP_NOT_200');
+            await p.waitForFunction(()=>location.pathname!=='/login',{},{timeout:40000});
+            await settle(p);rec.login='AUTH_HTTP_200';rec.initialPath=new URL(p.url()).pathname;save();
+            return {ctx,p,rec,net};
+          }
+          async function call(session,method,route,body){
+            return await session.p.evaluate(async ({api,method,route,body})=>{
+              const token=localStorage.getItem('token')||sessionStorage.getItem('token');
+              const headers=token?{Authorization:'Bearer '+token}:{};
+              if(body!==undefined)headers['Content-Type']='application/json';
+              const r=await fetch(api+route,{method,credentials:'include',headers,body:body===undefined?undefined:JSON.stringify(body)});
+              let json=null;try{json=await r.json()}catch{}
+              return {status:r.status,json};
+            },{api:API,method,route,body});
+          }
+          async function bootstrap(session){
+            const r=await call(session,'GET','/api/workstation/bootstrap');
+            assert.equal(r.status,200,'BOOTSTRAP_REFUSED');return r.json;
+          }
+          async function prepareOwner(role,email){
+            const x=await login(role,email);
+            assert.equal((await bootstrap(x)).enrollmentRequired,false,'OWNER_ENROLLMENT_REQUIRED');
+            const pin=await call(x,'POST','/api/workstation/owner-pin',{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:PIN});
+            x.rec.checks.ownerPinHttp=pin.status;save();assert.equal(pin.status,200,'OWNER_PIN_REFUSED');
+            return x;
+          }
+          async function pairIfNeeded(x,owner){
+            const before=await bootstrap(x);x.rec.checks.enrollmentBefore=before.enrollmentRequired;
+            if(before.enrollmentRequired){
+              const denied=await call(x,'GET','/api/clinics/me');
+              x.rec.checks.prePairClinicHttp=denied.status;save();assert.equal(denied.status,423,'PREPAIR_GATE_NOT_PROVED');
+              const issued=await call(owner,'POST','/api/workstation/pairing-code',{ownerPin:PIN});
+              x.rec.checks.issueHttp=issued.status;save();assert.equal(issued.status,200,'PAIR_CODE_ISSUE_REFUSED');
+              assert(/^\d{6}$/.test(issued.json?.code||''),'PAIR_CODE_INVALID');
+              await x.p.goto(WEB+'/hub?enroll=1',{waitUntil:'domcontentloaded'});
+              const panel=x.p.locator('[data-workstation-enrollment]');
+              await panel.getByPlaceholder('Ex. Accueil 1').fill('CI R4 '+x.rec.role);
+              await panel.getByPlaceholder('000000').fill(issued.json.code);
+              const pending=x.p.waitForResponse(r=>r.url()===API+'/api/workstation/pair'&&r.request().method()==='POST',{timeout:30000});
+              await panel.getByRole('button',{name:'Appairer cette borne'}).click();
+              x.rec.checks.pairHttp=(await pending).status();save();assert.equal(x.rec.checks.pairHttp,200,'PAIR_REFUSED');
+            }
+            const after=await bootstrap(x);x.rec.checks.enrollmentAfter=after.enrollmentRequired;save();
+            assert.equal(after.enrollmentRequired,false,'ENROLLMENT_STILL_REQUIRED');
+          }
+          async function createPatient(x){
+            await x.p.goto(WEB+'/patients/new',{waitUntil:'domcontentloaded'});
+            await x.p.locator('input[name=nom]').fill('CI-SYNTHETIC',{timeout:30000});
+            await x.p.locator('input[name=prenom]').fill('Fixture');
+            await x.p.locator('input[name=date_naissance]').fill('2000-01-01');
+            await x.p.locator('select[name=sexe]').selectOption('F');
+            const pending=x.p.waitForResponse(r=>r.url().startsWith(API+'/api/patients/')&&r.request().method()==='POST',{timeout:30000});
+            await x.p.locator('form button[type=submit]').click();
+            assert((await pending).ok(),'SYNTHETIC_PATIENT_CREATE_FAILED');
+            await x.p.waitForURL(/\/patients\/\d+$/,{timeout:30000});
+            const id=Number(new URL(x.p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(id)&&id>0);
+            x.rec.checks.patientFixtureCreated=true;save();return id;
+          }
+          async function visit(x,target,tag){
+            x.net.length=0;await x.p.goto(WEB+target,{waitUntil:'domcontentloaded',timeout:30000});
+            const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+            assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');
+            return v;
+          }
+          async function recordCurrent(x,target,tag){
+            const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+            assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');return v;
+          }
+          async function mobileContext(role){
+            const rec={role,views:[],checks:{},login:'PAIRING_PENDING'};result.roles.push(rec);save();
+            const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'fr-FR'});
+            const p=await ctx.newPage(),net=[];
+            p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+            return {ctx,p,rec,net};
+          }
+          async function enterCode(x,kind,code){
+            const p=x.p,route=kind==='pocket'?'/mobile/onboarding':'/companion';
+            const endpoint=kind==='pocket'?'/api/mobile/claim-token':'/api/patient-companion/pair';
+            await p.goto(WEB+route,{waitUntil:'domcontentloaded'});
+            const field=kind==='pocket'?p.getByPlaceholder('Code à 6 chiffres'):p.locator('[data-pc00-manual-code]');
+            await field.fill(code,{timeout:30000});
+            const pending=p.waitForResponse(r=>r.url()===API+endpoint&&r.request().method()==='POST',{timeout:30000});
+            const submit=kind==='pocket'?p.getByRole('button',{name:"Valider le code d'appairage"}):p.locator('[data-pc00-pair-manual]');
+            await submit.click();return await pending;
+          }
+          async function paired(){
+            const owner=await prepareOwner('synthetic-mobile-owner','ci-owner@example.com');
+            const patient=await createPatient(owner);
+            const pocket=cohort==='pocket';
+            let issue,code;
+            if(pocket){
+              const options=await call(owner,'GET','/api/mobile/bridge-options');
+              assert.equal(options.status,200,'BRIDGE_OPTIONS_REFUSED');
+              const target=options.json.targets.find(t=>t.is_current_user&&t.destinations.some(d=>d.id==='agenda'));
+              assert(target,'OWNER_MOBILE_TARGET_MISSING');
+              issue=await call(owner,'POST','/api/mobile/bridge-pairing',{target_user_id:target.id,destination:'agenda'});
+              assert.equal(issue.status,200,'POCKET_ISSUE_REFUSED');code=issue.json.token_code;
+            }else{
+              issue=await call(owner,'POST','/api/patient-companion/admin/patients/'+patient+'/local-invitation',{relationship_type:'SELF'});
+              assert.equal(issue.status,201,'COMPANION_ISSUE_REFUSED');code=issue.json.manual_code;
+            }
+            assert(typeof code==='string'&&code.length>=6,'ISSUED_CODE_MISSING');
+            const x=await mobileContext(cohort);
+            try{
+              x.rec.checks.issueHttp=issue.status;
+              const response=await enterCode(x,cohort,code);
+              x.rec.checks.pairHttp=response.status();save();
+              assert.equal(response.status(),pocket?200:201,'PAIR_HTTP_REFUSED');
+              x.rec.login='PAIR_HTTP_SUCCESS';
+              if(pocket){
+                const payload=await response.json();
+                x.rec.checks.ecdhEnvelope=Boolean(payload.server_public_key_hex&&payload.encrypted_master_key_hex&&!payload.masterKey&&!payload.master_key);
+                assert(x.rec.checks.ecdhEnvelope,'ECDH_ENVELOPE_MISSING');
+                await x.p.waitForURL(u=>u.pathname==='/mobile/dashboard',{timeout:40000});
+                await x.p.locator('[data-mob3-quick-action-shell]').waitFor({timeout:30000});
+                await x.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
+                await recordCurrent(x,'/mobile/dashboard','today');
+                for(const tab of ['agenda','patients','more']){
+                  const b=x.p.locator('[data-mobile-nav-item="'+tab+'"]');
+                  if(await b.isVisible()&&await b.isEnabled()){
+                    x.net.length=0;await b.click();
+                    if(tab==='more')await x.p.locator('[data-mobile-more-menu]').waitFor({timeout:10000});
+                    else await x.p.locator('[data-mobile-nav-item="'+tab+'"][aria-current="page"]').waitFor({timeout:10000});
+                    await recordCurrent(x,'/mobile/dashboard#'+tab,tab);
+                  }
+                }
+                x.net.length=0;await x.p.reload({waitUntil:'domcontentloaded'});
+                await x.p.locator('[data-mob3-quick-action-shell]').waitFor({timeout:30000});
+                await x.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
+                await recordCurrent(x,'/mobile/dashboard','reload');
+              }else{
+                await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+                await recordCurrent(x,'/companion','today');
+                x.net.length=0;
+                const pending=x.p.waitForResponse(r=>r.url()===API+'/api/patient-companion/me'&&r.request().method()==='GET',{timeout:30000});
+                await x.p.locator('[data-pc00-cabinet-link]').click();
+                x.rec.checks.cabinetMeHttp=(await pending).status();
+                assert.equal(x.rec.checks.cabinetMeHttp,200,'COMPANION_ME_REFUSED');
+                for(const label of ['Agenda','Documents']){
+                  const btn=x.p.getByRole('navigation',{name:'Navigation patient'}).getByRole('button',{name:label,exact:true});
+                  if(await btn.count()===1&&await btn.isVisible()){
+                    x.net.length=0;await btn.click();await recordCurrent(x,'/companion#'+label,label.toLowerCase());
+                  }
+                }
+                x.net.length=0;await x.p.reload({waitUntil:'domcontentloaded'});
+                await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+                await recordCurrent(x,'/companion','reload');
+              }
+              x.rec.checks.pairedReload=true;save();
+              const replay=await mobileContext(cohort+'-replay');
+              try{
+                const denied=await enterCode(replay,cohort,code);
+                replay.rec.checks.replayHttp=denied.status();save();
+                assert.equal(denied.status(),pocket?404:400,'ONE_USE_REPLAY_NOT_DENIED');
+              }finally{await replay.ctx.close();}
+            }finally{await x.ctx.close();await owner.ctx.close();}
+          }
+          (async()=>{
+            browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+            try{await paired();result.completed=true;}finally{await browser.close();save();}
+            console.log('R8_PAIRED_RESULTS',cohort,JSON.stringify(result.roles.map(r=>({role:r.role,views:r.views.length,checks:r.checks}))));
+          })().catch(e=>{result.failure=e.code||e.name;console.error('R8_FAILED',e.name);save();process.exitCode=1;});
+          JS
+          timeout --kill-after=10s 1000s node "$DC_LAB_ROOT/discover-ui.cjs"
+          "$DC_PYTHON" - <<'PY'
+          from backend import database
+          from sqlalchemy import text
+          with database.engine.connect() as c:
+              assert c.execute(text("PRAGMA integrity_check")).scalar() == "ok"
+              assert not c.execute(text("PRAGMA foreign_key_check")).fetchall()
+          print("UI_SQLCIPHER_INTEGRITY_PASS")
+          PY
+          node -e 'const r=require(process.env.DC_EVIDENCE+"/ui-inventory.json"); if(!r.completed)process.exit(1)'
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dc-audit-360-j0-r8-${{ matrix.cohort }}
+          path: ${{ runner.temp }}/dc-integration-evidence/
+          if-no-files-found: warn
+          retention-days: 3
