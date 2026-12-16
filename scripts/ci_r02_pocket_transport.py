@@ -15,7 +15,8 @@ import subprocess
 import threading
 import time
 import urllib.request
-from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE
+from pathlib import Path
+from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE, exact_private_peer
 
 SHA = "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
 HOST_PATTERN = re.compile(r"https://([a-z0-9-]{1,63}\.trycloudflare\.com)(?![a-z0-9.-])")
@@ -460,7 +461,120 @@ def native_gateway_preflight(upstream, env, issued, origin, require, private_ip=
           "POCKET_NATIVE_GATEWAY_CLEANUP_PASS", flush=True)
 
 
-def exercise_installed(exe, env, root, lab, require, status_token='', native_origin=None):
+def authorized_human_peer(raw, context, bind_ip, require):
+    """Absent or stale approval never opens the node. Do not log its values."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        raise RuntimeError("POCKET_R46_AUTH_FORMAT_REFUSED") from None
+    require(isinstance(value, dict) and set(value) == {"sha", "run", "attempt", "peer"}
+            and all(isinstance(v, str) for v in value.values()), "POCKET_R46_AUTH_FORMAT_REFUSED")
+    expected = (context.get("GITHUB_SHA"), context.get("GITHUB_RUN_ID"),
+                context.get("GITHUB_RUN_ATTEMPT"))
+    if (value["sha"], value["run"], value["attempt"]) != expected:
+        return None
+    require(re.fullmatch(r"[0-9a-f]{40}", value["sha"]) is not None
+            and re.fullmatch(r"[0-9]+", value["run"]) is not None
+            and re.fullmatch(r"[0-9]+", value["attempt"]) is not None
+            and int(value["attempt"]) >= 2
+            and context.get("GITHUB_EVENT_NAME") == "push", "POCKET_R46_AUTH_CONTEXT_REFUSED")
+    return exact_private_peer(bind_ip, value["peer"])
+
+
+def check_human_authorization_contract(require):
+    context = {"GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "42",
+               "GITHUB_RUN_ATTEMPT": "2", "GITHUB_EVENT_NAME": "push"}
+    value = {"sha": "a" * 40, "run": "42", "attempt": "2", "peer": "100.64.0.2"}
+    require(authorized_human_peer("", context, "100.64.0.1", require) is None,
+            "POCKET_R46_AUTH_DEFAULT_FAILED")
+    require(authorized_human_peer(json.dumps(value), context, "100.64.0.1", require)
+            == "100.64.0.2", "POCKET_R46_AUTH_EXACT_FAILED")
+    for key, replacement in (("sha", "b" * 40), ("run", "43"), ("attempt", "3")):
+        require(authorized_human_peer(json.dumps(dict(value, **{key: replacement})),
+                                      context, "100.64.0.1", require) is None,
+                "POCKET_R46_AUTH_STALE_FAILED")
+    for bad in (dict(value, peer="0.0.0.0"), dict(value, peer="100.64.0.1"),
+                dict(value, peer="100.64.0.0/10")):
+        try:
+            authorized_human_peer(json.dumps(bad), context, "100.64.0.1", require)
+        except RuntimeError:
+            continue
+        raise RuntimeError("POCKET_R46_AUTH_PEER_REFUSAL_FAILED")
+    print("POCKET_R46_RUN_AUTHORIZATION_CONTRACT_PASS", flush=True)
+
+
+def private_human_window(upstream, env, origin, bind_ip, peer_ip, process, issue, require):
+    """Only an exact authorized rerun may enter here; no public relay."""
+    from ci_r02_pocket_gateway import check_private_peer_contract, check_private_human_contract
+    check_private_peer_contract()
+    check_private_human_contract()
+    ts = Path(os.environ["ProgramFiles"]) / "Tailscale" / "tailscale.exe"
+    require(ts.is_file(), "POCKET_R46_TAILSCALE_MISSING")
+
+    def read_json(*args):
+        p = subprocess.run([str(ts), *args], capture_output=True, timeout=15, check=False)
+        require(p.returncode == 0, "POCKET_R46_TAILSCALE_QUERY_FAILED")
+        try:
+            return json.loads(p.stdout)
+        except (ValueError, UnicodeError):
+            raise RuntimeError("POCKET_R46_TAILSCALE_QUERY_FORMAT") from None
+
+    def shields(enabled):
+        p = subprocess.run([str(ts), "set", "--shields-up=" + ("true" if enabled else "false")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        require(p.returncode == 0, "POCKET_R46_SHIELDS_CHANGE_FAILED")
+        require(read_json("debug", "prefs").get("ShieldsUp") is enabled,
+                "POCKET_R46_SHIELDS_STATE_REFUSED")
+
+    status = read_json("status", "--json")
+    own = status.get("Self", {})
+    peers = status.get("Peer", {})
+    require(isinstance(peers, dict) and status.get("BackendState") == "Running"
+            and own.get("Online") is True and own.get("Tags") == ["tag:dc-pocket-qa"]
+            and bind_ip in own.get("TailscaleIPs", []), "POCKET_R46_NODE_IDENTITY_REFUSED")
+    candidates = [p for p in peers.values() if peer_ip in p.get("TailscaleIPs", [])]
+    require(len(candidates) == 1 and candidates[0].get("Online") is True
+            and str(candidates[0].get("OS", "")).lower() == "ios"
+            and not candidates[0].get("Tags"), "POCKET_R46_IPHONE_IDENTITY_REFUSED")
+    require(read_json("debug", "prefs").get("ShieldsUp") is True,
+            "POCKET_R46_INITIAL_SHIELDS_REFUSED")
+    url = urllib.parse.urlsplit(origin)
+    require(url.port == 8005 and url.hostname == env["CABINET_HOST"]
+            and env["DIGITALCROWN_WEBAUTHN_ORIGIN"] == origin, "POCKET_R46_ORIGIN_REFUSED")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(env["DIGITALCROWN_TLS_CERT_FILE"], env["DIGITALCROWN_TLS_KEY_FILE"])
+
+    def native_issuer():
+        issued = issue()
+        token = verify_native_qr(issued, origin, require)
+        return issued["token_code"], issued["qr_code"], token
+
+    with running(upstream, tls, bind_port=8005, private_ip=bind_ip, private_peer=peer_ip) as (state, _):
+        state.host = url.netloc
+        state.origin = origin
+        state.issuer = native_issuer
+        state.deadline = time.monotonic() + 900
+        try:
+            shields(False)
+            print("POCKET_R46_PRIVATE_WINDOW_OPEN_900S", flush=True)
+            while time.monotonic() < state.deadline:
+                require(process.poll() is None, "POCKET_R46_BACKEND_EXIT")
+                time.sleep(1)
+            with state.lock:
+                claimed, agenda = state.human_claimed, state.human_agenda
+        finally:
+            state.deadline = 0
+            shields(True)
+            print("POCKET_R46_PRIVATE_WINDOW_SHIELDED", flush=True)
+    print("POCKET_R46_PRIVATE_WINDOW_CLEANUP_PASS", flush=True)
+    require(claimed and agenda, "POCKET_R46_IPHONE_CLAIM_AGENDA_NOT_OBSERVED")
+    print("POCKET_R46_PRIVATE_PEER_CLAIM_AGENDA_PASS", flush=True)
+
+
+def exercise_installed(exe, env, root, lab, require, status_token='', native_origin=None, human_auth=''):
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("GITHUB_REF_NAME") == (TAILNET_BRANCH if native_origin else BRANCH)
@@ -504,11 +618,21 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
                     # Do not reset, bypass or raise the five-attempt limit.
                     private_ip = os.environ.get("DC_POCKET_NATIVE_IPV4", "")
                     require(bool(private_ip), "POCKET_NATIVE_PRIVATE_IP_REQUIRED")
-                    issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
-                                                 issue_only=True, expected_origin=native_origin)
-                    native_gateway_preflight(8008, env, issued, native_origin, require,
-                                             private_ip=private_ip)
-                    del issued
+                    check_human_authorization_contract(require)
+                    peer = authorized_human_peer(human_auth, os.environ, private_ip, require)
+                    if peer is None:
+                        issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
+                                                     issue_only=True, expected_origin=native_origin)
+                        native_gateway_preflight(8008, env, issued, native_origin, require,
+                                                 private_ip=private_ip)
+                        del issued
+                        print("POCKET_R46_HUMAN_WINDOW_NOT_AUTHORIZED", flush=True)
+                    else:
+                        # Fresh native DB, no automated claims consuming the user's PIN budget.
+                        private_human_window(8008, env, native_origin, private_ip, peer, process,
+                            lambda: pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
+                                                        issue_only=True, expected_origin=native_origin),
+                            require)
                 elif email:
                     publisher = LiveLinks(status_token, require)
                     external_transport(8008, None, require, binary, root, email=email, publisher=publisher,

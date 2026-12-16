@@ -98,6 +98,7 @@ def stage_source(repo, lab):
 def main():
     # Remove the short-lived Actions token before running any child process.
     status_token = os.environ.pop('DC_POCKET_STATUS_TOKEN', '')
+    human_auth = os.environ.pop('DC_POCKET_HUMAN_AUTH', '')
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true", "WINDOWS_CI_ONLY")
     lab = Path(sys.prefix).resolve(strict=True)
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -336,7 +337,8 @@ def main():
                                        DIGITALCROWN_WEBAUTHN_RP_ID=host, DIGITALCROWN_WEBAUTHN_ORIGIN=native_origin)
                         run([str(installed_exe), "desktop-init"], env, root,
                             "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
-                        exercise_installed(installed_exe, env, root, lab, require, status_token=status_token, native_origin=native_origin)
+                        exercise_installed(installed_exe, env, root, lab, require, status_token=status_token,
+                                            native_origin=native_origin, human_auth=human_auth)
                         assert_directory_inventory(installed, installed_dirs)
                     require(not root.exists(), "POCKET_TRANSPORT_LAB_RESIDUE")
 

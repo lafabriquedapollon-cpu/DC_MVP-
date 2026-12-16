@@ -103,6 +103,8 @@ class Gateway:
         self.credential_route_hits = 0
         self.human = False
         self.private_human = False
+        self.human_claimed = False
+        self.human_agenda = False
         self.admission_attempts = 0
         self.issuer = None
         self.issued = None
@@ -284,7 +286,15 @@ class Gateway:
                     if "\r" in ctype or "\n" in ctype:
                         return self.reply(502)
                     if state.human and self.path == "/api/mobile/claim-token" and res.status == 200:
+                        with state.lock:
+                            state.human_claimed = True
                         print("R02_BACKEND_POCKET_HUMAN_NATIVE_CLAIM_PASS", flush=True)
+                    if (state.private_human and self.command == "GET"
+                            and self.path.partition("?")[0] == "/api/mobile/appointments"
+                            and res.status == 200 and state.human_claimed):
+                        with state.lock:
+                            state.human_agenda = True
+                        print("POCKET_R46_PRIVATE_HUMAN_AGENDA_PASS", flush=True)
                     return self.reply(res.status, data, ctype)
                 except (OSError, http.client.HTTPException):
                     return self.reply(502)

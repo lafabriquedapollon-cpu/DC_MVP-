@@ -203,12 +203,14 @@ jobs:
           DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
           DC_POCKET_STATUS_TOKEN: ${{ github.token }}
           DC_POCKET_OIDC_CLIENT_ID: ${{ secrets.DC_POCKET_OIDC_CLIENT_ID }}
+          DC_POCKET_HUMAN_AUTH: ${{ secrets.DC_POCKET_HUMAN_AUTH }}
         run: |
           $ErrorActionPreference = 'Stop'
           # Keep the ephemeral workflow token out of dependency/build subprocesses.
           $statusToken = $env:DC_POCKET_STATUS_TOKEN
           $oidcClient = $env:DC_POCKET_OIDC_CLIENT_ID
-          Remove-Item Env:DC_POCKET_STATUS_TOKEN,Env:DC_POCKET_OIDC_CLIENT_ID -ErrorAction SilentlyContinue
+          $humanAuth = $env:DC_POCKET_HUMAN_AUTH
+          Remove-Item Env:DC_POCKET_STATUS_TOKEN,Env:DC_POCKET_OIDC_CLIENT_ID,Env:DC_POCKET_HUMAN_AUTH -ErrorAction SilentlyContinue
           $qaRoot = $null
           $ts = $null
           $attemptedAdmission = $false
@@ -360,12 +362,16 @@ jobs:
               $env:DC_POCKET_LEGACY_ONLY = 'true'
               Write-Host 'POCKET_NATIVE_TLS_NOT_RUN_LAN_ONLY'
             }
+            # Only the trusted parent sees the optional exact-run authorization.
+            if ($env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215' -and $humanAuth) { $env:DC_POCKET_HUMAN_AUTH = $humanAuth }
+            $humanAuth = $null
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_backend_rehearsal_harness.py') --installer-only
             $harnessExit = $LASTEXITCODE
             Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
             if ($harnessExit -ne 0) { throw 'BACKEND_FROZEN_REHEARSAL_FAILED' }
           } finally {
-            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:DC_POCKET_STATUS_TOKEN,Env:DC_POCKET_HUMAN_AUTH -ErrorAction SilentlyContinue
+            $humanAuth = $null
             $statusToken = $null
             $oidcClient = $null
             Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY,Env:DC_POCKET_NATIVE_IPV4,Env:DC_POCKET_LEGACY_ONLY -ErrorAction SilentlyContinue
