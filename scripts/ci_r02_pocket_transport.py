@@ -336,9 +336,42 @@ def verify_native_qr(issued, origin, require):
     import numpy
     raw = base64.b64decode(issued['qr_code'].split(',', 1)[1], validate=True)
     img = cv2.imdecode(numpy.frombuffer(raw, dtype=numpy.uint8), cv2.IMREAD_GRAYSCALE)
+    require(img is not None and img.ndim == 2 and 0 < img.size <= 4_000_000,
+            'POCKET_NATIVE_QR_IMAGE_REFUSED')
     decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
-    url = urllib.parse.urlsplit(decoded)
-    q = urllib.parse.parse_qs(url.query, strict_parsing=True)
+    mode = "DIRECT"
+    if not decoded:
+        # OpenCV can miss the styled QR's narrow quiet zone depending on mask.
+        # Retry only the original pixels, with deterministic padding, sampling,
+        # thresholding and rotation. Never synthesize modules or reissue a QR.
+        _, binary = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        for source in (img, binary):
+            if decoded:
+                break
+            for factor in (1.0, 0.5, 0.3, 0.7):
+                sampled = cv2.resize(source, None, fx=factor, fy=factor,
+                                     interpolation=cv2.INTER_NEAREST)
+                pad = max(8, int(40 * factor))
+                padded = cv2.copyMakeBorder(sampled, pad, pad, pad, pad,
+                                           cv2.BORDER_CONSTANT, value=255)
+                for rotation in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180,
+                                 cv2.ROTATE_90_COUNTERCLOCKWISE):
+                    candidate = padded if rotation is None else cv2.rotate(padded, rotation)
+                    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(candidate)
+                    if decoded:
+                        mode = "PIXEL_FALLBACK"
+                        break
+                if decoded:
+                    break
+    require(bool(decoded), 'POCKET_NATIVE_QR_PIXELS_UNREADABLE')
+    print("POCKET_NATIVE_QR_DECODER_" + mode, flush=True)
+    # Validate the first nonempty decoded value, even if it is incorrect.
+    # No fallback on a decoded but unauthorized origin or token.
+    try:
+        url = urllib.parse.urlsplit(decoded)
+        q = urllib.parse.parse_qs(url.query, strict_parsing=True)
+    except ValueError:
+        raise RuntimeError('POCKET_NATIVE_QR_PAYLOAD_MALFORMED') from None
     require(url.scheme == 'https' and 'https://' + url.netloc == origin
             and url.path == '/mobile/onboarding' and not url.fragment
             and set(q) == {'token'} and len(q['token']) == 1
