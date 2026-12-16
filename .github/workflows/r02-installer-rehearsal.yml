@@ -329,6 +329,9 @@ jobs:
               if ($dns -notmatch '^dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net$') { throw 'POCKET_NATIVE_DNS_REFUSED' }
               & $ts cert "--cert-file=$qaRoot\cert.pem" "--key-file=$qaRoot\key.pem" $dns *> $null
               if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$qaRoot\cert.pem") -or -not (Test-Path "$qaRoot\key.pem")) { throw 'POCKET_NATIVE_CERT_FAILED' }
+              $ips = @($state.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' })
+              if ($ips.Count -ne 1) { throw 'POCKET_NATIVE_IPV4_REFUSED' }
+              $env:DC_POCKET_NATIVE_IPV4 = [string]$ips[0]
               $env:DC_POCKET_NATIVE_ORIGIN = 'https://' + $dns + ':8005'
               $env:DC_POCKET_NATIVE_CERT = "$qaRoot\cert.pem"
               $env:DC_POCKET_NATIVE_KEY = "$qaRoot\key.pem"
@@ -345,7 +348,7 @@ jobs:
             Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
             $statusToken = $null
             $oidcClient = $null
-            Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY -ErrorAction SilentlyContinue
+            Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY,Env:DC_POCKET_NATIVE_IPV4 -ErrorAction SilentlyContinue
             try {
               if ($attemptedAdmission) {
                 & $ts logout *> $null

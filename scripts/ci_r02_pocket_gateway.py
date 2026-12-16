@@ -320,13 +320,48 @@ def ephemeral_tls():
 
 
 @contextlib.contextmanager
-def running(upstream, tls=None, bind_port=0):
+def running(upstream, tls=None, bind_port=0, private_ip=None):
     state = Gateway(upstream)
-    with http.server.ThreadingHTTPServer(("127.0.0.1", bind_port), state.handler()) as server:
+    server_class = http.server.ThreadingHTTPServer
+    bind_host = "127.0.0.1"
+    if private_ip is not None:
+        # Shielded node self-test only: accept its exact IPv4, never another peer.
+        address = ipaddress.ip_address(private_ip)
+        if (tls is None or bind_port != 8005 or address.version != 4
+                or address not in ipaddress.ip_network("100.64.0.0/10")
+                or str(address) != private_ip):
+            raise RuntimeError("GATEWAY_PRIVATE_BIND_REFUSED")
+        bind_host = private_ip
+
+        class PrivateServer(http.server.ThreadingHTTPServer):
+            def verify_request(self, request, client_address):
+                return client_address[0] == private_ip
+
+            def process_request_thread(self, request, client_address):
+                try:
+                    request.settimeout(5)
+                    secure = tls.wrap_socket(request, server_side=True)
+                except (OSError, ssl.SSLError):
+                    request.close()
+                    return
+                super().process_request_thread(secure, client_address)
+
+            def handle_error(self, request, client_address):
+                pass  # Never publish a request, peer address, or raw exception.
+
+        server_class = PrivateServer
+    with server_class((bind_host, bind_port), state.handler()) as server:
         if tls is not None:
-            state.host = "127.0.0.1:" + str(server.server_address[1])
+            state.host = bind_host + ":" + str(server.server_address[1])
             state.origin = "https://" + state.host
-            server.socket = tls.wrap_socket(server.socket, server_side=True)
+            if private_ip is None:
+                server.socket = tls.wrap_socket(server.socket, server_side=True)
+            else:
+                if not (server.verify_request(None, (private_ip, 1))
+                        and not server.verify_request(None, ("127.0.0.1", 1))
+                        and not server.verify_request(None, ("192.0.2.1", 1))):
+                    raise RuntimeError("GATEWAY_PRIVATE_PEER_PREDICATE_FAILED")
+                print("POCKET_NATIVE_PRIVATE_PEER_PREDICATE_PASS", flush=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

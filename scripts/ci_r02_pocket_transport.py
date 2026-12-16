@@ -350,8 +350,8 @@ def verify_native_qr(issued, origin, require):
     return q['token'][0]
 
 
-def native_gateway_preflight(upstream, env, issued, origin, require):
-    """Real installed QR claim via public-trust TLS on loopback only; no phone ingress."""
+def native_gateway_preflight(upstream, env, issued, origin, require, private_ip=None):
+    """Real installed QR claim via public-trust TLS; shielded node self-test only."""
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives import serialization
 
@@ -370,15 +370,17 @@ def native_gateway_preflight(upstream, env, issued, origin, require):
     client_tls = ssl.create_default_context()
     client_tls.minimum_version = ssl.TLSVersion.TLSv1_2
 
-    with running(upstream, server_tls, bind_port=8005) as (state, port):
+    with running(upstream, server_tls, bind_port=8005, private_ip=private_ip) as (state, port):
         state.host = url.netloc
         state.origin = origin
         state.native_token = native_token
-        # Connect directly to loopback while validating the original DNS SNI and
-        # certificate chain. No DNS override, trust-store change, or open tailnet.
+        # Connect directly to the selected local interface while validating the
+        # original DNS SNI and certificate chain. No DNS override or open tailnet.
         class NativeConnection(http.client.HTTPSConnection):
             def connect(self):
-                raw = socket.create_connection(("127.0.0.1", port), timeout=self.timeout)
+                raw = socket.create_connection((private_ip or "127.0.0.1", port),
+                                               timeout=self.timeout,
+                                               source_address=(private_ip, 0) if private_ip else None)
                 try:
                     self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
                 except BaseException:
@@ -418,8 +420,10 @@ def native_gateway_preflight(upstream, env, issued, origin, require):
                 conn.close()
 
         exercise_gateway(state, request, claim, require, native_pin=issued["token_code"])
-        print("POCKET_NATIVE_GATEWAY_PUBLIC_TRUST_LOOPBACK_PASS", flush=True)
-    print("POCKET_NATIVE_GATEWAY_CLEANUP_PASS", flush=True)
+        print("POCKET_NATIVE_GATEWAY_PRIVATE_SELF_TLS_PASS" if private_ip else
+              "POCKET_NATIVE_GATEWAY_PUBLIC_TRUST_LOOPBACK_PASS", flush=True)
+    print("POCKET_NATIVE_GATEWAY_PRIVATE_CLEANUP_PASS" if private_ip else
+          "POCKET_NATIVE_GATEWAY_CLEANUP_PASS", flush=True)
 
 
 def exercise_installed(exe, env, root, lab, require, status_token='', native_origin=None):
@@ -462,6 +466,14 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
                 if native_origin:
                     issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True, expected_origin=native_origin)
                     native_gateway_preflight(8008, env, issued, native_origin, require)
+                    del issued
+                    # Fresh QR, independent one-shot claim; no opening of shields.
+                    private_ip = os.environ.get("DC_POCKET_NATIVE_IPV4", "")
+                    require(bool(private_ip), "POCKET_NATIVE_PRIVATE_IP_REQUIRED")
+                    issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
+                                                 issue_only=True, expected_origin=native_origin)
+                    native_gateway_preflight(8008, env, issued, native_origin, require,
+                                             private_ip=private_ip)
                     del issued
                 elif email:
                     publisher = LiveLinks(status_token, require)
