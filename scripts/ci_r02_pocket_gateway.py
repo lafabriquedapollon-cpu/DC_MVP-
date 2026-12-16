@@ -413,7 +413,7 @@ def preflight(upstream, claim, require):
     print("R02_BACKEND_POCKET_GATEWAY_LOOPBACK_PREFLIGHT_PASS", flush=True)
 
 
-def exercise_gateway(state, request, claim, require, check_host=True, native_pin=None):
+def exercise_gateway(state, request, claim, require, check_host=True, native_pin=None, check_rate_limit=False):
     code, _, entry = request("GET", "/_pocket/entry", origin=None)
     require(code == 200 and b'id="admission"' in entry and
             state.capability.encode() not in entry, "GATEWAY_ENTRY_PUBLIC_SHELL")
@@ -466,7 +466,7 @@ def exercise_gateway(state, request, claim, require, check_host=True, native_pin
     require(request("POST", "/api/mobile/claim-token", {"token": claim["token"]}, cookie=cookie)[0] == 400,
             "GATEWAY_ECDH_REQUIRED")
     code, _, raw = request("POST", "/api/mobile/claim-token", claim, cookie=cookie)
-    require(code == 200, "GATEWAY_NATIVE_CLAIM_FAILED")
+    require(code == 200, "GATEWAY_NATIVE_CLAIM_FAILED_" + str(code))
     paired = json.loads(raw)
     require(all(isinstance(paired.get(k), str) and paired[k] for k in
                 ("access_token", "refresh_token", "device_id", "server_public_key_hex",
@@ -480,5 +480,15 @@ def exercise_gateway(state, request, claim, require, check_host=True, native_pin
                         {**claim, "token": native_pin}, cookie=cookie)[0] == 404,
                 "GATEWAY_NATIVE_QR_PIN_SHARED_ONE_SHOT")
         print("POCKET_NATIVE_GATEWAY_QR_CLAIM_AGENDA_REPLAY_PASS", flush=True)
+    if check_rate_limit:
+        # Four claim calls above (missing ECDH, success, QR replay, PIN replay)
+        # use the same upstream source and budget. Verify the fifth and sixth
+        # against the real backend without resetting its persisted counter.
+        require(native_pin is not None, "GATEWAY_RATE_LIMIT_TEST_REQUIRES_NATIVE_QR")
+        require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
+                "GATEWAY_FIFTH_CLAIM_REPLAY_DENIAL")
+        require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 429,
+                "GATEWAY_SIXTH_CLAIM_RATE_LIMIT_REFUSED")
+        print("POCKET_NATIVE_GATEWAY_RATE_LIMIT_429_PASS", flush=True)
     state.deadline = 0
     require(request("GET", "/mobile/onboarding", cookie=cookie)[0] == 403, "GATEWAY_EXPIRY_DENIAL")

@@ -419,7 +419,8 @@ def native_gateway_preflight(upstream, env, issued, origin, require, private_ip=
             finally:
                 conn.close()
 
-        exercise_gateway(state, request, claim, require, native_pin=issued["token_code"])
+        exercise_gateway(state, request, claim, require, native_pin=issued["token_code"],
+                         check_rate_limit=private_ip is not None)
         print("POCKET_NATIVE_GATEWAY_PRIVATE_SELF_TLS_PASS" if private_ip else
               "POCKET_NATIVE_GATEWAY_PUBLIC_TRUST_LOOPBACK_PASS", flush=True)
     print("POCKET_NATIVE_GATEWAY_PRIVATE_CLEANUP_PASS" if private_ip else
@@ -464,10 +465,10 @@ def exercise_installed(exe, env, root, lab, require, status_token='', native_ori
             try:
                 email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
                 if native_origin:
-                    issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True, expected_origin=native_origin)
-                    native_gateway_preflight(8008, env, issued, native_origin, require)
-                    del issued
-                    # Fresh QR, independent one-shot claim; no opening of shields.
+                    # R38 already qualified native loopback on its own fresh runtime.
+                    # Run one full native campaign per synthetic DB/backend: both
+                    # gateway interfaces share the product's loopback rate bucket.
+                    # Do not reset, bypass or raise the five-attempt limit.
                     private_ip = os.environ.get("DC_POCKET_NATIVE_IPV4", "")
                     require(bool(private_ip), "POCKET_NATIVE_PRIVATE_IP_REQUIRED")
                     issued = pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"],
