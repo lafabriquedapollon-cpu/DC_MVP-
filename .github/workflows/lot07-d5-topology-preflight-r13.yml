@@ -1,4 +1,4 @@
-name: LOT07 D5 R13 Amyuni virtual topology preflight READ ONLY
+name: LOT07 D5 R14 Amyuni virtual topology preflight READ ONLY
 on:
   push:
     branches: [qualification/lot07-d5-r1-20261215]
@@ -19,11 +19,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_topology_preflight_r13.ps1')
+          $script = Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_topology_preflight_r13.ps1'
+          $tokens = $null; $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host $_.Message }
+            throw 'D5_R14_NATIVE_PARSE_FAILED'
+          }
+          Write-Host 'D5_R14_NATIVE_PARSE_PASS'
+          & $script
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: d5-r13-topology-preflight
-          path: ${{ runner.temp }}/d5-r13-topology-preflight.json
+          name: d5-r14-topology-preflight
+          path: ${{ runner.temp }}/d5-r14-topology-preflight.json
           if-no-files-found: error
           retention-days: 7
