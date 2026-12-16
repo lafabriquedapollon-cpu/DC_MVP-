@@ -474,6 +474,35 @@ def main():
                 print("R02_BACKEND_POCKET_NATIVE_CHILD_" + label + " " +
                       ("MATCH" if ok else "MISMATCH"), flush=True)
             require(all(ok for _, ok in checks), "POCKET_NATIVE_CHILD_AUTHORITY_MISMATCH")
+        if os.environ.get("DC_POCKET_LEGACY_MDNS_CHECK") == "true":
+            require(frozen and initial and desktop and not native_qa
+                    and os.environ.get("DC_INSTALLER_REHEARSAL") == "true"
+                    and os.environ.get("DIGITALCROWN_ENABLE_HTTPS") == "true"
+                    and "DIGITALCROWN_WEBAUTHN_ORIGIN" not in os.environ
+                    and "DIGITALCROWN_WEBAUTHN_RP_ID" not in os.environ,
+                    "LEGACY_MDNS_ISOLATION_REFUSED")
+            from backend.routers import mobile_legacy, mobile_passkey
+            from backend.services import mobile_biometric, mobile_mdns
+            expected = "https://digitalcrown.local:8005"
+            require(mobile_biometric.WEBAUTHN_RP_ID == "digitalcrown.local"
+                    and mobile_biometric.WEBAUTHN_ORIGIN == expected
+                    and mobile_passkey.WEBAUTHN_ORIGIN == expected
+                    and mobile_mdns.STABLE_HTTPS_ORIGIN == expected,
+                    "LEGACY_MDNS_DEFAULT_AUTHORITY_REFUSED")
+            require(mobile_legacy.get_lan_base_url() == expected
+                    and mobile_legacy.get_lan_frontend_url() == expected,
+                    "LEGACY_MDNS_BEFORE_STARTUP_REFUSED")
+            # Exercise the exact registered callback. The unchanged egress audit
+            # guard refuses external IP discovery; no multicast is published.
+            require(mobile_mdns.start_mdns_if_secure in mobile_passkey.router.on_startup
+                    and mobile_mdns._detect_lan_ip() is None,
+                    "LEGACY_MDNS_STARTUP_CONTRACT_REFUSED")
+            mobile_mdns.start_mdns_if_secure()
+            require(mobile_legacy.get_lan_base_url() == expected
+                    and mobile_legacy.get_lan_frontend_url() == expected
+                    and mobile_mdns._zeroconf is None and not mobile_mdns._starting,
+                    "LEGACY_MDNS_AFTER_STARTUP_REFUSED")
+            print("R02_BACKEND_POCKET_LEGACY_MDNS_AUTHORITY_PASS", flush=True)
         from backend import database, models
         from backend.core.schema_runtime import assert_database_at_current_head
         from sqlalchemy import text

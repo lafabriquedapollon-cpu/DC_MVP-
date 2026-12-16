@@ -287,6 +287,22 @@ def main():
                     assert_directory_inventory(installed, installed_dirs)
                 require(not root.exists(), "POCKET_SYNTHETIC_LAB_RESIDUE")
                 print("R02_INSTALLER_POCKET_REAL_PAIRING_PREFLIGHT_PASS", flush=True)
+                if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215":
+                    # Default HTTPS/mDNS authority regression in a fresh installed
+                    # PE, without cert substitution, external sockets or real data.
+                    with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
+                        root = Path(temp).resolve(strict=True)
+                        env = child_env(root, lab)
+                        env.update(DC_INSTALLER_REHEARSAL="true", DC_DESKTOP_HEAD=os.environ["GITHUB_SHA"],
+                                   DC_SYNTH_PASSWORD=secrets.token_urlsafe(24),
+                                   CABINET_HOST="digitalcrown.local", CABINET_PORT="8005",
+                                   DIGITALCROWN_ENABLE_HTTPS="true",
+                                   ALLOWED_ORIGINS="https://digitalcrown.local:8005",
+                                   DC_POCKET_LEGACY_MDNS_CHECK="true")
+                        run([str(installed_exe), "desktop-init"], env, root,
+                            "R02_BACKEND_POCKET_LEGACY_MDNS_AUTHORITY_PASS", 180)
+                        assert_directory_inventory(installed, installed_dirs)
+                    require(not root.exists(), "POCKET_LEGACY_MDNS_LAB_RESIDUE")
                 from ci_r02_pocket_transport import exercise_installed
                 with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
                     root = Path(temp).resolve(strict=True)
