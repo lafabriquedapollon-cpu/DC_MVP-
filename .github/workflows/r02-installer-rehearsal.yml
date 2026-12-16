@@ -67,7 +67,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UNINSTALL_CLOSEOUT_FAILED' }
   pocket-r49-shielded-diagnostic:
     if: >-
-      ${{ github.ref_name == 'qualification/cpv2-02e-tailnet-20261215' && github.event.head_commit.message == 'test(pocket): R49 shielded tailnet preflight only' }}
+      ${{ github.ref_name == 'qualification/cpv2-02e-tailnet-20261215' && github.event.head_commit.message == 'test(pocket): R53 shielded compiled filter diagnosis only' }}
     runs-on: windows-2025
     timeout-minutes: 8
     permissions:
@@ -138,6 +138,38 @@ jobs:
               if ($marker -cne $previous) { Write-Host $marker; $previous = $marker }
               if ($i -lt 6) { Start-Sleep -Seconds 30 }
             }
+            # Inspect only the received control-plane filter. Never emit the
+            # netmap, keys, hostnames, IPs, raw errors, or arbitrary fields.
+            $map = Read-PrivateJson -Arguments @('debug','netmap')
+            if (-not $map.Contains('PacketFilter')) { throw 'POCKET_R53_FILTER_SCHEMA_REFUSED' }
+            $selfIPv4 = @($state.Self.TailscaleIPs | Where-Object { $_ -match '^100\.[0-9]+\.[0-9]+\.[0-9]+$' })
+            if ($selfIPv4.Count -ne 1) { throw 'POCKET_R53_SELF_IPV4_REFUSED' }
+            $exactRules = 0
+            $exactSources = 0
+            $otherSources = 0
+            foreach ($rule in @($map.PacketFilter | Where-Object { $null -ne $_ })) {
+              if ($rule -isnot [System.Collections.IDictionary]) { throw 'POCKET_R53_FILTER_SCHEMA_REFUSED' }
+              if (@($rule.IPProto | Where-Object { $null -ne $_ }).Count -gt 0 -and 6 -notin @($rule.IPProto)) { continue }
+              $matched = $false
+              foreach ($dst in @($rule.Dsts | Where-Object { $null -ne $_ })) {
+                if ($dst -isnot [System.Collections.IDictionary]) { throw 'POCKET_R53_FILTER_SCHEMA_REFUSED' }
+                $first = $dst.Ports.First
+                $last = $dst.Ports.Last
+                if ($null -eq $first -or $null -eq $last) { continue }
+                if ($dst.Net -in @($selfIPv4[0],($selfIPv4[0] + '/32')) -and $first -le 8005 -and $last -ge 8005) { $matched = $true }
+              }
+              if ($matched) {
+                $exactRules++
+                foreach ($source in @($rule.Srcs | Where-Object { $null -ne $_ })) {
+                  if ($source -is [string] -and $source -match '^100\.[0-9]+\.[0-9]+\.[0-9]+(?:/32)?$') { $exactSources++ } else { $otherSources++ }
+                }
+              }
+            }
+            $map = $null
+            Write-Host ('POCKET_R53_EXACT_DEST_TCP8005_RULES_' + $(if ($exactRules -gt 0) { 'PRESENT' } else { 'ABSENT' }))
+            Write-Host ('POCKET_R53_SINGLE_IPV4_SOURCE_' + $(if ($exactSources -gt 0) { 'PRESENT' } else { 'ABSENT' }))
+            Write-Host ('POCKET_R53_OTHER_SOURCE_SELECTORS_' + $(if ($otherSources -gt 0) { 'PRESENT' } else { 'ABSENT' }))
+            Write-Host 'POCKET_R53_FILTER_SHAPE_ONLY_NOT_IPHONE_IDENTITY_PROOF'
             if ($seen) { Write-Host 'POCKET_R49_IOS_CANDIDATE_OBSERVED_NOT_IDENTITY_PROOF' }
             else { Write-Host 'POCKET_R49_IOS_NOT_OBSERVED' }
             Write-Host 'POCKET_R49_DIAGNOSTIC_COMPLETED_NO_INGRESS'
@@ -157,7 +189,7 @@ jobs:
   installed-runtime:
     # A diagnostic-only commit is not a full installer qualification.
     if: >-
-      ${{ !(github.ref_name == 'qualification/cpv2-02e-tailnet-20261215' && github.event.head_commit.message == 'test(pocket): R49 shielded tailnet preflight only') }}
+      ${{ !(github.ref_name == 'qualification/cpv2-02e-tailnet-20261215' && github.event.head_commit.message == 'test(pocket): R53 shielded compiled filter diagnosis only') }}
     needs: [uninstall-closeout, scientific-admission]
     permissions:
       contents: read
