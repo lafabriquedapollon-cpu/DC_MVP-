@@ -1,4 +1,4 @@
-name: LOT07 D5 R16 Amyuni virtual topology preflight READ ONLY
+name: LOT07 D5 R17 Amyuni virtual topology preflight READ ONLY
 on:
   push:
     branches: [qualification/lot07-d5-r1-20261215]
@@ -24,14 +24,14 @@ jobs:
           $null = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
           if ($errors.Count -gt 0) {
             $errors | ForEach-Object { Write-Host $_.Message }
-            throw 'D5_R16_NATIVE_PARSE_FAILED'
+            throw 'D5_R17_NATIVE_PARSE_FAILED'
           }
-          Write-Host 'D5_R16_NATIVE_PARSE_PASS'
+          Write-Host 'D5_R17_NATIVE_PARSE_PASS'
           & $script
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: d5-r16-topology-preflight
-          path: ${{ runner.temp }}/d5-r16-topology-preflight.json
+          name: d5-r17-topology-preflight
+          path: ${{ runner.temp }}/d5-r17-topology-preflight.json
           if-no-files-found: error
           retention-days: 7
