@@ -303,33 +303,42 @@ def main():
                             "R02_BACKEND_POCKET_LEGACY_MDNS_AUTHORITY_PASS", 180)
                         assert_directory_inventory(installed, installed_dirs)
                     require(not root.exists(), "POCKET_LEGACY_MDNS_LAB_RESIDUE")
-                from ci_r02_pocket_transport import exercise_installed
-                with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
-                    root = Path(temp).resolve(strict=True)
-                    env = child_env(root, lab)
-                    env.update(DC_INSTALLER_REHEARSAL="true", DC_DESKTOP_HEAD=os.environ["GITHUB_SHA"],
-                               DC_SYNTH_PASSWORD=secrets.token_urlsafe(24), CABINET_HOST="127.0.0.1", CABINET_PORT="8008",
-                               ALLOWED_ORIGINS="http://127.0.0.1:8008", DC_POCKET_CHECK="true", DC_POCKET_TRANSPORT_CI="true")
-                    native_origin = None
-                    if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215":
-                        from urllib.parse import urlsplit
-                        native_origin = os.environ["DC_POCKET_NATIVE_ORIGIN"]
-                        host = urlsplit(native_origin).hostname
-                        require(host is not None and native_origin == "https://" + host + ":8005", "POCKET_NATIVE_ORIGIN_INVALID")
-                        cert = Path(os.environ["DC_POCKET_NATIVE_CERT"]).resolve(strict=True)
-                        key = Path(os.environ["DC_POCKET_NATIVE_KEY"]).resolve(strict=True)
-                        require(cert.parent == key.parent and cert.parent.is_relative_to(runner)
-                                and cert.name == "cert.pem" and key.name == "key.pem", "POCKET_NATIVE_TLS_PATH_REFUSED")
-                        # The stable WebAuthn origin also owns the native mobile QR URL.
-                        # Configure both from the admitted ephemeral QA hostname, never from a request.
-                        env.update(CABINET_HOST=host, CABINET_PORT="8005", DIGITALCROWN_ENABLE_HTTPS="true",
-                                   DIGITALCROWN_TLS_CERT_FILE=str(cert), DIGITALCROWN_TLS_KEY_FILE=str(key),
-                                   DIGITALCROWN_WEBAUTHN_RP_ID=host, DIGITALCROWN_WEBAUTHN_ORIGIN=native_origin)
-                    run([str(installed_exe), "desktop-init"], env, root,
-                        "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
-                    exercise_installed(installed_exe, env, root, lab, require, status_token=status_token, native_origin=native_origin)
-                    assert_directory_inventory(installed, installed_dirs)
-                require(not root.exists(), "POCKET_TRANSPORT_LAB_RESIDUE")
+                legacy_only = os.environ.get("DC_POCKET_LEGACY_ONLY") == "true"
+                if legacy_only:
+                    require(os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215"
+                            and not any(os.environ.get(k) for k in (
+                                "DC_POCKET_NATIVE_ORIGIN", "DC_POCKET_NATIVE_CERT",
+                                "DC_POCKET_NATIVE_KEY", "DC_POCKET_NATIVE_IPV4")),
+                            "POCKET_LEGACY_ONLY_CONTEXT_REFUSED")
+                    print("POCKET_NATIVE_GATEWAY_NOT_RUN_LAN_ONLY", flush=True)
+                else:
+                    from ci_r02_pocket_transport import exercise_installed
+                    with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-", dir=runner) as temp:
+                        root = Path(temp).resolve(strict=True)
+                        env = child_env(root, lab)
+                        env.update(DC_INSTALLER_REHEARSAL="true", DC_DESKTOP_HEAD=os.environ["GITHUB_SHA"],
+                                   DC_SYNTH_PASSWORD=secrets.token_urlsafe(24), CABINET_HOST="127.0.0.1", CABINET_PORT="8008",
+                                   ALLOWED_ORIGINS="http://127.0.0.1:8008", DC_POCKET_CHECK="true", DC_POCKET_TRANSPORT_CI="true")
+                        native_origin = None
+                        if os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-tailnet-20261215":
+                            from urllib.parse import urlsplit
+                            native_origin = os.environ["DC_POCKET_NATIVE_ORIGIN"]
+                            host = urlsplit(native_origin).hostname
+                            require(host is not None and native_origin == "https://" + host + ":8005", "POCKET_NATIVE_ORIGIN_INVALID")
+                            cert = Path(os.environ["DC_POCKET_NATIVE_CERT"]).resolve(strict=True)
+                            key = Path(os.environ["DC_POCKET_NATIVE_KEY"]).resolve(strict=True)
+                            require(cert.parent == key.parent and cert.parent.is_relative_to(runner)
+                                    and cert.name == "cert.pem" and key.name == "key.pem", "POCKET_NATIVE_TLS_PATH_REFUSED")
+                            # The stable WebAuthn origin also owns the native mobile QR URL.
+                            # Configure both from the admitted ephemeral QA hostname, never from a request.
+                            env.update(CABINET_HOST=host, CABINET_PORT="8005", DIGITALCROWN_ENABLE_HTTPS="true",
+                                       DIGITALCROWN_TLS_CERT_FILE=str(cert), DIGITALCROWN_TLS_KEY_FILE=str(key),
+                                       DIGITALCROWN_WEBAUTHN_RP_ID=host, DIGITALCROWN_WEBAUTHN_ORIGIN=native_origin)
+                        run([str(installed_exe), "desktop-init"], env, root,
+                            "R02_BACKEND_FROZEN_DESKTOP-INIT_PASS", 180)
+                        exercise_installed(installed_exe, env, root, lab, require, status_token=status_token, native_origin=native_origin)
+                        assert_directory_inventory(installed, installed_dirs)
+                    require(not root.exists(), "POCKET_TRANSPORT_LAB_RESIDUE")
 
             if commissioning or os.environ.get("GITHUB_REF_NAME") == "ci/j5-03e-installed-restore-20261127":
                 for scenario in ("success", "rollback"):

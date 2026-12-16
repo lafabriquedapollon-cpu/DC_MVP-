@@ -212,6 +212,9 @@ jobs:
           $qaRoot = $null
           $ts = $null
           $attemptedAdmission = $false
+          # Explicit LAN-only qualification on this QA branch. Native TLS
+          # admission is a separate gate, never represented as passing here.
+          $legacyOnly = $env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215'
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
           try {
             python -m venv $lab
@@ -304,7 +307,7 @@ jobs:
               if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba") { throw "POCKET_CLOUDFLARED_HASH_MISMATCH" }
               Write-Host "POCKET_CLOUDFLARED_PINNED_SHA_PASS"
             }
-            if ($env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215') {
+            if ($env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215' -and -not $legacyOnly) {
               if ($env:GITHUB_REPOSITORY -cne 'lafabriquedapollon-cpu/DC_MVP-' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $oidcClient -notmatch '^[A-Za-z0-9_-]{10,128}$') { throw 'POCKET_NATIVE_CI_CONTEXT_REFUSED' }
               $qaRoot = Join-Path $env:RUNNER_TEMP ('pocket-native-qr-' + [guid]::NewGuid().ToString('N'))
               New-Item -ItemType Directory -Path $qaRoot | Out-Null
@@ -327,8 +330,21 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or $state.BackendState -ne 'Running' -or -not $state.Self.Online -or @($state.Self.Tags).Count -ne 1 -or $state.Self.Tags[0] -cne 'tag:dc-pocket-qa') { throw 'POCKET_NATIVE_IDENTITY_REFUSED' }
               $dns = ([string]$state.Self.DNSName).TrimEnd('.')
               if ($dns -notmatch '^dc-pocket-qa-[0-9]+-[0-9]+\.[a-z0-9-]+\.ts\.net$') { throw 'POCKET_NATIVE_DNS_REFUSED' }
-              & $ts cert "--cert-file=$qaRoot\cert.pem" "--key-file=$qaRoot\key.pem" $dns *> $null
-              if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$qaRoot\cert.pem") -or -not (Test-Path "$qaRoot\key.pem")) { throw 'POCKET_NATIVE_CERT_FAILED' }
+              # Capture only a fixed failure category, never raw certificate
+              # tool output, a hostname or other variable fields.
+              $certOutput = (& $ts cert "--cert-file=$qaRoot\cert.pem" "--key-file=$qaRoot\key.pem" $dns 2>&1 | Out-String)
+              $certExit = $LASTEXITCODE
+              if ($certExit -ne 0 -or -not (Test-Path "$qaRoot\cert.pem") -or -not (Test-Path "$qaRoot\key.pem")) {
+                $reason = 'OTHER'
+                if ($certOutput -match '(?i)rate.?limit|too many certificates|too many requests|\b429\b') { $reason = 'RATE_LIMIT' }
+                elseif ($certOutput -match '(?i)timeout|timed out|deadline exceeded') { $reason = 'TIMEOUT' }
+                elseif ($certOutput -match '(?i)not authorized|unauthorized|forbidden|permission denied|\b403\b') { $reason = 'AUTHORIZATION' }
+                elseif ($certOutput -match '(?i)dns|acme|challenge') { $reason = 'ACME_DNS' }
+                $certOutput = $null
+                Write-Host ('POCKET_NATIVE_CERT_DIAGNOSTIC_' + $reason)
+                throw 'POCKET_NATIVE_CERT_FAILED'
+              }
+              $certOutput = $null
               $ips = @($state.Self.TailscaleIPs | Where-Object { $_ -match '^100\.' })
               if ($ips.Count -ne 1) { throw 'POCKET_NATIVE_IPV4_REFUSED' }
               $env:DC_POCKET_NATIVE_IPV4 = [string]$ips[0]
@@ -340,6 +356,10 @@ jobs:
             # Only the trusted harness parent receives the status token, on this QA branch.
             if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:DC_POCKET_STATUS_TOKEN = $statusToken }
             $statusToken = $null
+            if ($legacyOnly) {
+              $env:DC_POCKET_LEGACY_ONLY = 'true'
+              Write-Host 'POCKET_NATIVE_TLS_NOT_RUN_LAN_ONLY'
+            }
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_backend_rehearsal_harness.py') --installer-only
             $harnessExit = $LASTEXITCODE
             Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
@@ -348,7 +368,7 @@ jobs:
             Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
             $statusToken = $null
             $oidcClient = $null
-            Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY,Env:DC_POCKET_NATIVE_IPV4 -ErrorAction SilentlyContinue
+            Remove-Item Env:DC_POCKET_NATIVE_ORIGIN,Env:DC_POCKET_NATIVE_CERT,Env:DC_POCKET_NATIVE_KEY,Env:DC_POCKET_NATIVE_IPV4,Env:DC_POCKET_LEGACY_ONLY -ErrorAction SilentlyContinue
             try {
               if ($attemptedAdmission) {
                 & $ts logout *> $null
