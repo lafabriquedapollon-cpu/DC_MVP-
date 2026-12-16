@@ -212,9 +212,9 @@ jobs:
           $qaRoot = $null
           $ts = $null
           $attemptedAdmission = $false
-          # Explicit LAN-only qualification on this QA branch. Native TLS
-          # admission is a separate gate, never represented as passing here.
-          $legacyOnly = $env:GITHUB_REF_NAME -ceq 'qualification/cpv2-02e-tailnet-20261215'
+          # R43 LAN-only qualification completed. Restore the combined native
+          # TLS + historical LAN campaign, keeping the node shielded.
+          $legacyOnly = $false
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
           try {
             python -m venv $lab
