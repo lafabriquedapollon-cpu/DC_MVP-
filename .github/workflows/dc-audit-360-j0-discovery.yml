@@ -83,6 +83,7 @@ jobs:
           export PYTHONPATH="$DC_CHECKOUT"
           export SUPERADMIN_EMAIL=ci-platform-admin@example.invalid
           test -z "$(ip -4 route show default)" && test -z "$(ip -6 route show default)"
+          "$DC_PYTHON" -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()'
           "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
           cat > "$DC_LAB_ROOT/discover.py" <<'PY'
           import collections, json, os, pathlib, subprocess
