@@ -1,0 +1,148 @@
+name: DC-AUDIT-360 J0 actual API discovery
+on:
+  push:
+    branches: [audit/dc-audit-360-j0-20261216]
+    paths: ['.github/workflows/dc-audit-360-j0-discovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: dc-audit-360-j0-discovery
+  cancel-in-progress: false
+jobs:
+  actual-api-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate all Python source syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          files = sorted(Path('backend').rglob('*.py'))
+          for p in files:
+              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
+          print(f'BACKEND_AST_PASS files={len(files)}')
+          PY
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
+      - name: Install pinned Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+          echo PYTHON_DEPENDENCIES_PASS
+      - name: Create fresh encrypted synthetic DB and inventory actual FastAPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
+          ns="dc-rehearsal-$GITHUB_RUN_ID"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          export DC_LAB_ROOT="$lab"
+          export DC_PYTHON="$(command -v python)"
+          export DC_CHECKOUT="$GITHUB_WORKSPACE"
+          export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
+          mkdir -p "$DC_EVIDENCE"
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export ENVIRONMENT=e2e_install_rehearsal
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DC_SYNTH_PASSWORD="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          export VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db"
+          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          echo LAB_LOOPBACK_ONLY
+          test "$(git rev-parse HEAD)" = '4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed'
+          export PYTHONPATH="$DC_CHECKOUT"
+          export SUPERADMIN_EMAIL=ci-platform-admin@example.invalid
+          test -z "$(ip -4 route show default)" && test -z "$(ip -6 route show default)"
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          cat > "$DC_LAB_ROOT/discover.py" <<'PY'
+          import collections, json, os, pathlib, subprocess
+          from backend.main import app
+          from backend import database
+          from sqlalchemy import text
+          import uvicorn
+          out = pathlib.Path(os.environ["DC_EVIDENCE"])
+          assert os.environ["DIGITALCROWN_ISOLATED_RUNTIME"] == "true"
+          assert database.engine.dialect.driver == "pysqlcipher"
+          with database.engine.connect() as conn:
+              assert conn.execute(text("PRAGMA cipher_version")).scalar()
+              assert conn.execute(text("PRAGMA integrity_check")).scalar() == "ok"
+              assert conn.execute(text("SELECT COUNT(*) FROM patients")).scalar() == 0
+          def symbol(fn):
+              if fn is None: return None
+              return str(getattr(fn, "__module__", type(fn).__module__)) + "." + str(getattr(fn, "__qualname__", type(fn).__qualname__))
+          def deps(d):
+              if d is None: return []
+              return sorted(set(x for child in d.dependencies for x in ([symbol(child.call)] + deps(child)) if x))
+          rows = []
+          for pos, route in enumerate(app.routes):
+              rows.append({"order":pos, "path":getattr(route,"path",None), "methods":sorted(getattr(route,"methods",None) or []), "handler":symbol(getattr(route,"endpoint",None)), "type":type(route).__name__, "in_schema":getattr(route,"include_in_schema",None), "dependencies":deps(getattr(route,"dependant",None))})
+          pairs = collections.Counter((r["path"], m) for r in rows for m in r["methods"])
+          report = {"source_head":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"profile":os.environ["ENVIRONMENT"],"scope":"actual app.routes in isolated rehearsal configuration; not all flag variants","route_objects":len(rows),"http_method_path_declarations":sum(pairs.values()),"unique_http_method_path_pairs":len(pairs),"duplicate_method_path_pairs":[{"path":p,"method":m,"count":n} for (p,m),n in sorted(pairs.items()) if n>1],"routes":rows,"sqlcipher":True,"empty_patient_baseline":True}
+          (out/"routes.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
+          print("ACTUAL_ROUTE_INVENTORY",len(rows),sum(pairs.values()),len(pairs),flush=True)
+          uvicorn.run(app, host="127.0.0.1", port=8008, access_log=False)
+          PY
+          "$DC_PYTHON" "$DC_LAB_ROOT/discover.py" > "$DC_LAB_ROOT/backend.log" 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null 2>&1; then break; fi
+            kill -0 "$pid" 2>/dev/null || { echo BACKEND_START_FAILED; exit 1; }
+            sleep 1
+          done
+          curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8008/health >/dev/null
+          "$DC_PYTHON" - <<'PY'
+          import json, os, pathlib, urllib.request, urllib.error
+          out=pathlib.Path(os.environ["DC_EVIDENCE"])
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          paths=["/health","/api/health","/api/health/db","/api/health/storage","/api/auth/me","/api/patients/","/api/accounting/honoraires"]
+          statuses={}
+          for path in paths:
+              try:
+                  with opener.open("http://127.0.0.1:8008"+path,timeout=10) as response: statuses[path]=response.status
+              except urllib.error.HTTPError as e: statuses[path]=e.code
+          (out/"http-status.json").write_text(json.dumps(statuses,indent=2))
+          assert all(statuses[p]==200 for p in paths[:4]), "Health failure"
+          assert (out/"routes.json").is_file()
+          print("ACTUAL_HTTP_DISCOVERY_PASS",json.dumps(statuses),flush=True)
+          r=json.loads((out/"routes.json").read_text())
+          print("ROUTE_COUNTS",r["route_objects"],r["http_method_path_declarations"],r["unique_http_method_path_pairs"],"duplicate_pairs",len(r["duplicate_method_path_pairs"]),flush=True)
+          PY
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dc-audit-360-j0-api-inventory
+          path: ${{ runner.temp }}/dc-integration-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 3
