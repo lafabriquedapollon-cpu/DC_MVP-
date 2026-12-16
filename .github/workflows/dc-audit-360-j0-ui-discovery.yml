@@ -1,4 +1,4 @@
-name: DC-AUDIT-360 J0 Desktop UI discovery
+name: DC-AUDIT-360 J0 R4 Desktop role completion
 on:
   push:
     branches: [audit/dc-audit-360-j0-20261216]
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   actual-ui-inventory:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -113,13 +113,15 @@ jobs:
           done
           cat > "$DC_LAB_ROOT/discover-ui.cjs" <<'JS'
           const {chromium}=require(process.env.DC_BROWSER_TOOLS+'/node_modules/playwright-core');
-          const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+          const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict'), crypto=require('node:crypto');
           const WEB='http://127.0.0.1:5173', API='http://127.0.0.1:8008';
           const out=process.env.DC_EVIDENCE;
           const roles=[['owner','ci-owner@example.com'],['restricted','ci-restricted@example.com'],['stock-reader','ci-stock-reader@example.com'],['stock-writer','ci-stock-writer@example.com'],['employee-dentist','ci-multi-dentist@example.com'],['platform-admin','ci-platform-admin@example.com']];
           const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
-          const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],scope:'Desktop initial screens, patient tabs and Crown Bot launcher only; no claim of exhaustive dynamic controls, device pairing or other flag variants'};
-          let patientId=null;
+          const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],scope:'R4 missing Desktop profiles, official UI workstation pairing, employee own-tenant patient and cross-tenant refusal; dynamic controls and Pocket/Companion/Station still separate'};
+          let patientId=null, employeePatientId=null, ownerPage=null, firstLoginAt=0;
+          const ownerPin=String(crypto.randomInt(100000,1000000));
+          const staffRoles=new Set(['restricted','stock-reader','stock-writer']);
           const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
           async function settle(p){
             await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
@@ -161,10 +163,16 @@ jobs:
              const p=await ctx.newPage();let network=[];
              p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))network.push({method:res.request().method(),path:u.pathname,status:res.status()});});
              try{
+              if(role==='platform-admin'&&firstLoginAt){
+                const ms=Math.max(0,firstLoginAt+605000-Date.now());
+                rec.rateWindowWaitMs=ms;
+                if(ms)await new Promise(resolve=>setTimeout(resolve,ms));
+              }
               await p.goto(WEB+'/login',{waitUntil:'domcontentloaded',timeout:45000});
               await p.locator('input[type=email]').fill(email,{timeout:30000});
               await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
               const login=p.waitForResponse(r=>r.url().startsWith(API+'/api/auth/login')&&r.request().method()==='POST',{timeout:30000});
+              if(!firstLoginAt)firstLoginAt=Date.now();
               await p.locator('form button[type=submit]').click();
               rec.loginHttp=(await login).status();
               if(rec.loginHttp!==200){rec.login='HTTP_REFUSED';continue;}
@@ -172,13 +180,13 @@ jobs:
               await settle(p);
               rec.login='AUTH_HTTP_200';rec.initialPath=new URL(p.url()).pathname;
               rec.profile200=network.some(n=>n.path==='/api/auth/me'&&n.status===200);
-              if(role==='owner'){
+              if(role==='owner'||role==='employee-dentist'){
                 if(rec.initialPath==='/hub'){
                   const btn=p.locator('[data-hub-experience="cabinet"]');
                   if(await btn.count()&&await btn.isVisible()&&await btn.isEnabled()){await btn.click();await settle(p);}
                 }
                 await p.goto(WEB+'/patients/new',{waitUntil:'domcontentloaded'});
-                await p.locator('input[name=nom]').fill('CI-SYNTHETIC',{timeout:30000});
+                await p.locator('input[name=nom]').fill(role==='owner'?'CI-SYNTHETIC':'CI-EMPLOYEE',{timeout:30000});
                 await p.locator('input[name=prenom]').fill('Fixture');
                 await p.locator('input[name=date_naissance]').fill('2000-01-01');
                 await p.locator('select[name=sexe]').selectOption('F');
@@ -186,11 +194,48 @@ jobs:
                 await p.locator('form button[type=submit]').click();
                 const pr=await posted;assert(pr.ok(),'SYNTHETIC_PATIENT_CREATE_FAILED');
                 await p.waitForURL(/\/patients\/\d+$/,{timeout:30000});
-                patientId=Number(new URL(p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(patientId)&&patientId>0);
+                const id=Number(new URL(p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(id)&&id>0);
                 rec.patientFixtureCreated=true;
+                if(role==='owner'){
+                  patientId=id; ownerPage=p;
+                  await p.goto(WEB+'/hub',{waitUntil:'domcontentloaded'});
+                  await p.locator('[data-workstation-admin]').waitFor({timeout:30000});
+                  await p.getByText('Configurer le PIN propriétaire',{exact:true}).click();
+                  await p.getByLabel('Mot de passe du compte',{exact:true}).fill(process.env.DC_SYNTH_PASSWORD);
+                  await p.getByLabel('Nouveau PIN',{exact:true}).fill(ownerPin);
+                  const pinResp=p.waitForResponse(r=>r.url().startsWith(API+'/api/workstation/owner-pin')&&r.request().method()==='POST',{timeout:30000});
+                  await p.getByRole('button',{name:'Enregistrer le PIN',exact:true}).click();
+                  rec.ownerPinHttp=(await pinResp).status();assert.equal(rec.ownerPinHttp,200,'OWNER_PIN_SETUP_FAILED');
+                  await p.locator('[data-workstation-identity]').waitFor({timeout:30000});
+                  continue;
+                }
+                employeePatientId=id;assert.notEqual(employeePatientId,patientId);
+                network=[];
+                await p.goto(WEB+'/patients/'+patientId,{waitUntil:'domcontentloaded'});
+                const denied=await capture(p,role,'/patients/'+patientId,'cross-tenant',network);
+                rec.views.push(denied);
+                rec.crossTenantDenied=denied.network.some(n=>n.method==='GET'&&n.path==='/api/patients/'+patientId&&[403,404].includes(n.status))&&!denied.network.some(n=>n.method==='GET'&&n.path==='/api/patients/'+patientId&&n.status===200);
+              }
+              if(staffRoles.has(role)){
+                assert(ownerPage,'OWNER_SESSION_MISSING');
+                await p.goto(WEB+'/patients',{waitUntil:'domcontentloaded'});
+                await p.locator('[data-workstation-enrollment]').waitFor({timeout:30000});
+                rec.prePairRefused=new URL(p.url()).pathname==='/hub';
+                await ownerPage.getByLabel('PIN propriétaire pour les actions sensibles').fill(ownerPin);
+                const codeResp=ownerPage.waitForResponse(r=>r.url().startsWith(API+'/api/workstation/pairing-code')&&r.request().method()==='POST',{timeout:30000});
+                await ownerPage.getByRole('button',{name:'Nouveau code d’appairage',exact:true}).click();
+                const issued=await codeResp;rec.pairingCodeHttp=issued.status();assert.equal(issued.status(),200,'PAIR_CODE_ISSUE_FAILED');
+                const code=(await issued.json()).code;assert(/^\\d{6}$/.test(code),'INVALID_PAIR_CODE_SHAPE');
+                await p.getByPlaceholder('Ex. Accueil 1').fill('CI synthetic '+role);
+                await p.getByPlaceholder('000000').fill(code);
+                const pairResp=p.waitForResponse(r=>r.url().startsWith(API+'/api/workstation/pair')&&r.request().method()==='POST',{timeout:30000});
+                await p.getByRole('button',{name:'Appairer cette borne',exact:true}).click();
+                rec.pairingHttp=(await pairResp).status();assert.equal(rec.pairingHttp,200,'PAIRING_FAILED');
+                await p.getByRole('status').filter({hasText:'Borne appairée et identifiée.'}).waitFor({timeout:30000});
               }
               let targets=[...routes];
-              if(patientId)targets.push('/patients/'+patientId,'/patients/'+patientId+'/edit','/patients/'+patientId+'/archives',...['tracking','clinical','radiology','admin','companion','finances'].map(t=>'/patients/'+patientId+'?tab='+t));
+              const targetPatient=role==='employee-dentist'?employeePatientId:staffRoles.has(role)?patientId:null;
+              if(targetPatient)targets.push('/patients/'+targetPatient,'/patients/'+targetPatient+'/edit','/patients/'+targetPatient+'/archives',...['tracking','clinical','radiology','admin','companion','finances'].map(t=>'/patients/'+targetPatient+'?tab='+t));
               for(let i=0;i<targets.length;i++){
                 const target=targets[i];network=[];
                 try{await p.goto(WEB+target,{waitUntil:'domcontentloaded',timeout:30000});rec.views.push(await capture(p,role,target,String(i).padStart(2,'0'),network));}
@@ -201,16 +246,22 @@ jobs:
               const bot=p.locator('button[aria-label="Ouvrir CrownBot"]');
               if(await bot.count()&&await bot.isVisible()&&await bot.isEnabled()){await bot.click();rec.views.push(await capture(p,role,'/dashboard#CrownBot','bot',network));}
              }catch(e){rec.errorClass=e.name;rec.failureStage=rec.login==='AUTH_HTTP_200'?'after_login':'login';}
-             finally{await ctx.close();save();}
+             finally{if(role!=='owner')await ctx.close();save();}
             }
            }finally{await browser.close();save();}
            const owner=result.roles[0];
            const counts={rolesAttempted:result.roles.length,rolesLogin200:result.roles.filter(r=>r.login==='AUTH_HTTP_200').length,views:result.roles.reduce((n,r)=>n+r.views.filter(v=>v.controls).length,0),observationsFailed:result.roles.reduce((n,r)=>n+r.views.filter(v=>!v.controls).length,0),ownerPatient:!!owner.patientFixtureCreated};
            result.summary=counts;save();console.log('UI_DISCOVERY_COUNTS',JSON.stringify(counts));
-           assert(owner.login==='AUTH_HTTP_200'&&owner.profile200&&owner.patientFixtureCreated&&owner.views.some(v=>v.actual==='/dashboard'&&v.visibleControls>0),'OWNER_REAL_UI_NOT_PROVED');
+           const staff=result.roles.filter(r=>staffRoles.has(r.role));
+           const employee=result.roles.find(r=>r.role==='employee-dentist');
+           const admin=result.roles.find(r=>r.role==='platform-admin');
+           const employeeRead=employee?.views.some(v=>v.requested==='/patients/'+employeePatientId&&v.network?.some(n=>n.method==='GET'&&n.path==='/api/patients/'+employeePatientId&&n.status===200));
+           const qualification={ownerSetup:owner.login==='AUTH_HTTP_200'&&owner.profile200&&owner.patientFixtureCreated&&owner.ownerPinHttp===200,staffPaired:staff.filter(r=>r.prePairRefused&&r.pairingCodeHttp===200&&r.pairingHttp===200&&r.views.some(v=>v.actual==='/stock'||v.actual==='/dashboard')).length,employeeOwnPatient:!!employeeRead,employeeCrossTenantDenied:!!employee?.crossTenantDenied,platformLogin:admin?.login==='AUTH_HTTP_200',platformRouteObserved:!!admin?.views.some(v=>v.actual==='/super-admin'&&v.visibleControls>0)};
+           result.qualification=qualification;save();console.log('R4_ROLE_COMPLETION',JSON.stringify(qualification));
+           assert(counts.rolesLogin200===6&&qualification.ownerSetup&&qualification.staffPaired===3&&qualification.employeeOwnPatient&&qualification.employeeCrossTenantDenied&&qualification.platformLogin&&qualification.platformRouteObserved,'R4_ROLE_COMPLETION_NOT_PROVED');
           })().catch(e=>{console.error('UI_DISCOVERY_FAILED',e.name);process.exitCode=1;});
           JS
-          timeout --kill-after=10s 1000s node "$DC_LAB_ROOT/discover-ui.cjs"
+          timeout --kill-after=10s 1800s node "$DC_LAB_ROOT/discover-ui.cjs"
           "$DC_PYTHON" - <<'PY'
           from backend import database
           from sqlalchemy import text
@@ -223,7 +274,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: dc-audit-360-j0-ui-inventory
+          name: dc-audit-360-j0-r4-ui-inventory
           path: ${{ runner.temp }}/dc-integration-evidence/
           if-no-files-found: warn
           retention-days: 3
