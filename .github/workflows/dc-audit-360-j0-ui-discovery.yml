@@ -231,7 +231,8 @@ jobs:
                 const pairResp=p.waitForResponse(r=>r.url().startsWith(API+'/api/workstation/pair')&&r.request().method()==='POST',{timeout:30000});
                 await p.getByRole('button',{name:'Appairer cette borne',exact:true}).click();
                 rec.pairingHttp=(await pairResp).status();assert.equal(rec.pairingHttp,200,'PAIRING_FAILED');
-                await p.getByRole('status').filter({hasText:'Borne appairée et identifiée.'}).waitFor({timeout:30000});
+                await p.locator('[data-workstation-enrollment]').waitFor({state:'hidden',timeout:30000});
+                rec.enrollmentPanelDismissed=true;
               }
               let targets=[...routes];
               const targetPatient=role==='employee-dentist'?employeePatientId:staffRoles.has(role)?patientId:null;
@@ -256,7 +257,7 @@ jobs:
            const employee=result.roles.find(r=>r.role==='employee-dentist');
            const admin=result.roles.find(r=>r.role==='platform-admin');
            const employeeRead=employee?.views.some(v=>v.requested==='/patients/'+employeePatientId&&v.network?.some(n=>n.method==='GET'&&n.path==='/api/patients/'+employeePatientId&&n.status===200));
-           const qualification={ownerSetup:owner.login==='AUTH_HTTP_200'&&owner.profile200&&owner.patientFixtureCreated&&owner.ownerPinHttp===200,staffPaired:staff.filter(r=>r.prePairRefused&&r.pairingCodeHttp===200&&r.pairingHttp===200&&r.views.some(v=>v.actual==='/stock'||v.actual==='/dashboard')).length,employeeOwnPatient:!!employeeRead,employeeCrossTenantDenied:!!employee?.crossTenantDenied,platformLogin:admin?.login==='AUTH_HTTP_200',platformRouteObserved:!!admin?.views.some(v=>v.actual==='/super-admin'&&v.visibleControls>0)};
+           const qualification={ownerSetup:owner.login==='AUTH_HTTP_200'&&owner.profile200&&owner.patientFixtureCreated&&owner.ownerPinHttp===200,staffPaired:staff.filter(r=>r.prePairRefused&&r.enrollmentPanelDismissed&&r.pairingCodeHttp===200&&r.pairingHttp===200&&r.views.some(v=>v.actual==='/stock'||v.actual==='/dashboard')).length,employeeOwnPatient:!!employeeRead,employeeCrossTenantDenied:!!employee?.crossTenantDenied,platformLogin:admin?.login==='AUTH_HTTP_200',platformRouteObserved:!!admin?.views.some(v=>v.actual==='/super-admin'&&v.visibleControls>0)};
            result.qualification=qualification;save();console.log('R4_ROLE_COMPLETION',JSON.stringify(qualification));
            assert(counts.rolesLogin200===6&&qualification.ownerSetup&&qualification.staffPaired===3&&qualification.employeeOwnPatient&&qualification.employeeCrossTenantDenied&&qualification.platformLogin&&qualification.platformRouteObserved,'R4_ROLE_COMPLETION_NOT_PROVED');
           })().catch(e=>{console.error('UI_DISCOVERY_FAILED',e.name);process.exitCode=1;});
