@@ -102,6 +102,8 @@ class Gateway:
         self.claim_attempts = 0
         self.credential_route_hits = 0
         self.human = False
+        self.private_human = False
+        self.admission_attempts = 0
         self.issuer = None
         self.issued = None
         self.native_token = None
@@ -141,6 +143,14 @@ class Gateway:
                 if body:
                     self.wfile.write(body)
 
+            def authenticated(self):
+                cookies = self.headers.get_all("Cookie", [])
+                prefix = COOKIE + "="
+                parts = [x.strip() for x in cookies[0].split(";")] if len(cookies) == 1 else []
+                matches = [x[len(prefix):] for x in parts if x.startswith(prefix)]
+                return (state.admitted and len(matches) == 1
+                        and state.matches(matches[0], state.session_hash))
+
             def dispatch(self):
                 if self.path.partition("?")[0] in {"/_pocket/entry", "/_pocket/qr", "/_pocket/issue", "/_pocket/admit"}:
                     with state.lock:
@@ -175,16 +185,23 @@ class Gateway:
                 if self.command == "GET" and self.path == "/_pocket/entry":
                     page = ENTRY
                     if state.human:
-                        # The email-authenticated edge is the sole external ingress.
+                        # Cloudflare email edge, or the exact Tailscale peer checked before TLS.
                         page = page.replace(b'id="capability"', b'id="capability" value="' +
                                             html.escape(state.capability).encode("ascii") + b'"')
                     return self.reply(200, page, "text/html; charset=utf-8", csp=ENTRY_CSP)
                 if state.human and self.command == "GET" and self.path == "/_pocket/qr":
-                    return self.reply(200, QR_ENTRY, "text/html; charset=utf-8",
+                    if state.private_human and not self.authenticated():
+                        return self.reply(403)
+                    page = QR_ENTRY
+                    if state.private_human:
+                        page = page.replace(b'href="/_pocket/entry"', b'href="/mobile/onboarding"')
+                    return self.reply(200, page, "text/html; charset=utf-8",
                                       csp=ENTRY_CSP + "; img-src data:")
                 if state.human and self.command == "GET" and self.path == "/_pocket/qr.js":
                     return self.reply(200, QR_JS, "application/javascript")
                 if state.human and self.command == "POST" and self.path == "/_pocket/issue":
+                    if state.private_human and not self.authenticated():
+                        return self.reply(403)
                     if parsed != {}:
                         return self.reply(400)
                     with state.lock:
@@ -200,23 +217,25 @@ class Gateway:
                     return self.reply(200, json.dumps({"pin": pin, "qr": qr}).encode("ascii"),
                                       "application/json")
                 if self.command == "GET" and self.path == "/_pocket/entry.js":
-                    return self.reply(200, ENTRY_JS, "application/javascript")
+                    script = ENTRY_JS
+                    if state.private_human:
+                        script = script.replace(b"location.replace('/mobile/onboarding')", b"location.replace('/_pocket/qr')")
+                    return self.reply(200, script, "application/javascript")
                 if self.command == "GET" and self.path == "/manifest.json":
                     return self.reply(200, ENTRY_MANIFEST, "application/manifest+json")
                 if self.command == "POST" and self.path == "/_pocket/admit":
                     with state.lock:
+                        if state.private_human:
+                            state.admission_attempts += 1
+                            if state.admission_attempts > 5:
+                                return self.reply(429)
                         if (state.admitted or set(parsed) != {"capability"}
                                 or not state.matches(parsed["capability"], state.cap_hash)):
                             return self.reply(403)
                         state.admitted = True
                     return self.reply(204, cookie=COOKIE + "=" + state.session
                                       + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + ("1800" if state.human else "300"))
-                cookies = self.headers.get_all("Cookie", [])
-                prefix = COOKIE + "="
-                parts = [x.strip() for x in cookies[0].split(";")] if len(cookies) == 1 else []
-                matches = [x[len(prefix):] for x in parts if x.startswith(prefix)]
-                if (not state.admitted or len(matches) != 1
-                        or not state.matches(matches[0], state.session_hash)):
+                if not self.authenticated():
                     return self.reply(403)
                 native_qr = (self.command == "GET" and
                              state.native_token is not None and
@@ -319,23 +338,66 @@ def ephemeral_tls():
         yield server, client
 
 
+def exact_private_peer(bind_ip, peer_ip=None):
+    """Validate canonical CGNAT IPv4; never accept a subnet or wildcard."""
+    def checked(value):
+        try:
+            address = ipaddress.ip_address(value)
+        except (ValueError, TypeError):
+            raise RuntimeError("GATEWAY_PRIVATE_PEER_REFUSED") from None
+        if (not isinstance(value, str) or address.version != 4
+                or address not in ipaddress.ip_network("100.64.0.0/10")
+                or str(address) != value):
+            raise RuntimeError("GATEWAY_PRIVATE_PEER_REFUSED")
+        return value
+    bind_ip = checked(bind_ip)
+    if peer_ip is None:
+        return bind_ip
+    peer_ip = checked(peer_ip)
+    if peer_ip == bind_ip:
+        raise RuntimeError("GATEWAY_PRIVATE_PEER_REFUSED")
+    return peer_ip
+
+
+def check_private_peer_contract():
+    """Deterministic predicate proof, not a remote ingress test."""
+    bind, peer = "100.64.0.1", "100.64.0.2"
+    if exact_private_peer(bind) != bind or exact_private_peer(bind, peer) != peer:
+        raise RuntimeError("GATEWAY_PRIVATE_PEER_CONTRACT_FAILED")
+    for value in (bind, "", "0.0.0.0", "127.0.0.1", "192.0.2.1", "100.64.0.0/10", "::1", "100.64.0.2 "):
+        try:
+            exact_private_peer(bind, value)
+        except RuntimeError:
+            continue
+        raise RuntimeError("GATEWAY_PRIVATE_PEER_CONTRACT_FAILED")
+    print("POCKET_R45_PRIVATE_PEER_CONTRACT_PASS", flush=True)
+
+
 @contextlib.contextmanager
-def running(upstream, tls=None, bind_port=0, private_ip=None):
+def running(upstream, tls=None, bind_port=0, private_ip=None, private_peer=None):
     state = Gateway(upstream)
     server_class = http.server.ThreadingHTTPServer
     bind_host = "127.0.0.1"
+    if private_peer is not None and private_ip is None:
+        raise RuntimeError("GATEWAY_PRIVATE_BIND_REFUSED")
     if private_ip is not None:
-        # Shielded node self-test only: accept its exact IPv4, never another peer.
+        # Default remains the shielded self-test. Explicit private peer mode is
+        # staged for a separately gated human campaign; never enables ingress itself.
+        check_private_peer_contract()
+        accepted_ip = exact_private_peer(private_ip, private_peer)
         address = ipaddress.ip_address(private_ip)
         if (tls is None or bind_port != 8005 or address.version != 4
                 or address not in ipaddress.ip_network("100.64.0.0/10")
                 or str(address) != private_ip):
             raise RuntimeError("GATEWAY_PRIVATE_BIND_REFUSED")
         bind_host = private_ip
+        if private_peer is not None:
+            state.human = True
+            state.private_human = True
 
         class PrivateServer(http.server.ThreadingHTTPServer):
             def verify_request(self, request, client_address):
-                return client_address[0] == private_ip
+                return client_address[0] == accepted_ip
 
             def process_request_thread(self, request, client_address):
                 try:
@@ -357,7 +419,8 @@ def running(upstream, tls=None, bind_port=0, private_ip=None):
             if private_ip is None:
                 server.socket = tls.wrap_socket(server.socket, server_side=True)
             else:
-                if not (server.verify_request(None, (private_ip, 1))
+                if not (server.verify_request(None, (accepted_ip, 1))
+                        and (private_peer is None or not server.verify_request(None, (private_ip, 1)))
                         and not server.verify_request(None, ("127.0.0.1", 1))
                         and not server.verify_request(None, ("192.0.2.1", 1))):
                     raise RuntimeError("GATEWAY_PRIVATE_PEER_PREDICATE_FAILED")
