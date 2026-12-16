@@ -1,0 +1,66 @@
+name: LOT07 D5 R18 isolated bench capability inventory READ ONLY
+on:
+  push:
+    branches: [qualification/lot07-d5-r1-20261215]
+    paths:
+      - '.github/workflows/lot07-d5-r18-bench-inventory.yml'
+permissions:
+  contents: read
+jobs:
+  windows-inventory:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect existing host capabilities only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -ne 'lafabriquedapollon-cpu/DC_MVP-' -or $env:GITHUB_REF_NAME -ne 'qualification/lot07-d5-r1-20261215' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'R18_SCOPE_REFUSED' }
+          Add-Type -AssemblyName System.Windows.Forms
+          $sys=Get-CimInstance Win32_ComputerSystem
+          $os=Get-CimInstance Win32_OperatingSystem
+          $tools=[ordered]@{}
+          foreach ($name in @('VBoxManage.exe','vmrun.exe','qemu-system-x86_64.exe','Get-VM')) { $tools[$name]=[bool](Get-Command $name -ErrorAction SilentlyContinue) }
+          $vmCount=$null; $vmQuery='NOT_AVAILABLE'
+          if ($tools['Get-VM']) {
+            try { $vmCount=@(Get-VM -ErrorAction Stop).Count; $vmQuery='READ_OK' } catch { $vmQuery='READ_UNAVAILABLE' }
+          }
+          $drive=Get-PSDrive -Name ([IO.Path]::GetPathRoot($env:RUNNER_TEMP).Substring(0,1))
+          $result=[ordered]@{head=$env:GITHUB_SHA;os=$os.Caption;build=$os.BuildNumber;model=$sys.Model;hypervisorPresent=$sys.HypervisorPresent;monitorCount=[System.Windows.Forms.Screen]::AllScreens.Count;tools=$tools;existingHyperVVmCount=$vmCount;existingVmQuery=$vmQuery;tempFreeBytes=$drive.Free;scope='READ_ONLY';guestProvisioned=$false;driverInstalled=$false;nativeDualQualified=$false}
+          $result | ConvertTo-Json -Depth 4 -Compress | Write-Host
+          Write-Host 'R18_WINDOWS_INVENTORY_COMPLETE_NOT_DUAL_PROOF'
+  linux-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect existing hypervisor tooling and storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'lafabriquedapollon-cpu/DC_MVP-'
+          test "$GITHUB_REF_NAME" = 'qualification/lot07-d5-r1-20261215'
+          test "$RUNNER_ENVIRONMENT" = 'github-hosted'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import json, os, shutil, platform
+          print(json.dumps({
+              "head": os.environ["GITHUB_SHA"],
+              "os": platform.platform(),
+              "kvm_exists": os.path.exists("/dev/kvm"),
+              "kvm_read_write_access": os.access("/dev/kvm", os.R_OK | os.W_OK),
+              "vboxdrv_exists": os.path.exists("/dev/vboxdrv"),
+              "tools": {name: bool(shutil.which(name)) for name in ("VBoxManage", "qemu-system-x86_64", "virsh", "virt-install", "vmrun")},
+              "temp_free_bytes": shutil.disk_usage(os.environ["RUNNER_TEMP"]).free,
+              "scope": "READ_ONLY",
+              "guest_provisioned": False,
+              "driver_installed": False,
+              "native_dual_qualified": False
+          }, sort_keys=True))
+          PY
+          echo 'R18_LINUX_INVENTORY_COMPLETE_NOT_DUAL_PROOF'
