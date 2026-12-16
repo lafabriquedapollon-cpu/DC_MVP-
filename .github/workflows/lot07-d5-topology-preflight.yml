@@ -1,0 +1,29 @@
+name: LOT07 D5 R12 virtual topology preflight READ ONLY
+on:
+  push:
+    branches: [qualification/lot07-d5-r1-20261215]
+    paths:
+      - '.github/workflows/lot07-d5-topology-preflight.yml'
+      - 'lab/lot07_d5_topology_preflight.ps1'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify candidate driver package without installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_topology_preflight.ps1')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d5-r12-topology-preflight
+          path: ${{ runner.temp }}/d5-topology-preflight.json
+          if-no-files-found: error
+          retention-days: 7
