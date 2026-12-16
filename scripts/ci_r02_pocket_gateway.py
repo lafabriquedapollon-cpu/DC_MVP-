@@ -373,6 +373,67 @@ def check_private_peer_contract():
     print("POCKET_R45_PRIVATE_PEER_CONTRACT_PASS", flush=True)
 
 
+def check_private_human_contract():
+    """Exercise the actual handler over verified local TLS with a fake issuer.
+    This is a handler contract test, not evidence of real iPhone or native PIN.
+    No backend request is expected and no external interface is bound.
+    """
+    def expect(ok):
+        if not ok:
+            raise RuntimeError("GATEWAY_PRIVATE_HUMAN_CONTRACT_FAILED")
+
+    with ephemeral_tls() as (server_tls, client_tls), running(1, server_tls) as (state, port):
+        # Explicitly synthetic private mode, only inside this loopback test.
+        state.human = True
+        state.private_human = True
+        calls = []
+        def issue():
+            calls.append(1)
+            return "123456", "data:image/png;base64,TEST", "synthetic-only-token"
+        state.issuer = issue
+
+        def req(method, path, body=None, cookie=None, origin=None, host=None):
+            headers = {"Host": state.host if host is None else host,
+                       "Origin": state.origin if origin is None else origin}
+            if cookie is not None:
+                headers["Cookie"] = cookie
+            if body is not None:
+                body = json.dumps(body).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            conn = http.client.HTTPSConnection("127.0.0.1", port, context=client_tls, timeout=5)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                res = conn.getresponse()
+                return res.status, res.getheader("Set-Cookie", ""), res.read()
+            finally:
+                conn.close()
+
+        expect(req("GET", "/_pocket/entry")[0] == 200)
+        expect(b"location.replace('/_pocket/qr')" in req("GET", "/_pocket/entry.js")[2])
+        expect(req("GET", "/_pocket/qr")[0] == 403)
+        expect(req("POST", "/_pocket/issue", {})[0] == 403 and not calls)
+        expect(req("POST", "/_pocket/admit", {"capability": state.capability}, host="wrong.invalid")[0] == 403)
+        expect(req("POST", "/_pocket/admit", {"capability": state.capability}, origin="https://wrong.invalid")[0] == 403)
+        expect(req("POST", "/_pocket/admit", {"capability": "invalid"})[0] == 403)
+        status, cookie, _ = req("POST", "/_pocket/admit", {"capability": state.capability})
+        expect(status == 204 and "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie)
+        cookie = cookie.split(";", 1)[0]
+        expect(req("POST", "/_pocket/admit", {"capability": state.capability})[0] == 403)
+        expect(req("POST", "/_pocket/issue", {}, cookie="wrong=invalid")[0] == 403 and not calls)
+        expect(req("GET", "/_pocket/qr", cookie=cookie)[0] == 200)
+        status, _, raw = req("POST", "/_pocket/issue", {}, cookie=cookie)
+        expect(status == 200 and json.loads(raw)["pin"] == "123456" and len(calls) == 1)
+        expect(req("POST", "/_pocket/issue", {}, cookie=cookie)[0] == 409 and len(calls) == 1)
+        expect(req("GET", "/api/patients", cookie=cookie)[0] == 404)
+        expect(req("GET", "/api/mobile/appointments?start_date=2026-01-01&end_date=2026-01-01", cookie=cookie)[0] == 401)
+        expect(req("POST", "/_pocket/admit", {"capability": "invalid"})[0] == 403)
+        expect(req("POST", "/_pocket/admit", {"capability": "invalid"})[0] == 403)
+        expect(req("POST", "/_pocket/admit", {"capability": "invalid"})[0] == 429)
+        state.deadline = 0
+        expect(req("GET", "/_pocket/qr", cookie=cookie)[0] == 403)
+    print("POCKET_R45_PRIVATE_HUMAN_HANDLER_CONTRACT_PASS", flush=True)
+
+
 @contextlib.contextmanager
 def running(upstream, tls=None, bind_port=0, private_ip=None, private_peer=None):
     state = Gateway(upstream)
@@ -384,6 +445,8 @@ def running(upstream, tls=None, bind_port=0, private_ip=None, private_peer=None)
         # Default remains the shielded self-test. Explicit private peer mode is
         # staged for a separately gated human campaign; never enables ingress itself.
         check_private_peer_contract()
+        if private_peer is None:
+            check_private_human_contract()
         accepted_ip = exact_private_peer(private_ip, private_peer)
         address = ipaddress.ip_address(private_ip)
         if (tls is None or bind_port != 8005 or address.version != 4
