@@ -199,8 +199,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'CHROMIUM_INSTALL_FAILED' }
             & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_installed_build.py')
             if ($LASTEXITCODE -ne 0) { throw 'D5_R8_BUILD_FAILED' }
-            & (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_integrated_standard_user.ps1') -QualifiedLab $lab -InstalledBundle (Join-Path $lab 'dist\dc_d5_rehearsal')
-            if ($LASTEXITCODE -ne 0) { throw 'D5_R8_FAILED' }
+            # Use a separate PowerShell process with an explicit script exit contract.
+            & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $env:GITHUB_WORKSPACE 'lab\lot07_d5_integrated_standard_user.ps1') -QualifiedLab $lab -InstalledBundle (Join-Path $lab 'dist\dc_d5_rehearsal')
+            $qualificationExit = $LASTEXITCODE
+            if ($qualificationExit -ne 0) { throw ('D5_R10_QUALIFICATION_FAILED exit=' + $qualificationExit) }
+            Write-Host 'D5_R10_QUALIFICATION_EXIT_ZERO_PASS'
           } finally {
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }

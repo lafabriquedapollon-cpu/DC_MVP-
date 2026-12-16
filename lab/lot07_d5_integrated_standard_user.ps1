@@ -182,3 +182,7 @@ finally {
     }
 }
 Write-Host 'D5_R7_STANDARD_ACCOUNT_AND_STAGE_CLEANUP_PASS'
+# Native tools such as robocopy may return nonzero success codes. All native
+# failures, proof mismatches and cleanup failures above throw before this point.
+Write-Host ('D5_R10_PREVIOUS_NATIVE_EXIT_CODE=' + $LASTEXITCODE)
+exit 0
