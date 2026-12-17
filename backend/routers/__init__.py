@@ -63,19 +63,22 @@ patients.router.include_router(patient_journey_p4.router)
 patients.router.include_router(patient_financial_p6.router)
 patients.router.include_router(patient_clinical_context.router)
 
-# P4 replaces only the two normal hard-delete handlers. The scientific upload,
-# analysis, report and history routes remain untouched. A user DELETE now records
-# recoverable trash metadata; no image file or clinical analysis row is destroyed.
-_HARD_DELETE_PATHS = {
-    "/panoramic/{analysis_id}",
-    "/cephalo/{analysis_id}",
+# P4 owns all six recoverable lifecycle endpoints. Remove the matching legacy
+# handlers before mounting so routing and OpenAPI use the same authority.
+_IMAGING_LIFECYCLE_ROUTES = {
+    ("DELETE", "/panoramic/{analysis_id}"),
+    ("DELETE", "/cephalo/{analysis_id}"),
+    ("POST", "/panoramic/{analysis_id}/restore"),
+    ("POST", "/cephalo/{analysis_id}/restore"),
+    ("GET", "/patients/{patient_id}/panoramic-trash"),
+    ("GET", "/patients/{patient_id}/cephalo-trash"),
 }
 ia.router.routes = [
     route
     for route in ia.router.routes
-    if not (
-        getattr(route, "path", None) in _HARD_DELETE_PATHS
-        and "DELETE" in (getattr(route, "methods", set()) or set())
+    if not any(
+        (method, getattr(route, "path", None)) in _IMAGING_LIFECYCLE_ROUTES
+        for method in (getattr(route, "methods", None) or set())
     )
 ]
 ia.router.include_router(imaging_lifecycle_p4.router)
