@@ -1,0 +1,543 @@
+name: DC-AUDIT-360 J0 R12 Companion Windows DPAPI
+on:
+  push:
+    branches: [audit/dc-audit-360-j0-20261216]
+    paths: ['.github/workflows/dc-audit-360-j0-r12.yml']
+permissions:
+  contents: read
+jobs:
+  companion-windows:
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - name: Preserve exact Git blob bytes on disposable Windows VM
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_EOL_CONFIG_FAILED' }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'GIT_EOL_CONFIG_FAILED' }
+      - uses: actions/checkout@v4
+        with:
+          ref: 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed
+          persist-credentials: false
+      - name: Verify exact convergence HEAD
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed') { throw 'HEAD_MISMATCH' }
+          # Verify bytes before the original unchanged UI font guard runs.
+          $paths = @(git ls-files -- frontend/src/index.css frontend/src/assets/fonts frontend/public/fonts)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 21) { throw 'FONT_INPUT_INVENTORY_FAILED' }
+          foreach ($path in $paths) {
+            $expected = git rev-parse ("HEAD:" + $path)
+            if ($LASTEXITCODE -ne 0) { throw 'FONT_BLOB_LOOKUP_FAILED' }
+            $actual = git hash-object --no-filters -- $path
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw ("FONT_CHECKOUT_BLOB_MISMATCH " + $path) }
+          }
+          Write-Host 'J4D_R15_WINDOWS_EXACT_FONT_INPUT_BYTES_PASS 21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Build guarded same-origin synthetic frontend
+        working-directory: frontend
+        shell: pwsh
+        env:
+          VITE_API_URL: http://127.0.0.1:8008
+          VITE_ENABLE_HTTPS: 'false'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
+            if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
+          }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_DEPS_FAILED' }
+          npm run build:rehearsal
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_BUILD_FAILED' }
+          node scripts/ci-pwa-assets.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'PWA_ASSET_CONTRACT_FAILED' }
+          node --check scripts/ci-desktop-integration.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'BROWSER_DRIVER_SYNTAX_FAILED' }
+      - name: Preflight exact Desktop assets and local font admission
+        shell: pwsh
+        run: |
+          python -I scripts/ci_lot07_j4d_desktop_assets.py
+          if ($LASTEXITCODE -ne 0) { throw 'R15_ASSET_PREFLIGHT_FAILED' }
+      - name: Install isolated Playwright Chromium test tooling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP ("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          '{"private":true,"name":"dc-browser-ci","version":"0.0.0"}' | Set-Content -LiteralPath (Join-Path $tools 'package.json') -Encoding ascii
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_TOOL_INSTALL_FAILED' }
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $tools 'browsers'
+          node (Join-Path $tools 'node_modules\playwright-core\cli.js') install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_CHROMIUM_INSTALL_FAILED' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("DC_BROWSER_TOOLS=" + $tools) -Encoding utf8
+          node --check frontend/scripts/ci-r02-windows-browser.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'PIPE_CONTROLLER_SYNTAX_FAILED' }
+          Write-Host 'R02_DESKTOP_PLAYWRIGHT_TOOLING_PASS'
+      - name: Provision native MinGW64 libraries on disposable GitHub runner
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = 'C:\msys64\usr\bin\bash.exe'
+          if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw 'MSYS2_RUNNER_MISSING' }
+          $env:MSYSTEM = 'MINGW64'
+          $env:CHERE_INVOKING = '1'
+          # Do not disable package signatures or use Git's MSYS runtime DLLs.
+          & $bash -lc 'set -e; pacman-conf SigLevel; pacman -Syu --noconfirm'
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2_UPDATE_FAILED' }
+          & $bash -lc 'set -e; pacman -Syu --noconfirm; pacman -S --needed --noconfirm mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Q mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Qo /mingw64/bin/libmagic-1.dll /mingw64/bin/libpango-1.0-0.dll /mingw64/bin/libgobject-2.0-0.dll /mingw64/bin/libpangoft2-1.0-0.dll /mingw64/share/misc/magic.mgc'
+          if ($LASTEXITCODE -ne 0) { throw 'MINGW_NATIVE_PROVISION_FAILED' }
+          foreach ($dll in @('libmagic-1.dll','libpango-1.0-0.dll','libgobject-2.0-0.dll','libpangoft2-1.0-0.dll')) {
+            $file = Join-Path 'C:\msys64\mingw64\bin' $dll
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "NATIVE_DLL_MISSING $dll" }
+            Write-Host ('R02_NATIVE_DLL_SHA256 ' + $dll + '=' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())
+          }
+          Write-Host 'R02_MINGW_NATIVE_PROVISION_PASS'
+      - name: Qualify native Windows Companion in synthetic LAB
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $lab
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $lab 'Scripts\python.exe'
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_WHEEL_INSTALL_FAILED' }
+            # Build only explicitly reviewed, hash-pinned source-only distributions.
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'setuptools==82.0.0' 'wheel==0.46.3'
+            if ($LASTEXITCODE -ne 0) { throw 'PINNED_WHEEL_BUILDER_INSTALL_FAILED' }
+            $wheelhouse = Join-Path $lab 'verified-wheelhouse'
+            New-Item -ItemType Directory -Path $wheelhouse | Out-Null
+            $approved = @(
+              @{ project='svglib'; version='1.5.1'; file='svglib-1.5.1.tar.gz'; sha='3ae765d3a9409ee60c0fb4d24c2deb6a80617aa927054f5bcd7fc98f0695e587'; wheelPattern='^svglib-1\.5\.1-py3-none-any\.whl$' },
+              @{ project='http-ece'; version='1.2.1'; file='http_ece-1.2.1.tar.gz'; sha='8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff'; wheelPattern='^http_ece-1\.2\.1-(py3|py2\.py3)-none-any\.whl$' }
+            )
+            $constraints = Join-Path $lab 'reviewed-source-constraints.txt'
+            # Use the complete qualified graph before resolution.
+            $qualified = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\r02-desktop-proven-versions.json') -Raw | ConvertFrom-Json
+            $pins = @($qualified.packages.PSObject.Properties)
+            if ($qualified.schema -ne 1 -or $qualified.python -cne '3.12.10' -or $pins.Count -ne 187) { throw 'INVALID_QUALIFIED_GRAPH' }
+            foreach ($pin in $pins) {
+              if ($pin.Name -notmatch '^[a-z0-9][a-z0-9_.-]*$' -or $pin.Value -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_QUALIFIED_PIN' }
+              Add-Content -LiteralPath $constraints -Value ($pin.Name + '==' + $pin.Value) -Encoding ascii
+            }
+            Write-Host ('J5_03C_QUALIFIED_CONSTRAINTS_PASS count=' + $pins.Count)
+            foreach ($entry in $approved) {
+              $sdist = Join-Path $lab $entry.file
+              $release = Invoke-RestMethod -Uri ("https://pypi.org/pypi/{0}/{1}/json" -f $entry.project,$entry.version)
+              $source = @($release.urls | Where-Object { $_.filename -ceq $entry.file -and $_.packagetype -ceq 'sdist' })
+              if ($source.Count -ne 1 -or $source[0].digests.sha256 -cne $entry.sha -or $source[0].yanked) { throw ("SOURCE_IDENTITY_MISMATCH " + $entry.project) }
+              $uri = [uri]$source[0].url
+              if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'files.pythonhosted.org' -or $uri.UserInfo) { throw 'SOURCE_ORIGIN_REFUSED' }
+              Invoke-WebRequest -Uri $uri -OutFile $sdist
+              if ((Get-FileHash -LiteralPath $sdist -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha) { throw ("SOURCE_HASH_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_SOURCE_SHA256_PASS " + $entry.project)
+              & $py -m pip --isolated wheel --disable-pip-version-check --no-cache-dir --no-index --no-deps --no-build-isolation --wheel-dir $wheelhouse $sdist
+              if ($LASTEXITCODE -ne 0) { throw ("LOCAL_WHEEL_BUILD_FAILED " + $entry.project) }
+              $wheels = @(Get-ChildItem -LiteralPath $wheelhouse -File | Where-Object { $_.Name -cmatch $entry.wheelPattern })
+              if ($wheels.Count -ne 1) { throw ("WHEEL_IDENTITY_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_LOCAL_WHEEL_SHA256 " + $entry.project + "=" + (Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant())
+              $pin = $qualified.packages.PSObject.Properties[$entry.project]
+              if ($null -eq $pin -or $pin.Value -cne $entry.version) { throw ('UNQUALIFIED_SOURCE_VERSION ' + $entry.project) }
+            }
+            if (@(Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne $approved.Count) { throw 'UNEXPECTED_WHEELHOUSE_CONTENT' }
+            # Resolve the entire dependency graph before mutating the full environment.
+            # No generic source fallback, including transitive packages.
+            $report = Join-Path $lab 'wheel-resolution.json'
+            $requirements = Join-Path $env:GITHUB_WORKSPACE 'backend\requirements-windows-build.txt'
+            $resolver = @('--disable-pip-version-check','--no-cache-dir','--only-binary=:all:','--index-url','https://pypi.org/simple','--find-links',$wheelhouse,'-c',$constraints,'-r',$requirements)
+            & $py -m pip --isolated install @resolver --dry-run --report $report
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_FAILED' }
+            $plan = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            foreach ($item in $plan.install) {
+              $url = [uri]$item.download_info.url
+              if (-not $url.AbsolutePath.EndsWith('.whl',[StringComparison]::OrdinalIgnoreCase)) { throw 'NON_WHEEL_IN_RESOLUTION' }
+              if ($url.Scheme -eq 'file') {
+                if ((Split-Path -Parent $url.LocalPath) -ne $wheelhouse) { throw 'UNAPPROVED_LOCAL_WHEEL' }
+              } elseif ($url.Scheme -cne 'https' -or $url.Host -cne 'files.pythonhosted.org') {
+                throw 'UNAPPROVED_RESOLVER_ORIGIN'
+              }
+              # Constrain resolved versions so actual installation cannot silently re-resolve.
+              if ($item.metadata.name -notmatch '^[A-Za-z0-9_.-]+$' -or $item.metadata.version -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_RESOLVER_METADATA' }
+              $canonical = $item.metadata.name.ToLowerInvariant() -replace '[-_.]+','-'
+              $pin = $qualified.packages.PSObject.Properties[$canonical]
+              if ($null -eq $pin -or $pin.Value -cne $item.metadata.version) { throw ('UNQUALIFIED_RESOLUTION ' + $canonical) }
+            }
+            Write-Host ("R02_FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_PASS count=" + @($plan.install).Count)
+            & $py -m pip --isolated install @resolver
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_WHEEL_INSTALL_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            $env:HOME = $lab
+            $env:USERPROFILE = $lab
+            $env:APPDATA = $lab
+            $env:LOCALAPPDATA = $lab
+            $env:DC_NATIVE_MINGW_BIN = 'C:\msys64\mingw64\bin'
+            $env:HF_HUB_OFFLINE = '1'
+            $env:TRANSFORMERS_OFFLINE = '1'
+            $env:PYTHONDONTWRITEBYTECODE = '1'
+            # Capitalize the previous independent qualification; fail on version drift.
+            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_desktop_proven_versions.py')
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
+            if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'lafabriquedapollon-cpu/DC_MVP-' -or $env:GITHUB_REF_NAME -ne 'audit/dc-audit-360-j0-20261216') { throw 'R12_SCOPE_REFUSED' }
+            if ((git rev-parse HEAD) -ne '4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed') { throw 'R12_SOURCE_MISMATCH' }
+            foreach ($p in @('.env','.env.local','backend\.env','backend\.env.local','backend\firebase_creds.json','firebase_creds.json')) {
+              if (Test-Path -LiteralPath $p) { throw 'PRIVATE_RUNTIME_FILE_REFUSED' }
+            }
+            $env:DC_LAB_ROOT = $lab
+            $env:DC_PYTHON = $py
+            $env:DC_EVIDENCE = Join-Path $env:RUNNER_TEMP 'dc-r12-evidence'
+            New-Item -ItemType Directory -Path $env:DC_EVIDENCE -ErrorAction Stop | Out-Null
+            $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:DC_BROWSER_TOOLS 'browsers'
+            $env:DC_CHROME = (& node -e 'process.stdout.write(require(process.env.DC_BROWSER_TOOLS+"/node_modules/playwright-core").chromium.executablePath())')
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $env:DC_CHROME -PathType Leaf)) { throw 'CHROMIUM_PATH_MISSING' }
+            $env:PATH = 'C:\msys64\mingw64\bin;' + $env:PATH
+            $env:ENVIRONMENT = 'e2e_install_rehearsal'
+            $env:ALLOWED_ORIGINS = 'http://127.0.0.1:5173'
+            $env:VITE_API_URL = 'http://127.0.0.1:8008'
+            $env:VITE_ENABLE_HTTPS = 'false'
+            $env:DATABASE_URL = 'sqlite:///' + (Join-Path $lab 'fresh-rehearsal.db')
+            $env:MEDIA_ROOT = Join-Path $lab 'rehearsal-media'
+            New-Item -ItemType Directory -Path $env:MEDIA_ROOT | Out-Null
+            $env:PYTHONPATH = $env:GITHUB_WORKSPACE
+            $env:DIGITALCROWN_ISOLATED_RUNTIME = 'true'
+            $env:TELEMETRY_ENABLED = 'false'
+            $env:SUPERADMIN_EMAIL = 'ci-platform-admin@example.com'
+            $env:DC_TEST_SCOPE = 'ui-before'
+            foreach ($name in @('GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','SMTP_HOST','SMTP_USERNAME','SMTP_PASSWORD','PATIENT_COMPANION_RELAY_URL','PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET','PATIENT_COMPANION_TURN_URLS','PATIENT_COMPANION_TURN_SECRET','FIREBASE_CONFIG','GOOGLE_APPLICATION_CREDENTIALS','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY')) { Set-Item -Path ("Env:"+$name) -Value '' }
+            $env:NO_PROXY = '127.0.0.1,localhost'
+            $env:DC_SYNTH_PASSWORD = (& $py -c 'import secrets;print(secrets.token_urlsafe(24))')
+            foreach ($name in @('SECRET_KEY','CABINET_MASTER_KEY_HEX','SQLCIPHER_KEY_HEX','MOBILE_PAIRING_KEY_HEX')) {
+              Set-Item -Path ("Env:"+$name) -Value (& $py -c 'import secrets;print(secrets.token_hex(32))')
+            }
+            $env:DIGITALCROWN_ISOLATION_DB_FINGERPRINT = (& $py -c 'import os;from backend.core.runtime_safety import database_target_fingerprint;print(database_target_fingerprint(os.environ["DATABASE_URL"]))')
+            if ($LASTEXITCODE -ne 0) { throw 'R12_DB_FINGERPRINT_FAILED' }
+            if (Test-Path -LiteralPath (Join-Path $lab 'fresh-rehearsal.db')) { throw 'R12_DB_NOT_FRESH' }
+            # Block non-loopback network access for the runtime executables after dependency provisioning.
+            # Do not disable firewall, modify default policy or expose any listening service.
+            $fwGroup = 'DC-R12-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT
+            $basePy = (& $py -c 'import sys;print(sys._base_executable)')
+            $node = (Get-Command node).Source
+            $programs = @($py,$basePy,$node,$env:DC_CHROME) | Sort-Object -Unique
+            if (@(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.Enabled -ne 'True' }).Count -ne 0) { throw 'FIREWALL_DISABLED' }
+            $blocked = @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+            $backend = $null
+            $frontend = $null
+            try {
+              foreach ($exe in $programs) {
+                if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'RUNTIME_EXECUTABLE_MISSING' }
+                New-NetFirewallRule -DisplayName ($fwGroup + '-' + [guid]::NewGuid()) -Group $fwGroup -Direction Outbound -Action Block -Enabled True -Profile Any -Program $exe -RemoteAddress $blocked -ErrorAction Stop | Out-Null
+              }
+              $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group $fwGroup -ErrorAction Stop)
+              if ($rules.Count -ne @($programs).Count -or @($rules | Where-Object { $_.Enabled -ne 'True' -or $_.Action -ne 'Block' -or $_.Direction -ne 'Outbound' }).Count -ne 0) { throw 'FIREWALL_RULE_ADMISSION_FAILED' }
+              Write-Host 'R12_RUNTIME_OUTBOUND_BLOCK_RULES_PASS'
+              & $py -B -c 'from backend.scripts.ci_v15_lot04_latin_fonts import provision;provision()'
+              if ($LASTEXITCODE -ne 0) { throw 'FONT_PROVISION_FAILED' }
+              & $py -m backend.scripts.ci_fresh_backend_rehearsal
+              if ($LASTEXITCODE -ne 0) { throw 'FRESH_REHEARSAL_FAILED' }
+              & $py -m backend.scripts.ci_v15_lot01_stock_seed seed
+              if ($LASTEXITCODE -ne 0) { throw 'SYNTHETIC_SEED_FAILED' }
+              $backend = Start-Process -FilePath $py -ArgumentList @('-m','uvicorn','backend.main:app','--host','127.0.0.1','--port','8008','--no-access-log') -WorkingDirectory $env:GITHUB_WORKSPACE -RedirectStandardOutput (Join-Path $lab 'backend.out') -RedirectStandardError (Join-Path $lab 'backend.err') -PassThru
+              $frontend = Start-Process -FilePath $node -ArgumentList @('node_modules/vite/bin/vite.js','preview','--outDir','dist-rehearsal','--host','127.0.0.1','--port','5173','--strictPort') -WorkingDirectory (Join-Path $env:GITHUB_WORKSPACE 'frontend') -RedirectStandardOutput (Join-Path $lab 'frontend.out') -RedirectStandardError (Join-Path $lab 'frontend.err') -PassThru
+              foreach ($url in @('http://127.0.0.1:8008/health','http://127.0.0.1:5173/')) {
+                $ready = $false
+                for ($i=0; $i -lt 90; $i++) {
+                  if ($backend.HasExited -or $frontend.HasExited) { throw 'RUNTIME_EXITED' }
+                  try { $result = Invoke-WebRequest -Uri $url -TimeoutSec 2 -NoProxy; if ($result.StatusCode -eq 200) { $ready=$true; break } } catch {}
+                  Start-Sleep -Seconds 1
+                }
+                if (-not $ready) { throw 'RUNTIME_NOT_READY' }
+              }
+              $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8008,5173)
+              if ($listeners.Count -ne 2 -or @($listeners | Where-Object { $_.LocalAddress -ne '127.0.0.1' }).Count -ne 0) { throw 'NON_LOOPBACK_LISTENER' }
+              Write-Host 'R12_LOOPBACK_LISTENERS_PASS'
+              @'
+              const {chromium}=require(process.env.DC_BROWSER_TOOLS+'/node_modules/playwright-core');
+              const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+              const WEB='http://127.0.0.1:5173', API='http://127.0.0.1:8008';
+              const out=process.env.DC_EVIDENCE;
+              const cohort='companion';
+              const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
+              const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'Windows GitHub-hosted synthetic SQLCipher rehearsal',roles:[],cohort,scope:'R12 Companion real UI and DPAPI native, no relay or physical device'};
+              const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
+              async function settle(p){
+                await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
+                await p.waitForTimeout(1000);
+                let last='',same=0;
+                for(let i=0;i<12;i++){
+                  const next=await p.evaluate(()=>location.pathname+'|'+location.search+'|'+document.querySelectorAll('button,a,input,select,textarea,[role=button],[role=tab]').length+'|'+document.body.innerText.length);
+                  if(next===last){same++;if(same>=3)return true;}else same=0;
+                  last=next;await p.waitForTimeout(350);
+                }return false;
+              }
+              async function capture(p,role,request,tag,network){
+                let stable=false;
+                try{stable=await settle(p);}catch{}
+                const view=await p.evaluate(()=>{
+                  const clean=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,180);
+                  const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox]')].map((e,index)=>{
+                    const rect=e.getBoundingClientRect(), style=getComputedStyle(e);
+                    const visible=!!e.getClientRects().length&&style.visibility!=='hidden'&&style.display!=='none'&&!e.closest('[hidden],[aria-hidden=true], [inert]');
+                    const labelled=(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent||'').join(' ');
+                    const labels=e.labels?[...e.labels].map(l=>l.textContent).join(' '):'';
+                    const raw=e.getAttribute('href');let href=null;if(raw){try{const u=new URL(raw,location.origin);if(u.origin===location.origin)href=u.pathname;}catch{}}
+                    return {index,tag:e.tagName.toLowerCase(),role:e.getAttribute('role'),label:clean(e.getAttribute('aria-label')||labelled||labels||e.getAttribute('title')||e.innerText||e.getAttribute('placeholder')),id:e.id||null,testid:e.getAttribute('data-testid'),name:e.getAttribute('name'),type:e.getAttribute('type'),href,visible,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',inViewport:visible&&rect.bottom>0&&rect.right>0&&rect.left<innerWidth&&rect.top<innerHeight};
+                  });
+                  return {actual:location.pathname+location.search,headings:[...document.querySelectorAll('h1,h2,h3')].filter(e=>e.getClientRects().length).map(e=>clean(e.innerText)).slice(0,35),controls};
+                });
+                let screenshot=null;
+                if(!view.actual.startsWith('/login')&&view.controls.every(c=>c.type!=='password')){
+                  screenshot=role+'-'+tag+'.png';await p.screenshot({path:path.join(out,screenshot),timeout:10000,animations:'disabled'}).catch(()=>{screenshot=null;});
+                }
+                return {requested:request,stable, ...view,screenshot,network:network.slice(-160),visibleControls:view.controls.filter(c=>c.visible).length,disabledVisible:view.controls.filter(c=>c.visible&&c.disabled).length};
+              }
+              
+              const crypto=require('node:crypto');
+              const PIN=String(crypto.randomInt(100000,1000000));
+              let browser;
+              async function login(role,email){
+                const rec={role,login:'NOT_RUN',views:[],checks:{}}; result.roles.push(rec);save();
+                const ctx=await browser.newContext({viewport:{width:1440,height:900},locale:'fr-FR'});
+                const p=await ctx.newPage();const net=[];
+                p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+                await p.goto(WEB+'/login',{waitUntil:'domcontentloaded',timeout:45000});
+                await p.locator('input[type=email]').fill(email,{timeout:30000});
+                await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+                const pending=p.waitForResponse(r=>r.url().startsWith(API+'/api/auth/login')&&r.request().method()==='POST',{timeout:30000});
+                await p.locator('form button[type=submit]').click();
+                rec.loginHttp=(await pending).status();save();assert.equal(rec.loginHttp,200,'LOGIN_HTTP_NOT_200');
+                await p.waitForFunction(()=>location.pathname!=='/login',{},{timeout:40000});
+                await settle(p);rec.login='AUTH_HTTP_200';rec.initialPath=new URL(p.url()).pathname;save();
+                return {ctx,p,rec,net};
+              }
+              async function call(session,method,route,body){
+                return await session.p.evaluate(async ({api,method,route,body})=>{
+                  const token=localStorage.getItem('token')||sessionStorage.getItem('token');
+                  const headers=token?{Authorization:'Bearer '+token}:{};
+                  if(body!==undefined)headers['Content-Type']='application/json';
+                  const r=await fetch(api+route,{method,credentials:'include',headers,body:body===undefined?undefined:JSON.stringify(body)});
+                  let json=null;try{json=await r.json()}catch{}
+                  return {status:r.status,json};
+                },{api:API,method,route,body});
+              }
+              async function bootstrap(session){
+                const r=await call(session,'GET','/api/workstation/bootstrap');
+                assert.equal(r.status,200,'BOOTSTRAP_REFUSED');return r.json;
+              }
+              async function prepareOwner(role,email){
+                const x=await login(role,email);
+                assert.equal((await bootstrap(x)).enrollmentRequired,false,'OWNER_ENROLLMENT_REQUIRED');
+                const pin=await call(x,'POST','/api/workstation/owner-pin',{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:PIN});
+                x.rec.checks.ownerPinHttp=pin.status;save();assert.equal(pin.status,200,'OWNER_PIN_REFUSED');
+                return x;
+              }
+              async function pairIfNeeded(x,owner){
+                const before=await bootstrap(x);x.rec.checks.enrollmentBefore=before.enrollmentRequired;
+                if(before.enrollmentRequired){
+                  const denied=await call(x,'GET','/api/clinics/me');
+                  x.rec.checks.prePairClinicHttp=denied.status;save();assert.equal(denied.status,423,'PREPAIR_GATE_NOT_PROVED');
+                  const issued=await call(owner,'POST','/api/workstation/pairing-code',{ownerPin:PIN});
+                  x.rec.checks.issueHttp=issued.status;save();assert.equal(issued.status,200,'PAIR_CODE_ISSUE_REFUSED');
+                  assert(/^\d{6}$/.test(issued.json?.code||''),'PAIR_CODE_INVALID');
+                  await x.p.goto(WEB+'/hub?enroll=1',{waitUntil:'domcontentloaded'});
+                  const panel=x.p.locator('[data-workstation-enrollment]');
+                  await panel.getByPlaceholder('Ex. Accueil 1').fill('CI R4 '+x.rec.role);
+                  await panel.getByPlaceholder('000000').fill(issued.json.code);
+                  const pending=x.p.waitForResponse(r=>r.url()===API+'/api/workstation/pair'&&r.request().method()==='POST',{timeout:30000});
+                  await panel.getByRole('button',{name:'Appairer cette borne'}).click();
+                  x.rec.checks.pairHttp=(await pending).status();save();assert.equal(x.rec.checks.pairHttp,200,'PAIR_REFUSED');
+                }
+                const after=await bootstrap(x);x.rec.checks.enrollmentAfter=after.enrollmentRequired;save();
+                assert.equal(after.enrollmentRequired,false,'ENROLLMENT_STILL_REQUIRED');
+              }
+              async function createPatient(x){
+                await x.p.goto(WEB+'/patients/new',{waitUntil:'domcontentloaded'});
+                await x.p.locator('input[name=nom]').fill('CI-SYNTHETIC',{timeout:30000});
+                await x.p.locator('input[name=prenom]').fill('Fixture');
+                await x.p.locator('input[name=date_naissance]').fill('2000-01-01');
+                await x.p.locator('select[name=sexe]').selectOption('F');
+                const pending=x.p.waitForResponse(r=>r.url().startsWith(API+'/api/patients/')&&r.request().method()==='POST',{timeout:30000});
+                await x.p.locator('form button[type=submit]').click();
+                assert((await pending).ok(),'SYNTHETIC_PATIENT_CREATE_FAILED');
+                await x.p.waitForURL(/\/patients\/\d+$/,{timeout:30000});
+                const id=Number(new URL(x.p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(id)&&id>0);
+                x.rec.checks.patientFixtureCreated=true;save();return id;
+              }
+              async function visit(x,target,tag){
+                x.net.length=0;await x.p.goto(WEB+target,{waitUntil:'domcontentloaded',timeout:30000});
+                const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+                assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');
+                return v;
+              }
+              async function recordCurrent(x,target,tag){
+                const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+                assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');return v;
+              }
+              async function mobileContext(role){
+                const rec={role,views:[],checks:{},login:'PAIRING_PENDING'};result.roles.push(rec);save();
+                const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'fr-FR'});
+                const p=await ctx.newPage(),net=[];
+                p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+                return {ctx,p,rec,net};
+              }
+              
+              async function pair(x,code){
+                const p=x.p;
+                await p.goto(WEB+'/companion',{waitUntil:'domcontentloaded'});
+                const f=p.locator('[data-pc00-manual-code]');
+                await f.fill(code,{timeout:30000});
+                const pending=p.waitForResponse(r=>r.url()===API+'/api/patient-companion/pair'&&r.request().method()==='POST',{timeout:30000}).then(r=>r,()=>null);
+                await p.locator('[data-pc00-pair-manual]').click({timeout:15000});
+                const response=await pending;
+                assert(response,'PAIR_RESPONSE_MISSING');
+                x.rec.checks.pairHttp=response.status();save();
+                return response;
+              }
+              async function qualify(){
+                const owner=await prepareOwner('synthetic-owner','ci-owner@example.com');
+                const patient=await createPatient(owner);
+                const issue=await call(owner,'POST','/api/patient-companion/admin/patients/'+patient+'/local-invitation',{relationship_type:'SELF'});
+                assert.equal(issue.status,201,'INVITATION_REFUSED');
+                const code=issue.json.manual_code;
+                assert(typeof code==='string'&&code.length>0,'INVITATION_CODE_MISSING');
+                const x=await mobileContext('companion');
+                try{
+                  x.rec.checks.issueHttp=issue.status;save();
+                  const response=await pair(x,code);
+                  assert.equal(response.status(),201,'PAIR_HTTP_NOT_201');
+                  const payload=await response.json(),remote=payload.remote_transport;
+                  x.rec.checks.remoteEnrollment=remote?.status==='enrolled'&&remote.protocol_version==='dc-pc-remote-v1'&&!!remote.keyset_id;
+                  x.rec.checks.publicOnly=!!remote?.cabinet?.signing?.public_jwk&&!!remote?.cabinet?.encryption?.public_jwk&&!('d' in remote.cabinet.signing.public_jwk)&&!('d' in remote.cabinet.encryption.public_jwk);
+                  x.rec.checks.noRelay=remote?.relay===undefined;
+                  save();
+                  assert(x.rec.checks.remoteEnrollment&&x.rec.checks.publicOnly&&x.rec.checks.noRelay,'REMOTE_ENROLLMENT_CONTRACT');
+                  await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+                  assert.equal(await x.p.locator('[data-pc00-manual-code]').count(),0,'PAIRING_FORM_NOT_CLEARED');
+                  assert(!new URL(x.p.url()).searchParams.has('token'),'PAIRING_TOKEN_NOT_SCRUBBED');
+                  await recordCurrent(x,'/companion','today');
+                  const me=async()=>{
+                    const wait=x.p.waitForResponse(r=>r.url()===API+'/api/patient-companion/me'&&r.request().method()==='GET',{timeout:30000}).then(r=>r,()=>null);
+                    await x.p.locator('[data-pc00-cabinet-link]').click({timeout:15000});
+                    const r=await wait;assert(r,'ME_RESPONSE_MISSING');assert.equal(r.status(),200,'ME_REFUSED');
+                    await x.p.getByText('Cabinet joignable ✓',{exact:true}).waitFor({timeout:10000});
+                    return r.status();
+                  };
+                  x.rec.checks.meHttp=await me();save();
+                  await x.p.reload({waitUntil:'domcontentloaded'});
+                  await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+                  x.rec.checks.reloadMeHttp=await me();x.rec.checks.pairedReload=true;save();
+                  await recordCurrent(x,'/companion','reload');
+                  const nav=x.p.getByRole('navigation',{name:'Navigation patient'});
+                  for(const name of ['Agenda','Documents']){
+                    const button=nav.getByRole('button',{name,exact:true});
+                    assert.equal(await button.count(),1,'NAV_MISSING');
+                    await button.click({timeout:15000});
+                    await recordCurrent(x,'/companion#'+name,name.toLowerCase());
+                  }
+                  const replay=await mobileContext('companion-replay');
+                  try{
+                    const refused=await pair(replay,code);
+                    assert.equal(refused.status(),400,'REPLAY_NOT_REFUSED');
+                    replay.rec.checks.replayHttp=refused.status();save();
+                  }finally{await replay.ctx.close();}
+                }finally{await x.ctx.close();await owner.ctx.close();}
+              }
+              (async()=>{
+                browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true});
+                try{await qualify();result.completed=true;}
+                finally{await browser.close();save();}
+                console.log('R12_UI_RESULT',JSON.stringify(result.roles.map(r=>({role:r.role,checks:r.checks,views:r.views.length}))));
+              })().catch(e=>{result.failure=e.name;save();console.error('R12_UI_FAILED',e.name);process.exitCode=1;});
+              '@ | Set-Content -LiteralPath (Join-Path $lab 'r12.cjs') -Encoding utf8
+              & $node --check (Join-Path $lab 'r12.cjs')
+              if ($LASTEXITCODE -ne 0) { throw 'R12_JS_SYNTAX_FAILED' }
+              & $node (Join-Path $lab 'r12.cjs')
+              $uiStatus = $LASTEXITCODE
+              @'
+              import json
+              from backend import database
+              from sqlalchemy import text
+              from backend.models_patient_companion import PatientCompanionCabinetRemoteKey, PatientCompanionRemoteKeyset, PatientCompanionAccess
+              from backend.services.patient_companion_remote_keys import load_cabinet_private_jwk
+              from backend.services.patient_companion_key_protection import unprotect_os_bound
+              import base64
+              from backend.core.platform import get_platform_adapter
+              assert get_platform_adapter().is_windows
+              with database.engine.connect() as c:
+                  assert c.execute(text("PRAGMA cipher_version")).scalar()
+                  assert c.execute(text("PRAGMA integrity_check")).scalar()=="ok"
+                  assert not c.execute(text("PRAGMA foreign_key_check")).fetchall()
+              print("R12_SQLCIPHER_INTEGRITY_PASS")
+              import sys
+              if sys.argv[1] != "0":
+                  sys.exit(0)
+              with database.SessionLocal() as db:
+                  rows=db.query(PatientCompanionCabinetRemoteKey).all()
+                  keysets=db.query(PatientCompanionRemoteKeyset).all()
+                  accesses=db.query(PatientCompanionAccess).all()
+                  assert len(rows)==2 and {r.key_use for r in rows}=={"sig","enc"} and all(r.status=="ACTIVE" for r in rows)
+                  assert len(keysets)==1 and len(accesses)==1 and keysets[0].access_id==accesses[0].id
+                  assert {keysets[0].cabinet_signing_kid,keysets[0].cabinet_encryption_kid}=={r.kid for r in rows}
+                  assert all(r.employer_id==accesses[0].employer_id for r in rows)
+                  for row in rows:
+                      private=load_cabinet_private_jwk(row)
+                      public=json.loads(row.public_jwk_json)
+                      assert "d" in private and "d" not in public
+                      assert all(private[k]==public[k] for k in ("kty","crv","x","y","kid"))
+                      protected=base64.urlsafe_b64decode(row.protected_private_jwk_b64)
+                      assert not protected.startswith(b"{")
+                      tampered=bytearray(protected)
+                      tampered[len(tampered)//2]^=1
+                      try:
+                          unprotect_os_bound(bytes(tampered))
+                      except (OSError,ValueError):
+                          pass
+                      else:
+                          raise AssertionError("DPAPI_TAMPER_NOT_DENIED")
+                  print("R12_DPAPI_NATIVE_READBACK_AND_TAMPER_DENIAL_PASS count=2")
+                  print("R12_ONE_ACCESS_ONE_KEYSET_NO_REPLAY_PERSISTENCE_PASS")
+              database.engine.dispose()
+              '@ | Set-Content -LiteralPath (Join-Path $lab 'verify-r12.py') -Encoding utf8
+              & $py (Join-Path $lab 'verify-r12.py') "$uiStatus"
+              if ($LASTEXITCODE -ne 0) { throw 'R12_DB_OR_DPAPI_PROOF_FAILED' }
+              if ($uiStatus -ne 0) { throw 'R12_UI_PROOF_FAILED' }
+              Write-Host 'R12_COMPANION_WINDOWS_SYNTHETIC_PASS'
+            } finally {
+              foreach ($p in @($frontend,$backend)) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $p.WaitForExit() } }
+              Get-NetFirewallRule -Group $fwGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+              if (@(Get-NetFirewallRule -Group $fwGroup -ErrorAction SilentlyContinue).Count -ne 0) { throw 'FIREWALL_CLEANUP_FAILED' }
+              Write-Host 'R12_RUNTIME_AND_FIREWALL_CLEANUP_PASS'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+          }
+          if (Test-Path -LiteralPath $lab) { throw 'R12_LAB_CLEANUP_FAILED' }
+          Write-Host 'R12_LAB_CLEANUP_PASS'
+
+      - name: Upload sanitized synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dc-audit-360-j0-r12-companion-windows
+          path: |
+            ${{ runner.temp }}\dc-r12-evidence\ui-inventory.json
+            ${{ runner.temp }}\dc-r12-evidence\*.png
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Remove isolated browser tooling
+        if: always()
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP ("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
+          if (Test-Path -LiteralPath $tools) { throw 'BROWSER_TOOL_CLEANUP_FAILED' }
