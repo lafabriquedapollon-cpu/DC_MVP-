@@ -1,0 +1,214 @@
+name: DC imaging P1 lifecycle atomic regression
+on:
+  push:
+    branches: [fix/dc-imaging-p1-20261217, main]
+    paths: ['.github/workflows/dc-imaging-p1.yml', 'backend/routers/imaging_lifecycle_p4.py', 'backend/routers/__init__.py']
+permissions:
+  contents: read
+jobs:
+  delivery-sqlcipher:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [imaging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code
+          echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Execute real authenticated loopback HTTP in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/dc-p1-evidence"
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_EVIDENCE="$RUNNER_TEMP/dc-p1-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" - <<'PY'
+          from datetime import datetime, timedelta
+          from pathlib import Path
+          import json, os, hashlib, subprocess
+          from PIL import Image
+          from sqlalchemy import text
+          from backend import database, models
+          from backend.models_imaging_p4 import ImagingTrashRecord
+          from backend.scripts import ci_v15_lot04_j4_http as j4
+          from backend.main import app
+          scope=os.environ["DC_SCOPE"]
+          report={"source_head":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"scope":scope,"checks":{},"completed":False}
+          out=Path(os.environ["DC_EVIDENCE"])/(scope+".json")
+          def save(): out.write_text(json.dumps(report,indent=2))
+          def check(key,actual,expected):
+              report["checks"][key]=actual; save()
+              assert actual==expected, key
+          def count_audit(db, modality, aid, action):
+              return db.query(models.AuditLog).filter_by(action=action,resource_type="CephaloAnalysis" if modality=="cephalo" else "PanoramicAnalysis",resource_id=str(aid)).count()
+          try:
+              ids=j4.seed()
+              with database.SessionLocal() as db:
+                  actor=db.get(models.User,ids["actor"])
+                  actor.role=models.UserRole.SECRETAIRE
+                  actor.permissions={"agenda":True,"patients":True,"cephalo":True,"panoramic":True,"settings":False}
+                  denied=db.get(models.User,ids["denied"])
+                  denied.permissions={"agenda":False,"patients":True,"cephalo":False,"panoramic":False}
+                  owner=db.get(models.User,actor.employer_id)
+                  owner_id=owner.id
+                  db.commit()
+                  staff=j4.headers(j4.token(db,actor),ids["raw"])
+                  no=j4.headers(j4.token(db,denied),ids["raw"])
+                  admin=j4.headers(j4.token(db,owner),ids["raw"])
+                  foreign=j4.headers(ids["other_tok"],ids["foreign_raw"])
+              with j4.server() as client:
+                  if scope=="imaging":
+                      for mod,model,field in (("cephalo",models.CephaloAnalysis,"image_original_path"),("panoramic",models.PanoramicAnalysis,"image_path")):
+                          file=j4.ROOT/("synthetic-"+mod+".png")
+                          Image.new("RGB",(16,16),(128,128,128)).save(file)
+                          digest=hashlib.sha256(file.read_bytes()).hexdigest()
+                          with database.SessionLocal() as db:
+                              row=model(patient_id=ids["patient"],**{field:"static/"+file.name})
+                              db.add(row); db.commit(); aid=row.id
+                          item="/api/ia/"+mod+"/"+str(aid)
+                          trash="/api/ia/patients/"+str(ids["patient"])+"/"+mod+"-trash"
+                          for method,pattern in (("GET","/api/ia/patients/{patient_id}/"+mod+"-trash"),("POST","/api/ia/"+mod+"/{analysis_id}/restore"),("DELETE","/api/ia/"+mod+"/{analysis_id}")):
+                              handlers=[r.endpoint.__module__+"."+r.endpoint.__name__ for r in app.routes if getattr(r,"path",None)==pattern and method in (getattr(r,"methods",None) or set())]
+                              check(mod+"_"+method+"_route_count",len(handlers),1)
+                              report["checks"][mod+"_"+method+"_handlers"]=handlers;save()
+                              check(mod+"_"+method+"_canonical",handlers[0].startswith("backend.routers.imaging_lifecycle_p4."),True)
+                          active="/api/ia/patients/"+str(ids["patient"])+"/"+mod+"-analyses"
+                          before=client.get(active,headers=staff)
+                          check(mod+"_active_before_http",before.status_code,200)
+                          original=next(x for x in before.json() if x["id"]==aid)
+                          def audit_failure(action):
+                              with database.engine.begin() as conn:
+                                  conn.exec_driver_sql("CREATE TRIGGER dc_p1_fail_audit BEFORE INSERT ON audit_logs WHEN NEW.action = '"+action+"' BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END")
+                          def remove_failure():
+                              with database.engine.begin() as conn:
+                                  conn.exec_driver_sql("DROP TRIGGER dc_p1_fail_audit")
+                          check(mod+"_foreign_trash",client.delete(item,headers=foreign).status_code,403)
+                          check(mod+"_denied_trash",client.delete(item,headers=no).status_code,403)
+                          check(mod+"_anonymous_trash",client.delete(item).status_code,401)
+                          audit_failure("TRASH")
+                          try:
+                              check(mod+"_trash_audit_failure",client.delete(item,headers=staff).status_code,500)
+                          finally:
+                              remove_failure()
+                          with database.SessionLocal() as db:
+                              check(mod+"_failed_trash_no_marker",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),0)
+                              check(mod+"_failed_trash_no_audit",count_audit(db,mod,aid,"TRASH"),0)
+                          check(mod+"_trash",client.delete(item,headers=staff).status_code,200)
+                          check(mod+"_repeat_trash",client.delete(item,headers=staff).status_code,200)
+                          check(mod+"_active_excludes_trash",any(x["id"]==aid for x in client.get(active,headers=staff).json()),False)
+                          with database.SessionLocal() as db:
+                              check(mod+"_marker",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),1)
+                              marker=db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).one()
+                              check(mod+"_marker_patient",marker.patient_id,ids["patient"])
+                              check(mod+"_marker_actor",marker.deleted_by,ids["actor"])
+                              check(mod+"_trash_audit",count_audit(db,mod,aid,"TRASH"),1)
+                          report["checks"][mod+"_foreign_list"]=client.get(trash,headers=foreign).status_code;save()
+                          assert report["checks"][mod+"_foreign_list"] in (403,404)
+                          report["checks"][mod+"_foreign_restore"]=client.post(item+"/restore",headers=foreign).status_code;save()
+                          assert report["checks"][mod+"_foreign_restore"] in (403,404)
+                          check(mod+"_permission_restore",client.post(item+"/restore",headers=no).status_code,403)
+                          with database.SessionLocal() as db:
+                              check(mod+"_denials_marker_preserved",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),1)
+                              check(mod+"_denials_restore_audit_zero",count_audit(db,mod,aid,"RESTORE"),0)
+                          response=client.get(trash,headers=staff)
+                          check(mod+"_list_http",response.status_code,200)
+                          rows=response.json()
+                          check(mod+"_list_contains",any(x["id"]==aid for x in rows),True)
+                          target=next(x for x in rows if x["id"]==aid)
+                          check(mod+"_deleted_at_present",bool(target.get("deleted_at")),True)
+                          check(mod+"_legacy_response_preserved",{k:v for k,v in target.items() if k!="deleted_at"},original)
+                          with database.SessionLocal() as db:
+                              marker=db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).one()
+                              check(mod+"_deleted_at_matches_db",datetime.fromisoformat(target["deleted_at"]).isoformat(),marker.deleted_at.isoformat())
+                          audit_failure("RESTORE")
+                          try:
+                              check(mod+"_restore_audit_failure",client.post(item+"/restore",headers=staff).status_code,500)
+                          finally:
+                              remove_failure()
+                          with database.SessionLocal() as db:
+                              check(mod+"_failed_restore_marker_preserved",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),1)
+                              check(mod+"_failed_restore_no_audit",count_audit(db,mod,aid,"RESTORE"),0)
+                          check(mod+"_restore",client.post(item+"/restore",headers=staff).status_code,200)
+                          restored=client.get(active,headers=staff)
+                          check(mod+"_active_restored_http",restored.status_code,200)
+                          check(mod+"_active_restored_unchanged",next(x for x in restored.json() if x["id"]==aid),original)
+                          check(mod+"_trash_empty_after_restore",any(x["id"]==aid for x in client.get(trash,headers=staff).json()),False)
+                          check(mod+"_replay",client.post(item+"/restore",headers=staff).status_code,404)
+                          with database.SessionLocal() as db:
+                              check(mod+"_marker_removed",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),0)
+                              check(mod+"_analysis_preserved",db.get(model,aid) is not None,True)
+                              check(mod+"_restore_audit_count",count_audit(db,mod,aid,"RESTORE"),1)
+                              for action in ("TRASH","RESTORE"):
+                                  audit=db.query(models.AuditLog).filter_by(action=action,resource_type="CephaloAnalysis" if mod=="cephalo" else "PanoramicAnalysis",resource_id=str(aid)).one()
+                                  check(mod+"_"+action+"_actor",audit.user_id,ids["actor"])
+                                  check(mod+"_"+action+"_tenant",audit.employer_id,owner_id)
+                          check(mod+"_file_preserved",hashlib.sha256(file.read_bytes()).hexdigest()==digest,True)
+                  else: raise AssertionError("scope")
+              with database.engine.connect() as c:
+                  check("sqlcipher",bool(c.exec_driver_sql("PRAGMA cipher_version").scalar_one()),True)
+                  check("integrity",c.exec_driver_sql("PRAGMA integrity_check").scalar_one(),"ok")
+                  check("foreign_keys",len(c.exec_driver_sql("PRAGMA foreign_key_check").fetchall()),0)
+              report["completed"]=True;save()
+              print("P1_REGRESSION_PASS",scope,json.dumps(report["checks"]),flush=True)
+          finally:
+              save()
+          PY
+          git diff --exit-code
+          LAB
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dc-imaging-p1-${{ matrix.scope }}
+          path: ${{ runner.temp }}/dc-p1-evidence/
+          if-no-files-found: warn
+          retention-days: 3
