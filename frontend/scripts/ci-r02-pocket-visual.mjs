@@ -15,6 +15,8 @@ assert.equal(input.origin,'https://digitalcrown.local:8005');
 assert.match(input.proxy,/^http:\/\/127\.0\.0\.1:\d+$/);
 const {origin,proxy}=input;
 let phase='LAUNCH',browser,context;
+const readStatuses=new Map();
+const requiredReads=new Map([['/api/mobile/passkey/status','PASSKEY'],['/api/mobile/capabilities','RIGHTS'],['/api/mobile/snapshot','SNAPSHOT']]);
 const marker=s=>console.log('R02_POCKET_VISUAL_'+s);
 try {
   browser=await webkit.launch({headless:true,proxy:{server:proxy}});
@@ -52,7 +54,10 @@ try {
     const seen=new Set();
     page.on('response',r=>{
       const u=new URL(r.url());
-      if(u.origin===origin&&r.status()===200)seen.add(u.pathname);
+      if(u.origin===origin){
+        if(r.status()===200)seen.add(u.pathname);
+        if(requiredReads.has(u.pathname))readStatuses.set(u.pathname,r.status());
+      }
     });
     phase='PROXY_DENIAL';
     const denied=await new Promise((resolve,reject)=>{
@@ -121,12 +126,22 @@ try {
     assert.match(claim.server_public_key_hex,/^04[0-9a-f]{128}$/i);
     assert.match(claim.encrypted_master_key_hex,/^[0-9a-f]{100,}$/i);
     marker('NATIVE_CLAIM_PASS');
-    phase='AUTHORIZED_SHELL';
+    phase='DASHBOARD_ROUTE';
     await page.waitForURL(u=>u.pathname==='/mobile/dashboard',{timeout:45000});
+    marker('DASHBOARD_ROUTE_PASS');
+    phase='AUTHORIZED_SHELL';
     const shell=page.locator('[data-dc-mobile-shell][data-pocket-read-status="ready"]');
     await shell.waitFor({state:'visible',timeout:45000});
-    await page.getByText('À jour',{exact:true}).waitFor({state:'visible',timeout:30000});
-    for(const route of ['/api/mobile/passkey/status','/api/mobile/capabilities','/api/mobile/snapshot'])assert(seen.has(route));
+    marker('AUTHORIZED_SHELL_PASS');
+    phase='MOBILE_SYNC';
+    // The label is deliberately hidden below sm. Verify the visible green
+    // status dot, exact DOM label, and actual successful authenticated reads.
+    const sync=shell.getByRole('button',{name:'Synchroniser les données mobiles',exact:true});
+    await sync.locator('.bg-success').waitFor({state:'visible',timeout:30000});
+    assert(await sync.isEnabled());
+    assert.equal((await sync.getByText('À jour',{exact:true}).textContent()).trim(),'À jour');
+    phase='AUTHENTICATED_READS';
+    for(const route of requiredReads.keys())assert(seen.has(route));
     marker('AUTHENTICATED_SNAPSHOT_PASS');
     phase='TODAY';
     const todayNav=shell.locator('[data-mobile-nav-item="today"]');
@@ -155,6 +170,10 @@ try {
   }
 } catch {
   marker('FAILED_'+phase);
+  for(const [route,label] of requiredReads){
+    const status=readStatuses.get(route);
+    marker('DIAG_'+label+'_'+(Number.isInteger(status)?String(status):'NOT_SEEN'));
+  }
   process.exitCode=1;
 } finally {
   try{if(context)await context.close();if(browser)await browser.close();}
