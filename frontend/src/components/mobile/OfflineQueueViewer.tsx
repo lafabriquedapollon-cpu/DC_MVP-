@@ -133,7 +133,7 @@ const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: bool
 };
 
 // Public/auth pages must not read the staff queue or overlay controls.
-const publicPaths = new Set(['/login','/register','/landing','/download','/activate','/welcome','/terms','/privacy']);
+const publicPaths = new Set(['/login','/register','/landing','/download','/activate','/welcome','/terms','/privacy','/mobile/onboarding']);
 const PublicConnectionNotice: React.FC = () => {
   const [offline, setOffline] = useState(() => !navigator.onLine);
   useEffect(() => {
