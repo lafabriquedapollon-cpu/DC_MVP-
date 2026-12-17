@@ -13,12 +13,13 @@ import socket
 import ssl
 import subprocess
 import threading
+import tempfile
+import sys
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 from ci_r02_pocket_gateway import running
-from ci_r02_backend_rehearsal_probe import pocket_pairing_check
 
 HOST = "digitalcrown.local"
 AUTHORITY = HOST + ":8005"
@@ -59,43 +60,81 @@ def browser_tls(root, require):
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(str(chain_path), str(key_path))
     thumb = ca.fingerprint(hashes.SHA1()).hex()
-    certutil = str(Path(os.environ["SystemRoot"]) / "System32" / "certutil.exe")
-    # CurrentUser Root can prompt in unattended Windows sessions. Use the
-    # disposable hosted VM's machine store, never a workstation or production.
+    # Non-interactive native Windows store API via .NET; no certutil prompt
+    # or ambiguous return code. Only a disposable hosted test VM is admitted.
     require(os.name == "nt" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("GITHUB_REF") == "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
             and ctypes.windll.shell32.IsUserAnAdmin(), "POCKET_VISUAL_CA_HOSTED_ADMIN_REQUIRED")
-
-    def store(stage, *args):
+    pwsh = shutil.which("pwsh")
+    require(pwsh is not None, "POCKET_VISUAL_CA_PWSH_MISSING")
+    command = r"""
+$ErrorActionPreference = 'Stop'
+$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:DC_TEST_CA_DER)
+try {
+    if ($cert.Thumbprint -ne $env:DC_TEST_CA_THUMB) { throw 'THUMB_MISMATCH' }
+    $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+    $matches = $store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$cert.Thumbprint,$false)
+    if ($matches.Count -gt 1) { throw 'DUPLICATE_THUMB' }
+    switch ($env:DC_TEST_CA_ACTION) {
+        'query' {}
+        'install' {
+            if ($matches.Count -ne 0) { throw 'ALREADY_PRESENT' }
+            $store.Add($cert)
+        }
+        'remove' {
+            if ($matches.Count -eq 1) { $store.Remove($matches[0]) }
+        }
+        default { throw 'BAD_ACTION' }
+    }
+    $after = $store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$cert.Thumbprint,$false)
+    if ($after.Count -gt 1) { throw 'DUPLICATE_AFTER' }
+    if ($after.Count -eq 1) {
+        if ([Convert]::ToBase64String($after[0].RawData) -ne [Convert]::ToBase64String($cert.RawData)) { throw 'RAW_MISMATCH' }
+        Write-Output 'PRESENT'
+    } else { Write-Output 'ABSENT' }
+} catch {
+    Write-Output ('STORE_HRESULT_' + $_.Exception.HResult.ToString('X8'))
+    exit 1
+} finally { $store.Close(); $cert.Dispose() }
+"""
+    def store(stage, action):
         print("R02_POCKET_VISUAL_CA_" + stage + "_BEGIN", flush=True)
+        child = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP",
+                 "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)")
+                 if k in os.environ}
+        child.update(DC_TEST_CA_DER=str(ca_der), DC_TEST_CA_THUMB=thumb.upper(),
+                     DC_TEST_CA_ACTION=action)
         try:
-            result = subprocess.run([certutil, "-silent", *args], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=20)
+            result = subprocess.run([pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+                                    env=child, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=25)
         except subprocess.TimeoutExpired:
             raise RuntimeError("POCKET_VISUAL_CA_" + stage + "_TIMEOUT") from None
-        return result.returncode
+        for line in result.stdout.splitlines():
+            if re.fullmatch(r"STORE_HRESULT_[0-9A-F]{8}", line):
+                print("R02_POCKET_VISUAL_CA_" + line, flush=True)
+        output = result.stdout.strip()
+        require(result.returncode == 0 and output in {"PRESENT", "ABSENT"},
+                "POCKET_VISUAL_CA_" + stage + "_FAILED")
+        return output
 
-    require(store("ABSENCE", "-store", "Root", thumb) != 0, "POCKET_VISUAL_CA_ALREADY_PRESENT")
+    require(store("ABSENCE", "query") == "ABSENT", "POCKET_VISUAL_CA_ALREADY_PRESENT")
     attempted = False
 
     def trust():
         nonlocal attempted
         attempted = True
-        require(store("INSTALL", "-f", "-addstore", "Root", str(ca_der)) == 0,
-                "POCKET_VISUAL_CA_INSTALL_FAILED")
-        require(store("VERIFY", "-store", "Root", thumb) == 0, "POCKET_VISUAL_CA_VERIFY_FAILED")
+        require(store("INSTALL", "install") == "PRESENT", "POCKET_VISUAL_CA_INSTALL_FAILED")
+        require(store("VERIFY", "query") == "PRESENT", "POCKET_VISUAL_CA_VERIFY_FAILED")
         print("R02_POCKET_VISUAL_CA_INSTALL_PASS", flush=True)
 
     def untrust():
         nonlocal attempted
         if attempted:
-            if store("PRESENT", "-store", "Root", thumb) == 0:
-                require(store("REMOVE", "-delstore", "Root", thumb) == 0,
-                        "POCKET_VISUAL_CA_REMOVE_FAILED")
-            require(store("ABSENCE_AFTER", "-store", "Root", thumb) != 0,
-                    "POCKET_VISUAL_CA_RESIDUE")
+            require(store("REMOVE", "remove") == "ABSENT", "POCKET_VISUAL_CA_REMOVE_FAILED")
+            require(store("ABSENCE_AFTER", "query") == "ABSENT", "POCKET_VISUAL_CA_RESIDUE")
             attempted = False
             print("R02_POCKET_VISUAL_CA_STORE_CLEANUP_PASS", flush=True)
 
@@ -153,7 +192,7 @@ def restricted_proxy(port):
                 raise RuntimeError("POCKET_VISUAL_PROXY_CLEANUP_FAILED")
 
 
-def exercise_visual(port, password, root, require):
+def exercise_visual(port, password, root, require, tls_only=False):
     require(os.name == "nt" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REF_NAME") == "qualification/cpv2-02e-iphone-windows-20261214",
@@ -188,15 +227,25 @@ def exercise_visual(port, password, root, require):
             trust()
             bundle = {"SSL_CERT_FILE": str(ca_path), "CURL_CA_BUNDLE": str(ca_path)}
             invoke({**base, "mode": "trusted"}, bundle)
-            issued = pocket_pairing_check(port, password=password, issue_only=True)
-            invoke({**base, "mode": "paired", "capability": state.capability,
-                    "pin": issued["token_code"], "userId": issued["target_user_id"]},
-                   bundle)
-            require(stats["allowed"] > 0 and stats["denied"] == 1, "POCKET_VISUAL_PROXY_BOUNDARY")
-            require(state.admitted and state.claim_attempts == 1, "POCKET_VISUAL_NATIVE_CLAIM_COUNT")
+            if not tls_only:
+                from ci_r02_backend_rehearsal_probe import pocket_pairing_check
+                issued = pocket_pairing_check(port, password=password, issue_only=True)
+                invoke({**base, "mode": "paired", "capability": state.capability,
+                        "pin": issued["token_code"], "userId": issued["target_user_id"]},
+                       bundle)
+                require(stats["allowed"] > 0 and stats["denied"] == 1, "POCKET_VISUAL_PROXY_BOUNDARY")
+                require(state.admitted and state.claim_attempts == 1, "POCKET_VISUAL_NATIVE_CLAIM_COUNT")
+            else:
+                require(stats["allowed"] > 0 and stats["denied"] == 0
+                        and not state.admitted and state.claim_attempts == 0,
+                        "POCKET_VISUAL_TLS_ONLY_BOUNDARY")
             untrust()
             invoke({**base, "mode": "untrusted"})
             print("R02_POCKET_VISUAL_TLS_REVOCATION_PASS", flush=True)
+    if tls_only:
+        require(not any(evidence.iterdir()), "POCKET_VISUAL_TLS_ONLY_EVIDENCE_REFUSED")
+        print("R02_POCKET_VISUAL_TLS_ONLY_PREFLIGHT_PASS", flush=True)
+        return
     expected = {"report.json"} | {f"{screen}-{width}.png" for screen in ("onboarding", "today", "agenda")
                                   for width in (390, 430)}
     require({p.name for p in evidence.iterdir()} == expected, "POCKET_VISUAL_EVIDENCE_SET")
@@ -206,3 +255,19 @@ def exercise_visual(port, password, root, require):
     for name in expected - {"report.json"}:
         require((evidence / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "POCKET_VISUAL_PNG_INVALID")
     print("R02_POCKET_VISUAL_EVIDENCE_PASS", flush=True)
+
+if __name__ == "__main__":
+    def require(ok, marker):
+        if not ok:
+            raise RuntimeError(marker)
+
+    require(sys.argv[1:] == ["--tls-preflight"], "POCKET_VISUAL_BAD_ARGUMENT")
+    tools = Path(os.environ["DC_POCKET_BROWSER_TOOLS"]).resolve(strict=True)
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(tools.parent == runner and re.fullmatch(r"dc-pocket-webkit-[a-f0-9]{32}", tools.name),
+            "POCKET_VISUAL_PREFLIGHT_ROOT")
+    # The real gateway serves its own public admission page. Port 1 is not
+    # contacted: there is no backend, PIN, session, patient data or mock.
+    with tempfile.TemporaryDirectory(prefix="tls-preflight-", dir=tools) as temp:
+        exercise_visual(1, None, Path(temp), require, tls_only=True)
+    print("R02_POCKET_VISUAL_TLS_ONLY_LAB_CLEANUP_PASS", flush=True)

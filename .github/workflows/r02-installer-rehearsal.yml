@@ -132,6 +132,20 @@ jobs:
           $evidence = Join-Path $tools 'evidence'
           New-Item -ItemType Directory -Path $evidence | Out-Null
           Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DC_POCKET_VISUAL_EVIDENCE=' + $evidence) -Encoding utf8
+      - name: Qualify WebKit TLS before expensive PE reconstruction
+        if: github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:DC_POCKET_BROWSER_TOOLS 'tls-venv'
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_TLS_VENV_FAILED' }
+          $py = Join-Path $venv 'Scripts/python.exe'
+          & $py -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'cryptography==49.0.0'
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_TLS_DEPS_FAILED' }
+          & $py -B scripts/ci_r02_pocket_visual.py --tls-preflight
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_TLS_PREFLIGHT_FAILED' }
+          Write-Host 'R02_POCKET_TLS_GATE_BEFORE_PE_PASS'
       - name: Build guarded same-origin synthetic frontend
         working-directory: frontend
         shell: pwsh
