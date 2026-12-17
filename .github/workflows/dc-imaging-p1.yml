@@ -1,4 +1,4 @@
-name: DC imaging P1 exact lifecycle baseline
+name: DC imaging P1 exact lifecycle provenance
 on:
   push:
     branches: [fix/dc-imaging-p1-20261217]
@@ -82,6 +82,29 @@ jobs:
           from backend.models_imaging_p4 import ImagingTrashRecord
           from backend.scripts import ci_v15_lot04_j4_http as j4
           from backend.main import app
+          # Evidence only: compare runtime registrations to exact tracked sources.
+          import inspect, subprocess, ast
+          targets={"backend/main.py","backend/routers/ia.py","backend/routers/imaging_lifecycle_p4.py"}
+          def git(*args): return subprocess.check_output(["git",*args])
+          sources={}
+          for path in sorted(targets):
+              raw=Path(path).read_bytes()
+              tracked=git("show","HEAD:"+path)
+              assert raw==tracked, path
+              tree=ast.parse(raw)
+              sources[path]={"git_blob":git("rev-parse","HEAD:"+path).decode().strip(),"sha256":hashlib.sha256(raw).hexdigest(),"line_count":len(raw.splitlines()),"lifecycle_mentions":[n.lineno for n in ast.walk(tree) if isinstance(n,ast.Name) and n.id=="imaging_lifecycle_p4"],"decorators":[{"function":n.name,"line":n.lineno,"decorators":[ast.unparse(d) for d in n.decorator_list if isinstance(d,ast.Call) and any(x in ast.unparse(d) for x in ("-trash","/restore","/cephalo/{analysis_id}","/panoramic/{analysis_id}"))]} for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and any(isinstance(d,ast.Call) and any(x in ast.unparse(d) for x in ("-trash","/restore","/cephalo/{analysis_id}","/panoramic/{analysis_id}")) for d in n.decorator_list)]}
+          bindings=[]
+          for route in app.routes:
+              p=getattr(route,"path","")
+              if p not in {"/api/ia/patients/{patient_id}/cephalo-trash","/api/ia/patients/{patient_id}/panoramic-trash","/api/ia/cephalo/{analysis_id}/restore","/api/ia/panoramic/{analysis_id}/restore","/api/ia/cephalo/{analysis_id}","/api/ia/panoramic/{analysis_id}"}: continue
+              ep=route.endpoint
+              filename=Path(inspect.getsourcefile(ep)).resolve()
+              rel=str(filename.relative_to(Path.cwd().resolve()))
+              raw=filename.read_bytes()
+              bindings.append({"path":p,"methods":sorted(route.methods or []),"handler":ep.__module__+"."+ep.__name__,"file":rel,"line":inspect.getsourcelines(ep)[1],"sha256":hashlib.sha256(raw).hexdigest(),"matches_git":raw==git("show","HEAD:"+rel)})
+          provenance={"source_head":git("rev-parse","HEAD").decode().strip(),"sources":sources,"runtime":bindings}
+          (Path(os.environ["DC_EVIDENCE"])/"provenance.json").write_text(json.dumps(provenance,indent=2))
+          print("P1_PROVENANCE",json.dumps(provenance),flush=True)
           scope=os.environ["DC_SCOPE"]
           report={"source_head":"9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f","scope":scope,"checks":{},"completed":False}
           out=Path(os.environ["DC_EVIDENCE"])/(scope+".json")
