@@ -1,8 +1,8 @@
-name: DC imaging P1 exact lifecycle provenance
+name: DC imaging P1 lifecycle atomic regression
 on:
   push:
-    branches: [fix/dc-imaging-p1-20261217]
-    paths: ['.github/workflows/dc-imaging-p1.yml']
+    branches: [fix/dc-imaging-p1-20261217, main]
+    paths: ['.github/workflows/dc-imaging-p1.yml', 'backend/routers/imaging_lifecycle_p4.py', 'backend/routers/__init__.py']
 permissions:
   contents: read
 jobs:
@@ -16,13 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code
           echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
       - uses: actions/setup-python@v5
@@ -75,38 +75,15 @@ jobs:
           "$DC_PYTHON" - <<'PY'
           from datetime import datetime, timedelta
           from pathlib import Path
-          import json, os, hashlib
+          import json, os, hashlib, subprocess
           from PIL import Image
           from sqlalchemy import text
           from backend import database, models
           from backend.models_imaging_p4 import ImagingTrashRecord
           from backend.scripts import ci_v15_lot04_j4_http as j4
           from backend.main import app
-          # Evidence only: compare runtime registrations to exact tracked sources.
-          import inspect, subprocess, ast
-          targets={"backend/main.py","backend/routers/ia.py","backend/routers/imaging_lifecycle_p4.py"}
-          def git(*args): return subprocess.check_output(["git",*args])
-          sources={}
-          for path in sorted(targets):
-              raw=Path(path).read_bytes()
-              tracked=git("show","HEAD:"+path)
-              assert raw==tracked, path
-              tree=ast.parse(raw)
-              sources[path]={"git_blob":git("rev-parse","HEAD:"+path).decode().strip(),"sha256":hashlib.sha256(raw).hexdigest(),"line_count":len(raw.splitlines()),"lifecycle_mentions":[n.lineno for n in ast.walk(tree) if isinstance(n,ast.Name) and n.id=="imaging_lifecycle_p4"],"decorators":[{"function":n.name,"line":n.lineno,"decorators":[ast.unparse(d) for d in n.decorator_list if isinstance(d,ast.Call) and any(x in ast.unparse(d) for x in ("-trash","/restore","/cephalo/{analysis_id}","/panoramic/{analysis_id}"))]} for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and any(isinstance(d,ast.Call) and any(x in ast.unparse(d) for x in ("-trash","/restore","/cephalo/{analysis_id}","/panoramic/{analysis_id}")) for d in n.decorator_list)]}
-          bindings=[]
-          for route in app.routes:
-              p=getattr(route,"path","")
-              if p not in {"/api/ia/patients/{patient_id}/cephalo-trash","/api/ia/patients/{patient_id}/panoramic-trash","/api/ia/cephalo/{analysis_id}/restore","/api/ia/panoramic/{analysis_id}/restore","/api/ia/cephalo/{analysis_id}","/api/ia/panoramic/{analysis_id}"}: continue
-              ep=route.endpoint
-              filename=Path(inspect.getsourcefile(ep)).resolve()
-              rel=str(filename.relative_to(Path.cwd().resolve()))
-              raw=filename.read_bytes()
-              bindings.append({"path":p,"methods":sorted(route.methods or []),"handler":ep.__module__+"."+ep.__name__,"file":rel,"line":inspect.getsourcelines(ep)[1],"sha256":hashlib.sha256(raw).hexdigest(),"matches_git":raw==git("show","HEAD:"+rel)})
-          provenance={"source_head":git("rev-parse","HEAD").decode().strip(),"sources":sources,"runtime":bindings}
-          (Path(os.environ["DC_EVIDENCE"])/"provenance.json").write_text(json.dumps(provenance,indent=2))
-          print("P1_PROVENANCE",json.dumps(provenance),flush=True)
           scope=os.environ["DC_SCOPE"]
-          report={"source_head":"9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f","scope":scope,"checks":{},"completed":False}
+          report={"source_head":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"scope":scope,"checks":{},"completed":False}
           out=Path(os.environ["DC_EVIDENCE"])/(scope+".json")
           def save(): out.write_text(json.dumps(report,indent=2))
           def check(key,actual,expected):
@@ -142,17 +119,39 @@ jobs:
                           trash="/api/ia/patients/"+str(ids["patient"])+"/"+mod+"-trash"
                           for method,pattern in (("GET","/api/ia/patients/{patient_id}/"+mod+"-trash"),("POST","/api/ia/"+mod+"/{analysis_id}/restore"),("DELETE","/api/ia/"+mod+"/{analysis_id}")):
                               handlers=[r.endpoint.__module__+"."+r.endpoint.__name__ for r in app.routes if getattr(r,"path",None)==pattern and method in (getattr(r,"methods",None) or set())]
-                              report["checks"][mod+"_"+method+"_route_count"]=len(handlers);save()
-                              assert handlers, "missing lifecycle route"
+                              check(mod+"_"+method+"_route_count",len(handlers),1)
                               report["checks"][mod+"_"+method+"_handlers"]=handlers;save()
-                              report["checks"][mod+"_"+method+"_first"]=handlers[0];save()
+                              check(mod+"_"+method+"_canonical",handlers[0].startswith("backend.routers.imaging_lifecycle_p4."),True)
+                          active="/api/ia/patients/"+str(ids["patient"])+"/"+mod+"-analyses"
+                          before=client.get(active,headers=staff)
+                          check(mod+"_active_before_http",before.status_code,200)
+                          original=next(x for x in before.json() if x["id"]==aid)
+                          def audit_failure(action):
+                              with database.engine.begin() as conn:
+                                  conn.exec_driver_sql("CREATE TRIGGER dc_p1_fail_audit BEFORE INSERT ON audit_logs WHEN NEW.action = '"+action+"' BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END")
+                          def remove_failure():
+                              with database.engine.begin() as conn:
+                                  conn.exec_driver_sql("DROP TRIGGER dc_p1_fail_audit")
+                          check(mod+"_foreign_trash",client.delete(item,headers=foreign).status_code,403)
+                          check(mod+"_denied_trash",client.delete(item,headers=no).status_code,403)
+                          check(mod+"_anonymous_trash",client.delete(item).status_code,401)
+                          audit_failure("TRASH")
+                          try:
+                              check(mod+"_trash_audit_failure",client.delete(item,headers=staff).status_code,500)
+                          finally:
+                              remove_failure()
+                          with database.SessionLocal() as db:
+                              check(mod+"_failed_trash_no_marker",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),0)
+                              check(mod+"_failed_trash_no_audit",count_audit(db,mod,aid,"TRASH"),0)
                           check(mod+"_trash",client.delete(item,headers=staff).status_code,200)
+                          check(mod+"_repeat_trash",client.delete(item,headers=staff).status_code,200)
+                          check(mod+"_active_excludes_trash",any(x["id"]==aid for x in client.get(active,headers=staff).json()),False)
                           with database.SessionLocal() as db:
                               check(mod+"_marker",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),1)
                               marker=db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).one()
                               check(mod+"_marker_patient",marker.patient_id,ids["patient"])
                               check(mod+"_marker_actor",marker.deleted_by,ids["actor"])
-                              report["checks"][mod+"_trash_audit"]=count_audit(db,mod,aid,"TRASH");save()
+                              check(mod+"_trash_audit",count_audit(db,mod,aid,"TRASH"),1)
                           report["checks"][mod+"_foreign_list"]=client.get(trash,headers=foreign).status_code;save()
                           assert report["checks"][mod+"_foreign_list"] in (403,404)
                           report["checks"][mod+"_foreign_restore"]=client.post(item+"/restore",headers=foreign).status_code;save()
@@ -166,13 +165,33 @@ jobs:
                           rows=response.json()
                           check(mod+"_list_contains",any(x["id"]==aid for x in rows),True)
                           target=next(x for x in rows if x["id"]==aid)
-                          report["checks"][mod+"_deleted_at_present"]="deleted_at" in target;save()
+                          check(mod+"_deleted_at_present",bool(target.get("deleted_at")),True)
+                          check(mod+"_legacy_response_preserved",{k:v for k,v in target.items() if k!="deleted_at"},original)
+                          with database.SessionLocal() as db:
+                              marker=db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).one()
+                              check(mod+"_deleted_at_matches_db",datetime.fromisoformat(target["deleted_at"]).isoformat(),marker.deleted_at.isoformat())
+                          audit_failure("RESTORE")
+                          try:
+                              check(mod+"_restore_audit_failure",client.post(item+"/restore",headers=staff).status_code,500)
+                          finally:
+                              remove_failure()
+                          with database.SessionLocal() as db:
+                              check(mod+"_failed_restore_marker_preserved",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),1)
+                              check(mod+"_failed_restore_no_audit",count_audit(db,mod,aid,"RESTORE"),0)
                           check(mod+"_restore",client.post(item+"/restore",headers=staff).status_code,200)
+                          restored=client.get(active,headers=staff)
+                          check(mod+"_active_restored_http",restored.status_code,200)
+                          check(mod+"_active_restored_unchanged",next(x for x in restored.json() if x["id"]==aid),original)
+                          check(mod+"_trash_empty_after_restore",any(x["id"]==aid for x in client.get(trash,headers=staff).json()),False)
                           check(mod+"_replay",client.post(item+"/restore",headers=staff).status_code,404)
                           with database.SessionLocal() as db:
                               check(mod+"_marker_removed",db.query(ImagingTrashRecord).filter_by(modality=mod,analysis_id=aid).count(),0)
                               check(mod+"_analysis_preserved",db.get(model,aid) is not None,True)
-                              report["checks"][mod+"_restore_audit_count"]=count_audit(db,mod,aid,"RESTORE");save()
+                              check(mod+"_restore_audit_count",count_audit(db,mod,aid,"RESTORE"),1)
+                              for action in ("TRASH","RESTORE"):
+                                  audit=db.query(models.AuditLog).filter_by(action=action,resource_type="CephaloAnalysis" if mod=="cephalo" else "PanoramicAnalysis",resource_id=str(aid)).one()
+                                  check(mod+"_"+action+"_actor",audit.user_id,ids["actor"])
+                                  check(mod+"_"+action+"_tenant",audit.employer_id,owner_id)
                           check(mod+"_file_preserved",hashlib.sha256(file.read_bytes()).hexdigest()==digest,True)
                   else: raise AssertionError("scope")
               with database.engine.connect() as c:
@@ -180,7 +199,7 @@ jobs:
                   check("integrity",c.exec_driver_sql("PRAGMA integrity_check").scalar_one(),"ok")
                   check("foreign_keys",len(c.exec_driver_sql("PRAGMA foreign_key_check").fetchall()),0)
               report["completed"]=True;save()
-              print("P1_BASELINE_COMPLETED",scope,json.dumps(report["checks"]),flush=True)
+              print("P1_REGRESSION_PASS",scope,json.dumps(report["checks"]),flush=True)
           finally:
               save()
           PY
