@@ -2,11 +2,13 @@ name: P2 Pocket onboarding convergence
 on:
   push:
     branches: [fix/p2-onboarding-main-convergence-20261217, main]
-    paths: ['.github/workflows/p2-pocket-onboarding-convergence.yml', 'frontend/src/components/mobile/OfflineQueueViewer.tsx']
+    paths:
+      - '.github/workflows/p2-pocket-onboarding-convergence.yml'
+      - 'frontend/src/components/mobile/OfflineQueueViewer.tsx'
 permissions:
   contents: read
 concurrency:
-  group: p2-pocket-onboarding-${{ github.ref }}
+  group: p2-pocket-onboarding
   cancel-in-progress: false
 jobs:
   role-recovery:
@@ -71,7 +73,7 @@ jobs:
           export DC_CHECKOUT="$GITHUB_WORKSPACE"
           export DC_EVIDENCE="$RUNNER_TEMP/dc-integration-evidence"
           mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_COHORT="$DC_COHORT" DC_EXPECTED_HEAD="$GITHUB_SHA" DC_EXPECTED_REF="$GITHUB_REF" DC_EVENT_BEFORE="${{ github.event.before }}" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BROWSER_TOOLS="$RUNNER_TEMP/dc-ui-tools" DC_CHROME="$(command -v google-chrome || command -v chromium)" DC_COHORT="$DC_COHORT" DC_EXPECTED_HEAD="$GITHUB_SHA" DC_EXPECTED_REF="$GITHUB_REF_NAME" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -97,14 +99,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$DC_EXPECTED_HEAD"
           # Initial convergence must contain exactly the qualified product blob and this guard.
           # On later main regressions, test the actual checkout without freezing future changes.
-          if [ "$DC_EXPECTED_REF" = "refs/heads/fix/p2-onboarding-main-convergence-20261217" ] || [ "$DC_EVENT_BEFORE" = "1a62f7359edc2da5919fe15aceb6daf0379457b8" ]; then
+          if [ "$DC_EXPECTED_REF" = "fix/p2-onboarding-main-convergence-20261217" ] || [ "$(git rev-parse HEAD^)" = "1a62f7359edc2da5919fe15aceb6daf0379457b8" ]; then
             git merge-base --is-ancestor 1a62f7359edc2da5919fe15aceb6daf0379457b8 HEAD
             diff -u <(printf '%s\n' .github/workflows/p2-pocket-onboarding-convergence.yml frontend/src/components/mobile/OfflineQueueViewer.tsx) <(git diff --name-only 1a62f7359edc2da5919fe15aceb6daf0379457b8 HEAD)
             test "$(git rev-parse HEAD:frontend/src/components/mobile/OfflineQueueViewer.tsx)" = '2d54d2cab9b7e9d3ab763774d6c99f21a18e107b'
             echo P2_INITIAL_SCOPE_AND_PRODUCT_PASS
           else
-            test "$DC_EXPECTED_REF" = 'refs/heads/main'
-            git cat-file -e "$DC_EVENT_BEFORE:.github/workflows/p2-pocket-onboarding-convergence.yml"
+            test "$DC_EXPECTED_REF" = 'main'
+            git cat-file -e "HEAD^:.github/workflows/p2-pocket-onboarding-convergence.yml"
             echo P2_MAIN_REGRESSION_SCOPE
           fi
           printf 'P2_EXACT_HEAD_PASS %s %s\n' "$DC_EXPECTED_REF" "$DC_EXPECTED_HEAD"
