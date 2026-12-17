@@ -1,0 +1,183 @@
+name: DC feedback P0 tenant boundary regression
+on:
+  push:
+    branches: [fix/dc-feedback-tenant-p0-20261217]
+    paths: ['.github/workflows/dc-feedback-tenant-p0.yml']
+permissions:
+  contents: read
+jobs:
+  delivery-sqlcipher:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [feedback]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c7dfede1d8743914c5d57aa78c11ad783473c718
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c7dfede1d8743914c5d57aa78c11ad783473c718
+          git diff --exit-code
+          echo FEEDBACK_P0_PRODUCT_COMMIT_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Run feedback authorization regression in isolated SQLCipher
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/dc-feedback-p0-evidence"
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_EVIDENCE="$RUNNER_TEMP/dc-feedback-p0-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" - <<'PY'
+          import json, os
+          from pathlib import Path
+          from sqlalchemy import func
+          from backend import database, models
+          from backend.main import app
+          from backend.scripts import ci_v15_lot04_j4_http as j4
+          out=Path(os.environ["DC_EVIDENCE"])/"feedback-p0.json"
+          report={"product_head":"c7dfede1d8743914c5d57aa78c11ad783473c718","base_head":"4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed","completed":False,"checks":{}}
+          def save(): out.write_text(json.dumps(report,indent=2))
+          def check(k,a,e):
+              report["checks"][k]={"observed":a,"expected":e};save()
+              assert a==e,k
+          ids=j4.seed()
+          own=j4.headers(ids["tok"],ids["raw"])
+          other=j4.headers(ids["other_tok"],ids["foreign_raw"])
+          with database.SessionLocal() as db:
+              actor=db.get(models.User,ids["actor"])
+              owner_id=actor.get_employer_id()
+              owner=db.get(models.User,owner_id)
+              owner_headers=j4.headers(j4.token(db,owner),ids["raw"])
+              other_id=db.get(models.Patient,ids["foreign"]).employer_id
+              restricted=db.get(models.User,ids["denied"])
+              restricted.permissions={"patients":False}
+              db.commit()
+              denied=j4.headers(j4.token(db,restricted),ids["raw"])
+              absent=db.query(func.max(models.Patient.id)).scalar()+1000
+          def snapshot():
+              with database.SessionLocal() as db:
+                  return [(r.id,r.patient_id,r.employer_id,r.action) for r in db.query(models.AIFeedback).order_by(models.AIFeedback.id)]
+          route="/api/ai/feedback"
+          payload={"patient_id":ids["patient"],"insight_type":"suggestion","insight_content":"SYNTHETIC P0 REGRESSION","action":"resolved"}
+          try:
+              check("baseline_empty",len(snapshot()),0)
+              check("canonical_route_count",sum(r.path==route and "POST" in (getattr(r,"methods",None) or []) for r in app.routes),1)
+              with j4.server() as client:
+                  def reject(name,headers,body,status):
+                      before=snapshot()
+                      check(name+"_http",client.post(route,headers=headers,json=body).status_code,status)
+                      check(name+"_feedback_unchanged",snapshot()==before,True)
+                  def accept(name,headers,body,employer):
+                      before=snapshot()
+                      resp=client.post(route,headers=headers,json=body)
+                      check(name+"_http",resp.status_code,200)
+                      check(name+"_response_status",resp.json().get("status"),"recorded")
+                      rows=snapshot()
+                      check(name+"_delta",len(rows)-len(before),1)
+                      check(name+"_binding",rows[-1]==(resp.json()["id"],body["patient_id"],employer,body["action"]),True)
+                  reject("anonymous",{},payload,401)
+                  reject("expired",j4.headers(ids["expired"],ids["raw"]),payload,401)
+                  reject("permission",denied,payload,403)
+                  reject("invalid_action",own,dict(payload,action="invalid"),422)
+                  reject("employee_foreign",own,dict(payload,patient_id=ids["foreign"]),403)
+                  reject("owner_foreign",owner_headers,dict(payload,patient_id=ids["foreign"]),403)
+                  reject("other_tenant_foreign",other,payload,403)
+                  reject("absent",own,dict(payload,patient_id=absent),404)
+                  reject("zero",own,dict(payload,patient_id=0),404)
+                  reject("negative",own,dict(payload,patient_id=-1),404)
+                  for action in ("accept","reject","edit","resolved"):
+                      accept("employee_"+action,own,dict(payload,action=action),owner_id)
+                  accept("owner_own",owner_headers,dict(payload,patient_id=ids["second"]),owner_id)
+                  accept("other_own",other,dict(payload,patient_id=ids["foreign"]),other_id)
+                  for name,headers,expected in (("own",own,{"suggestion":{"accept":1,"reject":1,"edit":1,"resolved":2}}),("other",other,{"suggestion":{"resolved":1}})):
+                      resp=client.get(route+"/stats",headers=headers)
+                      check(name+"_stats_http",resp.status_code,200)
+                      check(name+"_stats",resp.json()["stats"],expected)
+              database.engine.dispose()
+              with j4.server() as client:
+                  resp=client.get(route+"/stats",headers=own)
+                  check("reconnect_stats_http",resp.status_code,200)
+                  check("reconnect_stats",resp.json()["stats"],{"suggestion":{"accept":1,"reject":1,"edit":1,"resolved":2}})
+              with database.SessionLocal() as db:
+                  check("feedback_total",db.query(models.AIFeedback).count(),6)
+                  check("cross_tenant_associations",db.query(models.AIFeedback).join(models.Patient,models.Patient.id==models.AIFeedback.patient_id).filter(models.Patient.employer_id!=models.AIFeedback.employer_id).count(),0)
+                  check("patient_count_unchanged",db.query(models.Patient).count(),3)
+              with database.engine.connect() as c:
+                  check("sqlcipher",bool(c.exec_driver_sql("PRAGMA cipher_version").scalar_one()),True)
+                  check("integrity",c.exec_driver_sql("PRAGMA integrity_check").scalar_one(),"ok")
+                  check("foreign_keys",len(c.exec_driver_sql("PRAGMA foreign_key_check").fetchall()),0)
+              report["completed"]=True;save()
+              print("FEEDBACK_P0_REGRESSION_PASS",json.dumps({"checks":len(report["checks"]),"completed":True}),flush=True)
+          finally: save()
+          PY
+          git diff --exit-code
+          LAB
+      - name: Inventory tracked feedback consumers without emitting source contents
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, re
+          from pathlib import Path
+          files=subprocess.check_output(["git","ls-files","-z","frontend/src","backend"]).decode().split("\0")
+          patterns={"canonical_http":r"/(?:api/)?ai/feedback\b","legacy_http":r"/(?:api/)?ai-feedback/feedback\b","handler":r"\bsubmit_feedback\b","model":r"\bAIFeedback\b"}
+          matches={k:[] for k in patterns}
+          for f in files:
+              if not f or Path(f).suffix not in {".ts",".tsx",".js",".jsx",".py",".mjs"}: continue
+              for i,line in enumerate(Path(f).read_text(encoding="utf-8-sig").splitlines(),1):
+                  for key,pattern in patterns.items():
+                      if re.search(pattern,line): matches[key].append({"file":f,"line":i})
+          report={"product_head":"c7dfede1d8743914c5d57aa78c11ad783473c718","matches":matches,"limits":"Literal references only; indirect or dynamically generated consumers not proven."}
+          Path(os.environ["RUNNER_TEMP"],"dc-feedback-p0-evidence","consumer-inventory.json").write_text(json.dumps(report,indent=2))
+          print("FEEDBACK_CONSUMER_INVENTORY",json.dumps({k:len(v) for k,v in matches.items()}),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dc-feedback-p0-regression
+          path: ${{ runner.temp }}/dc-feedback-p0-evidence/
+          if-no-files-found: warn
+          retention-days: 3
