@@ -359,6 +359,8 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
             try:
                 pocket_pairing_check(8008, consumer=preflight, password=env["DC_SYNTH_PASSWORD"])
                 print("R02_INSTALLER_POCKET_SYNTHETIC_LOOPBACK_PASS", flush=True)
+                from ci_r02_pocket_visual import exercise_visual
+                exercise_visual(8008, env["DC_SYNTH_PASSWORD"], root, require)
             except Exception as exc:
                 # Exception text may contain endpoint/credentials. Only safe fixed markers.
                 marker = str(exc)

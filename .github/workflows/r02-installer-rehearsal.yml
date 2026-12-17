@@ -110,6 +110,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Provision isolated pinned WebKit browser tools
+        if: github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP ('dc-pocket-webkit-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DC_POCKET_BROWSER_TOOLS=' + $tools) -Encoding utf8
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $tools 'browsers'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.64.1
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_WEBKIT_INSTALL_FAILED' }
+          node (Join-Path $tools 'node_modules/playwright-core/cli.js') install webkit
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_WEBKIT_BINARY_FAILED' }
+          node --check frontend/scripts/ci-r02-pocket-visual.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_WEBKIT_SYNTAX_FAILED' }
+          python -c "from pathlib import Path; [compile(Path(p).read_bytes(),p,'exec') for p in ('scripts/ci_r02_pocket_visual.py','scripts/ci_r02_pocket_gateway.py','scripts/ci_r02_pocket_transport.py')]"
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_VISUAL_PYTHON_SYNTAX_FAILED' }
+          python -c "from scripts.ci_r02_pocket_gateway import allowed,visual_read; assert visual_read('GET','/api/mobile/snapshot?target_date=2026-12-17'); assert not allowed('GET','/api/mobile/snapshot?target_date=2026-12-17'); assert not any(visual_read(m,p) for m,p in [('POST','/api/mobile/patients'),('GET','/api/mobile/snapshot?target_date=2026-12-17&extra=1'),('GET','/api/auth/login'),('GET','/api/mobile/patients/1'),('GET','/api/mobile/passkey/register')])"
+          if ($LASTEXITCODE -ne 0) { throw 'POCKET_VISUAL_ALLOWLIST_TEST_FAILED' }
+          $evidence = Join-Path $tools 'evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value ('DC_POCKET_VISUAL_EVIDENCE=' + $evidence) -Encoding utf8
       - name: Build guarded same-origin synthetic frontend
         working-directory: frontend
         shell: pwsh
@@ -118,7 +140,7 @@ jobs:
           VITE_ENABLE_HTTPS: 'false'
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:VITE_MOBILE_API_PORT = '443' }
+          if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:VITE_MOBILE_API_PORT = '8005' }
           foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
             if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
           }
@@ -274,6 +296,33 @@ jobs:
           if (Test-Path -LiteralPath $lab) { throw 'FULL_WINDOWS_LAB_CLEANUP_FAILED' }
           Write-Host 'R02_FULL_WINDOWS_DEPENDENCY_REHEARSAL_CLEANUP_PASS'
 
+      - name: Upload sanitized Pocket browser evidence
+        if: success() && github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cpv2-02e-installed-webkit
+          path: |
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/onboarding-390.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/onboarding-430.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/today-390.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/today-430.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/agenda-390.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/agenda-430.png
+            ${{ env.DC_POCKET_VISUAL_EVIDENCE }}/report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove isolated Pocket browser tooling and evidence
+        if: always() && github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214'
+        shell: pwsh
+        run: |
+          $root = $env:DC_POCKET_BROWSER_TOOLS
+          if ($root) {
+            $item = Get-Item -LiteralPath $root
+            if ($item.Parent.FullName -ne $env:RUNNER_TEMP -or $item.Name -notmatch '^dc-pocket-webkit-[a-f0-9]{32}$' -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'POCKET_BROWSER_CLEANUP_SCOPE_REFUSED' }
+            Remove-Item -LiteralPath $root -Recurse -Force
+            if (Test-Path -LiteralPath $root) { throw 'POCKET_BROWSER_CLEANUP_FAILED' }
+            Write-Host 'R02_POCKET_BROWSER_TOOLS_CLEANUP_PASS'
+          }
       - name: Remove isolated OWNER broker build inputs
         if: always() && (github.ref_name == 'ci/j5-04c-commissioning-setup-20261127' || (github.ref_name == 'ci/j5-04c-portable-commissioning-20261127' || github.ref_name == 'ci/j5-04c-private-delivery-20261127'))
         shell: pwsh

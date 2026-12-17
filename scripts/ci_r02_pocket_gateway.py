@@ -87,6 +87,21 @@ def allowed(method, target):
     return not sep and (path in READ or path in API_GET or bool(ASSET.fullmatch(path)))
 
 
+# Separate, loopback-only browser rehearsal read surface; default HTTP/edge
+# allowlist and its negative tests remain unchanged.
+VISUAL_READ = {"/api/mobile/capabilities", "/api/mobile/passkey/status",
+               "/api/mobile/quick-actions/capabilities", "/api/mobile/patients",
+               "/api/clinics/mobile-theme"}
+
+
+def visual_read(method, target):
+    if method != "GET":
+        return False
+    if target in VISUAL_READ:
+        return True
+    return re.fullmatch(r"/api/mobile/snapshot\?target_date=\d{4}-\d{2}-\d{2}", target) is not None
+
+
 class Gateway:
     def __init__(self, upstream):
         if not isinstance(upstream, int) or not 1 <= upstream <= 65535:
@@ -103,6 +118,7 @@ class Gateway:
         self.claim_attempts = 0
         self.credential_route_hits = 0
         self.human = False
+        self.visual = False
         self.issuer = None
         self.issued = None
         self.native_token = None
@@ -222,7 +238,8 @@ class Gateway:
                 native_qr = (state.human and self.command == "GET" and
                              state.native_token is not None and
                              self.path == "/mobile/onboarding?token=" + state.native_token)
-                if not allowed(self.command, self.path) and not native_qr:
+                visual = state.visual and visual_read(self.command, self.path)
+                if not allowed(self.command, self.path) and not native_qr and not visual:
                     return self.reply(404)
                 if self.path == "/api/mobile/claim-token":
                     with state.lock:
@@ -246,10 +263,10 @@ class Gateway:
                 protected = self.path.partition("?")[0] in {
                     "/api/mobile/appointments", "/api/mobile/bridge-destination",
                     "/api/mobile/resource-bridge-destination"}
-                if protected and not auth:
+                if (protected or visual) and not auth:
                     return self.reply(401)
                 if auth:
-                    if (len(auth) != 1 or not self.path.startswith("/api/mobile/")
+                    if (len(auth) != 1 or not (self.path.startswith("/api/mobile/") or visual)
                             or not re.fullmatch(r"Bearer [A-Za-z0-9_.-]{1,8192}", auth[0])):
                         return self.reply(400)
                     headers["Authorization"] = auth[0]
@@ -321,11 +338,17 @@ def ephemeral_tls():
 
 
 @contextlib.contextmanager
-def running(upstream, tls=None):
+def running(upstream, tls=None, visual=False):
     state = Gateway(upstream)
+    state.visual = visual
+    if visual and tls is None:
+        raise RuntimeError('GATEWAY_VISUAL_TLS_REQUIRED')
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), state.handler()) as server:
         if tls is not None:
             state.host = "127.0.0.1:" + str(server.server_address[1])
+            if visual:
+                # Browser proxy maps this exact authority to the random loopback port.
+                state.host = "digitalcrown.local:8005"
             state.origin = "https://" + state.host
             server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
