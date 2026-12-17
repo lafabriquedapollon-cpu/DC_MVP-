@@ -333,10 +333,10 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
             and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
             and os.environ.get("GITHUB_REF_NAME") == BRANCH
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "POCKET_TRANSPORT_CI_ONLY")
-    binary = lab / "cloudflared.exe"
-    require(binary.is_file() and not binary.is_symlink()
-            and hashlib.sha256(binary.read_bytes()).hexdigest() == SHA, "POCKET_TUNNEL_BINARY_REFUSED")
+    require(not status_token and not os.environ.get("DC_POCKET_QA_EMAIL", "").strip(),
+            "POCKET_SYNTHETIC_NO_EDGE_CREDENTIALS")
     from ci_r02_backend_rehearsal_probe import pocket_pairing_check
+    from ci_r02_pocket_gateway import preflight
     log = root / "transport-probe.log"
     # Backend remains subject to the unchanged loopback-only network audit hook.
     with log.open("xb") as output:
@@ -357,15 +357,8 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
             else:
                 raise RuntimeError("POCKET_INSTALLED_START_TIMEOUT")
             try:
-                email = os.environ.get("DC_POCKET_QA_EMAIL", "").strip()
-                if email:
-                    publisher = LiveLinks(status_token, require)
-                    external_transport(8008, None, require, binary, root, email=email, publisher=publisher,
-                        issue=lambda: pocket_pairing_check(8008, password=env["DC_SYNTH_PASSWORD"], issue_only=True))
-                else:
-                    print("POCKET_HUMAN_EMAIL_NOT_CONFIGURED", flush=True)
-                    pocket_pairing_check(8008, consumer=lambda u,c,r: external_transport(u,c,r,binary,root),
-                                         password=env["DC_SYNTH_PASSWORD"])
+                pocket_pairing_check(8008, consumer=preflight, password=env["DC_SYNTH_PASSWORD"])
+                print("R02_INSTALLER_POCKET_SYNTHETIC_LOOPBACK_PASS", flush=True)
             except Exception as exc:
                 # Exception text may contain endpoint/credentials. Only safe fixed markers.
                 marker = str(exc)
@@ -382,7 +375,7 @@ def exercise_installed(exe, env, root, lab, require, status_token=''):
         require(marker in observed, "POCKET_INSTALLED_PROOF_MISSING")
         print(marker, flush=True)
     log.unlink()
-    print("R02_INSTALLER_POCKET_PUBLIC_TRANSPORT_CLEANUP_PASS", flush=True)
+    print("R02_INSTALLER_POCKET_SYNTHETIC_TRANSPORT_CLEANUP_PASS", flush=True)
 
 if __name__ == "__main__":
     import sys

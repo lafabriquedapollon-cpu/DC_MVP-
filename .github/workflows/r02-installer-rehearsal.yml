@@ -69,9 +69,8 @@ jobs:
     needs: [uninstall-closeout, scientific-admission]
     permissions:
       contents: read
-      statuses: write # QA link relay; no issues, repository writes, deployments or secrets permissions.
     runs-on: windows-2025
-    timeout-minutes: ${{ github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214' && 150 || 80 }}
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,26 +83,6 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: x64
-      - name: Isolated protected Quick Tunnel preflight before expensive build
-        if: github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214'
-        shell: pwsh
-        timeout-minutes: 6
-        env:
-          DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:DC_POCKET_QA_EMAIL)) { throw 'POCKET_HUMAN_EMAIL_NOT_CONFIGURED' }
-          $root = Join-Path $env:RUNNER_TEMP ('pocket-edge-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $root | Out-Null
-          try {
-            $cf = Join-Path $root 'cloudflared.exe'
-            Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe' -OutFile $cf
-            if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba') { throw 'POCKET_CLOUDFLARED_HASH_MISMATCH' }
-            python -B scripts/ci_r02_pocket_transport.py $cf
-            if ($LASTEXITCODE -ne 0) { throw 'POCKET_EDGE_PREFLIGHT_FAILED' }
-          } finally {
-            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
-          }
       - name: Build qualified isolated OWNER broker sidecar
         if: (github.ref_name == 'ci/j5-04c-commissioning-setup-20261127' || (github.ref_name == 'ci/j5-04c-portable-commissioning-20261127' || github.ref_name == 'ci/j5-04c-private-delivery-20261127'))
         shell: pwsh
@@ -198,14 +177,8 @@ jobs:
           Write-Host 'R02_MINGW_NATIVE_PROVISION_PASS'
       - name: Reconstruct exact qualified inputs and exercise installed PE only
         shell: pwsh
-        env:
-          DC_POCKET_QA_EMAIL: ${{ secrets.POCKET_QA_EMAIL }}
-          DC_POCKET_STATUS_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          # Keep the ephemeral workflow token out of dependency/build subprocesses.
-          $statusToken = $env:DC_POCKET_STATUS_TOKEN
-          Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
           $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
           try {
             python -m venv $lab
@@ -292,22 +265,10 @@ jobs:
             # Reconstruct the sidecar using the existing exact native hash lock.
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_stage_native_bundle.py')
             if ($LASTEXITCODE -ne 0) { throw 'NATIVE_BUNDLE_CLOSURE_FAILED' }
-            if ($env:GITHUB_REF_NAME -eq "qualification/cpv2-02e-iphone-windows-20261214") {
-              $cf = Join-Path $lab "cloudflared.exe"
-              Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe" -OutFile $cf
-              if ((Get-FileHash -LiteralPath $cf -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba") { throw "POCKET_CLOUDFLARED_HASH_MISMATCH" }
-              Write-Host "POCKET_CLOUDFLARED_PINNED_SHA_PASS"
-            }
-            # Only the trusted harness parent receives the status token, on this QA branch.
-            if ($env:GITHUB_REF_NAME -eq 'qualification/cpv2-02e-iphone-windows-20261214') { $env:DC_POCKET_STATUS_TOKEN = $statusToken }
-            $statusToken = $null
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_backend_rehearsal_harness.py') --installer-only
             $harnessExit = $LASTEXITCODE
-            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
             if ($harnessExit -ne 0) { throw 'BACKEND_FROZEN_REHEARSAL_FAILED' }
           } finally {
-            Remove-Item Env:DC_POCKET_STATUS_TOKEN -ErrorAction SilentlyContinue
-            $statusToken = $null
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }
           if (Test-Path -LiteralPath $lab) { throw 'FULL_WINDOWS_LAB_CLEANUP_FAILED' }

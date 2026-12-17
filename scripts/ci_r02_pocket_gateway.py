@@ -429,8 +429,17 @@ def exercise_gateway(state, request, claim, require, check_host=True):
     require(all(isinstance(paired.get(k), str) and paired[k] for k in
                 ("access_token", "refresh_token", "device_id", "server_public_key_hex",
                  "encrypted_master_key_hex")), "GATEWAY_NATIVE_CLAIM_CONTRACT")
-    status, _, agenda_body = request("GET", agenda, cookie=cookie, bearer=paired["access_token"])
-    require(status == 200 and bool(agenda_body), "GATEWAY_NATIVE_AGENDA_AUTH_" + str(status))
+    for tab in ("today", "agenda"):
+        target = "/mobile/dashboard?tab=" + tab
+        require(request("GET", target, origin=None)[0] == 403, "GATEWAY_DASHBOARD_ANON_DENIAL")
+        code, _, page = request("GET", target, cookie=cookie, origin=None)
+        require(code == 200 and b'id="root"' in page, "GATEWAY_DASHBOARD_HTML_" + tab.upper())
+    for label, target in (("TODAY", agenda), ("AGENDA", "/api/mobile/appointments?start_date=2026-12-14&end_date=2026-12-20")):
+        require(request("GET", target, cookie=cookie)[0] == 401, "GATEWAY_" + label + "_MISSING_BEARER")
+        status, _, body = request("GET", target, cookie=cookie, bearer=paired["access_token"])
+        require(status == 200 and isinstance(json.loads(body), (list, dict)),
+                "GATEWAY_NATIVE_" + label + "_AUTH_" + str(status))
+    print("R02_BACKEND_POCKET_TODAY_AGENDA_HTTP_PASS", flush=True)
     require(request("POST", "/api/mobile/claim-token", claim, cookie=cookie)[0] == 404,
             "GATEWAY_NATIVE_PIN_REPLAY")
     state.deadline = 0
