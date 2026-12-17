@@ -10,6 +10,7 @@ import asyncio
 from backend import database, models
 from backend.routers.auth import get_current_user, has_permission, require_permission, require_elite_license
 from backend.security import SECRET_KEY, ALGORITHM, token_blacklist
+from backend.utils.access_control import assert_patient_access
 
 router = APIRouter(
     tags=["Ghost Hub Feedback"]
@@ -112,6 +113,8 @@ def submit_feedback(
     """Record a practitioner's reaction to an AI insight."""
     if payload.action not in ("accept", "reject", "edit", "resolved"):
         raise HTTPException(status_code=422, detail="action must be accept, reject, edit, or resolved")
+
+    assert_patient_access(payload.patient_id, current_user, db)
 
     fb = models.AIFeedback(
         patient_id=payload.patient_id,
