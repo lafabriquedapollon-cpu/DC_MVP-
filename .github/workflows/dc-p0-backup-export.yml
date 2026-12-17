@@ -1,0 +1,59 @@
+name: DC P0 exact source backup export
+on:
+  push:
+    branches: [backup/dc-p0-20261217]
+    paths: ['.github/workflows/dc-p0-backup-export.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact two-path delta and source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, zipfile, os
+          base='4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed'
+          head='9e88e1dc3aaad101c750484bb708ed1e1ee7fd7f'
+          def git(*args):
+              return subprocess.check_output(['git',*args])
+          assert git('rev-parse','HEAD').decode().strip()==head
+          assert git('rev-parse',base+'^{tree}').decode().strip()=='e1c3bbe930f847808a00980c99cc7de53aeffa93'
+          paths=sorted(filter(None,git('diff','--name-only','-z',base,head).decode().split('\0')))
+          assert paths==['.github/workflows/dc-feedback-tenant-p0.yml','backend/routers/ai_feedback.py']
+          entries=[]
+          for line in git('ls-tree','-r','-z',head).decode().split('\0'):
+              if not line: continue
+              meta,p=line.split('\t',1)
+              mode,kind,oid=meta.split()
+              assert kind=='blob'
+              entries.append({'path':p,'mode':mode,'oid':oid})
+          tree=git('rev-parse',head+'^{tree}').decode().strip()
+          bypath={e['path']:e for e in entries}
+          files=[]
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'p0-source-delta.zip'
+          with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as z:
+              for p in paths:
+                  e=bypath[p]
+                  b=git('show',head+':'+p)
+                  assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()==e['oid']
+                  z.writestr('delta/'+p,b)
+                  files.append({**e,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+              z.writestr('delta-manifest.json',json.dumps({'base':base,'head':head,'tree':tree,'files':files,'deleted':[]},indent=2))
+              z.writestr('main-tree.json',json.dumps({'head':head,'tree':tree,'files':entries},indent=2))
+          print('P0_SOURCE_EXPORT_PASS',head,tree,len(entries),hashlib.sha256(out.read_bytes()).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dc-p0-exact-source-delta
+          path: ${{ runner.temp }}/p0-source-delta.zip
+          if-no-files-found: error
+          retention-days: 3
