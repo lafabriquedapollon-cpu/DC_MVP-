@@ -48,7 +48,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool openbox
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool openbox imagemagick
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -133,7 +133,7 @@ jobs:
           const out=process.env.DC_EVIDENCE;
           const cohort=process.env.DC_COHORT;
           const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
-          const result={source_head:process.env.DC_EXPECTED_HEAD,profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],cohort,scope:'P2 UX: baseline touch pairing, 8 stylesheet themes × 4 view modes, native Chromium zoom 200%, notice contrast and keyboard focus; no physical claim'};
+          const result={source_head:process.env.DC_EXPECTED_HEAD,profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],cohort,scope:'P2 UX: baseline touch pairing, 32 CSS stress configurations, public theme reset with OS light/dark, native zoom 200% and X11 evidence; no physical claim'};
           const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
           async function settle(p){
             await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
@@ -305,6 +305,39 @@ jobs:
             assert(state.scrollWidth<=state.width+1,'P2_HORIZONTAL_OVERFLOW');
             if(role)await p.screenshot({path:path.join(out,role+'.png'),mask:[field],animations:'disabled',timeout:10000});
           }
+          async function publicThemeAdmission(){
+            result.publicTheme=[];
+            for(const scheme of ['light','dark']){
+              const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'fr-FR',colorScheme:scheme});
+              try{
+                // Controlled pre-mount stale theme, not a post-mount CSS override.
+                await ctx.addInitScript(()=>{
+                  localStorage.setItem('digitalcrown_theme','dark');
+                  const seed=()=>{document.documentElement.dataset.theme='dark';if(document.body)document.body.dataset.theme='dark';};
+                  if(document.documentElement)seed();
+                  document.addEventListener('DOMContentLoaded',seed,{once:true});
+                });
+                const p=await ctx.newPage();
+                await p.goto(WEB+'/mobile/onboarding',{waitUntil:'domcontentloaded'});
+                const title=p.getByRole('heading',{name:'Compagnon Mobile'});
+                await title.waitFor({state:'visible',timeout:15000});
+                await p.waitForFunction(()=>document.documentElement.dataset.theme===''&&document.body.dataset.theme==='',{},{timeout:10000});
+                const record=await title.evaluate(e=>{
+                  const shell=e.closest('[data-dc-mobile-shell]');
+                  const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+                  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+                  const rgb=c=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=c;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data];};
+                  const lum=a=>a.slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+                  const fg=rgb(getComputedStyle(e).color),bg=rgb(getComputedStyle(shell).backgroundColor);
+                  return {rootTheme:document.documentElement.dataset.theme,bodyTheme:document.body.dataset.theme,systemDark:matchMedia('(prefers-color-scheme: dark)').matches,fg,bg,contrast:fg[3]===255&&bg[3]===255?(Math.max(lum(fg),lum(bg))+.05)/(Math.min(lum(fg),lum(bg))+.05):null};
+                });
+                result.publicTheme.push({scheme,...record});save();
+                assert.equal(record.systemDark,scheme==='dark','P2_OS_SCHEME');
+                assert(record.rootTheme===''&&record.bodyTheme===''&&record.contrast>=4.5,'P2_PUBLIC_THEME_CONTRAST');
+                await p.screenshot({path:path.join(out,'ux-public-'+scheme+'.png'),animations:'disabled',timeout:10000});
+              }finally{await ctx.close();}
+            }
+          }
           async function uxMatrix(){
             result.ux=[];save();
             const themes=['elite','emerald','rose','prestige','ocean','graphite','dark','high-contrast'];
@@ -365,7 +398,24 @@ jobs:
               result.zoom={...result.zoom,zoomed,ratio:zoomed.dpr/baseline.dpr};save();
               assert(Math.abs(result.zoom.ratio-2)<0.03&&Math.abs(zoomed.w*2/baseline.w-1)<0.08,'P2_REAL_200_PERCENT_NOT_PROVED');
               stage('native-200-proved');
-              for(const theme of themes)await uxProbe(p,b,field,theme,zoomed.w,'browser-zoom-200',theme==='elite'||theme==='dark'?'ux-zoom200-'+theme:null);
+              for(const theme of themes)await uxProbe(p,b,field,theme,zoomed.w,'browser-zoom-200',null);
+              // Capture the actual composited X11 window at native browser zoom.
+              // No code or token is displayed: the geometry-only dummy input is emptied.
+              await p.evaluate(()=>{document.documentElement.dataset.theme='';document.body.dataset.theme='';});
+              await field.fill('');
+              const shot=async(name)=>{
+                await p.waitForTimeout(600);
+                const file=path.join(out,name+'.png');
+                execFileSync('import',['-window','0x'+Number(window).toString(16),file],{timeout:15000});
+                const metrics=execFileSync('identify',['-format','%w %h %k',file],{encoding:'utf8',timeout:10000}).trim().split(/\s+/).map(Number);
+                result.zoom.captures??=[];result.zoom.captures.push({name,width:metrics[0],height:metrics[1],colors:metrics[2]});save();
+                assert(metrics[0]>=636&&metrics[1]>=404&&metrics[2]>=100,'P2_ZOOM_CAPTURE_UNUSABLE');
+              };
+              await p.evaluate(()=>window.scrollTo(0,0));
+              await p.getByRole('heading',{name:'Compagnon Mobile'}).scrollIntoViewIfNeeded();
+              await shot('ux-zoom200-native-heading');
+              await field.scrollIntoViewIfNeeded();
+              await shot('ux-zoom200-native-controls');
               stage('matrix-complete');
               await ctx.close();
             }catch(e){
@@ -439,8 +489,8 @@ jobs:
           }
           (async()=>{
             browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
-            try{await paired();await uxMatrix();result.completed=true;}finally{await browser.close();save();}
-            console.log('P2_UX_RESULTS',JSON.stringify({ux:result.ux,zoom:result.zoom,roles:result.roles.map(r=>({role:r.role,checks:r.checks}))}));
+            try{await paired();await publicThemeAdmission();await uxMatrix();result.completed=true;}finally{await browser.close();save();}
+            console.log('P2_UX_RESULTS',JSON.stringify({ux:result.ux,publicTheme:result.publicTheme,zoom:result.zoom,roles:result.roles.map(r=>({role:r.role,checks:r.checks}))}));
           })().catch(e=>{result.failure=e.code||e.name;console.error('P2_UX_FAILED',e.name);save();process.exitCode=1;});
           JS
           set +e
