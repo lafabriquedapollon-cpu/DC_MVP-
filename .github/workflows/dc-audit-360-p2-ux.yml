@@ -48,7 +48,7 @@ jobs:
       - name: Install native runtime prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 xvfb xauth xdotool openbox
       - name: Install pinned Python dependencies
         run: |
           set -euo pipefail
@@ -324,28 +324,55 @@ jobs:
             }
             // Real Chromium page zoom, not CSS zoom, pinch zoom or device scale.
             // A headed browser with no emulated viewport receives native X11 keys.
-            const headed=await chromium.launch({executablePath:process.env.DC_CHROME,headless:false,args:['--no-sandbox','--disable-dev-shm-usage','--window-size=1280,900']});
+            result.zoomStage='launch';save();
+            // A window manager gives Chromium a real focused top-level window.
+            const {spawn,execFileSync}=require('node:child_process');
+            const wm=spawn('openbox',['--sm-disable'],{stdio:'ignore'});
+            let headed;
+            const stage=v=>{result.zoomStage=v;save();console.log('P2_ZOOM_STAGE',v);};
             try{
+              await new Promise(r=>setTimeout(r,800));
+              headed=await chromium.launch({executablePath:process.env.DC_CHROME,headless:false,args:['--no-sandbox','--disable-dev-shm-usage','--window-size=1280,900']});
+              stage('browser-launched');
               const ctx=await headed.newContext({viewport:null,locale:'fr-FR'});
               const p=await ctx.newPage();
               await p.goto(WEB+'/mobile/onboarding',{waitUntil:'domcontentloaded'});
               const field=p.getByPlaceholder('Code à 6 chiffres');await field.fill('123456',{timeout:15000});
               const b=p.getByRole('button',{name:"Valider le code d'appairage"});
-              await p.evaluate(()=>{document.title='DC-P2-ZOOM-TEST';});
-              const {execFileSync}=require('node:child_process');
-              const xdo=(...args)=>execFileSync('xdotool',args,{encoding:'utf8',timeout:10000}).trim();
-              const window=xdo('search','--onlyvisible','--name','DC-P2-ZOOM-TEST').split(/\s+/).filter(Boolean).pop();
-              assert(window,'P2_X11_WINDOW_MISSING');xdo('windowfocus','--sync',window);
+              await p.bringToFront();
+              stage('onboarding-ready');
+              const xdo=(...args)=>execFileSync('xdotool',args,{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();
+              // Match by PID-independent browser class, not a transient document title.
+              const window=xdo('search','--sync','--onlyvisible','--class','chrome|chromium').split(/\s+/).filter(Boolean).pop();
+              assert(window,'P2_X11_WINDOW_MISSING');
+              stage('window-found');
+              xdo('windowactivate','--sync',window);
+              stage('window-activated');
               xdo('key','--clearmodifiers','ctrl+0');
               await p.waitForTimeout(500);
               const baseline=await p.evaluate(()=>({dpr:devicePixelRatio,w:innerWidth,h:innerHeight}));
-              for(let i=0;i<5;i++){xdo('key','--clearmodifiers','ctrl+equal');await p.waitForTimeout(250);}
-              const zoomed=await p.evaluate(()=>({dpr:devicePixelRatio,w:innerWidth,h:innerHeight}));
-              result.zoom={baseline,zoomed,ratio:zoomed.dpr/baseline.dpr};save();
+              result.zoom={baseline,attempts:[]};save();
+              assert(baseline.dpr>0&&baseline.w>0,'P2_ZOOM_BASELINE_INVALID');
+              stage('baseline-recorded');
+              // Native browser shortcuts, with a measured ratio after each press.
+              for(let i=0;i<7;i++){
+                xdo('key','--clearmodifiers','ctrl+equal');await p.waitForTimeout(350);
+                const m=await p.evaluate(()=>({dpr:devicePixelRatio,w:innerWidth,h:innerHeight}));
+                result.zoom.attempts.push(m);save();
+                if(Math.abs(m.dpr/baseline.dpr-2)<0.03)break;
+              }
+              const zoomed=result.zoom.attempts.at(-1);
+              result.zoom={...result.zoom,zoomed,ratio:zoomed.dpr/baseline.dpr};save();
               assert(Math.abs(result.zoom.ratio-2)<0.03&&Math.abs(zoomed.w*2/baseline.w-1)<0.08,'P2_REAL_200_PERCENT_NOT_PROVED');
+              stage('native-200-proved');
               for(const theme of themes)await uxProbe(p,b,field,theme,zoomed.w,'browser-zoom-200',theme==='elite'||theme==='dark'?'ux-zoom200-'+theme:null);
+              stage('matrix-complete');
               await ctx.close();
-            }finally{await headed.close();}
+            }catch(e){
+              // Only fixed phase and error class; never raw browser/credential data.
+              result.zoomFailure={stage:result.zoomStage,name:e.name,code:typeof e.code==='string'?e.code:null,status:Number.isInteger(e.status)?e.status:null};save();
+              console.log('P2_ZOOM_FAILURE',JSON.stringify(result.zoomFailure));throw e;
+            }finally{if(headed)await headed.close();wm.kill();}
             assert.equal(result.ux.length,32,'P2_UX_MATRIX_INCOMPLETE');
           }
           async function paired(){
