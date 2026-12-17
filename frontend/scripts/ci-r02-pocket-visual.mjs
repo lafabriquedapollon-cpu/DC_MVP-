@@ -28,6 +28,11 @@ try {
     catch(e){refused=/certificate|SSL|TLS/i.test(String(e));}
     assert(refused);
     marker('UNTRUSTED_TLS_PASS');
+  } else if(input.mode==='trusted'){
+    phase='TRUSTED_TLS';
+    assert.equal((await page.goto(origin+'/_pocket/entry',{timeout:15000})).status(),200);
+    assert(await page.evaluate(()=>window.isSecureContext&&!!crypto.subtle));
+    marker('TRUSTED_TLS_PASS');
   } else {
     assert.equal(input.mode,'paired');
     assert.match(input.pin,/^\d{6}$/);

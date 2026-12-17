@@ -1,5 +1,6 @@
 """CI only: real WebKit, exact installed PE, local TLS and no external route."""
 import contextlib
+import ctypes
 import datetime
 import http.server
 import json
@@ -49,6 +50,8 @@ def browser_tls(root, require):
             .sign(ca_key, hashes.SHA256()))
     ca_path, chain_path, key_path = (root / name for name in ("visual-ca.pem", "visual-chain.pem", "visual-key.pem"))
     ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    ca_der = root / "visual-ca.cer"
+    ca_der.write_bytes(ca.public_bytes(serialization.Encoding.DER))
     chain_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM) + ca.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                            serialization.NoEncryption()))
@@ -57,21 +60,53 @@ def browser_tls(root, require):
     tls.load_cert_chain(str(chain_path), str(key_path))
     thumb = ca.fingerprint(hashes.SHA1()).hex()
     certutil = str(Path(os.environ["SystemRoot"]) / "System32" / "certutil.exe")
-    def store(*args):
-        return subprocess.run([certutil, "-f", "-user", *args], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=20).returncode
-    require(store("-store", "Root", thumb) != 0, "POCKET_VISUAL_CA_ALREADY_PRESENT")
+    # CurrentUser Root can prompt in unattended Windows sessions. Use the
+    # disposable hosted VM's machine store, never a workstation or production.
+    require(os.name == "nt" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+            and os.environ.get("GITHUB_REF") == "refs/heads/qualification/cpv2-02e-iphone-windows-20261214"
+            and ctypes.windll.shell32.IsUserAnAdmin(), "POCKET_VISUAL_CA_HOSTED_ADMIN_REQUIRED")
+
+    def store(stage, *args):
+        print("R02_POCKET_VISUAL_CA_" + stage + "_BEGIN", flush=True)
+        try:
+            result = subprocess.run([certutil, "-silent", *args], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=20)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("POCKET_VISUAL_CA_" + stage + "_TIMEOUT") from None
+        return result.returncode
+
+    require(store("ABSENCE", "-store", "Root", thumb) != 0, "POCKET_VISUAL_CA_ALREADY_PRESENT")
+    attempted = False
+
+    def trust():
+        nonlocal attempted
+        attempted = True
+        require(store("INSTALL", "-f", "-addstore", "Root", str(ca_der)) == 0,
+                "POCKET_VISUAL_CA_INSTALL_FAILED")
+        require(store("VERIFY", "-store", "Root", thumb) == 0, "POCKET_VISUAL_CA_VERIFY_FAILED")
+        print("R02_POCKET_VISUAL_CA_INSTALL_PASS", flush=True)
+
+    def untrust():
+        nonlocal attempted
+        if attempted:
+            if store("PRESENT", "-store", "Root", thumb) == 0:
+                require(store("REMOVE", "-delstore", "Root", thumb) == 0,
+                        "POCKET_VISUAL_CA_REMOVE_FAILED")
+            require(store("ABSENCE_AFTER", "-store", "Root", thumb) != 0,
+                    "POCKET_VISUAL_CA_RESIDUE")
+            attempted = False
+            print("R02_POCKET_VISUAL_CA_STORE_CLEANUP_PASS", flush=True)
+
     try:
-        yield tls, ca_path, lambda: require(store("-addstore", "Root", str(ca_path)) == 0
-                                            and store("-store", "Root", thumb) == 0,
-                                            "POCKET_VISUAL_CA_INSTALL_FAILED")
+        yield tls, ca_path, trust, untrust
     finally:
-        if store("-store", "Root", thumb) == 0:
-            require(store("-delstore", "Root", thumb) == 0, "POCKET_VISUAL_CA_REMOVE_FAILED")
-        require(store("-store", "Root", thumb) != 0, "POCKET_VISUAL_CA_RESIDUE")
-        for p in (ca_path, chain_path, key_path):
-            p.unlink(missing_ok=True)
+        try:
+            untrust()
+        finally:
+            for p in (ca_path, ca_der, chain_path, key_path):
+                p.unlink(missing_ok=True)
         print("R02_POCKET_VISUAL_CA_CLEANUP_PASS", flush=True)
 
 
@@ -146,17 +181,22 @@ def exercise_visual(port, password, root, require):
             if re.fullmatch(r"R02_POCKET_VISUAL_[A-Z0-9_]+", line):
                 print(line, flush=True)
         require(proc.returncode == 0, "POCKET_VISUAL_BROWSER_FAILED")
-    with browser_tls(root, require) as (tls, ca_path, trust):
+    with browser_tls(root, require) as (tls, ca_path, trust, untrust):
         with running(port, tls, visual=True) as (state, gateway_port), restricted_proxy(gateway_port) as (proxy, stats):
             base = {"proxy": "http://127.0.0.1:" + str(proxy), "origin": "https://" + AUTHORITY}
             invoke({**base, "mode": "untrusted"})
             trust()
+            bundle = {"SSL_CERT_FILE": str(ca_path), "CURL_CA_BUNDLE": str(ca_path)}
+            invoke({**base, "mode": "trusted"}, bundle)
             issued = pocket_pairing_check(port, password=password, issue_only=True)
             invoke({**base, "mode": "paired", "capability": state.capability,
                     "pin": issued["token_code"], "userId": issued["target_user_id"]},
-                   {"SSL_CERT_FILE": str(ca_path), "CURL_CA_BUNDLE": str(ca_path)})
+                   bundle)
             require(stats["allowed"] > 0 and stats["denied"] == 1, "POCKET_VISUAL_PROXY_BOUNDARY")
             require(state.admitted and state.claim_attempts == 1, "POCKET_VISUAL_NATIVE_CLAIM_COUNT")
+            untrust()
+            invoke({**base, "mode": "untrusted"})
+            print("R02_POCKET_VISUAL_TLS_REVOCATION_PASS", flush=True)
     expected = {"report.json"} | {f"{screen}-{width}.png" for screen in ("onboarding", "today", "agenda")
                                   for width in (390, 430)}
     require({p.name for p in evidence.iterdir()} == expected, "POCKET_VISUAL_EVIDENCE_SET")
