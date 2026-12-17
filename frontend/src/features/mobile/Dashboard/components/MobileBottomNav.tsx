@@ -66,7 +66,8 @@ export function MobileBottomNav({
       : activeTab === 'patients' ? 3
         : activeTab === 'agenda' ? 1 : 0;
   const navItemClass = 'relative z-10 flex min-h-[calc(22px+2rem)] min-w-0 flex-col items-center justify-center gap-0.5 rounded-[23px] text-[0.6875rem] font-semibold transition-[color,transform] duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 motion-reduce:transition-none motion-reduce:active:scale-100';
-  const navLabelClass = 'block min-w-0 max-w-full px-[4px] whitespace-normal [overflow-wrap:anywhere] text-center leading-[1.15]';
+  // Use the full tab width for labels; keep wrapping available at enlarged text sizes.
+  const navLabelClass = 'block min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] text-center leading-[1.15]';
 
 
   useEffect(() => {

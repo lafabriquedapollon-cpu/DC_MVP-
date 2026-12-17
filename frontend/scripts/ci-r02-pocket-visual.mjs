@@ -92,6 +92,33 @@ try {
     assert(await page.evaluate(()=>window.isSecureContext&&!!navigator.serviceWorker&&!!crypto.subtle));
     assert.equal(await page.evaluate(()=>/iphone|ipad|ipod/i.test(navigator.userAgent)),false);
     const shots=[];
+    let navigationLabelChecks=0;
+    async function assertNavigationLabels(singleLine){
+      const nav=page.locator('[data-mobile-bottom-nav]');
+      await nav.waitFor({state:'visible'});
+      const result=await nav.evaluate(async (el,singleLine)=>{
+        const expected=['Aujourd’hui','Agenda','Actions','Patients','Plus'];
+        const tabs=Array.from(el.querySelectorAll('[data-mobile-nav-item]'));
+        const issues=[];
+        const previous=el.scrollLeft;
+        for(let i=0;i<tabs.length;i++){
+          const tab=tabs[i],label=tab.lastElementChild;
+          tab.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          if(!label||label.textContent!==expected[i]){issues.push('label-'+i);continue;}
+          const range=document.createRange();range.selectNodeContents(label);
+          const lines=Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+          const bounds=tab.getBoundingClientRect(),clip=el.getBoundingClientRect();
+          const contained=lines.length>0&&lines.every(r=>r.left>=Math.max(bounds.left,clip.left)-1&&r.right<=Math.min(bounds.right,clip.right)+1&&r.top>=Math.max(bounds.top,clip.top)-1&&r.bottom<=Math.min(bounds.bottom,clip.bottom)+1);
+          if(!contained||bounds.width<44||bounds.height<44||(singleLine&&lines.length!==1))issues.push('geometry-'+i);
+        }
+        el.scrollLeft=previous;
+        if(tabs.length!==expected.length)issues.push('tab-count');
+        return {count:tabs.length,issues};
+      },singleLine);
+      assert.deepEqual(result.issues,[]);
+      navigationLabelChecks+=result.count;
+    }
     async function capture(screen,width){
       await page.setViewportSize({width,height:width===390?844:932});
       await page.evaluate(()=>document.fonts.ready);
@@ -99,6 +126,7 @@ try {
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
       const visible=await page.locator('body').innerText();
       assert(!visible.includes(input.pin)&&!visible.includes(input.capability));
+      if(screen!=='onboarding')await assertNavigationLabels(true);
       const file=screen+'-'+width+'.png';
       await page.screenshot({path:path.join(evidence,file),animations:'disabled',
         mask:[page.locator('input,textarea')]});
@@ -159,13 +187,23 @@ try {
     await capture('agenda',430);await capture('agenda',390);
     assert.equal(await agendaNav.getAttribute('aria-current'),'page');
     marker('AGENDA_PASS');
+    phase='NAV_LABEL_TEXT_200';
+    const originalRootSize=await page.evaluate(()=>{
+      const root=document.documentElement,previous=root.style.fontSize;
+      root.style.fontSize=(parseFloat(getComputedStyle(root).fontSize)*2)+'px';
+      return previous;
+    });
+    try{await assertNavigationLabels(false);}
+    finally{await page.evaluate(previous=>{document.documentElement.style.fontSize=previous;},originalRootSize);}
+    assert.equal(navigationLabelChecks,25);
+    marker('NAV_LABELS_390_430_TEXT_200_PASS');
     phase='BOUNDARIES';
     assert.equal(externalRequests,0);
     assert.equal(pageErrors,0);
     assert.equal(shots.length,6);
     fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify({head:process.env.GITHUB_SHA,
       status:'PASS',browser:'WebKit Windows',playwright:'1.64.1',scope:'installed PE synthetic empty agenda; not iOS',
-      externalRequests,pageErrors,shots},null,2));
+      externalRequests,pageErrors,navigationLabelChecks,shots},null,2));
     marker('BROWSER_PASS');
   }
 } catch {
