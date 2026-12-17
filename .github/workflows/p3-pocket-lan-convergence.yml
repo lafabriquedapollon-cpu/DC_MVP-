@@ -143,7 +143,7 @@ jobs:
           const out=process.env.DC_EVIDENCE;
           const cohort=process.env.DC_COHORT;
           const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
-          const result={source_head:process.env.DC_EXPECTED_HEAD,profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],cohort,scope:'P3 LAN: real paired UI, authenticated search, advisory offline event, backend suspension and recovery, anonymous refusal; synthetic only'};
+          const result={source_head:process.env.DC_EXPECTED_HEAD,profile:'isolated rehearsal backend, actual Vite frontend, default flags, 1440x900',roles:[],cohort,scope:'P3 LAN: real paired UI, authenticated search, advisory offline event, backend suspension and recovery, anonymous refusal, live permission withdrawal/restoration and device revocation; synthetic only'};
           const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
           async function settle(p){
             await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
@@ -383,13 +383,76 @@ jobs:
                 const rr=await refused;assert(rr,'REPLAY_TIMEOUT');
                 replay.rec.checks.replayHttp=rr.status();save();assert.equal(rr.status(),404,'REPLAY_NOT_REFUSED');
               }finally{await replay.ctx.close();}
+              // Same real cabinet, authenticated staff profile with a mutable patient grant.
+              const staffTarget=options.json.targets.find(t=>t.email==='ci-stock-reader@example.com'&&t.destinations.some(d=>d.id==='agenda'));
+              assert(staffTarget,'RBAC_STAFF_TARGET_MISSING');
+              const staffIssue=await call(owner,'POST','/api/mobile/bridge-pairing',{target_user_id:staffTarget.id,destination:'agenda'});
+              assert.equal(staffIssue.status,200,'RBAC_PAIR_ISSUE');
+              const staff=await mobileContext('pocket-rbac-revocation');
+              try{
+                const sc=staff.rec.checks;
+                const sb=await manualState(staff,staffIssue.json.token_code,390,844);
+                assert(sc.manualActionable,'RBAC_PAIR_BUTTON');
+                const claim=staff.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
+                const initialGrant=staff.p.waitForResponse(r=>new URL(r.url()).pathname===capabilityPath&&r.status()===200,{timeout:40000});
+                await sb.tap();
+                assert.equal((await claim).status(),200,'RBAC_PAIR_CLAIM');
+                const auth=(await (await initialGrant).request().allHeaders()).authorization;
+                assert(typeof auth==='string'&&auth.startsWith('Bearer '),'RBAC_REAL_AUTH_MISSING');
+                const status=()=>staff.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
+                await status();
+                const nav=staff.p.locator('[data-mobile-nav-item="patients"]');
+                const readSearch=()=>staff.ctx.request.get(API+searchPath+'?q=CI-SYNTHETIC',{headers:{Authorization:auth},timeout:10000});
+                assert.equal((await readSearch()).status(),200,'RBAC_INITIAL_SEARCH');
+                assert(await nav.isEnabled(),'RBAC_INITIAL_NAV');
+                await nav.click();
+                const field=staff.p.getByPlaceholder('Nom, téléphone ou n° dossier');
+                await field.fill('CI-SYNTHETIC',{timeout:20000});
+                await staff.p.locator('[data-mobile-patient-search] button').filter({hasText:'CI-SYNTHETIC'}).first().waitFor({timeout:20000});
+                sc.staffAuthorized=true;save();
+                const denied=await call(owner,'PUT','/api/team/'+staffTarget.id,{permissions:{agenda:true,patients:false,stock_write:false}});
+                assert.equal(denied.status,200,'RBAC_PERMISSION_UPDATE');
+                assert.equal(denied.json.permissions.patients,false,'RBAC_GRANT_NOT_REMOVED');
+                sc.staffDeniedHttp=(await readSearch()).status();assert.equal(sc.staffDeniedHttp,403,'RBAC_SEARCH_NOT_DENIED');
+                const denyGrant=staff.p.waitForResponse(r=>new URL(r.url()).pathname===capabilityPath&&r.status()===200,{timeout:30000});
+                await staff.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
+                await denyGrant;await status();
+                await staff.p.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===true&&!document.querySelector('[data-mobile-patient-search]'),{},{timeout:20000});
+                sc.staffUIClosed=true;save();
+                const restored=await call(owner,'PUT','/api/team/'+staffTarget.id,{permissions:{agenda:true,patients:true,stock_write:false}});
+                assert.equal(restored.status,200,'RBAC_PERMISSION_RESTORE');
+                assert.equal(restored.json.permissions.patients,true,'RBAC_GRANT_NOT_RESTORED');
+                const restoreGrant=staff.p.waitForResponse(r=>new URL(r.url()).pathname===capabilityPath&&r.status()===200,{timeout:30000});
+                await staff.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
+                await restoreGrant;await status();
+                await staff.p.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===false,{},{timeout:20000});
+                assert.equal((await readSearch()).status(),200,'RBAC_RESTORED_SEARCH');
+                sc.staffRestored=true;save();
+                const revoke=await staff.ctx.request.post(API+'/api/mobile/revoke-device',{headers:{Authorization:auth},timeout:10000});
+                assert.equal(revoke.status(),200,'DEVICE_REVOKE_HTTP');
+                assert.equal((await revoke.json()).revoked,true,'DEVICE_REVOKE_NOT_CONFIRMED');
+                sc.revokedSearchHttp=(await readSearch()).status();
+                assert.equal(sc.revokedSearchHttp,401,'REVOKED_DEVICE_SEARCH_NOT_DENIED');
+                const revokedGrant=await staff.ctx.request.get(API+capabilityPath,{headers:{Authorization:auth},timeout:10000});
+                sc.revokedGrantHttp=revokedGrant.status();assert.equal(sc.revokedGrantHttp,401,'REVOKED_GRANT_NOT_DENIED');
+                await staff.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
+                await staff.p.waitForFunction(()=>location.pathname==='/mobile/onboarding'||(document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='unavailable'&&!document.querySelector('[data-mobile-patient-search]')),{},{timeout:30000});
+                sc.revokedUIClosed=true;save();
+                // Revocation must not affect the independently paired owner session.
+                assert.equal(await x.p.evaluate(()=>navigator.onLine),false,'OWNER_HINT_CHANGED');
+                const ownerGrant=x.p.waitForResponse(r=>new URL(r.url()).pathname===capabilityPath&&r.status()===200,{timeout:30000});
+                await x.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
+                await ownerGrant;
+                await x.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
+                await assertSearch();sc.ownerUnaffected=true;save();
+              }finally{await staff.ctx.close();}
             }finally{await x.ctx.close();await owner.ctx.close();}
           }
           (async()=>{
             browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
             try{await paired();result.completed=true;}finally{await browser.close();save();}
             console.log('P3_LAN_RESULTS',JSON.stringify({ux:result.ux,publicTheme:result.publicTheme,zoom:result.zoom,roles:result.roles.map(r=>({role:r.role,checks:r.checks}))}));
-          })().catch(e=>{result.failure=e.code||e.name;console.error('P2_UX_FAILED',e.name);save();process.exitCode=1;});
+          })().catch(e=>{result.failure=e.code||e.name;console.error('P3_LAN_FAILED',e.name);save();process.exitCode=1;});
           JS
           set +e
           timeout --kill-after=10s 1200s xvfb-run -a -s "-screen 0 1440x1000x24" node "$DC_LAB_ROOT/discover-ui.cjs"
