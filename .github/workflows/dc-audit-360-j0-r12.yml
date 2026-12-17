@@ -61,11 +61,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'PWA_ASSET_CONTRACT_FAILED' }
           node --check scripts/ci-desktop-integration.mjs
           if ($LASTEXITCODE -ne 0) { throw 'BROWSER_DRIVER_SYNTAX_FAILED' }
-      - name: Preflight exact Desktop assets and local font admission
+      - name: Verify exact rehearsal manifest
         shell: pwsh
         run: |
-          python -I scripts/ci_lot07_j4d_desktop_assets.py
-          if ($LASTEXITCODE -ne 0) { throw 'R15_ASSET_PREFLIGHT_FAILED' }
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -LiteralPath frontend/dist-rehearsal/build-manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.commit -ne '4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed' -or $manifest.environment -ne 'rehearsal' -or $manifest.outputDir -ne 'dist-rehearsal') { throw 'R12_BUILD_MANIFEST_MISMATCH' }
+          Write-Host 'R12_EXACT_REHEARSAL_MANIFEST_PASS'
       - name: Install isolated Playwright Chromium test tooling
         shell: pwsh
         run: |
@@ -262,260 +264,267 @@ jobs:
               if ($listeners.Count -ne 2 -or @($listeners | Where-Object { $_.LocalAddress -ne '127.0.0.1' }).Count -ne 0) { throw 'NON_LOOPBACK_LISTENER' }
               Write-Host 'R12_LOOPBACK_LISTENERS_PASS'
               @'
-              const {chromium}=require(process.env.DC_BROWSER_TOOLS+'/node_modules/playwright-core');
-              const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
-              const WEB='http://127.0.0.1:5173', API='http://127.0.0.1:8008';
-              const out=process.env.DC_EVIDENCE;
-              const cohort='companion';
-              const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
-              const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'Windows GitHub-hosted synthetic SQLCipher rehearsal',roles:[],cohort,scope:'R12 Companion real UI and DPAPI native, no relay or physical device'};
-              const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
-              async function settle(p){
-                await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
-                await p.waitForTimeout(1000);
-                let last='',same=0;
-                for(let i=0;i<12;i++){
-                  const next=await p.evaluate(()=>location.pathname+'|'+location.search+'|'+document.querySelectorAll('button,a,input,select,textarea,[role=button],[role=tab]').length+'|'+document.body.innerText.length);
-                  if(next===last){same++;if(same>=3)return true;}else same=0;
-                  last=next;await p.waitForTimeout(350);
-                }return false;
+          const {chromium}=require(process.env.DC_BROWSER_TOOLS+'/node_modules/playwright-core');
+          const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+          const WEB='http://127.0.0.1:5173', API='http://127.0.0.1:8008';
+          const out=process.env.DC_EVIDENCE;
+          const cohort='companion';
+          const routes=['/dashboard','/agenda','/patients','/patients/new','/accounting','/settings','/settings/migration','/analytics','/labo','/stock','/approvisionnement','/approvisionnement/admin','/salle-attente','/bibliotheque','/science-hub','/super-admin','/hub','/control-center'];
+          const result={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',profile:'Windows GitHub-hosted synthetic SQLCipher rehearsal',roles:[],cohort,scope:'R12 Companion real UI and DPAPI native, no relay or physical device'};
+          const save=()=>fs.writeFileSync(path.join(out,'ui-inventory.json'),JSON.stringify(result,null,2));
+          async function settle(p){
+            await p.waitForFunction(()=>document.body && document.body.innerText.trim().length>10,{},{timeout:20000});
+            await p.waitForTimeout(1000);
+            let last='',same=0;
+            for(let i=0;i<12;i++){
+              const next=await p.evaluate(()=>location.pathname+'|'+location.search+'|'+document.querySelectorAll('button,a,input,select,textarea,[role=button],[role=tab]').length+'|'+document.body.innerText.length);
+              if(next===last){same++;if(same>=3)return true;}else same=0;
+              last=next;await p.waitForTimeout(350);
+            }return false;
+          }
+          async function capture(p,role,request,tag,network){
+            let stable=false;
+            try{stable=await settle(p);}catch{}
+            const view=await p.evaluate(()=>{
+              const clean=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,180);
+              const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox]')].map((e,index)=>{
+                const rect=e.getBoundingClientRect(), style=getComputedStyle(e);
+                const visible=!!e.getClientRects().length&&style.visibility!=='hidden'&&style.display!=='none'&&!e.closest('[hidden],[aria-hidden=true], [inert]');
+                const labelled=(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent||'').join(' ');
+                const labels=e.labels?[...e.labels].map(l=>l.textContent).join(' '):'';
+                const raw=e.getAttribute('href');let href=null;if(raw){try{const u=new URL(raw,location.origin);if(u.origin===location.origin)href=u.pathname;}catch{}}
+                return {index,tag:e.tagName.toLowerCase(),role:e.getAttribute('role'),label:clean(e.getAttribute('aria-label')||labelled||labels||e.getAttribute('title')||e.innerText||e.getAttribute('placeholder')),id:e.id||null,testid:e.getAttribute('data-testid'),name:e.getAttribute('name'),type:e.getAttribute('type'),href,visible,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',inViewport:visible&&rect.bottom>0&&rect.right>0&&rect.left<innerWidth&&rect.top<innerHeight};
+              });
+              return {actual:location.pathname+location.search,headings:[...document.querySelectorAll('h1,h2,h3')].filter(e=>e.getClientRects().length).map(e=>clean(e.innerText)).slice(0,35),controls};
+            });
+            let screenshot=null;
+            if(!view.actual.startsWith('/login')&&view.controls.every(c=>c.type!=='password')){
+              screenshot=role+'-'+tag+'.png';await p.screenshot({path:path.join(out,screenshot),timeout:10000,animations:'disabled'}).catch(()=>{screenshot=null;});
+            }
+            return {requested:request,stable, ...view,screenshot,network:network.slice(-160),visibleControls:view.controls.filter(c=>c.visible).length,disabledVisible:view.controls.filter(c=>c.visible&&c.disabled).length};
+          }
+          
+          const crypto=require('node:crypto');
+          const PIN=String(crypto.randomInt(100000,1000000));
+          let browser;
+          async function login(role,email){
+            const rec={role,login:'NOT_RUN',views:[],checks:{}}; result.roles.push(rec);save();
+            const ctx=await browser.newContext({viewport:{width:1440,height:900},locale:'fr-FR'});
+            const p=await ctx.newPage();const net=[];
+            p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+            await p.goto(WEB+'/login',{waitUntil:'domcontentloaded',timeout:45000});
+            await p.locator('input[type=email]').fill(email,{timeout:30000});
+            await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
+            const pending=p.waitForResponse(r=>r.url().startsWith(API+'/api/auth/login')&&r.request().method()==='POST',{timeout:30000});
+            await p.locator('form button[type=submit]').click();
+            rec.loginHttp=(await pending).status();save();assert.equal(rec.loginHttp,200,'LOGIN_HTTP_NOT_200');
+            await p.waitForFunction(()=>location.pathname!=='/login',{},{timeout:40000});
+            await settle(p);rec.login='AUTH_HTTP_200';rec.initialPath=new URL(p.url()).pathname;save();
+            return {ctx,p,rec,net};
+          }
+          async function call(session,method,route,body){
+            return await session.p.evaluate(async ({api,method,route,body})=>{
+              const token=localStorage.getItem('token')||sessionStorage.getItem('token');
+              const headers=token?{Authorization:'Bearer '+token}:{};
+              if(body!==undefined)headers['Content-Type']='application/json';
+              const r=await fetch(api+route,{method,credentials:'include',headers,body:body===undefined?undefined:JSON.stringify(body)});
+              let json=null;try{json=await r.json()}catch{}
+              return {status:r.status,json};
+            },{api:API,method,route,body});
+          }
+          async function bootstrap(session){
+            const r=await call(session,'GET','/api/workstation/bootstrap');
+            assert.equal(r.status,200,'BOOTSTRAP_REFUSED');return r.json;
+          }
+          async function prepareOwner(role,email){
+            const x=await login(role,email);
+            assert.equal((await bootstrap(x)).enrollmentRequired,false,'OWNER_ENROLLMENT_REQUIRED');
+            const pin=await call(x,'POST','/api/workstation/owner-pin',{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:PIN});
+            x.rec.checks.ownerPinHttp=pin.status;save();assert.equal(pin.status,200,'OWNER_PIN_REFUSED');
+            return x;
+          }
+          async function pairIfNeeded(x,owner){
+            const before=await bootstrap(x);x.rec.checks.enrollmentBefore=before.enrollmentRequired;
+            if(before.enrollmentRequired){
+              const denied=await call(x,'GET','/api/clinics/me');
+              x.rec.checks.prePairClinicHttp=denied.status;save();assert.equal(denied.status,423,'PREPAIR_GATE_NOT_PROVED');
+              const issued=await call(owner,'POST','/api/workstation/pairing-code',{ownerPin:PIN});
+              x.rec.checks.issueHttp=issued.status;save();assert.equal(issued.status,200,'PAIR_CODE_ISSUE_REFUSED');
+              assert(/^\d{6}$/.test(issued.json?.code||''),'PAIR_CODE_INVALID');
+              await x.p.goto(WEB+'/hub?enroll=1',{waitUntil:'domcontentloaded'});
+              const panel=x.p.locator('[data-workstation-enrollment]');
+              await panel.getByPlaceholder('Ex. Accueil 1').fill('CI R4 '+x.rec.role);
+              await panel.getByPlaceholder('000000').fill(issued.json.code);
+              const pending=x.p.waitForResponse(r=>r.url()===API+'/api/workstation/pair'&&r.request().method()==='POST',{timeout:30000});
+              await panel.getByRole('button',{name:'Appairer cette borne'}).click();
+              x.rec.checks.pairHttp=(await pending).status();save();assert.equal(x.rec.checks.pairHttp,200,'PAIR_REFUSED');
+            }
+            const after=await bootstrap(x);x.rec.checks.enrollmentAfter=after.enrollmentRequired;save();
+            assert.equal(after.enrollmentRequired,false,'ENROLLMENT_STILL_REQUIRED');
+          }
+          async function createPatient(x){
+            await x.p.goto(WEB+'/patients/new',{waitUntil:'domcontentloaded'});
+            await x.p.locator('input[name=nom]').fill('CI-SYNTHETIC',{timeout:30000});
+            await x.p.locator('input[name=prenom]').fill('Fixture');
+            await x.p.locator('input[name=date_naissance]').fill('2000-01-01');
+            await x.p.locator('select[name=sexe]').selectOption('F');
+            const pending=x.p.waitForResponse(r=>r.url().startsWith(API+'/api/patients/')&&r.request().method()==='POST',{timeout:30000});
+            await x.p.locator('form button[type=submit]').click();
+            assert((await pending).ok(),'SYNTHETIC_PATIENT_CREATE_FAILED');
+            await x.p.waitForURL(/\/patients\/\d+$/,{timeout:30000});
+            const id=Number(new URL(x.p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(id)&&id>0);
+            x.rec.checks.patientFixtureCreated=true;save();return id;
+          }
+          async function visit(x,target,tag){
+            x.net.length=0;await x.p.goto(WEB+target,{waitUntil:'domcontentloaded',timeout:30000});
+            const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+            assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');
+            return v;
+          }
+          async function recordCurrent(x,target,tag){
+            const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
+            assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');return v;
+          }
+          async function mobileContext(role){
+            const rec={role,views:[],checks:{},login:'PAIRING_PENDING'};result.roles.push(rec);save();
+            const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'fr-FR'});
+            const p=await ctx.newPage(),net=[];
+            p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
+            return {ctx,p,rec,net};
+          }
+          
+          async function pair(x,code){
+            const p=x.p;
+            await p.goto(WEB+'/companion',{waitUntil:'domcontentloaded'});
+            const f=p.locator('[data-pc00-manual-code]');
+            await f.fill(code,{timeout:30000});
+            const pending=p.waitForResponse(r=>r.url()===API+'/api/patient-companion/pair'&&r.request().method()==='POST',{timeout:30000}).then(r=>r,()=>null);
+            await p.locator('[data-pc00-pair-manual]').click({timeout:15000});
+            const response=await pending;
+            assert(response,'PAIR_RESPONSE_MISSING');
+            x.rec.checks.pairHttp=response.status();save();
+            return response;
+          }
+          async function qualify(){
+            const owner=await prepareOwner('synthetic-owner','ci-owner@example.com');
+            const patient=await createPatient(owner);
+            const issue=await call(owner,'POST','/api/patient-companion/admin/patients/'+patient+'/local-invitation',{relationship_type:'SELF'});
+            assert.equal(issue.status,201,'INVITATION_REFUSED');
+            const code=issue.json.manual_code;
+            assert(typeof code==='string'&&code.length>0,'INVITATION_CODE_MISSING');
+            const x=await mobileContext('companion');
+            try{
+              x.rec.checks.issueHttp=issue.status;save();
+              const response=await pair(x,code);
+              assert.equal(response.status(),201,'PAIR_HTTP_NOT_201');
+              const payload=await response.json(),remote=payload.remote_transport;
+              x.rec.checks.remoteEnrollment=remote?.status==='enrolled'&&remote.protocol_version==='dc-pc-remote-v1'&&!!remote.keyset_id;
+              x.rec.checks.publicOnly=!!remote?.cabinet?.signing?.public_jwk&&!!remote?.cabinet?.encryption?.public_jwk&&!('d' in remote.cabinet.signing.public_jwk)&&!('d' in remote.cabinet.encryption.public_jwk);
+              x.rec.checks.noRelay=remote?.relay===undefined;
+              save();
+              assert(x.rec.checks.remoteEnrollment&&x.rec.checks.publicOnly&&x.rec.checks.noRelay,'REMOTE_ENROLLMENT_CONTRACT');
+              await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+              assert.equal(await x.p.locator('[data-pc00-manual-code]').count(),0,'PAIRING_FORM_NOT_CLEARED');
+              assert(!new URL(x.p.url()).searchParams.has('token'),'PAIRING_TOKEN_NOT_SCRUBBED');
+              await recordCurrent(x,'/companion','today');
+              const me=async()=>{
+                const wait=x.p.waitForResponse(r=>r.url()===API+'/api/patient-companion/me'&&r.request().method()==='GET',{timeout:30000}).then(r=>r,()=>null);
+                await x.p.locator('[data-pc00-cabinet-link]').click({timeout:15000});
+                const r=await wait;assert(r,'ME_RESPONSE_MISSING');assert.equal(r.status(),200,'ME_REFUSED');
+                await x.p.getByText('Cabinet joignable ✓',{exact:true}).waitFor({timeout:10000});
+                return r.status();
+              };
+              x.rec.checks.meHttp=await me();save();
+              await x.p.reload({waitUntil:'domcontentloaded'});
+              await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
+              x.rec.checks.reloadMeHttp=await me();x.rec.checks.pairedReload=true;save();
+              await recordCurrent(x,'/companion','reload');
+              const nav=x.p.getByRole('navigation',{name:'Navigation patient'});
+              for(const name of ['Agenda','Documents']){
+                const button=nav.getByRole('button',{name,exact:true});
+                assert.equal(await button.count(),1,'NAV_MISSING');
+                await button.click({timeout:15000});
+                await recordCurrent(x,'/companion#'+name,name.toLowerCase());
               }
-              async function capture(p,role,request,tag,network){
-                let stable=false;
-                try{stable=await settle(p);}catch{}
-                const view=await p.evaluate(()=>{
-                  const clean=s=>String(s||'').replace(/\s+/g,' ').trim().slice(0,180);
-                  const controls=[...document.querySelectorAll('button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox]')].map((e,index)=>{
-                    const rect=e.getBoundingClientRect(), style=getComputedStyle(e);
-                    const visible=!!e.getClientRects().length&&style.visibility!=='hidden'&&style.display!=='none'&&!e.closest('[hidden],[aria-hidden=true], [inert]');
-                    const labelled=(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent||'').join(' ');
-                    const labels=e.labels?[...e.labels].map(l=>l.textContent).join(' '):'';
-                    const raw=e.getAttribute('href');let href=null;if(raw){try{const u=new URL(raw,location.origin);if(u.origin===location.origin)href=u.pathname;}catch{}}
-                    return {index,tag:e.tagName.toLowerCase(),role:e.getAttribute('role'),label:clean(e.getAttribute('aria-label')||labelled||labels||e.getAttribute('title')||e.innerText||e.getAttribute('placeholder')),id:e.id||null,testid:e.getAttribute('data-testid'),name:e.getAttribute('name'),type:e.getAttribute('type'),href,visible,disabled:!!e.disabled||e.getAttribute('aria-disabled')==='true',inViewport:visible&&rect.bottom>0&&rect.right>0&&rect.left<innerWidth&&rect.top<innerHeight};
-                  });
-                  return {actual:location.pathname+location.search,headings:[...document.querySelectorAll('h1,h2,h3')].filter(e=>e.getClientRects().length).map(e=>clean(e.innerText)).slice(0,35),controls};
-                });
-                let screenshot=null;
-                if(!view.actual.startsWith('/login')&&view.controls.every(c=>c.type!=='password')){
-                  screenshot=role+'-'+tag+'.png';await p.screenshot({path:path.join(out,screenshot),timeout:10000,animations:'disabled'}).catch(()=>{screenshot=null;});
-                }
-                return {requested:request,stable, ...view,screenshot,network:network.slice(-160),visibleControls:view.controls.filter(c=>c.visible).length,disabledVisible:view.controls.filter(c=>c.visible&&c.disabled).length};
-              }
-              
-              const crypto=require('node:crypto');
-              const PIN=String(crypto.randomInt(100000,1000000));
-              let browser;
-              async function login(role,email){
-                const rec={role,login:'NOT_RUN',views:[],checks:{}}; result.roles.push(rec);save();
-                const ctx=await browser.newContext({viewport:{width:1440,height:900},locale:'fr-FR'});
-                const p=await ctx.newPage();const net=[];
-                p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
-                await p.goto(WEB+'/login',{waitUntil:'domcontentloaded',timeout:45000});
-                await p.locator('input[type=email]').fill(email,{timeout:30000});
-                await p.locator('input[type=password]').fill(process.env.DC_SYNTH_PASSWORD);
-                const pending=p.waitForResponse(r=>r.url().startsWith(API+'/api/auth/login')&&r.request().method()==='POST',{timeout:30000});
-                await p.locator('form button[type=submit]').click();
-                rec.loginHttp=(await pending).status();save();assert.equal(rec.loginHttp,200,'LOGIN_HTTP_NOT_200');
-                await p.waitForFunction(()=>location.pathname!=='/login',{},{timeout:40000});
-                await settle(p);rec.login='AUTH_HTTP_200';rec.initialPath=new URL(p.url()).pathname;save();
-                return {ctx,p,rec,net};
-              }
-              async function call(session,method,route,body){
-                return await session.p.evaluate(async ({api,method,route,body})=>{
-                  const token=localStorage.getItem('token')||sessionStorage.getItem('token');
-                  const headers=token?{Authorization:'Bearer '+token}:{};
-                  if(body!==undefined)headers['Content-Type']='application/json';
-                  const r=await fetch(api+route,{method,credentials:'include',headers,body:body===undefined?undefined:JSON.stringify(body)});
-                  let json=null;try{json=await r.json()}catch{}
-                  return {status:r.status,json};
-                },{api:API,method,route,body});
-              }
-              async function bootstrap(session){
-                const r=await call(session,'GET','/api/workstation/bootstrap');
-                assert.equal(r.status,200,'BOOTSTRAP_REFUSED');return r.json;
-              }
-              async function prepareOwner(role,email){
-                const x=await login(role,email);
-                assert.equal((await bootstrap(x)).enrollmentRequired,false,'OWNER_ENROLLMENT_REQUIRED');
-                const pin=await call(x,'POST','/api/workstation/owner-pin',{accountPassword:process.env.DC_SYNTH_PASSWORD,newPin:PIN});
-                x.rec.checks.ownerPinHttp=pin.status;save();assert.equal(pin.status,200,'OWNER_PIN_REFUSED');
-                return x;
-              }
-              async function pairIfNeeded(x,owner){
-                const before=await bootstrap(x);x.rec.checks.enrollmentBefore=before.enrollmentRequired;
-                if(before.enrollmentRequired){
-                  const denied=await call(x,'GET','/api/clinics/me');
-                  x.rec.checks.prePairClinicHttp=denied.status;save();assert.equal(denied.status,423,'PREPAIR_GATE_NOT_PROVED');
-                  const issued=await call(owner,'POST','/api/workstation/pairing-code',{ownerPin:PIN});
-                  x.rec.checks.issueHttp=issued.status;save();assert.equal(issued.status,200,'PAIR_CODE_ISSUE_REFUSED');
-                  assert(/^\d{6}$/.test(issued.json?.code||''),'PAIR_CODE_INVALID');
-                  await x.p.goto(WEB+'/hub?enroll=1',{waitUntil:'domcontentloaded'});
-                  const panel=x.p.locator('[data-workstation-enrollment]');
-                  await panel.getByPlaceholder('Ex. Accueil 1').fill('CI R4 '+x.rec.role);
-                  await panel.getByPlaceholder('000000').fill(issued.json.code);
-                  const pending=x.p.waitForResponse(r=>r.url()===API+'/api/workstation/pair'&&r.request().method()==='POST',{timeout:30000});
-                  await panel.getByRole('button',{name:'Appairer cette borne'}).click();
-                  x.rec.checks.pairHttp=(await pending).status();save();assert.equal(x.rec.checks.pairHttp,200,'PAIR_REFUSED');
-                }
-                const after=await bootstrap(x);x.rec.checks.enrollmentAfter=after.enrollmentRequired;save();
-                assert.equal(after.enrollmentRequired,false,'ENROLLMENT_STILL_REQUIRED');
-              }
-              async function createPatient(x){
-                await x.p.goto(WEB+'/patients/new',{waitUntil:'domcontentloaded'});
-                await x.p.locator('input[name=nom]').fill('CI-SYNTHETIC',{timeout:30000});
-                await x.p.locator('input[name=prenom]').fill('Fixture');
-                await x.p.locator('input[name=date_naissance]').fill('2000-01-01');
-                await x.p.locator('select[name=sexe]').selectOption('F');
-                const pending=x.p.waitForResponse(r=>r.url().startsWith(API+'/api/patients/')&&r.request().method()==='POST',{timeout:30000});
-                await x.p.locator('form button[type=submit]').click();
-                assert((await pending).ok(),'SYNTHETIC_PATIENT_CREATE_FAILED');
-                await x.p.waitForURL(/\/patients\/\d+$/,{timeout:30000});
-                const id=Number(new URL(x.p.url()).pathname.split('/').pop());assert(Number.isSafeInteger(id)&&id>0);
-                x.rec.checks.patientFixtureCreated=true;save();return id;
-              }
-              async function visit(x,target,tag){
-                x.net.length=0;await x.p.goto(WEB+target,{waitUntil:'domcontentloaded',timeout:30000});
-                const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
-                assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');
-                return v;
-              }
-              async function recordCurrent(x,target,tag){
-                const v=await capture(x.p,x.rec.role,target,tag,x.net);x.rec.views.push(v);save();
-                assert(v.stable&&v.controls.length>0,'SURFACE_NOT_STABLE');return v;
-              }
-              async function mobileContext(role){
-                const rec={role,views:[],checks:{},login:'PAIRING_PENDING'};result.roles.push(rec);save();
-                const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,locale:'fr-FR'});
-                const p=await ctx.newPage(),net=[];
-                p.on('response',res=>{const u=new URL(res.url());if(u.origin===API&&u.pathname.startsWith('/api/'))net.push({method:res.request().method(),path:u.pathname,status:res.status()});});
-                return {ctx,p,rec,net};
-              }
-              
-              async function pair(x,code){
-                const p=x.p;
-                await p.goto(WEB+'/companion',{waitUntil:'domcontentloaded'});
-                const f=p.locator('[data-pc00-manual-code]');
-                await f.fill(code,{timeout:30000});
-                const pending=p.waitForResponse(r=>r.url()===API+'/api/patient-companion/pair'&&r.request().method()==='POST',{timeout:30000}).then(r=>r,()=>null);
-                await p.locator('[data-pc00-pair-manual]').click({timeout:15000});
-                const response=await pending;
-                assert(response,'PAIR_RESPONSE_MISSING');
-                x.rec.checks.pairHttp=response.status();save();
-                return response;
-              }
-              async function qualify(){
-                const owner=await prepareOwner('synthetic-owner','ci-owner@example.com');
-                const patient=await createPatient(owner);
-                const issue=await call(owner,'POST','/api/patient-companion/admin/patients/'+patient+'/local-invitation',{relationship_type:'SELF'});
-                assert.equal(issue.status,201,'INVITATION_REFUSED');
-                const code=issue.json.manual_code;
-                assert(typeof code==='string'&&code.length>0,'INVITATION_CODE_MISSING');
-                const x=await mobileContext('companion');
-                try{
-                  x.rec.checks.issueHttp=issue.status;save();
-                  const response=await pair(x,code);
-                  assert.equal(response.status(),201,'PAIR_HTTP_NOT_201');
-                  const payload=await response.json(),remote=payload.remote_transport;
-                  x.rec.checks.remoteEnrollment=remote?.status==='enrolled'&&remote.protocol_version==='dc-pc-remote-v1'&&!!remote.keyset_id;
-                  x.rec.checks.publicOnly=!!remote?.cabinet?.signing?.public_jwk&&!!remote?.cabinet?.encryption?.public_jwk&&!('d' in remote.cabinet.signing.public_jwk)&&!('d' in remote.cabinet.encryption.public_jwk);
-                  x.rec.checks.noRelay=remote?.relay===undefined;
-                  save();
-                  assert(x.rec.checks.remoteEnrollment&&x.rec.checks.publicOnly&&x.rec.checks.noRelay,'REMOTE_ENROLLMENT_CONTRACT');
-                  await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
-                  assert.equal(await x.p.locator('[data-pc00-manual-code]').count(),0,'PAIRING_FORM_NOT_CLEARED');
-                  assert(!new URL(x.p.url()).searchParams.has('token'),'PAIRING_TOKEN_NOT_SCRUBBED');
-                  await recordCurrent(x,'/companion','today');
-                  const me=async()=>{
-                    const wait=x.p.waitForResponse(r=>r.url()===API+'/api/patient-companion/me'&&r.request().method()==='GET',{timeout:30000}).then(r=>r,()=>null);
-                    await x.p.locator('[data-pc00-cabinet-link]').click({timeout:15000});
-                    const r=await wait;assert(r,'ME_RESPONSE_MISSING');assert.equal(r.status(),200,'ME_REFUSED');
-                    await x.p.getByText('Cabinet joignable ✓',{exact:true}).waitFor({timeout:10000});
-                    return r.status();
-                  };
-                  x.rec.checks.meHttp=await me();save();
-                  await x.p.reload({waitUntil:'domcontentloaded'});
-                  await x.p.locator('[data-pc00-cabinet-link]').waitFor({timeout:30000});
-                  x.rec.checks.reloadMeHttp=await me();x.rec.checks.pairedReload=true;save();
-                  await recordCurrent(x,'/companion','reload');
-                  const nav=x.p.getByRole('navigation',{name:'Navigation patient'});
-                  for(const name of ['Agenda','Documents']){
-                    const button=nav.getByRole('button',{name,exact:true});
-                    assert.equal(await button.count(),1,'NAV_MISSING');
-                    await button.click({timeout:15000});
-                    await recordCurrent(x,'/companion#'+name,name.toLowerCase());
-                  }
-                  const replay=await mobileContext('companion-replay');
-                  try{
-                    const refused=await pair(replay,code);
-                    assert.equal(refused.status(),400,'REPLAY_NOT_REFUSED');
-                    replay.rec.checks.replayHttp=refused.status();save();
-                  }finally{await replay.ctx.close();}
-                }finally{await x.ctx.close();await owner.ctx.close();}
-              }
-              (async()=>{
-                browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true});
-                try{await qualify();result.completed=true;}
-                finally{await browser.close();save();}
-                console.log('R12_UI_RESULT',JSON.stringify(result.roles.map(r=>({role:r.role,checks:r.checks,views:r.views.length}))));
-              })().catch(e=>{result.failure=e.name;save();console.error('R12_UI_FAILED',e.name);process.exitCode=1;});
-              '@ | Set-Content -LiteralPath (Join-Path $lab 'r12.cjs') -Encoding utf8
+              const replay=await mobileContext('companion-replay');
+              try{
+                const refused=await pair(replay,code);
+                assert.equal(refused.status(),400,'REPLAY_NOT_REFUSED');
+                replay.rec.checks.replayHttp=refused.status();save();
+              }finally{await replay.ctx.close();}
+            }finally{await x.ctx.close();await owner.ctx.close();}
+          }
+          (async()=>{
+            browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true});
+            try{await qualify();result.completed=true;}
+            finally{await browser.close();save();}
+            console.log('R12_UI_RESULT',JSON.stringify(result.roles.map(r=>({role:r.role,checks:r.checks,views:r.views.length}))));
+          })().catch(e=>{result.failure=e.name;save();console.error('R12_UI_FAILED',e.name);process.exitCode=1;});
+          '@ | Set-Content -LiteralPath (Join-Path $lab 'r12.cjs') -Encoding utf8
               & $node --check (Join-Path $lab 'r12.cjs')
               if ($LASTEXITCODE -ne 0) { throw 'R12_JS_SYNTAX_FAILED' }
               & $node (Join-Path $lab 'r12.cjs')
               $uiStatus = $LASTEXITCODE
               @'
-              import json
-              from backend import database
-              from sqlalchemy import text
-              from backend.models_patient_companion import PatientCompanionCabinetRemoteKey, PatientCompanionRemoteKeyset, PatientCompanionAccess
-              from backend.services.patient_companion_remote_keys import load_cabinet_private_jwk
-              from backend.services.patient_companion_key_protection import unprotect_os_bound
-              import base64
-              from backend.core.platform import get_platform_adapter
-              assert get_platform_adapter().is_windows
-              with database.engine.connect() as c:
-                  assert c.execute(text("PRAGMA cipher_version")).scalar()
-                  assert c.execute(text("PRAGMA integrity_check")).scalar()=="ok"
-                  assert not c.execute(text("PRAGMA foreign_key_check")).fetchall()
-              print("R12_SQLCIPHER_INTEGRITY_PASS")
-              import sys
-              if sys.argv[1] != "0":
-                  sys.exit(0)
-              with database.SessionLocal() as db:
-                  rows=db.query(PatientCompanionCabinetRemoteKey).all()
-                  keysets=db.query(PatientCompanionRemoteKeyset).all()
-                  accesses=db.query(PatientCompanionAccess).all()
-                  assert len(rows)==2 and {r.key_use for r in rows}=={"sig","enc"} and all(r.status=="ACTIVE" for r in rows)
-                  assert len(keysets)==1 and len(accesses)==1 and keysets[0].access_id==accesses[0].id
-                  assert {keysets[0].cabinet_signing_kid,keysets[0].cabinet_encryption_kid}=={r.kid for r in rows}
-                  assert all(r.employer_id==accesses[0].employer_id for r in rows)
-                  for row in rows:
-                      private=load_cabinet_private_jwk(row)
-                      public=json.loads(row.public_jwk_json)
-                      assert "d" in private and "d" not in public
-                      assert all(private[k]==public[k] for k in ("kty","crv","x","y","kid"))
-                      protected=base64.urlsafe_b64decode(row.protected_private_jwk_b64)
-                      assert not protected.startswith(b"{")
-                      tampered=bytearray(protected)
-                      tampered[len(tampered)//2]^=1
-                      try:
-                          unprotect_os_bound(bytes(tampered))
-                      except (OSError,ValueError):
-                          pass
-                      else:
-                          raise AssertionError("DPAPI_TAMPER_NOT_DENIED")
-                  print("R12_DPAPI_NATIVE_READBACK_AND_TAMPER_DENIAL_PASS count=2")
-                  print("R12_ONE_ACCESS_ONE_KEYSET_NO_REPLAY_PERSISTENCE_PASS")
-              database.engine.dispose()
-              '@ | Set-Content -LiteralPath (Join-Path $lab 'verify-r12.py') -Encoding utf8
+          import json
+          from backend import database
+          from sqlalchemy import text
+          from backend.models_patient_companion import PatientCompanionCabinetRemoteKey, PatientCompanionRemoteKeyset, PatientCompanionAccess
+          from backend.services.patient_companion_remote_keys import load_cabinet_private_jwk
+          from backend.services.patient_companion_key_protection import unprotect_os_bound
+          import base64
+          from backend.core.platform import get_platform_adapter
+          assert get_platform_adapter().is_windows
+          with database.engine.connect() as c:
+              assert c.execute(text("PRAGMA cipher_version")).scalar()
+              assert c.execute(text("PRAGMA integrity_check")).scalar()=="ok"
+              assert not c.execute(text("PRAGMA foreign_key_check")).fetchall()
+          print("R12_SQLCIPHER_INTEGRITY_PASS")
+          import sys
+          if sys.argv[1] != "0":
+              sys.exit(0)
+          with database.SessionLocal() as db:
+              rows=db.query(PatientCompanionCabinetRemoteKey).all()
+              keysets=db.query(PatientCompanionRemoteKeyset).all()
+              accesses=db.query(PatientCompanionAccess).all()
+              assert len(rows)==2 and {r.key_use for r in rows}=={"sig","enc"} and all(r.status=="ACTIVE" for r in rows)
+              assert len(keysets)==1 and len(accesses)==1 and keysets[0].access_id==accesses[0].id
+              assert {keysets[0].cabinet_signing_kid,keysets[0].cabinet_encryption_kid}=={r.kid for r in rows}
+              assert all(r.employer_id==accesses[0].employer_id for r in rows)
+              for row in rows:
+                  private=load_cabinet_private_jwk(row)
+                  public=json.loads(row.public_jwk_json)
+                  assert "d" in private and "d" not in public
+                  assert all(private[k]==public[k] for k in ("kty","crv","x","y","kid"))
+                  protected=base64.urlsafe_b64decode(row.protected_private_jwk_b64)
+                  assert not protected.startswith(b"{")
+                  tampered=bytearray(protected)
+                  tampered[len(tampered)//2]^=1
+                  try:
+                      unprotect_os_bound(bytes(tampered))
+                  except (OSError,ValueError):
+                      pass
+                  else:
+                      raise AssertionError("DPAPI_TAMPER_NOT_DENIED")
+              print("R12_DPAPI_NATIVE_READBACK_AND_TAMPER_DENIAL_PASS count=2")
+              print("R12_ONE_ACCESS_ONE_KEYSET_NO_REPLAY_PERSISTENCE_PASS")
+          database.engine.dispose()
+          '@ | Set-Content -LiteralPath (Join-Path $lab 'verify-r12.py') -Encoding utf8
               & $py (Join-Path $lab 'verify-r12.py') "$uiStatus"
               if ($LASTEXITCODE -ne 0) { throw 'R12_DB_OR_DPAPI_PROOF_FAILED' }
               if ($uiStatus -ne 0) { throw 'R12_UI_PROOF_FAILED' }
               Write-Host 'R12_COMPANION_WINDOWS_SYNTHETIC_PASS'
             } finally {
-              foreach ($p in @($frontend,$backend)) { if ($null -ne $p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $p.WaitForExit() } }
+              foreach ($p in @($frontend,$backend)) {
+                if ($null -ne $p -and -not $p.HasExited) {
+                  & taskkill.exe /PID $p.Id /T /F | Out-Null
+                  if ($LASTEXITCODE -ne 0 -and -not $p.HasExited) { throw 'RUNTIME_TREE_STOP_FAILED' }
+                  $p.WaitForExit()
+                }
+              }
               Get-NetFirewallRule -Group $fwGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
               if (@(Get-NetFirewallRule -Group $fwGroup -ErrorAction SilentlyContinue).Count -ne 0) { throw 'FIREWALL_CLEANUP_FAILED' }
+              if (@(Get-NetTCPConnection -State Listen -LocalPort 8008,5173 -ErrorAction SilentlyContinue).Count -ne 0) { throw 'RUNTIME_LISTENER_RESIDUE' }
               Write-Host 'R12_RUNTIME_AND_FIREWALL_CLEANUP_PASS'
             }
           } finally {
