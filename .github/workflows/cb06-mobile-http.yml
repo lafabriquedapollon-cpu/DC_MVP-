@@ -1,7 +1,7 @@
 name: CB06 real paired Pocket HTTP
 on:
   push:
-    branches: [qualification/cb06-readonly-20261212, main]
+    branches: [qualification/cb06-readonly-20261212, fix/cb06-main-convergence-20261217, main]
     paths:
       - 'lab/cb06_mobile_http.py'
       - 'backend/routers/mobile_bot_cb06.py'
@@ -25,12 +25,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check exact base and syntax
+      - name: Check exact scope and syntax
+        shell: bash
         run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
-          diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml .github/workflows/cb06-pocket-browser.yml .github/workflows/cb06-read-policy.yml backend/routers/__init__.py backend/routers/mobile_bot_cb06.py backend/services/bot/pocket_read_preview_cb06.py frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_mobile_http.py lab/cb06_network.sh lab/cb06_pocket_browser.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
+          git diff --exit-code
+          historic_base=89249d04f65257c5b9ff14698c3cf2fc0840aade
+          integrated=9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7
+          git merge-base --is-ancestor "$historic_base" HEAD
+          case "$GITHUB_REF_NAME" in
+            qualification/cb06-readonly-20261212) scope_end=HEAD ;;
+            main|fix/cb06-main-convergence-20261217)
+              git merge-base --is-ancestor "$integrated" HEAD
+              scope_end="$integrated"
+              if test "$GITHUB_REF_NAME" = "fix/cb06-main-convergence-20261217"; then
+                git merge-base --is-ancestor 2f3f299abd2143d3bde8bdf6575395801880a222 HEAD
+                diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml lab/cb06_mobile_http.py) <(git diff --name-only 2f3f299abd2143d3bde8bdf6575395801880a222 HEAD)
+              fi
+              ;;
+            *) echo "Unexpected CB06 qualification ref" >&2; exit 1 ;;
+          esac
+          diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml .github/workflows/cb06-pocket-browser.yml .github/workflows/cb06-read-policy.yml backend/routers/__init__.py backend/routers/mobile_bot_cb06.py backend/services/bot/pocket_read_preview_cb06.py frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_mobile_http.py lab/cb06_network.sh lab/cb06_pocket_browser.py lab/test_cb06_read_policy.py) <(git diff --name-only "$historic_base" "$scope_end")
           python -m py_compile lab/cb06_mobile_http.py backend/routers/mobile_bot_cb06.py
+          echo "CB06_SCOPE_AND_EXACT_HEAD_PASS $GITHUB_REF_NAME $GITHUB_SHA"
       - name: Native dependencies
         run: |
           sudo apt-get update -qq
@@ -51,7 +69,7 @@ jobs:
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
           lab_rc=0
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" bash -s <<'LAB' || lab_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_CB06_REF="$GITHUB_REF_NAME" DC_CB06_HEAD="$GITHUB_SHA" bash -s <<'LAB' || lab_rc=$?
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"

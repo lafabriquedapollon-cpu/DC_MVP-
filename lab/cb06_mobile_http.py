@@ -10,7 +10,24 @@ assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehear
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert [n for _,n in socket.if_nameindex()]==["lo"]
 assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"}
+# Original candidate scope is strict; integrated main is qualified by exact SHA,
+# historical integration scope and ancestry, not a frozen future-main diff.
+INTEGRATED="9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7"
+CONVERGENCE_BASE="2f3f299abd2143d3bde8bdf6575395801880a222"
+ref=os.environ["DC_CB06_REF"]
+head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+assert head==os.environ["DC_CB06_HEAD"]
+if ref=="qualification/cb06-readonly-20261212":
+    scope_end="HEAD"
+elif ref in {"main","fix/cb06-main-convergence-20261217"}:
+    assert subprocess.run(["git","merge-base","--is-ancestor",INTEGRATED,"HEAD"],check=False).returncode==0
+    scope_end=INTEGRATED
+    if ref=="fix/cb06-main-convergence-20261217":
+        assert subprocess.run(["git","merge-base","--is-ancestor",CONVERGENCE_BASE,"HEAD"],check=False).returncode==0
+        assert set(subprocess.check_output(["git","diff","--name-only",CONVERGENCE_BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-mobile-http.yml","lab/cb06_mobile_http.py"}
+else:
+    raise AssertionError("Unexpected CB06 qualification ref")
+assert set(subprocess.check_output(["git","diff","--name-only",BASE,scope_end],text=True).splitlines())=={".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"}
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
