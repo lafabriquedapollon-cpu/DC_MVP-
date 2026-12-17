@@ -1,8 +1,8 @@
 name: DC feedback P0 tenant boundary regression
 on:
   push:
-    branches: [fix/dc-feedback-tenant-p0-20261217]
-    paths: ['.github/workflows/dc-feedback-tenant-p0.yml']
+    branches: [fix/dc-feedback-tenant-p0-20261217, main]
+    paths: ['.github/workflows/dc-feedback-tenant-p0.yml', 'backend/routers/ai_feedback.py']
 permissions:
   contents: read
 jobs:
@@ -16,13 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c7dfede1d8743914c5d57aa78c11ad783473c718
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify exact extended product commit
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = c7dfede1d8743914c5d57aa78c11ad783473c718
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code
           echo FEEDBACK_P0_PRODUCT_COMMIT_EXACT_PASS
       - uses: actions/setup-python@v5
@@ -50,7 +50,7 @@ jobs:
           trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
           sudo ip netns add "$ns"
           sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_EVIDENCE="$RUNNER_TEMP/dc-feedback-p0-evidence" bash -s <<'LAB'
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_PRODUCT_HEAD="$GITHUB_SHA" DC_SCOPE="${{ matrix.scope }}" DC_EVIDENCE="$RUNNER_TEMP/dc-feedback-p0-evidence" bash -s <<'LAB'
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"
@@ -80,7 +80,7 @@ jobs:
           from backend.main import app
           from backend.scripts import ci_v15_lot04_j4_http as j4
           out=Path(os.environ["DC_EVIDENCE"])/"feedback-p0.json"
-          report={"product_head":"c7dfede1d8743914c5d57aa78c11ad783473c718","base_head":"4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed","completed":False,"checks":{}}
+          report={"product_head":os.environ["DC_PRODUCT_HEAD"],"base_head":"4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed","completed":False,"checks":{}}
           def save(): out.write_text(json.dumps(report,indent=2))
           def check(k,a,e):
               report["checks"][k]={"observed":a,"expected":e};save()
@@ -170,7 +170,7 @@ jobs:
               for i,line in enumerate(Path(f).read_text(encoding="utf-8-sig").splitlines(),1):
                   for key,pattern in patterns.items():
                       if re.search(pattern,line): matches[key].append({"file":f,"line":i})
-          report={"product_head":"c7dfede1d8743914c5d57aa78c11ad783473c718","matches":matches,"limits":"Literal references only; indirect or dynamically generated consumers not proven."}
+          report={"product_head":os.environ["GITHUB_SHA"],"matches":matches,"limits":"Literal references only; indirect or dynamically generated consumers not proven."}
           Path(os.environ["RUNNER_TEMP"],"dc-feedback-p0-evidence","consumer-inventory.json").write_text(json.dumps(report,indent=2))
           print("FEEDBACK_CONSUMER_INVENTORY",json.dumps({k:len(v) for k,v in matches.items()}),flush=True)
           PY
