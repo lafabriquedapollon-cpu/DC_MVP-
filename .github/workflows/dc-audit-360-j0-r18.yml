@@ -1,0 +1,196 @@
+name: DC-AUDIT-360 J0 R18 missing route reachability
+on:
+  push:
+    branches: [audit/dc-audit-360-j0-20261216]
+    paths: ['.github/workflows/dc-audit-360-j0-r18.yml']
+permissions:
+  contents: read
+jobs:
+  delivery-sqlcipher:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [reachability]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed
+          persist-credentials: false
+      - name: Verify exact extended product commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed
+          git diff --exit-code
+          echo J4HTTP_EXTENDED_CANDIDATE_EXACT_PASS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64 fonts-dejavu-core
+      - name: Install pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
+          python -m pip check
+      - name: Verify missing paths and canonical feedback in isolated SQLCipher LAB
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/dc-r18-evidence"
+          lab=$(mktemp -d "$RUNNER_TEMP/dc-j4http.XXXXXXXX")
+          ns="dc-${{ matrix.scope }}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
+          sudo ip netns add "$ns"
+          sudo ip netns exec "$ns" ip link set lo up
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BUILT_REHEARSAL=true DC_SCOPE="${{ matrix.scope }}" DC_EVIDENCE="$RUNNER_TEMP/dc-r18-evidence" bash -s <<'LAB'
+          set -euo pipefail
+          umask 077
+          cd "$DC_CHECKOUT"
+          export HOME="$DC_LAB_ROOT/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
+          export PYTHONPATH="$DC_CHECKOUT"
+          export ENVIRONMENT=e2e_install_rehearsal SUPERADMIN_EMAIL=ci-platform-admin@example.com
+          export ALLOWED_ORIGINS=http://127.0.0.1:5173
+          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db" MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
+          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
+          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
+          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
+          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
+          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
+          test "$(ip -o link show | wc -l)" -eq 1
+          "$DC_PYTHON" -B -m backend.scripts.ci_v15_lot04_latin_fonts --lab-provision
+          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
+          "$DC_PYTHON" - <<'PY'
+          import json,os
+          from pathlib import Path
+          from backend import database, models
+          from backend.main import app
+          from backend.scripts import ci_v15_lot04_j4_http as j4
+          out=Path(os.environ["DC_EVIDENCE"])/"http.json"
+          report={"source_head":"4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed","completed":False,"checks":{}}
+          def save():out.write_text(json.dumps(report,indent=2))
+          def check(k,a,e):
+              report["checks"][k]=a;save();assert a==e,k
+          def observe(k,a):
+              report["checks"][k]=a;save()
+          ids=j4.seed()
+          own=j4.headers(ids["tok"],ids["raw"])
+          denied=j4.headers(ids["denied_tok"],ids["raw"])
+          with database.SessionLocal() as db:
+              actor=db.get(models.User,ids["denied"])
+              actor.permissions={"patients":False}
+              db.commit()
+              denied=j4.headers(j4.token(db,actor),ids["raw"])
+          missing=[("POST","/api/ai-feedback/feedback"),("GET","/api/medical-library/medicaments"),("GET","/api/medical-library/rules"),("GET","/api/medical-library/diagnostics")]
+          routes={(m,r.path) for r in app.routes for m in (getattr(r,"methods",None) or [])}
+          def snapshot():
+              with database.SessionLocal() as db:return db.query(models.AIFeedback).count()
+          payload={"patient_id":ids["patient"],"insight_type":"suggestion","insight_content":"SYNTHETIC AUDIT ONLY","action":"resolved"}
+          try:
+              before=snapshot()
+              with j4.server() as client:
+                  for method,path in missing:
+                      check(path+"_mounted",(method,path) in routes,False)
+                      response=client.request(method,path,headers=own,**({"json":payload} if method=="POST" else {}))
+                      observe(path+"_http",response.status_code)
+                  check("missing_calls_feedback_delta",snapshot()-before,0)
+                  canonical="/api/ai/feedback"
+                  check("canonical_mounted",("POST",canonical) in routes,True)
+                  check("canonical_anonymous",client.post(canonical,json=payload).status_code,401)
+                  check("canonical_denied",client.post(canonical,json=payload,headers=denied).status_code,403)
+                  check("canonical_invalid_action",client.post(canonical,json=dict(payload,action="invalid"),headers=own).status_code,422)
+                  check("denials_delta",snapshot()-before,0)
+                  response=client.post(canonical,json=payload,headers=own)
+                  check("canonical_own_http",response.status_code,200)
+                  check("canonical_own_delta",snapshot()-before,1)
+                  with database.SessionLocal() as db:
+                      row=db.get(models.AIFeedback,response.json()["id"])
+                      check("canonical_own_binding",row.patient_id==ids["patient"] and row.employer_id==db.get(models.User,ids["actor"]).get_employer_id(),True)
+                  response=client.post(canonical,json=dict(payload,patient_id=ids["foreign"]),headers=own)
+                  observe("canonical_foreign_http",response.status_code)
+                  observe("canonical_foreign_delta",snapshot()-before-1)
+                  with database.SessionLocal() as db:
+                      observe("canonical_foreign_cross_binding",db.query(models.AIFeedback).filter_by(patient_id=ids["foreign"],employer_id=db.get(models.User,ids["actor"]).get_employer_id()).count())
+                  response=client.get(canonical+"/stats",headers=own)
+                  check("canonical_stats_http",response.status_code,200)
+              with database.engine.connect() as c:
+                  check("sqlcipher",bool(c.exec_driver_sql("PRAGMA cipher_version").scalar_one()),True)
+                  check("integrity",c.exec_driver_sql("PRAGMA integrity_check").scalar_one(),"ok")
+                  check("foreign_keys",len(c.exec_driver_sql("PRAGMA foreign_key_check").fetchall()),0)
+              report["completed"]=True;save()
+              print("R18_HTTP_DIAGNOSTIC",json.dumps(report["checks"]),flush=True)
+          finally:save()
+          PY
+          git diff --exit-code
+          LAB
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Trace static imports and symbol references from actual frontend entry
+        run: |
+          set -euo pipefail
+          npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+          node <<'JS'
+          const ts=require('./frontend/node_modules/typescript');
+          const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
+          const root=process.cwd(),front=path.join(root,'frontend');
+          const tracked=cp.execFileSync('git',['ls-files','-z','frontend/src']).toString().split('\0').filter(f=>/\.[jt]sx?$/.test(f));
+          const files=new Set(tracked.map(f=>path.resolve(f)));
+          const cfg=ts.readConfigFile(path.join(front,'tsconfig.json'),ts.sys.readFile);
+          const options=ts.parseJsonConfigFileContent(cfg.config||{},ts.sys,front).options;
+          const opts={...options,allowJs:true,moduleResolution:ts.ModuleResolutionKind.Bundler,baseUrl:front};
+          const rel=f=>path.relative(root,f).replaceAll('\\','/');
+          const html=fs.readFileSync(path.join(front,'index.html'),'utf8');
+          const roots=[...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(m=>path.resolve(front,m[1].replace(/^\//,''))).filter(f=>files.has(f));
+          if(!roots.length)throw Error('ENTRY_NOT_RESOLVED');
+          const graph=new Map(),refs=[],unresolved=[],dynamic=[],parseErrors=[];
+          const terms=new Set(['VigilanceRadar','useClinicalStore','fetchMedicalLibrary']);
+          const literals=['/ai-feedback/feedback','/medical-library/medicaments','/medical-library/rules','/medical-library/diagnostics'];
+          for(const f of files){
+            const src=ts.createSourceFile(f,fs.readFileSync(f,'utf8'),ts.ScriptTarget.Latest,true);
+            if(src.parseDiagnostics.length)parseErrors.push(rel(f));
+            const edges=[];
+            const line=n=>src.getLineAndCharacterOfPosition(n.getStart(src)).line+1;
+            function edge(n,kind){
+              if(!n||!ts.isStringLiteralLike(n)){dynamic.push({file:rel(f),kind});return;}
+              const spec=n.text;
+              const resolved=ts.resolveModuleName(spec,f,opts,ts.sys).resolvedModule?.resolvedFileName;
+              if(resolved&&files.has(path.resolve(resolved)))edges.push({to:path.resolve(resolved),kind});
+              else if(spec.startsWith('.')||spec.startsWith('@/'))unresolved.push({file:rel(f),line:line(n),specifier:spec});
+            }
+            function walk(n){
+              if(ts.isImportDeclaration(n)&&!n.importClause?.isTypeOnly)edge(n.moduleSpecifier,'import');
+              if(ts.isExportDeclaration(n)&&n.moduleSpecifier&&!n.isTypeOnly)edge(n.moduleSpecifier,'export');
+              if(ts.isCallExpression(n)&&(n.expression.kind===ts.SyntaxKind.ImportKeyword||(ts.isIdentifier(n.expression)&&n.expression.text==='require')))edge(n.arguments[0],'dynamic-import');
+              if(ts.isIdentifier(n)&&terms.has(n.text))refs.push({file:rel(f),line:line(n),symbol:n.text});
+              if(ts.isStringLiteralLike(n)&&literals.includes(n.text))refs.push({file:rel(f),line:line(n),literal:n.text});
+              ts.forEachChild(n,walk);
+            }walk(src);graph.set(f,edges);
+          }
+          const seen=new Set(),parents=new Map(),queue=roots.slice();
+          while(queue.length){const f=queue.shift();if(seen.has(f))continue;seen.add(f);for(const e of graph.get(f)||[]){if(!parents.has(e.to))parents.set(e.to,{from:f,kind:e.kind});if(!seen.has(e.to))queue.push(e.to);}}
+          const targets=tracked.filter(f=>/\/(VigilanceRadar\.tsx|useClinicalStore\.ts)$/.test(f)).map(f=>{const a=path.resolve(f),chain=[];let cur=a;const v=new Set();while(parents.has(cur)&&!v.has(cur)){v.add(cur);const p=parents.get(cur);chain.unshift({from:rel(p.from),to:rel(cur),kind:p.kind});cur=p.from;}return {file:f,reachable_static_graph:seen.has(a),incoming:[...graph].flatMap(([from,edges])=>edges.filter(e=>e.to===a).map(e=>({from:rel(from),kind:e.kind}))),chain};});
+          const report={source_head:'4aa8b11395b8ea0f078dbffc09aaf43fd792f2ed',files:tracked.length,roots:roots.map(rel),reachable:seen.size,targets,refs:refs.map(r=>({...r,reachable:seen.has(path.resolve(r.file))})),unresolved_reachable:unresolved.filter(r=>seen.has(path.resolve(r.file))),dynamic_reachable:dynamic.filter(r=>seen.has(path.resolve(r.file))),parseErrors,limits:['static module reachability is not runtime rendering or a flag proof','nonliteral dynamic imports and glob loaders not fully resolved']};
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'dc-r18-evidence','reachability.json'),JSON.stringify(report,null,2));
+          console.log('R18_REACHABILITY',JSON.stringify({files:report.files,roots:report.roots,reachable:report.reachable,targets,refs:report.refs,unresolved_reachable:report.unresolved_reachable.length,dynamic_reachable:report.dynamic_reachable.length,parseErrors:parseErrors.length}));
+          if(targets.length!==2||parseErrors.length)process.exitCode=1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dc-audit-360-j0-r18-reachability
+          path: ${{ runner.temp }}/dc-r18-evidence/
+          if-no-files-found: warn
+          retention-days: 3
