@@ -71,7 +71,7 @@ jobs:
       contents: read
       statuses: write # QA link relay; no issues, repository writes, deployments or secrets permissions.
     runs-on: windows-2025
-    timeout-minutes: 80
+    timeout-minutes: ${{ github.ref_name == 'qualification/cpv2-02e-iphone-windows-20261214' && 150 || 80 }}
     steps:
       - uses: actions/checkout@v4
         with:

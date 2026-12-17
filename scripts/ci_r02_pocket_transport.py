@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE
+from ci_r02_pocket_gateway import running, exercise_gateway, MAX_RESPONSE, HUMAN_WINDOW_SECONDS
 
 SHA = "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
 HOST_PATTERN = re.compile(r"https://([a-z0-9-]{1,63}\.trycloudflare\.com)(?![a-z0-9.-])")
@@ -208,12 +208,12 @@ def external_transport(upstream, claim, require, binary, root, email=None, issue
                     print("POCKET_EDGE_ISOLATED_PREFLIGHT_PASS", flush=True)
                     return
                 state.issuer = lambda: native_qr(issue(), state.origin, require)
-                state.deadline = time.monotonic() + 1800
+                state.deadline = time.monotonic() + HUMAN_WINDOW_SECONDS
                 require(publisher is not None, "POCKET_LIVE_PUBLISHER_REQUIRED")
                 state.human = True
                 print("POCKET_EMAIL_EDGE_UNAUTHENTICATED_DENIAL_PASS", flush=True)
                 published = True # Also revoke both contexts if only one initial POST succeeded.
-                publisher.publish(state.origin, 1800)
+                publisher.publish(state.origin, HUMAN_WINDOW_SECONDS)
                 print("POCKET_IPHONE_PWA_URL=" + state.origin + "/_pocket/entry", flush=True)
                 print("POCKET_IPHONE_QR_PIN_URL=" + state.origin + "/_pocket/qr", flush=True)
                 while time.monotonic() < state.deadline and proc.poll() is None:

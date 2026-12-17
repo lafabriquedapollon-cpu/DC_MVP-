@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.parse
 
+HUMAN_WINDOW_SECONDS = 90 * 60  # Bounded synthetic iPhone QA only.
 MAX_BODY = 16384
 MAX_RESPONSE = 16 * 1024 * 1024
 COOKIE = "__Host-dc-pocket-lab"
@@ -210,7 +211,7 @@ class Gateway:
                             return self.reply(403)
                         state.admitted = True
                     return self.reply(204, cookie=COOKIE + "=" + state.session
-                                      + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + ("1800" if state.human else "300"))
+                                      + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + (str(HUMAN_WINDOW_SECONDS) if state.human else "300"))
                 cookies = self.headers.get_all("Cookie", [])
                 prefix = COOKIE + "="
                 parts = [x.strip() for x in cookies[0].split(";")] if len(cookies) == 1 else []
@@ -399,7 +400,7 @@ def exercise_gateway(state, request, claim, require, check_host=True):
                 "GATEWAY_HOST_DENIAL")
     code, header, _ = request("POST", "/_pocket/admit", admission)
     require(code == 204 and header.startswith(COOKIE + "=") and all(
-        x in header for x in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/")), "GATEWAY_ADMISSION")
+        x in header for x in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=300")), "GATEWAY_ADMISSION")
     cookie = header.split(";", 1)[0]
     require(request("POST", "/_pocket/admit", admission)[0] == 403, "GATEWAY_ADMISSION_REPLAY")
     for target in ("/api/auth/login", "/api/mobile/bridge-pairing", "/api/patients/",
