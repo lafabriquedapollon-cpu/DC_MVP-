@@ -19,7 +19,7 @@ import { PocketTodayOverview } from './components/PocketTodayOverview';
 import { PocketAgendaDay } from './views/PocketAgendaDay';
 import './components/mobileQuickActionHub.css';
 import { WaitingRoomView } from './views/WaitingRoomView';
-import { MobilePatientsGate } from './views/MobilePatientsGate';
+import { MobilePatientsView } from './views/MobilePatientsView';
 import { SecuriteView } from './views/SecuriteView';
 import { FrontdeskView } from './views/FrontdeskView';
 import { NotificationsView } from './views/NotificationsView';
@@ -165,8 +165,9 @@ export const MobileDashboard = () => {
               />
             )}
             {state.activeTab === 'patients' && (
-              <MobilePatientsGate
-                isOnline={state.isOnline}
+              // The surrounding tab guard requires current authenticated cabinet rights.
+              // The browser's network hint cannot establish whether the LAN API is reachable.
+              <MobilePatientsView
                 initialSelectedId={initialPatientId}
                 onClose={() => {
                   setInitialPatientId(null);
