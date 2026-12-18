@@ -52,12 +52,9 @@ export function usePocketReadCapabilities(refreshKey?: string) {
     alive.current = true;
     void refresh();
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
-    const onOffline = () => {
-      generation.current += 1;
-      activeRequest.current?.abort();
-      setAccess(DENY_POCKET_READ);
-      setStatus('unavailable');
-    };
+    // The browser hint is advisory. Refresh still immediately denies access,
+    // aborts the previous request and requires a fresh encrypted staff grant.
+    const onOffline = () => { void refresh(); };
     window.addEventListener('focus', refresh);
     window.addEventListener('online', refresh);
     window.addEventListener('offline', onOffline);
