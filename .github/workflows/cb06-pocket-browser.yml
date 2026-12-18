@@ -1,7 +1,7 @@
 name: CB06 J3 paired Pocket browser BEFORE AFTER
 on:
   push:
-    branches: [qualification/cb06-readonly-20261212, main]
+    branches: [qualification/cb06-readonly-20261212, main, qa/cb06-pocket-main-20261218]
     paths:
       - 'frontend/src/features/mobile/Dashboard/views/BotView.tsx'
       - 'frontend/src/features/mobile/Dashboard/MobileDashboard.tsx'
@@ -58,9 +58,8 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" node "$RUNNER_TEMP/cb06-tools/node_modules/playwright-core/cli.js" install --with-deps ${{ matrix.engine }}
       - name: Check exact base and syntax
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD
-          diff -u <(printf '%s\n' .github/workflows/cb06-mobile-http.yml .github/workflows/cb06-pocket-browser.yml .github/workflows/cb06-read-policy.yml backend/routers/__init__.py backend/routers/mobile_bot_cb06.py backend/services/bot/pocket_read_preview_cb06.py frontend/scripts/cb06-pocket-browser.mjs frontend/src/features/mobile/Dashboard/MobileDashboard.tsx frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx frontend/src/features/mobile/Dashboard/views/BotView.tsx lab/cb06_mobile_http.py lab/cb06_network.sh lab/cb06_pocket_browser.py lab/test_cb06_read_policy.py) <(git diff --name-only 89249d04f65257c5b9ff14698c3cf2fc0840aade HEAD)
+          set -euo pipefail
+          DC_CB06_EXPECTED_REF="$GITHUB_REF_NAME" DC_CB06_EXPECTED_SHA="$GITHUB_SHA" python -m lab.cb06_pocket_browser --check-scope
           python -m py_compile lab/cb06_pocket_browser.py
       - name: Native dependencies
         run: |
@@ -82,7 +81,7 @@ jobs:
           sudo ip netns add "$ns"
           bash lab/cb06_network.sh "$ns"
           lab_rc=0
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" GIO_USE_NETWORK_MONITOR=netlink bash -s <<'LAB' || lab_rc=$?
+          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH:/usr/lib/postgresql/16/bin" GITHUB_ACTIONS=true DC_CB06_EXPECTED_REF="$GITHUB_REF_NAME" DC_CB06_EXPECTED_SHA="$GITHUB_SHA" RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_DB_KIND="$DC_DB_KIND" DC_CHECKOUT="$GITHUB_WORKSPACE" DC_PYTHON="$(command -v python)" DC_BROWSER_TOOLS="$RUNNER_TEMP/cb06-tools" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/cb06-browsers" DC_BROWSER_ENGINE="${{ matrix.engine }}" GIO_USE_NETWORK_MONITOR=netlink bash -s <<'LAB' || lab_rc=$?
           set -euo pipefail
           umask 077
           cd "$DC_CHECKOUT"

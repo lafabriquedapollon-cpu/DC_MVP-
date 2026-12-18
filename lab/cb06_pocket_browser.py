@@ -1,11 +1,43 @@
 """CB06 real paired mobile HTTP dual DB lab; transport/bootstrap adapted from CB03 audit."""
-import os, json, secrets, socket, subprocess, threading, hashlib
+import os, json, secrets, socket, subprocess, threading, hashlib, sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 BASE="89249d04f65257c5b9ff14698c3cf2fc0840aade"
+INTEGRATED="9d13f5ec7afc31af2f6a56ba2e178ff5c42fd6e7"
+POSTMERGE_BASE="027c11d893029e18867eb1210d211e6fb4849a37"
+HISTORIC_SCOPE={".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"}
+QA_SCOPE={".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","lab/cb06_pocket_browser.py"}
+
+def verify_git_scope():
+    def git(*args):
+        return subprocess.check_output(["git",*args],text=True).strip()
+    def paths(base,head):
+        return set(git("diff","--name-only",base,head).splitlines())
+    ref=os.environ["DC_CB06_EXPECTED_REF"]
+    sha=os.environ["DC_CB06_EXPECTED_SHA"]
+    assert git("rev-parse","HEAD")==sha,"CB06_WRONG_HEAD"
+    assert not git("status","--porcelain","--untracked-files=no"),"CB06_DIRTY_TRACKED_FILES"
+    subprocess.run(["git","merge-base","--is-ancestor",BASE,sha],check=True)
+    if ref=="qualification/cb06-readonly-20261212":
+        scope_end=sha
+    elif ref in {"main","qa/cb06-pocket-main-20261218"}:
+        subprocess.run(["git","merge-base","--is-ancestor",INTEGRATED,sha],check=True)
+        scope_end=INTEGRATED
+        if ref=="qa/cb06-pocket-main-20261218":
+            subprocess.run(["git","merge-base","--is-ancestor",POSTMERGE_BASE,sha],check=True)
+            assert paths(POSTMERGE_BASE,sha)==QA_SCOPE,"CB06_WRONG_QA_DELTA"
+    else:
+        raise AssertionError("CB06_UNEXPECTED_REF")
+    assert paths(BASE,scope_end)==HISTORIC_SCOPE,"CB06_WRONG_HISTORIC_DELTA"
+    print(f"CB06_SCOPE_AND_EXACT_HEAD_PASS {ref} {sha}",flush=True)
+
+if __name__=="__main__" and sys.argv[1:]==["--check-scope"]:
+    verify_git_scope()
+    sys.exit(0)
+
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("ENVIRONMENT")=="rehearsal"
 assert os.getenv("DIGITALCROWN_ISOLATED_RUNTIME")=="1" and os.getuid()!=0
 assert {n for _,n in socket.if_nameindex()}=={"lo","dc-lab0","dc-lab1"}
@@ -21,8 +53,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
     rc=probe.connect_ex(("198.51.100.1",443))
     assert rc in (errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EACCES,errno.EPERM),rc
 print("CB06_EGRESS_REJECTED_NATIVE_ROUTE",flush=True)
-assert subprocess.run(["git","merge-base","--is-ancestor",BASE,"HEAD"],check=False).returncode==0
-assert set(subprocess.check_output(["git","diff","--name-only",BASE,"HEAD"],text=True).splitlines())=={".github/workflows/cb06-mobile-http.yml",".github/workflows/cb06-pocket-browser.yml",".github/workflows/cb06-read-policy.yml","backend/routers/__init__.py","backend/routers/mobile_bot_cb06.py","backend/services/bot/pocket_read_preview_cb06.py","frontend/scripts/cb06-pocket-browser.mjs","frontend/src/features/mobile/Dashboard/MobileDashboard.tsx","frontend/src/features/mobile/Dashboard/components/MobileBottomNav.tsx","frontend/src/features/mobile/Dashboard/views/BotView.tsx","lab/cb06_mobile_http.py","lab/cb06_network.sh","lab/cb06_pocket_browser.py","lab/test_cb06_read_policy.py"}
+verify_git_scope()
 root=Path(os.environ["DC_LAB_ROOT"]).resolve(strict=True)
 assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
 kind=os.environ["DC_DB_KIND"]
