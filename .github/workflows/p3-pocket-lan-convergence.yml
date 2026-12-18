@@ -1,7 +1,7 @@
 name: P3 Pocket LAN convergence
 on:
   push:
-    branches: [fix/p3-pocket-lan-20261217, main, qa/p3-pocket-postmerge-20261218, qa/p3-pocket-nav-actionability-20261218]
+    branches: [fix/p3-pocket-lan-20261217, main, qa/p3-pocket-postmerge-20261218, qa/p3-pocket-nav-actionability-20261218, qa/p3-pocket-banner-20261219]
     paths:
       - '.github/workflows/p3-pocket-lan-convergence.yml'
       - 'frontend/src/features/mobile/Dashboard/**'
@@ -111,6 +111,9 @@ jobs:
               if [ "$DC_EXPECTED_REF" = 'qa/p3-pocket-nav-actionability-20261218' ]; then
                 git merge-base --is-ancestor befabe1285570c30ff8b18baab583c1806f7f431 HEAD
                 diff -u <(printf '%s\n' .github/workflows/p3-pocket-lan-convergence.yml) <(git diff --name-only befabe1285570c30ff8b18baab583c1806f7f431 HEAD)
+              elif [ "$DC_EXPECTED_REF" = 'qa/p3-pocket-banner-20261219' ]; then
+                test "$(git rev-parse HEAD^)" = '9096c95decd8cd88c8547362c163a01a065aed4d'
+                diff -u <(printf '%s\n' .github/workflows/p3-pocket-lan-convergence.yml frontend/src/components/mobile/OfflineQueueViewer.tsx) <(git diff --name-only HEAD^ HEAD)
               else
                 test "$DC_EXPECTED_REF" = 'main'
               fi
@@ -354,7 +357,13 @@ jobs:
                 await x.p.locator('[data-mobile-patient-search] button').filter({hasText:'CI-SYNTHETIC'}).first().waitFor({timeout:15000});
                 assert.equal(await x.p.evaluate(()=>navigator.onLine),false,'LAN_HINT_CHANGED');
               }
-              await assertSearch();c.lanSearch200=true;save();
+              const queueNotice=x.p.locator('[data-offline-queue-viewer]');
+              const assertAdvisory=async()=>{
+                await queueNotice.getByRole('heading',{name:'Réseau signalé hors ligne',exact:true}).waitFor({timeout:10000});
+                await queueNotice.getByText('Le serveur local peut rester accessible.',{exact:true}).waitFor({timeout:10000});
+                assert.equal(await queueNotice.getByRole('heading',{name:'Mode Hors-ligne',exact:true}).count(),0,'POCKET_OFFLINE_HINT_MUST_NOT_ASSERT_LAN_DOWN');
+              };
+              await assertSearch();await assertAdvisory();c.lanSearch200=true;c.lanOfflineAdvisory=true;save();
               await x.p.screenshot({path:path.join(out,'lan-search-synthetic.png'),animations:'disabled',timeout:10000});
               // The loopback-only namespace already reports offline; dispatch the transition
               // explicitly to exercise the product event handler while the real backend responds.
@@ -372,12 +381,12 @@ jobs:
                 await x.p.evaluate(()=>window.dispatchEvent(new Event('offline')));
                 await x.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='unavailable',{},{timeout:25000});
                 assert.equal(await x.p.locator('[data-mobile-patient-search]').count(),0,'FAILED_GRANT_LEFT_PATIENT_UI');
-                c.backendTimeoutFailClosed=true;save();
+                await assertAdvisory();c.backendTimeoutFailClosed=true;c.backendTimeoutAdvisory=true;save();
                 await x.p.screenshot({path:path.join(out,'lan-backend-timeout.png'),animations:'disabled',timeout:10000});
               }finally{process.kill(backendPid,'SIGCONT');}
               await x.p.getByRole('button',{name:'Réessayer',exact:true}).click({timeout:15000});
               await x.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
-              await assertSearch();c.recoveredSearch200=true;save();
+              await assertSearch();await assertAdvisory();c.recoveredSearch200=true;c.backendRecoveryAdvisory=true;save();
               const unauthorized=await x.ctx.request.get(API+searchPath+'?q=CI-SYNTHETIC',{headers:{Authorization:'Bearer invalid-synthetic-token'},timeout:10000});
               assert([401,403].includes(unauthorized.status()),'INVALID_TOKEN_NOT_REFUSED');
               c.invalidTokenHttp=unauthorized.status();save();
