@@ -1,7 +1,7 @@
 name: P3 Pocket LAN convergence
 on:
   push:
-    branches: [fix/p3-pocket-lan-20261217, main]
+    branches: [fix/p3-pocket-lan-20261217, main, qa/p3-pocket-postmerge-20261218]
     paths:
       - '.github/workflows/p3-pocket-lan-convergence.yml'
       - 'frontend/src/features/mobile/Dashboard/**'
@@ -104,7 +104,12 @@ jobs:
             test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/MobileDashboard.tsx)" = 'f7e911c22f257e88308429dff48316ab54ab820f'
             test "$(git rev-parse HEAD:frontend/src/features/mobile/Dashboard/hooks/usePocketReadCapabilities.ts)" = '94d8ad1d754ae7813933806e284a040dd5f84e01'
           else
-            test "$DC_EXPECTED_REF" = 'main'
+            if [ "$DC_EXPECTED_REF" = 'qa/p3-pocket-postmerge-20261218' ]; then
+              git merge-base --is-ancestor 027c11d893029e18867eb1210d211e6fb4849a37 HEAD
+              diff -u <(printf '%s\n' .github/workflows/p3-pocket-lan-convergence.yml) <(git diff --name-only 027c11d893029e18867eb1210d211e6fb4849a37 HEAD)
+            else
+              test "$DC_EXPECTED_REF" = 'main'
+            fi
           fi
           printf 'P3_EXACT_HEAD_PASS %s %s\n' "$DC_EXPECTED_REF" "$DC_EXPECTED_HEAD"
           export PYTHONPATH="$DC_CHECKOUT"
@@ -396,15 +401,20 @@ jobs:
                 const claim=staff.p.waitForResponse(r=>new URL(r.url()).pathname==='/api/mobile/claim-token'&&r.request().method()==='POST',{timeout:30000});
                 const initialGrant=staff.p.waitForResponse(r=>new URL(r.url()).pathname===capabilityPath&&r.status()===200,{timeout:40000});
                 await sb.tap();
-                assert.equal((await claim).status(),200,'RBAC_PAIR_CLAIM');
+                sc.staffPairHttp=(await claim).status();save();
+                assert.equal(sc.staffPairHttp,200,'RBAC_PAIR_CLAIM');
                 const auth=(await (await initialGrant).request().allHeaders()).authorization;
-                assert(typeof auth==='string'&&auth.startsWith('Bearer '),'RBAC_REAL_AUTH_MISSING');
+                sc.staffInitialAuth=typeof auth==='string'&&auth.startsWith('Bearer ');save();
+                assert(sc.staffInitialAuth,'RBAC_REAL_AUTH_MISSING');
                 const status=()=>staff.p.waitForFunction(()=>document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',{},{timeout:30000});
-                await status();
+                await status();sc.staffReadiness=true;save();
                 const nav=staff.p.locator('[data-mobile-nav-item="patients"]');
                 const readSearch=()=>staff.ctx.request.get(API+searchPath+'?q=CI-SYNTHETIC',{headers:{Authorization:auth},timeout:10000});
-                assert.equal((await readSearch()).status(),200,'RBAC_INITIAL_SEARCH');
-                assert(await nav.isEnabled(),'RBAC_INITIAL_NAV');
+                sc.staffInitialSearchHttp=(await readSearch()).status();save();
+                assert.equal(sc.staffInitialSearchHttp,200,'RBAC_INITIAL_SEARCH');
+                await staff.p.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===false,{},{timeout:20000});
+                sc.staffInitialNavEnabled=await nav.isEnabled();save();
+                assert(sc.staffInitialNavEnabled,'RBAC_INITIAL_NAV');
                 await nav.click();
                 const field=staff.p.getByPlaceholder('Nom, téléphone ou n° dossier');
                 await field.fill('CI-SYNTHETIC',{timeout:20000});
@@ -452,7 +462,7 @@ jobs:
             browser=await chromium.launch({executablePath:process.env.DC_CHROME,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
             try{await paired();result.completed=true;}finally{await browser.close();save();}
             console.log('P3_LAN_RESULTS',JSON.stringify({ux:result.ux,publicTheme:result.publicTheme,zoom:result.zoom,roles:result.roles.map(r=>({role:r.role,checks:r.checks}))}));
-          })().catch(e=>{result.failure=e.code||e.name;console.error('P3_LAN_FAILED',e.name);save();process.exitCode=1;});
+          })().catch(e=>{result.failure=e.code||e.name;const rb=result.roles.find(r=>r.role==='pocket-rbac-revocation');const code=String(e.message||'').split('\n')[0].trim();if(/^(RBAC|DEVICE|REVOKED|OWNER)_[A-Z0-9_]+$/.test(code))result.failureCheckpoint=code;console.error('P3_LAN_FAILED',e.name,result.failureCheckpoint||'',JSON.stringify(rb?.checks||{}));save();process.exitCode=1;});
           JS
           set +e
           timeout --kill-after=10s 1200s xvfb-run -a -s "-screen 0 1440x1000x24" node "$DC_LAB_ROOT/discover-ui.cjs"
