@@ -1,7 +1,7 @@
 name: P3 Pocket LAN convergence
 on:
   push:
-    branches: [fix/p3-pocket-lan-20261217, main, qa/p3-pocket-postmerge-20261218]
+    branches: [fix/p3-pocket-lan-20261217, main, qa/p3-pocket-postmerge-20261218, qa/p3-pocket-nav-actionability-20261218]
     paths:
       - '.github/workflows/p3-pocket-lan-convergence.yml'
       - 'frontend/src/features/mobile/Dashboard/**'
@@ -108,7 +108,12 @@ jobs:
               git merge-base --is-ancestor 027c11d893029e18867eb1210d211e6fb4849a37 HEAD
               diff -u <(printf '%s\n' .github/workflows/p3-pocket-lan-convergence.yml) <(git diff --name-only 027c11d893029e18867eb1210d211e6fb4849a37 HEAD)
             else
-              test "$DC_EXPECTED_REF" = 'main'
+              if [ "$DC_EXPECTED_REF" = 'qa/p3-pocket-nav-actionability-20261218' ]; then
+                git merge-base --is-ancestor befabe1285570c30ff8b18baab583c1806f7f431 HEAD
+                diff -u <(printf '%s\n' .github/workflows/p3-pocket-lan-convergence.yml) <(git diff --name-only befabe1285570c30ff8b18baab583c1806f7f431 HEAD)
+              else
+                test "$DC_EXPECTED_REF" = 'main'
+              fi
             fi
           fi
           printf 'P3_EXACT_HEAD_PASS %s %s\n' "$DC_EXPECTED_REF" "$DC_EXPECTED_HEAD"
@@ -412,11 +417,12 @@ jobs:
                 const readSearch=()=>staff.ctx.request.get(API+searchPath+'?q=CI-SYNTHETIC',{headers:{Authorization:auth},timeout:10000});
                 sc.staffInitialSearchHttp=(await readSearch()).status();save();
                 assert.equal(sc.staffInitialSearchHttp,200,'RBAC_INITIAL_SEARCH');
-                await staff.p.waitForFunction(()=>document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===false,{},{timeout:20000});
-                sc.staffInitialNavEnabled=await nav.isEnabled();save();
-                assert(sc.staffInitialNavEnabled,'RBAC_INITIAL_NAV');
-                await nav.click();
+                // Normal action waits for an enabled, stable target, including across grant refreshes.
+                try{await nav.click({timeout:20000});}catch{throw new Error('RBAC_INITIAL_NAV_ACTION');}
+                sc.staffInitialNavClicked=true;save();
                 const field=staff.p.getByPlaceholder('Nom, téléphone ou n° dossier');
+                try{await field.waitFor({state:'visible',timeout:20000});}catch{throw new Error('RBAC_INITIAL_PATIENT_SEARCH_NOT_VISIBLE');}
+                sc.staffInitialPatientSearchVisible=true;save();
                 await field.fill('CI-SYNTHETIC',{timeout:20000});
                 await staff.p.locator('[data-mobile-patient-search] button').filter({hasText:'CI-SYNTHETIC'}).first().waitFor({timeout:20000});
                 sc.staffAuthorized=true;save();
