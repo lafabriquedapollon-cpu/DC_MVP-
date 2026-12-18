@@ -97,7 +97,7 @@ jobs:
           echo LAB_LOOPBACK_ONLY
           test "$(git rev-parse HEAD)" = "$DC_EXPECTED_HEAD"
           test "$DC_EXPECTED_REF" = 'qa/p3-pocket-rbac-diagnostic-027c11d'
-          test "$(git rev-parse HEAD^)" = '027c11d893029e18867eb1210d211e6fb4849a37'
+          test "$(git rev-parse HEAD^)" = '5678fab909858c4779683cf587aeb3056354ea4c'
           test "$(git diff --name-only '027c11d893029e18867eb1210d211e6fb4849a37' HEAD)" = '.github/workflows/qa-p3-pocket-rbac-diagnostic.yml'
           printf 'P3_EXACT_HEAD_PASS %s %s\n' "$DC_EXPECTED_REF" "$DC_EXPECTED_HEAD"
           export PYTHONPATH="$DC_CHECKOUT"
@@ -405,6 +405,26 @@ jobs:
                 const readSearch=()=>staff.ctx.request.get(API+searchPath+'?q=CI-SYNTHETIC',{headers:{Authorization:auth},timeout:10000});
                 sc.staffInitialSearchHttp=(await readSearch()).status();save();
                 assert.equal(sc.staffInitialSearchHttp,200,'RBAC_INITIAL_SEARCH');
+                const navSnapshot=()=>staff.p.evaluate(()=>({
+                  ready:document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready',
+                  loading:document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='loading',
+                  enabled:document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===false,
+                }));
+                sc.staffInitialNav=await navSnapshot();save();
+                // Synchronize only on the visible UI; the positive and denial contracts stay fail-closed.
+                sc.staffStage='initial-nav';save();
+                const navStart=Date.now();
+                try{
+                  await staff.p.waitForFunction(()=>{
+                    const ready=document.querySelector('[data-pocket-read-status]')?.getAttribute('data-pocket-read-status')==='ready';
+                    return ready&&document.querySelector('[data-mobile-nav-item="patients"]')?.disabled===false;
+                  },{},{timeout:10000});
+                }catch{
+                  sc.staffNavAtDeadline=await navSnapshot();save();
+                  assert.fail('RBAC_INITIAL_NAV');
+                }
+                sc.staffNavReadyMs=Date.now()-navStart;
+                sc.staffNavAfterWait=await navSnapshot();save();
                 assert(await nav.isEnabled(),'RBAC_INITIAL_NAV');
                 await nav.click();
                 const field=staff.p.getByPlaceholder('Nom, téléphone ou n° dossier');
