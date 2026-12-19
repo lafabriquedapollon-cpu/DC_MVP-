@@ -49,7 +49,7 @@ export const OfflineQueueBriefingSlot: React.FC = () => {
   return <div ref={placement?.setBriefingTarget} data-offline-queue-briefing-slot className="min-w-0 shrink-0 max-h-[22dvh] overflow-y-auto empty:hidden" />;
 };
 
-const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean; clinical?: boolean; briefing?: boolean }> = ({ compactable = false, inline = false, clinical = false, briefing = false }) => {
+const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: boolean; clinical?: boolean; briefing?: boolean; pocket?: boolean }> = ({ compactable = false, inline = false, clinical = false, briefing = false, pocket = false }) => {
   const { queue, isOffline } = useOfflineQueue();
   const [collapsed, setCollapsed] = useState(inline);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -89,7 +89,7 @@ const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: bool
                 <RefreshCw className="w-5 h-5 text-blue-400 animate-spin" />
               )}
               <h3 className="font-semibold text-sm">
-                {isOffline ? 'Mode Hors-ligne' : 'Synchronisation...'}
+                {isOffline ? (pocket ? 'Réseau signalé hors ligne' : 'Mode Hors-ligne') : 'Synchronisation...'}
               </h3>
             </div>
             <span className="bg-slate-800 px-2 py-1 rounded-full text-xs font-bold">
@@ -97,6 +97,10 @@ const OfflineQueueViewerContent: React.FC<{ compactable?: boolean; inline?: bool
             </span>
             {compactable && <button type="button" aria-label="Réduire le bandeau hors-ligne" aria-expanded={true} ref={toggleRef} onClick={() => toggle(true)} className="min-h-11 shrink-0 rounded-lg border border-slate-600 px-2 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-blue-400">Réduire</button>}
           </div>
+
+          {pocket && isOffline && (
+            <p className="mb-2 text-xs text-slate-400">Le serveur local peut rester accessible.</p>
+          )}
 
           {queue.length > 0 ? (
             <div className="space-y-2 max-h-32 overflow-y-auto pr-1 custom-scrollbar">
@@ -194,5 +198,5 @@ export const OfflineQueueViewer: React.FC = () => {
   // No change to queue storage, sync, visibility conditions or protected routes.
   if (reviewTarget) return createPortal(<OfflineQueueViewerContent key="document-review" compactable inline />, reviewTarget);
   if (documentTarget) return createPortal(<OfflineQueueViewerContent key="document-inline" compactable inline />, documentTarget);
-  return <OfflineQueueViewerContent key={documentLab ? 'document-lab' : 'standard'} compactable={documentLab} />;
+  return <OfflineQueueViewerContent key={documentLab ? 'document-lab' : 'standard'} compactable={documentLab} pocket={pathname === '/mobile/dashboard'} />;
 };
