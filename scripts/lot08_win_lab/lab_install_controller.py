@@ -36,7 +36,7 @@ def main():
     need(run_git(repo,"status","--porcelain","--untracked-files=all")=="","LAB_DIRTY_CHECKOUT")
     need(run_git(repo,"merge-base",SOURCE_HEAD,head)==SOURCE_HEAD,"LAB_SOURCE_ANCESTRY_REFUSED")
     permitted={"scripts/lot08_win_lab/"+s for s in ("lab_scope.py","lab_entry.py","lab_cases.py",
-                       "lab_install_controller.py","lab_build.py","test_lab_scope.py")}
+                       "lab_install_controller.py","lab_build.py","lab_native_archive.py","test_lab_scope.py")}
     permitted.update({".github/workflows/lot08-windows-installed-qa.yml", ".github/workflows/lot08-windows-native-qa.yml"})
     changed=set(run_git(repo,"diff","--name-only",SOURCE_HEAD,head).splitlines())
     need(changed<=permitted,"LAB_UNAPPROVED_PRODUCT_DIFF")

@@ -34,7 +34,7 @@ jobs:
                   '.github/workflows/lot08-windows-installed-qa.yml',
                   'scripts/lot08_win_lab/lab_scope.py','scripts/lot08_win_lab/lab_cases.py',
                   'scripts/lot08_win_lab/lab_entry.py','scripts/lot08_win_lab/lab_build.py',
-                  'scripts/lot08_win_lab/lab_install_controller.py')
+                  'scripts/lot08_win_lab/lab_install_controller.py','scripts/lot08_win_lab/lab_native_archive.py')
           $changed = @(git diff --name-only $baseline HEAD)
           if ($LASTEXITCODE -ne 0 -or $changed.Count -lt 1 -or @($changed | Where-Object { $_ -cnotin $qa }).Count -ne 0) { throw 'NON_QA_DELTA' }
           foreach ($file in $changed) {
@@ -77,26 +77,14 @@ jobs:
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value 'DC_INNO_VERSION=6.7.1' -Encoding utf8
           Write-Host 'R02_INNO_COMPILER_VERSION_PASS 6.7.1'
-      - name: Provision native MinGW64 libraries on disposable GitHub runner
+      - name: Verify existing MSYS2 signature tooling
         shell: pwsh
-        timeout-minutes: 15
         run: |
           $ErrorActionPreference = 'Stop'
           $bash = 'C:\msys64\usr\bin\bash.exe'
           if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw 'MSYS2_RUNNER_MISSING' }
-          $env:MSYSTEM = 'MINGW64'
-          $env:CHERE_INVOKING = '1'
-          # Do not disable package signatures or use Git's MSYS runtime DLLs.
-          & $bash -lc 'set -e; pacman-conf SigLevel; pacman -Syu --noconfirm'
-          if ($LASTEXITCODE -ne 0) { throw 'MSYS2_UPDATE_FAILED' }
-          & $bash -lc 'set -e; pacman -Syu --noconfirm; pacman -S --needed --noconfirm mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Q mingw-w64-x86_64-file mingw-w64-x86_64-pango; pacman -Qo /mingw64/bin/libmagic-1.dll /mingw64/bin/libpango-1.0-0.dll /mingw64/bin/libgobject-2.0-0.dll /mingw64/bin/libpangoft2-1.0-0.dll /mingw64/share/misc/magic.mgc'
-          if ($LASTEXITCODE -ne 0) { throw 'MINGW_NATIVE_PROVISION_FAILED' }
-          foreach ($dll in @('libmagic-1.dll','libpango-1.0-0.dll','libgobject-2.0-0.dll','libpangoft2-1.0-0.dll')) {
-            $file = Join-Path 'C:\msys64\mingw64\bin' $dll
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "NATIVE_DLL_MISSING $dll" }
-            Write-Host ('R02_NATIVE_DLL_SHA256 ' + $dll + '=' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())
-          }
-          Write-Host 'R02_MINGW_NATIVE_PROVISION_PASS'
+          & $bash --noprofile --norc -c 'set -e; test -d /etc/pacman.d/gnupg; gpg --version; tar --version'
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2_TRUST_TOOLS_REQUIRED' }
       - name: Install pinned Windows dependencies, assemble and test the backend PE
         shell: pwsh
         run: |
@@ -177,18 +165,17 @@ jobs:
             $env:USERPROFILE = $lab
             $env:APPDATA = $lab
             $env:LOCALAPPDATA = $lab
-            $env:DC_NATIVE_MINGW_BIN = 'C:\msys64\mingw64\bin'
             $env:HF_HUB_OFFLINE = '1'
             $env:TRANSFORMERS_OFFLINE = '1'
             $env:PYTHONDONTWRITEBYTECODE = '1'
             # Capitalize the previous independent qualification; fail on version drift.
             & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_desktop_proven_versions.py')
             if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
-            & $py -I (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci_r02_stage_native_bundle.py')
-            if ($LASTEXITCODE -ne 0) { throw 'LOT08_NATIVE_LOCK_NOT_ATTESTED' }
             $qaDir = Join-Path $env:GITHUB_WORKSPACE 'scripts\lot08_win_lab'
             # -I excludes the script directory; explicitly add only this reviewed QA directory.
             $launch = 'import runpy,sys; sys.path.insert(0,sys.argv[1]); file=sys.argv[2]; sys.argv=[file]; runpy.run_path(file,run_name="__main__")'
+            & $py -I -B -c $launch $qaDir (Join-Path $qaDir 'lab_native_archive.py')
+            if ($LASTEXITCODE -ne 0) { throw 'LOT08_NATIVE_LOCK_NOT_ATTESTED' }
             & $py -I -B -c $launch $qaDir (Join-Path $qaDir 'lab_build.py')
             if ($LASTEXITCODE -ne 0) { throw 'LOT08_PE_ASSEMBLY_FAILED' }
             & $py -I -B -c $launch $qaDir (Join-Path $qaDir 'lab_install_controller.py')
