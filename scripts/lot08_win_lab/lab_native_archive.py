@@ -57,11 +57,11 @@ def download(name,target,limit):
                 f.write(chunk)
         need(count>0,"LOT08_NATIVE_ARCHIVE_EMPTY")
 
-def stage():
+def scope():
     need(sys.platform=="win32" and os.getenv("GITHUB_ACTIONS")=="true"
          and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
          and os.getenv("GITHUB_REPOSITORY")==REPO and os.getenv("GITHUB_REF")==REF
-         and not sys.argv[1:], "LOT08_NATIVE_ARCHIVE_SCOPE_REFUSED")
+         and sys.argv[1:] in ([],["--preflight"]), "LOT08_NATIVE_ARCHIVE_SCOPE_REFUSED")
     repo=Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
     def git(*args):
         return subprocess.check_output(["git","-C",str(repo),*args],timeout=20)
@@ -72,11 +72,58 @@ def stage():
     need((repo/"scripts/r02-native-bundle-lock.json").read_bytes()==frozen_lock,"LOT08_NATIVE_LOCK_OVERLAY_REFUSED")
     lock,groups=package_groups(frozen_lock)
     runner=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if sys.argv[1:]==["--preflight"]:
+        return repo,runner,lock,groups
     lab=Path(sys.prefix).resolve(strict=True)
     need(lab.parent==runner and lab.name.startswith("dc-full-deps-lot08-") and ordinary(lab),
          "LOT08_NATIVE_LAB_REFUSED")
-    bash=Path(r"C:\msys64\usr\bin\bash.exe")
-    need(ordinary(bash,file=True),"LOT08_NATIVE_MSYS2_REQUIRED")
+    return repo,lab,lock,groups
+
+BASH=Path(r"C:\msys64\usr\bin\bash.exe")
+def shell(command,*args,check=True):
+    need(ordinary(BASH,file=True),"LOT08_NATIVE_MSYS2_REQUIRED")
+    return subprocess.run([str(BASH),"--noprofile","--norc","-c",command,"lot08",*(str(a) for a in args)],
+                          capture_output=True,stdin=subprocess.DEVNULL,check=check,timeout=100)
+
+def locked_signature(home, package, sig):
+    result=shell('gpg --batch --no-auto-key-retrieve --homedir "$(cygpath -u "$1")" --status-fd 1 --verify "$(cygpath -u "$2")" "$(cygpath -u "$3")"',
+                 home,sig,package,check=False)
+    status=result.stdout.decode("utf-8","replace")
+    codes=re.findall(r"(?m)^\[GNUPG:\] ([A-Z_]+)",status)
+    # No key IDs, local paths, raw stderr or signature material in CI logs.
+    print("LOT08_GPG_STATUS rc="+str(result.returncode)+" tags="+",".join(codes),flush=True)
+    need(result.returncode==0 and accepted_signature(status),"LOT08_NATIVE_SIGNATURE_NOT_TRUSTED")
+
+def init_lab_keyring(tmp):
+    home=tmp/"gnupg"
+    home.mkdir(exist_ok=False)
+    # Seed only from the canonical MSYS2 runner installation keyring; no keyserver or new trusted issuer.
+    setup=shell('set -e; test -f /usr/share/pacman/keyrings/msys2.gpg; test -f /usr/share/pacman/keyrings/msys2-trusted; g="$(cygpath -u "$1")"; pacman-key --gpgdir "$g" --init; pacman-key --gpgdir "$g" --populate msys2',
+                home,check=False)
+    print("LOT08_KEYRING_BOOTSTRAP_RC="+str(setup.returncode),flush=True)
+    need(setup.returncode==0,"LOT08_OFFICIAL_LOCAL_KEYRING_NOT_READY")
+    return home
+
+def fetch_pair(identity,tmp):
+    name,version=identity.split()
+    filename=f"{name}-{version.split(':')[-1]}-any.pkg.tar.zst"
+    package,sig=tmp/filename,tmp/(filename+".sig")
+    download(filename,package,80<<20)
+    download(filename+".sig",sig,64<<10)
+    return package,sig
+
+def preflight():
+    _,runner,_,groups=scope()
+    with tempfile.TemporaryDirectory(prefix="lot08-trust-preflight-",dir=runner) as temp:
+        tmp=Path(temp)
+        home=init_lab_keyring(tmp)
+        identity=sorted(groups)[0]
+        package,sig=fetch_pair(identity,tmp)
+        locked_signature(home,package,sig)
+        print("LOT08_FIRST_OFFICIAL_ARCHIVE_SIGNATURE_PASS "+identity,flush=True)
+
+def stage():
+    repo,lab,lock,groups=scope()
     sys.path.insert(0,str(repo/"scripts"))
     # Generic inspection primitives only; neither old entrypoint nor any branch-specific guard is invoked.
     from ci_r02_stage_native_bundle import ANCHORS, imported_dlls, qualify_shared_ffi
@@ -84,25 +131,19 @@ def stage():
     dst=lab/"native-bundle"
     dst.mkdir(exist_ok=False)
     verified=[]
-    def shell(command,*args):
-        return subprocess.run([str(bash),"--noprofile","--norc","-c",command,"lot08",*(str(a) for a in args)],
-                              capture_output=True,stdin=subprocess.DEVNULL,check=True,timeout=100).stdout
     with tempfile.TemporaryDirectory(prefix="lot08-signed-native-",dir=lab) as temp:
         tmp=Path(temp)
+        home=init_lab_keyring(tmp)
         for identity,rows in sorted(groups.items()):
             name,version=identity.split()
-            filename=f"{name}-{version.split(':')[-1]}-any.pkg.tar.zst"
-            package,sig=tmp/filename,tmp/(filename+".sig")
-            download(filename,package,80<<20)
-            download(filename+".sig",sig,64<<10)
-            status=shell('gpg --batch --no-auto-key-retrieve --homedir /etc/pacman.d/gnupg --status-fd 1 --verify "$(cygpath -u "$1")" "$(cygpath -u "$2")"',sig,package).decode("utf-8","replace")
-            need(accepted_signature(status),"LOT08_NATIVE_SIGNATURE_NOT_TRUSTED "+name)
-            # Select one named regular member, write only to a fresh known destination, never unpack the package to a prefix.
-            members=shell('tar -tf "$(cygpath -u "$1")"',package).decode("utf-8").splitlines()
+            package,sig=fetch_pair(identity,tmp)
+            locked_signature(home,package,sig)
+            # Select named members only; never unpack to the installed toolchain prefix.
+            members=shell('tar -tf "$(cygpath -u "$1")"',package).stdout.decode("utf-8").splitlines()
             def read_member(path):
                 paths=[n for n in members if n in (path,"./"+path)]
                 need(len(paths)==1,"LOT08_NATIVE_ARCHIVE_MEMBER_MISMATCH")
-                return shell('tar -xOf "$(cygpath -u "$1")" -- "$2"',package,paths[0])
+                return shell('tar -xOf "$(cygpath -u "$1")" -- "$2"',package,paths[0]).stdout
             kv=read_member(".PKGINFO").decode("utf-8").splitlines()
             need(f"pkgname = {name}" in kv and f"pkgver = {version}" in kv,"LOT08_NATIVE_ARCHIVE_VERSION_DRIFT")
             for row in rows:
@@ -136,4 +177,4 @@ def stage():
     print("LOT08_NATIVE_ARCHIVE_PASS packages=24 locked=30 sidecar=29 shared=1",flush=True)
 
 if __name__=="__main__":
-    stage()
+    preflight() if sys.argv[1:]==["--preflight"] else stage()

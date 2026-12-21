@@ -77,7 +77,7 @@ jobs:
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value 'DC_INNO_VERSION=6.7.1' -Encoding utf8
           Write-Host 'R02_INNO_COMPILER_VERSION_PASS 6.7.1'
-      - name: Verify existing MSYS2 signature tooling
+      - name: Verify existing MSYS2 signature tooling and first locked archive
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -85,6 +85,10 @@ jobs:
           if (-not (Test-Path -LiteralPath $bash -PathType Leaf)) { throw 'MSYS2_RUNNER_MISSING' }
           & $bash --noprofile --norc -c 'set -e; test -d /etc/pacman.d/gnupg; gpg --version; tar --version'
           if ($LASTEXITCODE -ne 0) { throw 'MSYS2_TRUST_TOOLS_REQUIRED' }
+          $qaDir = Join-Path $env:GITHUB_WORKSPACE 'scripts\lot08_win_lab'
+          $launch = 'import runpy,sys; sys.path.insert(0,sys.argv[1]); file=sys.argv[2]; sys.argv=[file,"--preflight"]; runpy.run_path(file,run_name="__main__")'
+          python -I -B -c $launch $qaDir (Join-Path $qaDir 'lab_native_archive.py')
+          if ($LASTEXITCODE -ne 0) { throw 'LOT08_FIRST_ARCHIVE_TRUST_PREFLIGHT_FAILED' }
       - name: Install pinned Windows dependencies, assemble and test the backend PE
         shell: pwsh
         run: |
