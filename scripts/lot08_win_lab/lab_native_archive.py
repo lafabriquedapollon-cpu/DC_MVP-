@@ -82,7 +82,9 @@ def scope():
 BASH=Path(r"C:\msys64\usr\bin\bash.exe")
 def shell(command,*args,check=True):
     need(ordinary(BASH,file=True),"LOT08_NATIVE_MSYS2_REQUIRED")
-    return subprocess.run([str(BASH),"--noprofile","--norc","-c",command,"lot08",*(str(a) for a in args)],
+    # Do not let Git for Windows or the caller's PATH select a different GPG.
+    prefix = "export PATH=/usr/bin:/bin; "
+    return subprocess.run([str(BASH),"--noprofile","--norc","-c",prefix+command,"lot08",*(str(a) for a in args)],
                           capture_output=True,stdin=subprocess.DEVNULL,check=check,timeout=100)
 
 def locked_signature(home, package, sig):
@@ -98,6 +100,9 @@ def init_lab_keyring(tmp):
     home=tmp/"gnupg"
     home.mkdir(exist_ok=False)
     # Seed only from the canonical MSYS2 runner installation keyring; no keyserver or new trusted issuer.
+    dependencies=shell('for c in pacman-key cygpath gpg tar; do command -v "$c" >/dev/null || { printf "LOT08_TOOL_MISSING %s\\n" "$c"; exit 127; }; done',check=False)
+    print(dependencies.stdout.decode("ascii","replace").strip(),flush=True)
+    need(dependencies.returncode==0,"LOT08_MSYS_BINARY_SET_INCOMPLETE")
     setup=shell('set -e; test -f /usr/share/pacman/keyrings/msys2.gpg; test -f /usr/share/pacman/keyrings/msys2-trusted; g="$(cygpath -u "$1")"; pacman-key --gpgdir "$g" --init; pacman-key --gpgdir "$g" --populate msys2',
                 home,check=False)
     print("LOT08_KEYRING_BOOTSTRAP_RC="+str(setup.returncode),flush=True)
