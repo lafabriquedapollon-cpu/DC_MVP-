@@ -2,6 +2,7 @@ name: LOT 08 Windows native qualification
 'on':
   push:
     branches: [qa/lot08-d1-r4b4-reconciled-20261220]
+    paths: ['queue_core/**', 'backend/**']
 permissions:
   contents: read
 jobs:
