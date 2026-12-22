@@ -103,10 +103,15 @@ def init_lab_keyring(tmp):
     dependencies=shell('for c in pacman-key cygpath gpg tar; do command -v "$c" >/dev/null || { printf "LOT08_TOOL_MISSING %s\\n" "$c"; exit 127; }; done',check=False)
     print(dependencies.stdout.decode("ascii","replace").strip(),flush=True)
     need(dependencies.returncode==0,"LOT08_MSYS_BINARY_SET_INCOMPLETE")
-    setup=shell('set -e; test -f /usr/share/pacman/keyrings/msys2.gpg; test -f /usr/share/pacman/keyrings/msys2-trusted; g="$(cygpath -u "$1")"; pacman-key --gpgdir "$g" --init; pacman-key --gpgdir "$g" --populate msys2',
-                home,check=False)
-    print("LOT08_KEYRING_BOOTSTRAP_RC="+str(setup.returncode),flush=True)
-    need(setup.returncode==0,"LOT08_OFFICIAL_LOCAL_KEYRING_NOT_READY")
+    for phase,command in (
+        ("seed", 'test -f /usr/share/pacman/keyrings/msys2.gpg && test -f /usr/share/pacman/keyrings/msys2-trusted'),
+        ("init", 'pacman-key --gpgdir "$(cygpath -u "$1")" --init'),
+        ("populate", 'pacman-key --gpgdir "$(cygpath -u "$1")" --populate msys2'),
+    ):
+        setup=shell(command,home,check=False)
+        print("LOT08_KEYRING_PHASE="+phase+" RC="+str(setup.returncode),flush=True)
+        need(setup.returncode==0,"LOT08_OFFICIAL_LOCAL_KEYRING_NOT_READY")
+    print("LOT08_KEYRING_BOOTSTRAP_RC=0",flush=True)
     return home
 
 def fetch_pair(identity,tmp):
@@ -136,7 +141,7 @@ def stage():
     dst=lab/"native-bundle"
     dst.mkdir(exist_ok=False)
     verified=[]
-    with tempfile.TemporaryDirectory(prefix="lot08-signed-native-",dir=lab) as temp:
+    with tempfile.TemporaryDirectory(prefix="lot08-trust-stage-",dir=lab.parent) as temp:
         tmp=Path(temp)
         home=init_lab_keyring(tmp)
         for identity,rows in sorted(groups.items()):
