@@ -70,7 +70,7 @@ def build():
     fontcommand=("import sys; sys.path.insert(0,sys.argv[1]); "
                  "from backend.scripts.ci_v15_lot04_latin_fonts import provision,qualify; "
                  "provision(); qualify()")
-    subprocess.run([sys.executable,"-I","-c",fontcommand,str(source)],cwd=lab,env=env,
+    subprocess.run([sys.executable,"-I","-c",fontcommand,str(source)],cwd=lab,env={**env,"RUNNER_TEMP":str(runner)},
                    stdin=subprocess.DEVNULL,check=True,timeout=180)
     fontdir=source/"backend/static/assets/fonts/dc-latin-v1"
     need(sum(p.suffix==".ttf" for p in fontdir.iterdir())==12 and (fontdir/"LICENSE_DEJAVU").is_file(),
