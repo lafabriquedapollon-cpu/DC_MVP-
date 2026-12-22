@@ -107,8 +107,12 @@ def build():
     keys=[k for k in arch.toc if k.endswith(".pyz")]
     need(len(keys)==1,"LAB_PYTHON_ARCHIVE_COUNT")
     actual=set(arch.open_embedded_archive(keys[0]).toc)
-    need(set(modules)=={m for m in actual if m=="queue_core" or m.startswith("queue_core.")},
-         "LAB_FROZEN_QUEUE_INVENTORY_MISMATCH")
+    expected=set(modules)
+    frozen={m for m in actual if m=="queue_core" or m.startswith("queue_core.")}
+    print("LOT08_QUEUE_INVENTORY expected="+str(len(expected))+" actual="+str(len(frozen)),flush=True)
+    print("LOT08_QUEUE_MISSING="+",".join(sorted(expected-frozen)),flush=True)
+    print("LOT08_QUEUE_EXTRA="+",".join(sorted(frozen-expected)),flush=True)
+    need(expected==frozen,"LAB_FROZEN_QUEUE_INVENTORY_MISMATCH")
     shutil.copytree(native,bundle/"native")
     for path in bundle.rglob("*"):
         need(not path.is_symlink(),"LAB_SYMLINK_IN_PAYLOAD")
