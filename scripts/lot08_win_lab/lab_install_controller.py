@@ -79,7 +79,7 @@ def main():
                                              result.stderr))
                     for label in sorted(markers):
                         print("LAB_FAILURE_TYPE "+label,flush=True)
-                    missing = re.findall(r"(?m)^ModuleNotFoundError: No module named ['\\"]([A-Za-z0-9_.]+)['\\"]", result.stderr)
+                    missing = re.findall(r"(?m)^ModuleNotFoundError: No module named [\\x27\\x22]([A-Za-z0-9_.]+)[\\x27\\x22]", result.stderr)
                     for module in sorted(set(missing)):
                         print("LAB_MISSING_MODULE "+module,flush=True)
                 # Raw console output can contain test process state; publish only known exact markers.
