@@ -84,7 +84,8 @@ def build():
     probe=repo/"scripts"
     packages=sorted({d.metadata["Name"] for d in metadata.distributions()
                      if d.metadata.get("Name") and re.fullmatch(r"[A-Za-z0-9_.-]+",d.metadata["Name"])})
-    hidden=modules+["sqlcipher3.dbapi2","sqlalchemy.dialects.sqlite.pysqlcipher","backend.core.paths"]
+    hidden=modules+["sqlcipher3.dbapi2","sqlalchemy.dialects.sqlite.pysqlcipher","backend.core.paths",
+            "passlib.handlers.bcrypt"]
     datas=[(str(source/"backend/templates"),"backend/templates"),
            (str(fontdir),"backend/static/assets/fonts/dc-latin-v1")]
     spec.write_text(
