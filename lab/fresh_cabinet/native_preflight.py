@@ -4,13 +4,24 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
 import tempfile
+import types
 
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, MetaData, Table, String, create_engine, event, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.pool import NullPool
 from sqlcipher3 import dbapi2 as cipher
+# Follow the existing source-slice rehearsal approach. Load actual schema files
+# without executing backend/__init__.py's unrelated application registrations.
+# No DB/model/auth functions are stubbed; this is deliberately not full runtime.
+check_root = Path(__file__).resolve().parents[2] / 'backend'
+if 'backend' in sys.modules or not (check_root / 'core/sqlite_alembic_baseline.py').is_file():
+    raise RuntimeError('SCHEMA_SLICE_ROOT_REFUSED')
+namespace = types.ModuleType('backend')
+namespace.__path__ = [str(check_root)]
+sys.modules['backend'] = namespace
 from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
 from backend.core.schema_runtime import CURRENT_ALEMBIC_HEAD, assert_database_at_current_head
 from backend.core.print_audit_ddl import PROTECTED_PRINT_AUDITS
