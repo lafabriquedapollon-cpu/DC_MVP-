@@ -1,0 +1,42 @@
+name: Fresh cabinet native preflight QA (nonclinical)
+on:
+  push:
+    branches: [qa/fresh-cabinet-setup-20261223]
+permissions:
+  contents: read
+jobs:
+  native-preflight:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Admit exact QA scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only 11be5836f47d13f38f18676903493c49561be5b5 HEAD | sort | paste -sd ' ' -)" = '.github/workflows/fresh-cabinet-native-preflight.yml backend/core/new_cabinet_setup.py lab/fresh_cabinet/native_preflight.py lab/fresh_cabinet/test_fresh_identity_guard.py'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Execute identity contract and release denials
+        shell: pwsh
+        run: |
+          $env:DC_FRESH_TARGET = Join-Path $env:GITHUB_WORKSPACE 'backend/core/new_cabinet_setup.py'
+          python -B lab/fresh_cabinet/test_fresh_identity_guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m unittest scripts.ci_r02_launcher_admission scripts.ci_r02_early_release_gate scripts.ci_r02_recovery_authority scripts.ci_j5_03c_asset_exclusion_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native encrypted baseline slice
+        shell: pwsh
+        run: |
+          python -m pip --isolated install --only-binary=:all: 'sqlcipher3==0.6.2' 'SQLAlchemy==2.0.28' 'cryptography==49.0.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m lab.fresh_cabinet.native_preflight
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
