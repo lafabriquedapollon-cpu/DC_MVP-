@@ -107,7 +107,13 @@ def build():
     keys=[k for k in arch.toc if k.endswith(".pyz")]
     need(len(keys)==1,"LAB_PYTHON_ARCHIVE_COUNT")
     actual=set(arch.open_embedded_archive(keys[0]).toc)
-    expected=set(modules)
+    # PYZ includes implicit namespace packages as well as source modules.
+    source_modules=set(modules)
+    namespaces={ ".".join(m.split(".")[:i])
+                 for m in source_modules for i in range(1,len(m.split(".")))
+                 }-source_modules
+    need(namespaces=={"queue_core.integration"},"LAB_QUEUE_NAMESPACE_SOURCE_DRIFT")
+    expected=source_modules|namespaces
     frozen={m for m in actual if m=="queue_core" or m.startswith("queue_core.")}
     print("LOT08_QUEUE_INVENTORY expected="+str(len(expected))+" actual="+str(len(frozen)),flush=True)
     print("LOT08_QUEUE_MISSING="+",".join(sorted(expected-frozen)),flush=True)
@@ -120,7 +126,7 @@ def build():
             need(path.suffix.lower() not in {".db",".sqlite",".sqlite3",".onnx",".pt",".pth"}
                  and not path.name.lower().startswith(".env") and path.name!="firebase_creds.json",
                  "LAB_PROHIBITED_PAYLOAD")
-    print("LAB_BACKEND_PE_BUILT FROZEN_QUEUE_MODULES=19 SOURCE_PRODUCT_TREE="+TREE,flush=True)
+    print("LAB_BACKEND_PE_BUILT FROZEN_QUEUE_MODULES=19 FROZEN_QUEUE_NAMESPACES=1 SOURCE_PRODUCT_TREE="+TREE,flush=True)
 
 if __name__=="__main__":
     build()
