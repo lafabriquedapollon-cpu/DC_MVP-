@@ -275,15 +275,26 @@ def draw_clinical(base, canvas, config, logo_path, p_color, s_color, a_color, p_
         _logo(base, canvas, config, logo_path, margin, top - logo_size + 0.05 * cm, logo_size)
         text_x = margin + 1.62 * cm
 
-    divider_x = p_width * 0.56
     title_size, sub_size = 10.8 * fs, 7.0 * fs
     fr_bottom = _fr_block(base, canvas, fr_lines, text_x, top - 0.12 * cm, title_size=title_size, sub_size=sub_size, color=p_color, line_scale=line_scale)
     ar_bottom = _ar_block(base, canvas, ar_lines, p_width - margin, top - 0.12 * cm, title_size=title_size, sub_size=sub_size, color=s_color, line_scale=line_scale)
 
     bottom = _separator_y(p_height - 2.76 * cm, fr_bottom, ar_bottom)
+    # The decorative dividing rule must stay in a genuinely empty inter-column
+    # gutter. Leave it out if long identity text leaves no safe gutter.
+    fr_end = text_x + max((pdfmetrics.stringWidth(line, base.header_bold if idx == 0 else base.header_font,
+                      title_size if idx == 0 else sub_size)
+                      for idx, line in enumerate(_clean_lines(fr_lines))), default=0)
+    ar_width = max((pdfmetrics.stringWidth(base._prepare_arabic(line), base.arabic_font,
+                     (title_size if idx == 0 else sub_size) * ARABIC_OPTICAL_SCALE)
+                     for idx, line in enumerate(_clean_lines(ar_lines))), default=0) if base.arabic_font else 0
+    ar_start = p_width - margin - ar_width
+    gutter_pad = 0.12 * cm
     canvas.setStrokeColor(a_color)
     canvas.setLineWidth(0.55)
-    canvas.line(divider_x, top + 0.1 * cm, divider_x, bottom)
+    if ar_start - fr_end >= 2 * gutter_pad:
+        divider_x = max(fr_end + gutter_pad, min(p_width * 0.56, ar_start - gutter_pad))
+        canvas.line(divider_x, top + 0.1 * cm, divider_x, bottom)
     canvas.line(margin, bottom, p_width - margin, bottom)
     canvas.restoreState()
 

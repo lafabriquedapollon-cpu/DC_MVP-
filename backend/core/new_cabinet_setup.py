@@ -11,6 +11,15 @@ def provision_new_cabinet(owner_email: str, password: str, *, resume: bool = Fal
         raise RuntimeError("New cabinet setup requires ENVIRONMENT=cabinet")
     if not owner_email or "@" not in owner_email or len(password) < 12:
         raise ValueError("An owner email and password of at least 12 characters are required")
+    # Fresh clinical ownership and platform administration are independent roles.
+    # Refuse before creating any runtime path, marker, schema or user. This does
+    # not grant platform privileges or provision a platform account.
+    from backend.config import settings
+    reserved = str(settings.SUPERADMIN_EMAIL or "").strip().lower()
+    if not reserved or "@" not in reserved:
+        raise RuntimeError("Explicit platform identity required for new cabinet setup")
+    if owner_email.strip().lower() == reserved:
+        raise RuntimeError("Platform identity cannot be the initial clinical owner")
     names = ("DIGITALCROWN_USER_DATA_DIR", "DIGITALCROWN_CONFIG_DIR",
              "DIGITALCROWN_RUNTIME_DIR", "DIGITALCROWN_LOG_DIR", "DIGITALCROWN_ENV_FILE", "MEDIA_ROOT")
     paths = {}

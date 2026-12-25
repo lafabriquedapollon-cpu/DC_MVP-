@@ -273,7 +273,7 @@ class AccountingGenerator:
         compression_factor = 0.75 if num_acts > 10 else (0.85 if num_acts > 6 else 1.0)
         title_style = ParagraphStyle(
             name='TitleA5', parent=self.styles['Normal'], fontName=font_bold,
-            fontSize=17 * compression_factor, textColor=p_color,
+            fontSize=17 * compression_factor, leading=21.25 * compression_factor, textColor=p_color,
             alignment=TA_CENTER, spaceAfter=12 * compression_factor,
         )
         elements = [
@@ -286,9 +286,15 @@ class AccountingGenerator:
         
         readable_floor = readable_accounting_font_floor()
         base_fs = max(10 * compression_factor, readable_floor)
+        header_nominal = max(8.0, 10 * compression_factor)
+        # Default table cells have 6 pt horizontal padding on each side.
+        header_size = self.base_template.get_adaptive_font_size(
+            "HONORAIRES", font_bold, header_nominal, 2.75 * cm - 12,
+            min_fs=8.0, max_fs=header_nominal,
+        )
         header_style = ParagraphStyle(
             name='TableHeader', parent=self.styles['Normal'], fontName=font_bold,
-            fontSize=max(8.0, 10 * compression_factor), textColor=colors.white,
+            fontSize=header_size, leading=header_size * 1.2, textColor=colors.white,
             alignment=TA_CENTER,
         )
         text_style = ParagraphStyle(
@@ -406,6 +412,7 @@ class AccountingGenerator:
         return self._build_pdf(
             filepath, elements, "", config=config, user=user_obj,
             highlighted_teeth=list(set(highlighted_teeth)), doc_id=facture_number, p_color=p_color,
+            note_pagination=True,
         )
 
     def generate_devis(self, patient, data, document_number=None, db=None, user_id=None, **kwargs):
@@ -544,7 +551,7 @@ class AccountingGenerator:
             user_obj = db.query(User).filter(User.id == user_id).first()
         return self._build_pdf(filepath, elements, "", config=config, user=user_obj, highlighted_teeth=list(set(highlighted_teeth)), doc_id=document_number, p_color=p_color)
 
-    def _build_pdf(self, filepath, elements, cloture_text, config=None, user=None, highlighted_teeth=None, doc_id=None, p_color=None):
+    def _build_pdf(self, filepath, elements, cloture_text, config=None, user=None, highlighted_teeth=None, doc_id=None, p_color=None, note_pagination=False):
         """Build once at readable sizes; multi-page output is preferable to microscopic text."""
         lh_path_str = getattr(config, 'letterhead_path', None) if config else None
         has_letterhead = False
@@ -555,10 +562,29 @@ class AccountingGenerator:
 
         p_width_val = A5[0] if isinstance(A5, tuple) else (14.8*cm if A5 == 'A5' else 21.0*cm)
         m_top, m_bottom, m_left, m_right = self.base_template.get_document_margins(config, p_width_val)
-        draw_method = lambda canv, d: self._draw_canvas(
-            canv, d, config=config, user=user, highlighted_teeth=highlighted_teeth,
-            cloture_text="", p_color=p_color
-        )
+        def draw_method(canv, d):
+            self._draw_canvas(
+                canv, d, config=config, user=user, highlighted_teeth=highlighted_teeth,
+                cloture_text="", p_color=p_color
+            )
+            # Use the unused lower strip only for the standard printed note.
+            # Custom letterheads, QR layouts or scaled footers are not altered.
+            get = self.base_template._get_val
+            if (note_pagination and not self.base_template.has_active_letterhead(config)
+                    and not get(config, "hide_footer", False)
+                    and not get(config, "qr_code_enabled", False)
+                    and 0.6 <= float(get(config, "footer_line_height", 1.0)) <= 1.5
+                    and 0.6 <= float(get(config, "footer_font_scale", 1.0)) <= 1.5):
+                page_label = f"Page {canv.getPageNumber()}"
+                number = str(doc_id or "").strip()
+                marker = f"Note {number} · {page_label}" if number else page_label
+                canv.saveState()
+                canv.setFont(self.base_template.premium_font, 8)
+                canv.setFillColor(colors.HexColor("#465872"))
+                if canv.stringWidth(marker, self.base_template.premium_font, 8) > d.pagesize[0] - 3 * cm:
+                    marker = page_label
+                canv.drawCentredString(d.pagesize[0] / 2, 0.45 * cm, marker)
+                canv.restoreState()
         doc = SimpleDocTemplate(
             filepath, pagesize=A5, rightMargin=m_right, leftMargin=m_left,
             topMargin=m_top, bottomMargin=m_bottom,

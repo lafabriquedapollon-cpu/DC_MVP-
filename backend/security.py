@@ -1,6 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 import uuid
+from threading import RLock
+
+# Shared with the opt-in Queue DEV authority lease. Lock order: process -> IAM DB -> Queue DB.
+desktop_revocation_lock = RLock()
 from jose import jwt
 from passlib.context import CryptContext
 from .config import settings
@@ -61,6 +65,10 @@ class TokenBlacklist:
         self._mobile_cutoffs: dict[int, int] = {}
 
     def revoke(self, token: str, db=None) -> None:
+        with desktop_revocation_lock:
+            self._revoke_locked(token, db)
+
+    def _revoke_locked(self, token: str, db=None) -> None:
         try:
             payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         except Exception:

@@ -1,0 +1,46 @@
+name: Digital Crown urgent preversion - Windows preflight
+on:
+  push:
+    branches:
+      - qa/urgent-cabinet-preversion-20261225
+permissions:
+  contents: read
+jobs:
+  windows-preflight:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify exact candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'HEAD_MISMATCH' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Build frontend in rehearsal mode
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
+            if (Test-Path -LiteralPath $file) { throw 'PRIVATE_FRONTEND_ENV_REFUSED' }
+          }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_DEPS_FAILED' }
+          npm run build:rehearsal
+          if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_BUILD_FAILED' }
+          node scripts/ci-pwa-assets.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'PWA_ASSET_CONTRACT_FAILED' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify Python syntax for the cumulative backend
+        shell: pwsh
+        run: |
+          python -m compileall -q backend queue_core
+          if ($LASTEXITCODE -ne 0) { throw 'PYTHON_COMPILE_FAILED' }

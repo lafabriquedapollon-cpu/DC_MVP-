@@ -234,37 +234,37 @@ export const SuperAdminDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-background pb-20 relative">
       {/* HEADER */}
-      <div className="bg-[#003380] text-white py-12 px-6 shadow-xl relative overflow-hidden">
+      <div className="bg-[#003380] text-white px-4 py-6 sm:px-6 sm:py-8 shadow-lg relative overflow-hidden">
         <div className="absolute inset-0 opacity-10 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-white via-transparent to-transparent"></div>
-        <div className="max-w-7xl mx-auto relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+        <div className="max-w-7xl mx-auto relative z-10 grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
           <div className="flex min-w-0 items-center gap-3 sm:gap-6">
-            <div className="shrink-0 w-12 h-12 sm:w-16 sm:h-16 bg-white/10 rounded-2xl flex items-center justify-center border border-white/20 shadow-lg backdrop-blur-sm">
-              <Shield className="text-warning" size={32} />
+            <div className="shrink-0 w-12 h-12 sm:w-14 sm:h-14 bg-white/10 rounded-2xl flex items-center justify-center border border-white/20 shadow-lg backdrop-blur-sm">
+              <Shield className="text-amber-200" size={32} />
             </div>
             <div>
               <h1 className="text-2xl sm:text-3xl font-black tracking-tight flex flex-wrap items-center gap-2">
-                Digital Crown <span className="bg-amber-400 text-warning px-3 py-1 rounded-lg text-sm font-black uppercase tracking-widest border border-warning-border">SuperAdmin</span>
+                Digital Crown <span className="bg-amber-100 text-amber-950 px-2.5 py-1 rounded-lg text-xs font-black uppercase tracking-wide border border-amber-200">SuperAdmin</span>
               </h1>
               <p className="text-blue-200 font-medium mt-1">Gestion Globale des Licences & Clients</p>
             </div>
           </div>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
+          <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-[auto_repeat(2,minmax(96px,1fr))] xl:w-auto xl:items-stretch">
             <Link
               to="/approvisionnement/admin"
-              className="inline-flex items-center justify-center gap-2 rounded-2xl border border-warning-border/60 bg-amber-400 px-5 py-3 text-sm font-black text-warning shadow-lg shadow-amber-950/10 transition hover:-translate-y-0.5 hover:bg-amber-300"
+              className="col-span-2 sm:col-span-1 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-300 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               <Store size={16} />
               Fournisseurs
             </Link>
-            <div className="bg-white/10 border border-white/20 rounded-2xl px-6 py-4 flex flex-col items-center">
-              <span className="text-3xl font-black text-warning">{clients.length}</span>
-              <span className="text-[10px] uppercase tracking-widest font-bold text-blue-200">Total Clients</span>
+            <div className="min-w-0 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5 flex flex-col items-center justify-center">
+              <span className="text-2xl sm:text-3xl font-black text-white tabular-nums">{clients.length}</span>
+              <span className="text-[10px] uppercase tracking-wide font-bold text-blue-100 text-center">Total Clients</span>
             </div>
-            <div className="bg-white/10 border border-white/20 rounded-2xl px-6 py-4 flex flex-col items-center">
-              <span className="text-3xl font-black text-success">
+            <div className="min-w-0 bg-white/10 border border-white/20 rounded-xl px-3 py-2.5 flex flex-col items-center justify-center">
+              <span className="text-2xl sm:text-3xl font-black text-emerald-200 tabular-nums">
                 {clients.filter(c => c.is_licensed && !getExpirationStatus(c.license_expires_at).expired && !c.is_suspended && !c.is_archived).length}
               </span>
-              <span className="text-[10px] uppercase tracking-widest font-bold text-blue-200">Actifs</span>
+              <span className="text-[10px] uppercase tracking-wide font-bold text-blue-100 text-center">Actifs</span>
             </div>
           </div>
         </div>
@@ -276,18 +276,18 @@ export const SuperAdminDashboard: React.FC = () => {
         <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
           <div className="rounded-[2rem] border border-border-main bg-card p-6 shadow-sm">
             <div className="mb-5">
-              <p className="text-[10px] font-black uppercase tracking-widest text-[#003380]">Après Démo</p>
+              <p className="text-[10px] font-black uppercase tracking-widest text-text-main">Après Démo</p>
               <h2 className="mt-2 text-2xl font-black text-text-main">Générer un code d'activation</h2>
-              <p className="mt-2 text-sm font-medium text-text-muted">Ce lien public active un essai cabinet de 30 jours puis envoie le praticien vers le setup au premier login.</p>
+              <p className="mt-2 text-sm font-medium text-text-muted">Ce lien public active un essai cabinet pour la durée choisie, puis accompagne le praticien lors de sa première connexion.</p>
             </div>
 
             <form onSubmit={handleCreateTrialCode} className="grid gap-4 md:grid-cols-2">
-              <input value={trialForm.email} onChange={(e) => setTrialForm(prev => ({ ...prev, email: e.target.value }))} placeholder="Email professionnel" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" required />
-              <input value={trialForm.nom_complet} onChange={(e) => setTrialForm(prev => ({ ...prev, nom_complet: e.target.value }))} placeholder="Nom complet" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" />
-              <input value={trialForm.cabinet_name} onChange={(e) => setTrialForm(prev => ({ ...prev, cabinet_name: e.target.value }))} placeholder="Nom du cabinet" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" />
-              <input value={trialForm.notes} onChange={(e) => setTrialForm(prev => ({ ...prev, notes: e.target.value }))} placeholder="Notes internes" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" />
-              <input type="number" min={1} max={90} value={trialForm.trial_days} onChange={(e) => setTrialForm(prev => ({ ...prev, trial_days: Number(e.target.value) || 30 }))} placeholder="Durée essai" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" />
-              <input type="number" min={1} max={60} value={trialForm.expires_in_days} onChange={(e) => setTrialForm(prev => ({ ...prev, expires_in_days: Number(e.target.value) || 14 }))} placeholder="Validité du code" className="rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" />
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Email professionnel</span><input value={trialForm.email} onChange={(e) => setTrialForm(prev => ({ ...prev, email: e.target.value }))} placeholder="Email professionnel" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" required /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Nom complet</span><input value={trialForm.nom_complet} onChange={(e) => setTrialForm(prev => ({ ...prev, nom_complet: e.target.value }))} placeholder="Nom complet" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Nom du cabinet</span><input value={trialForm.cabinet_name} onChange={(e) => setTrialForm(prev => ({ ...prev, cabinet_name: e.target.value }))} placeholder="Nom du cabinet" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Notes internes</span><input value={trialForm.notes} onChange={(e) => setTrialForm(prev => ({ ...prev, notes: e.target.value }))} placeholder="Notes internes" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Durée de l’essai (jours)</span><input type="number" min={1} max={90} value={trialForm.trial_days} onChange={(e) => setTrialForm(prev => ({ ...prev, trial_days: Number(e.target.value) || 30 }))} placeholder="Durée essai" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-bold text-text-main"><span>Validité du code (jours)</span><input type="number" min={1} max={60} value={trialForm.expires_in_days} onChange={(e) => setTrialForm(prev => ({ ...prev, expires_in_days: Number(e.target.value) || 14 }))} placeholder="Validité du code" className="w-full min-w-0 text-text-main rounded-xl border border-border-main bg-background px-4 py-3 font-semibold outline-none focus:ring-2 focus:ring-blue-500" /></label>
               <button type="submit" className="md:col-span-2 rounded-2xl bg-[#003380] px-5 py-4 text-[11px] font-black uppercase tracking-widest text-white shadow-lg shadow-[#003380]/20 transition-all hover:bg-blue-900">
                 Générer Et Copier Le Lien
               </button>
@@ -297,7 +297,7 @@ export const SuperAdminDashboard: React.FC = () => {
           <div className="rounded-[2rem] border border-border-main bg-slate-950 p-6 text-white shadow-2xl shadow-slate-900/10">
             <p className="text-[10px] font-black uppercase tracking-widest text-blue-200">Distribution</p>
             <h2 className="mt-2 text-2xl font-black">Workflow commercial</h2>
-            <ol className="mt-5 space-y-3 text-sm text-text-muted">
+            <ol className="mt-5 space-y-3 text-sm text-slate-200">
               <li>1. Démo réalisée par l'équipe.</li>
               <li>2. Génération d'un code d'activation cabinet.</li>
               <li>3. Envoi du lien public au praticien.</li>
@@ -403,6 +403,10 @@ export const SuperAdminDashboard: React.FC = () => {
               badgeStyle = "bg-warning-surface text-warning border-warning-border shadow-orange-500/10";
               badgeText = "Suspendu";
               BadgeIcon = Ban;
+            } else if (!client.is_licensed) {
+              badgeStyle = "bg-input-field text-text-main border-border-main";
+              badgeText = "Sans licence";
+              BadgeIcon = XCircle;
             } else if (expStatus.expired) {
               badgeStyle = "bg-danger-surface text-danger border-danger-border shadow-rose-500/10";
               badgeText = "Expiré";
@@ -413,10 +417,10 @@ export const SuperAdminDashboard: React.FC = () => {
               BadgeIcon = CheckCircle2;
               if (expStatus.daysLeft <= 7) {
                 badgeStyle = "bg-danger-surface text-danger border-danger-border shadow-rose-500/10";
-                badgeText = `Expire < 7j (${expStatus.daysLeft}j)`;
+                badgeText = `Expire sous 7j (${expStatus.daysLeft}j)`;
               } else if (expStatus.daysLeft <= 30) {
                 badgeStyle = "bg-warning-surface text-warning border-warning-border shadow-amber-500/10";
-                badgeText = `Expire < 30j (${expStatus.daysLeft}j)`;
+                badgeText = `Expire sous 30j (${expStatus.daysLeft}j)`;
               }
             }
 
@@ -482,36 +486,36 @@ export const SuperAdminDashboard: React.FC = () => {
                       </select>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <button onClick={() => handleGrantLicense(client.id, '1m')} disabled={client.is_archived} className="px-3 py-2 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-xl text-[10px] font-black transition-all border border-blue-100 disabled:opacity-50">
+                      <button onClick={() => handleGrantLicense(client.id, '1m')} disabled={client.is_archived} className="px-3 py-2 bg-info-surface text-info hover:bg-info-surface/80 rounded-xl text-xs font-bold transition-colors border border-info-border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-info">
                         + 1 MOIS
                       </button>
-                      <button onClick={() => handleGrantLicense(client.id, '3m')} disabled={client.is_archived} className="px-3 py-2 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-xl text-[10px] font-black transition-all border border-blue-100 disabled:opacity-50">
+                      <button onClick={() => handleGrantLicense(client.id, '3m')} disabled={client.is_archived} className="px-3 py-2 bg-info-surface text-info hover:bg-info-surface/80 rounded-xl text-xs font-bold transition-colors border border-info-border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-info">
                         + 3 MOIS
                       </button>
-                      <button onClick={() => handleGrantLicense(client.id, '6m')} disabled={client.is_archived} className="px-3 py-2 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-xl text-[10px] font-black transition-all border border-blue-100 disabled:opacity-50">
+                      <button onClick={() => handleGrantLicense(client.id, '6m')} disabled={client.is_archived} className="px-3 py-2 bg-info-surface text-info hover:bg-info-surface/80 rounded-xl text-xs font-bold transition-colors border border-info-border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-info">
                         + 6 MOIS
                       </button>
-                      <button onClick={() => handleGrantLicense(client.id, '1y')} disabled={client.is_archived} className="px-3 py-2 bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-700 rounded-xl text-[10px] font-black transition-all border border-indigo-100 disabled:opacity-50 flex items-center justify-center gap-1">
+                      <button onClick={() => handleGrantLicense(client.id, '1y')} disabled={client.is_archived} className="px-3 py-2 bg-info-surface text-info hover:bg-info-surface/80 rounded-xl text-xs font-bold transition-colors border border-info-border disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-info flex items-center justify-center gap-1">
                         <Zap size={12} /> + 1 AN
                       </button>
                     </div>
                     
                     {/* Admin Actions */}
                     <div className="flex flex-wrap gap-2 mt-2 pt-2 border-t border-border-main">
-                      <button onClick={() => setNotesModal({isOpen: true, clientId: client.id, notes: client.internal_notes || ''})} title="Notes internes" className="p-2 bg-input-field hover:bg-input-field text-text-muted rounded-lg transition-colors">
-                        <MessageSquare size={14} />
+                      <button onClick={() => setNotesModal({isOpen: true, clientId: client.id, notes: client.internal_notes || ''})} title="Notes internes" aria-label="Notes internes" className="inline-flex size-10 shrink-0 items-center justify-center border border-border-main bg-background text-text-main hover:bg-info-surface hover:text-info rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-info">
+                        <MessageSquare size={16} />
                       </button>
-                      <button onClick={() => openHistory(client.id)} title="Historique Licences" className="p-2 bg-input-field hover:bg-input-field text-text-muted rounded-lg transition-colors">
-                        <History size={14} />
+                      <button onClick={() => openHistory(client.id)} title="Historique Licences" aria-label="Historique Licences" className="inline-flex size-10 shrink-0 items-center justify-center border border-border-main bg-background text-text-main hover:bg-info-surface hover:text-info rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-info">
+                        <History size={16} />
                       </button>
-                      <button onClick={() => handleSendRenewalEmail(client.id)} title="WhatsApp de relance" disabled={client.is_archived} className="p-2 bg-input-field hover:bg-blue-100 hover:text-blue-600 text-text-muted rounded-lg transition-colors disabled:opacity-50">
-                        <Mail size={14} />
+                      <button onClick={() => handleSendRenewalEmail(client.id)} title="Envoyer une relance WhatsApp" aria-label="Envoyer une relance WhatsApp" disabled={client.is_archived} className="inline-flex size-10 shrink-0 items-center justify-center border border-border-main bg-background text-text-main hover:bg-info-surface hover:text-info rounded-lg transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-info disabled:opacity-50">
+                        <Mail size={16} />
                       </button>
-                      <button onClick={() => { if(window.confirm(`Voulez-vous ${client.is_suspended ? 'réactiver' : 'suspendre'} ce client ?`)) handleToggleSuspend(client.id); }} title={client.is_suspended ? 'Réactiver' : 'Suspendre'} className={`p-2 rounded-lg transition-colors ${client.is_suspended ? 'bg-warning-surface text-warning hover:bg-orange-200' : 'bg-input-field text-text-muted hover:bg-warning-surface hover:text-warning'}`}>
-                        <Ban size={14} />
+                      <button onClick={() => { if(window.confirm(`Voulez-vous ${client.is_suspended ? 'réactiver' : 'suspendre'} ce client ?`)) handleToggleSuspend(client.id); }} title={client.is_suspended ? 'Réactiver' : 'Suspendre'} aria-label={client.is_suspended ? 'Réactiver' : 'Suspendre'} className={`inline-flex size-10 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-info ${client.is_suspended ? 'border-warning-border bg-warning-surface text-warning' : 'border-border-main bg-background text-text-main hover:bg-warning-surface hover:text-warning'}`}>
+                        <Ban size={16} />
                       </button>
-                      <button onClick={() => { if(window.confirm(`Voulez-vous ${client.is_archived ? 'désarchiver' : 'archiver'} ce client ?`)) handleToggleArchive(client.id); }} title={client.is_archived ? 'Désarchiver' : 'Archiver'} className={`p-2 rounded-lg transition-colors ${client.is_archived ? 'bg-danger-surface text-danger hover:bg-rose-200' : 'bg-input-field text-text-muted hover:bg-danger-surface hover:text-danger'}`}>
-                        <Archive size={14} />
+                      <button onClick={() => { if(window.confirm(`Voulez-vous ${client.is_archived ? 'désarchiver' : 'archiver'} ce client ?`)) handleToggleArchive(client.id); }} title={client.is_archived ? 'Désarchiver' : 'Archiver'} aria-label={client.is_archived ? 'Désarchiver' : 'Archiver'} className={`inline-flex size-10 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-info ${client.is_archived ? 'border-danger-border bg-danger-surface text-danger' : 'border-border-main bg-background text-text-main hover:bg-danger-surface hover:text-danger'}`}>
+                        <Archive size={16} />
                       </button>
                     </div>
                   </div>

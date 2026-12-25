@@ -110,11 +110,11 @@ export function PocketPlatformAuthorization() {
       if (seq === generation.current) setMessage(err instanceof Error && !controller.signal.aborted ? err.message : 'Transfert indisponible. Aucun nouvel essai automatique.');
     } finally { window.clearTimeout(timeout); if (seq === generation.current) setBusy(false); }
   }
-  return <section data-r5-desktop-authorization aria-labelledby="r5-desktop-title" className="rounded-[24px] border border-border-main bg-card p-4 sm:p-6 shadow-sm">
-    <div className="flex flex-wrap items-start gap-3">
-      <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Smartphone size={25}/></div>
-      <div className="min-w-0 flex-1"><h2 id="r5-desktop-title" className="text-lg font-bold text-text-main">SuperAdmin Pocket</h2><p className="mt-1 text-sm text-text-muted">Autorisation indépendante · lecture seule</p></div>
-      <button type="button" className={button} onClick={open?reset:refresh} disabled={busy&&!open}>{open?'Fermer':'Autoriser un appareil'}</button>
+  return <section data-r5-desktop-authorization aria-labelledby="r5-desktop-title" className="rounded-[24px] border border-border-main bg-card p-4 sm:p-6 shadow-sm text-text-main">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+      <div className="grid size-12 shrink-0 place-items-center rounded-2xl border border-info-border bg-info-surface text-info"><Smartphone size={25}/></div>
+      <div className="min-w-0"><h2 id="r5-desktop-title" className="text-lg font-bold text-text-main leading-tight break-words">SuperAdmin Pocket</h2><p className="mt-1 text-sm text-text-muted leading-snug">Autorisation indépendante · lecture seule</p></div>
+      <button type="button" className={button+' col-span-2 w-full whitespace-normal break-words bg-background text-text-main text-center sm:col-span-1 sm:w-auto sm:justify-self-end'} onClick={open?reset:refresh} disabled={busy&&!open}>{open?'Fermer':'Autoriser un appareil'}</button>
     </div>
     {!secureDesktop() && <p className="mt-3 rounded-xl bg-warning-surface p-3 text-sm text-warning">Utilisez l’adresse locale HTTPS sécurisée pour autoriser un téléphone.</p>}
     {open && <div className="mt-4 space-y-4">

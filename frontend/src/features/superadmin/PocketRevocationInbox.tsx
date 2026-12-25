@@ -50,10 +50,10 @@ export function PocketRevocationInbox(){
     finally{window.clearTimeout(timer);if(seq===gen.current){op.current=null;setBusy(false);}}
   }
   function submit(e:FormEvent){e.preventDefault();if(chosen)void run(chosen);}
-  return <section data-lot01-revocation-inbox aria-labelledby="lot01-revocation-title" className="rounded-[24px] border border-border-main bg-card p-4 sm:p-6 space-y-3">
-    <h2 id="lot01-revocation-title" className="text-lg font-bold">Demandes de révocation Pocket</h2>
+  return <section data-lot01-revocation-inbox aria-labelledby="lot01-revocation-title" className="rounded-[24px] border border-border-main bg-card p-4 sm:p-6 space-y-3 text-text-main">
+    <h2 id="lot01-revocation-title" className="text-lg font-bold text-text-main">Demandes de révocation Pocket</h2>
     <p className="text-sm text-text-muted">Vérifiez le cabinet et l’essai avant d’accorder une révocation unique.</p>
-    <button className={btn} disabled={busy} onClick={()=>void run()}>Actualiser les demandes</button>
+    <button className={btn+' bg-background text-text-main'} disabled={busy} onClick={()=>void run()}>Actualiser les demandes</button>
     {message&&<p role="status" className="text-sm">{message}</p>}
     {items.map(item=><article key={item.request_id} className="rounded-xl border border-border-main p-3 space-y-2"><p className="font-bold break-words">{item.cabinet_name||'Cabinet'}</p><p className="text-sm break-all">{item.email}</p><p className="text-sm">Essai #{item.target_id} · appareil {item.device_id.slice(0,8)}</p><button className={btn} disabled={busy} onClick={()=>{if(password.current)password.current.value='';setChosen(item);setConfirm(false);}}>Examiner cette demande</button></article>)}
     {chosen&&<form onSubmit={submit} className="space-y-3 rounded-xl border border-border-main p-3">

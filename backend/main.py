@@ -771,6 +771,12 @@ from backend.routers import legacy_migration_v15 as legacy_migration_router
 
 app.include_router(legacy_migration_router.router, prefix="/api/migration", tags=["Migration — construction"])
 app.include_router(auth.router, prefix="/api/auth", tags=["Authentication"])
+# LOT08 R4B.3: synthetic DEV only, disabled unless explicitly opted in.
+# Lazy import keeps the normal app unchanged when Queue is absent or OFF.
+if os.environ.get("DC_LOT08_QUEUE_SYNTHETIC_DEV") == "true":
+    from queue_core.integration.desktop_mount import mount_desktop_queue_dev
+    mount_desktop_queue_dev(app)
+
 app.include_router(clinics.router, prefix="/api/clinics", tags=["Clinics"])
 app.include_router(workstation_mode.router, prefix="/api/workstation", tags=["Workstation Mode"])
 from backend.routers import r5_preferences
