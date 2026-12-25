@@ -1,0 +1,4 @@
+# Preserve exact source line endings and audited upstream font bytes on Windows.
+/frontend/src/index.css text eol=lf
+/frontend/src/assets/fonts/*.ttf -text
+/frontend/public/fonts/*-OFL.txt -text
