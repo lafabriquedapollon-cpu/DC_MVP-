@@ -12,6 +12,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -27,7 +31,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (($env:DC_QA_HEAD -notmatch '^[a-f0-9]{40}$') -or ((git rev-parse HEAD) -ne $env:DC_QA_HEAD)) { throw 'HEAD_MISMATCH' }
           $fixture = 'scripts/ci_r02_installer_rehearsal.py'
-          if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fdeefba08d8227e4a018d9fb235b391e345ccee732af9bec712bcda5ba31babe') { throw 'FIXTURE_SHA_MISMATCH' }
+          $actualHash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+          $fixtureBytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $fixture).Path)
+          $lfCount = @($fixtureBytes | Where-Object { $_ -eq 10 }).Count
+          $crCount = @($fixtureBytes | Where-Object { $_ -eq 13 }).Count
+          Write-Host "FIXTURE_SIZE=$($fixtureBytes.Length) LF=$lfCount CR=$crCount SHA256=$actualHash"
+          git ls-files --eol -- $fixture
+          if ($actualHash -ne 'fdeefba08d8227e4a018d9fb235b391e345ccee732af9bec712bcda5ba31babe') { throw 'FIXTURE_SHA_MISMATCH' }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'INNO_COMPILER_MISSING' }
           $PSNativeCommandUseErrorActionPreference = $false
