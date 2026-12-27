@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12.10'
-      - name: Inno version probe diagnostic only
+      - name: Exact inert fixture native install and uninstall
         shell: pwsh
         env:
           DC_QA_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -49,20 +49,23 @@ jobs:
             $banner = (& $iscc $iss 2>&1 | Out-String)
             $rc = $LASTEXITCODE
             if ($rc -ne 0 -or $banner -notmatch '(?m)^\s*Compiler engine version:\s*Inno Setup 6\.7\.1(?:\s|\(|$)') { throw 'INNO_COMPILER_ENGINE_VERSION_MISMATCH' }
-            Write-Host 'VERSION_PROBE_ENGINE_PASS 6.7.1'
             $entries = @(Get-ChildItem -LiteralPath $probe -Force)
-            Write-Host "VERSION_PROBE_ENTRY_COUNT=$($entries.Count)"
-            foreach ($entry in ($entries | Select-Object -First 20)) {
-              $kind = if ($entry.PSIsContainer) { 'directory' } else { 'file' }
-              $size = if ($entry.PSIsContainer) { 0 } else { $entry.Length }
-              $record = @{ name = $entry.Name; kind = $kind; size = $size; reparse = [bool]($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) }
-              Write-Host ("VERSION_PROBE_ENTRY=" + ($record | ConvertTo-Json -Compress))
+            $versionFiles = @($entries | Where-Object { $_.Name -ceq 'version.iss' -and -not $_.PSIsContainer -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+            if ($versionFiles.Count -ne 1 -or $entries.Count -lt 1 -or $entries.Count -gt 2) { throw 'VERSION_PROBE_OUTPUT_REFUSED' }
+            if ($entries.Count -eq 2) {
+              $output = @($entries | Where-Object { $_.Name -ceq 'Output' -and $_.PSIsContainer -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+              if ($output.Count -ne 1 -or @(Get-ChildItem -LiteralPath $output[0].FullName -Force).Count -ne 0) { throw 'VERSION_PROBE_OUTPUT_REFUSED' }
+              Remove-Item -LiteralPath $output[0].FullName -ErrorAction Stop
+              if (Test-Path -LiteralPath $output[0].FullName) { throw 'VERSION_PROBE_OUTPUT_CLEANUP_FAILED' }
+              Write-Host 'VERSION_PROBE_EMPTY_OUTPUT_REMOVED'
             }
-            Write-Host 'VERSION_PROBE_INVENTORY_COMPLETE'
-            if ($entries.Count -ne 1) { throw 'VERSION_PROBE_OUTPUT_REFUSED' }
+            if (@(Get-ChildItem -LiteralPath $probe -Force).Count -ne 1) { throw 'VERSION_PROBE_OUTPUT_REFUSED' }
             Write-Host 'R02_INNO_COMPILER_VERSION_PASS 6.7.1'
           } finally {
             if (Test-Path -LiteralPath $iss -PathType Leaf) { Remove-Item -LiteralPath $iss }
             if (@(Get-ChildItem -LiteralPath $probe -Force).Count -eq 0) { Remove-Item -LiteralPath $probe }
           }
-          Write-Host 'VERSION_PROBE_DIAGNOSTIC_ONLY_NO_INSTALLER_EXECUTION'
+          $env:DC_INNO_VERSION = '6.7.1'
+          python -I -B $fixture --synthetic-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'NATIVE_FIXTURE_FAILED' }
+          Write-Host 'DC_NATIVE_INERT_FIXTURE_PASS_NOT_A_RELEASE'
