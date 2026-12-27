@@ -1,3 +1,4 @@
+import type {PreDiagnosticV1} from './cephaloPreDiagnostic';
 import type { 
   Landmark, CVMStage
 } from './cephaloShared';
@@ -104,6 +105,8 @@ export interface DonneesEtape3 {
 }
 
 export interface DonneesEtape2 {
+  pre_diagnostic_v1?: PreDiagnosticV1;
+  preDiagnosticError?: string;
   occlusal: ExamenOcclusal;
   type_arcade: TypeArcade;
 }

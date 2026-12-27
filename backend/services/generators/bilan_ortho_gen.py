@@ -38,6 +38,9 @@ class BilanOrthoPDFGenerator(BaseTemplate):
         filename: Optional[str] = None,
         *,
         projection: Optional[dict[str, Any]] = None,
+        manual_observation_draft: Optional[dict[str, Any]] = None,
+        com_geometry_draft: Optional[dict[str, Any]] = None,
+        compact_com_prebilan: bool = False,
     ):
         if not filename:
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -61,11 +64,34 @@ class BilanOrthoPDFGenerator(BaseTemplate):
             "clinical_validation_reason": "Projection clinique autoritaire indisponible.",
         }
 
-        if WEASYPRINT_AVAILABLE:
-            try:
-                return self._generate_weasyprint(vm, file_path, projection=document)
-            except Exception as exc:
-                logger.error("Échec WeasyPrint Bilan Ortho, repli sur ReportLab: %s", exc)
+        # Use the same canonical PDF design engine as the other cabinet documents.
+        # The authoritative projection and its completeness gate are unchanged.
+        groups = None
+        raw_com_rows = None
+        if manual_observation_draft is not None:
+            from backend.services.cephalo_manual_draft import manual_draft_groups
+            groups = manual_draft_groups(manual_observation_draft, patient_id=vm.patient_id,
+                is_pre_bilan=vm.is_pre_bilan, projection=document)
+        if com_geometry_draft is not None:
+            from backend.services.cephalo_com_raw_draft import com_raw_draft_rows
+            raw_com_rows = com_raw_draft_rows(com_geometry_draft, patient_id=vm.patient_id,
+                is_pre_bilan=vm.is_pre_bilan, projection=document)
+        if compact_com_prebilan:
+            # Explicit presentation-only mode. The canonical projection is
+            # unchanged, and the compact geometry must agree with that projection.
+            if vm.is_pre_bilan is not True or document.get("document_state") != "INCOMPLETE" or document.get("clinical_validation_available") is not False or document.get("active_runtime_chain_verified") is not True or type(document.get("analysis_revision")) is not int or document["analysis_revision"] <= 0 or raw_com_rows is None:
+                raise ValueError("Format COM compact réservé à un pré-bilan de chaîne vérifiée, non validé.")
+            canonical = {r["canonical_measurement_id"]:r for r in document.get("canonical_measurements",[])}
+            for row in raw_com_rows:
+                matching = canonical.get(row["canonical_measurement_id"])
+                if matching is None:
+                    if row["availability_status"] != "MISSING" or row["value"] is not None:
+                        raise ValueError("Mesure COM non concordante avec la projection.")
+                elif any(row[key] != matching.get(key) for key in ("value","unit","availability_status","measurement_refs")):
+                    raise ValueError("Mesure COM non concordante avec la projection.")
+        if groups is not None or raw_com_rows is not None:
+            return self._generate_reportlab(vm, file_path, projection=document, manual_draft_groups=groups,
+                raw_com_rows=raw_com_rows, compact_com_prebilan=compact_com_prebilan)
         return self._generate_reportlab(vm, file_path, projection=document)
 
     @staticmethod
@@ -214,156 +240,191 @@ class BilanOrthoPDFGenerator(BaseTemplate):
         file_path: str,
         *,
         projection: Optional[dict[str, Any]] = None,
+        manual_draft_groups: Optional[list] = None,
+        raw_com_rows: Optional[list] = None,
+        compact_com_prebilan: bool = False,
     ):
         from reportlab.lib import colors
         from reportlab.lib.enums import TA_CENTER
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
         from reportlab.lib.units import cm
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-        from backend.services.generators.document_typography import short_label
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle, KeepTogether
+        from backend.services.base_template import NAVY_BLUE, PageCounter
+        from backend.services.generators.document_typography import (
+            TITLE_SIZE as DOCUMENT_TITLE_SIZE, SECTION_TITLE_SIZE, BODY_SIZE as DOCUMENT_BODY_SIZE,
+            DOCUMENT_META_SIZE, SMALL_SIZE as DOCUMENT_SMALL_SIZE, FOOTER_SIZE as DOCUMENT_FOOTER_SIZE,
+            TABLE_HEADER_SIZE, TABLE_CELL_SIZE, LINE_HEIGHT_RATIO, short_label,
+        )
 
         context = self._shared_context(vm, projection or {})
-        context["measurements"] = [
-            {
-                **measurement,
-                "measurement_id": short_label(measurement["measurement_id"].rsplit(":", 1)[-1]),
-            }
-            for measurement in context["measurements"]
-        ]
-        config = vm.cabinet_config or {}
-        p_color = colors.HexColor(config.get("primary_color", "#003380"))
+        config = dict(vm.cabinet_config or {})
+        # A pre-bilan may inherit an informational cabinet vCard, never an
+        # authenticity/payment QR. The renderer has no archive identity here.
+        qr_type = getattr(config.get("qr_code_type", "VCARD"), "value", config.get("qr_code_type", "VCARD"))
+        if qr_type in {"VALIDATION", "PAYMENT"}:
+            config["qr_code_enabled"] = False
+        if context["is_pre_bilan"] or context["document_state"] != "COMPLETE" or not context["clinical_validation_available"]:
+            qr_value = str(config.get("qr_code_value") or "").strip()
+            if qr_type != "VCARD" or (qr_value and not (qr_value.startswith("BEGIN:VCARD") and qr_value.endswith("END:VCARD"))):
+                config["qr_code_enabled"] = False
+            elif config.get("qr_code_enabled"):
+                config["qr_code_label"] = "Contact cabinet"
+        # Do not let the shared header's editor placeholders create a fictitious practitioner.
+        if not self._get_val(config, "header_lines_fr", []):
+            config["header_lines_fr"] = [str(config.get("nom_praticien") or "Praticien non renseigné")]
+        if not self._get_val(config, "header_lines_ar", []):
+            config["header_lines_ar"] = [str(config.get("nom_praticien_ar") or "الطبيب غير محدد")]
+        self.update_active_fonts(config)
+        primary = colors.HexColor(self._get_val(config, "primary_color", "#003380"))
+        secondary = colors.HexColor(self._get_val(config, "secondary_color", "#64748B"))
+        font, bold = self.premium_font, self.premium_bold
         styles = getSampleStyleSheet()
-        title = ParagraphStyle("R17Title", parent=styles["Heading1"], fontSize=17, textColor=p_color, alignment=TA_CENTER, spaceAfter=12)
-        h2 = ParagraphStyle("R17Section", parent=styles["Heading2"], fontSize=12, textColor=p_color, spaceBefore=10, spaceAfter=6)
-        body = ParagraphStyle("R17Body", parent=styles["Normal"], fontSize=9, leading=13, spaceAfter=5)
+        title = ParagraphStyle("DCBilanTitle", parent=styles["Normal"], fontName=bold,
+            fontSize=DOCUMENT_TITLE_SIZE, leading=DOCUMENT_TITLE_SIZE*1.2, textColor=primary,
+            alignment=TA_CENTER, spaceAfter=12)
+        h2 = ParagraphStyle("DCBilanSection", parent=styles["Normal"], fontName=bold,
+            fontSize=SECTION_TITLE_SIZE, leading=SECTION_TITLE_SIZE*1.2, textColor=primary,
+            spaceBefore=9, spaceAfter=5, keepWithNext=True)
+        body = ParagraphStyle("DCBilanBody", parent=styles["Normal"], fontName=font,
+            fontSize=DOCUMENT_BODY_SIZE, leading=DOCUMENT_BODY_SIZE*LINE_HEIGHT_RATIO,
+            textColor=NAVY_BLUE, spaceAfter=4, splitLongWords=1)
+        meta = ParagraphStyle("DCBilanMeta", parent=body, fontSize=DOCUMENT_META_SIZE,
+            leading=DOCUMENT_META_SIZE*LINE_HEIGHT_RATIO, textColor=secondary)
+        small = ParagraphStyle("DCBilanSmall", parent=body, fontSize=DOCUMENT_SMALL_SIZE,
+            leading=DOCUMENT_SMALL_SIZE*LINE_HEIGHT_RATIO, spaceAfter=2)
+        warning = ParagraphStyle("DCBilanWarning", parent=body, fontName=bold,
+            textColor=colors.HexColor("#B91C1C"), spaceBefore=8, spaceAfter=8)
+        cell = ParagraphStyle("DCBilanCell", parent=body, fontSize=TABLE_CELL_SIZE,
+            leading=TABLE_CELL_SIZE*1.25, spaceAfter=0)
+        cell_header = ParagraphStyle("DCBilanTableHeader", parent=cell, fontName=bold,
+            fontSize=TABLE_HEADER_SIZE, leading=TABLE_HEADER_SIZE*1.25, textColor=colors.white)
 
-        p_width = A4[0]
-        m_top, m_bottom, m_left, m_right = self.get_document_margins(config, p_width)
-        doc = SimpleDocTemplate(file_path, pagesize=A4, rightMargin=m_right, leftMargin=m_left, topMargin=m_top, bottomMargin=m_bottom)
-        elements = [
-            Paragraph("BILAN ORTHODONTIQUE - RESTITUTION AUTORITAIRE", title),
-            Paragraph(f"ÉTUDE CÉPHALO ID : {escape(str(context.get('cephalo_source_analysis_id') or 'NON VÉRIFIÉ'))} | RÉVISION : {escape(str(context.get('cephalo_source_analysis_revision') or 'NON VÉRIFIÉE'))}", body),
-            Paragraph(
-                f"Patient : {escape(str(vm.patient_nom).upper())} {escape(str(vm.patient_prenom).capitalize())} - Âge : {escape(str(vm.patient_age))} ans",
-                body,
-            ),
-            Paragraph(f"État documentaire : <b>{escape(str(context['document_state']))}</b>", body),
-            Paragraph(f"Contrat : {escape(str(context['contract_version'] or 'non disponible'))}", body),
+        m_top, m_bottom, m_left, m_right = self.get_document_margins(config, A4[0])
+        doc = SimpleDocTemplate(file_path, pagesize=A4, rightMargin=m_right, leftMargin=m_left,
+            topMargin=m_top, bottomMargin=m_bottom)
+        # Leave the ReportLab frame's two internal six-point paddings available.
+        usable = A4[0] - m_left - m_right - 12
+        def para(value, style=body):
+            return Paragraph(escape(str(value if value is not None else "")), style)
+        def render_table(headers, rows, fractions):
+            data = [[para(x, cell_header) for x in headers]]
+            data += [[para(x, cell) for x in row] for row in rows]
+            table = Table(data, repeatRows=1, colWidths=[usable*f for f in fractions])
+            table.setStyle(TableStyle([
+                ("BACKGROUND",(0,0),(-1,0),primary), ("TEXTCOLOR",(0,0),(-1,0),colors.white),
+                ("GRID",(0,0),(-1,-1),0.25,colors.HexColor("#CBD5E1")),
+                ("VALIGN",(0,0),(-1,-1),"TOP"), ("LEFTPADDING",(0,0),(-1,-1),5),
+                ("RIGHTPADDING",(0,0),(-1,-1),5), ("TOPPADDING",(0,0),(-1,-1),3 if compact_com_prebilan else 5),
+                ("BOTTOMPADDING",(0,0),(-1,-1),3 if compact_com_prebilan else 5),
+            ]))
+            return table
+
+        elements = [para("PRÉ-BILAN COM DIGITAL CROWN" if compact_com_prebilan else "BILAN ORTHODONTIQUE", title),
+            para(("Restitution descriptive de la chaîne typée - " if compact_com_prebilan else "Restitution scientifique autoritaire - ")+str(context.get("contract_version") or "contrat indisponible"), meta),
+            para(f"Patient : {vm.patient_nom.upper()} {vm.patient_prenom.capitalize()} | Étude Céphalo ID : {context.get('cephalo_source_analysis_id') or 'NON VÉRIFIÉ'} | Révision : {context.get('cephalo_source_analysis_revision') or 'NON VÉRIFIÉE'}", meta),
+            para(f"Âge : {vm.patient_age} | Date : {vm.date_generation}", meta),
+            para(f"Autorité : {context.get('authority') or 'indisponible'}", small),
+            para("Chaîne typée active : " + ("VERIFIED" if context["active_runtime_chain_verified"] else "NON VERIFIED"), small),
         ]
-
         if context["document_state"] != "COMPLETE":
-            elements.append(Paragraph("Document clinique explicitement incomplet. Aucune conclusion manquante n'est reconstruite.", body))
+            elements.extend([para("DOCUMENT CLINIQUE INCOMPLET", warning),
+                para("Données absentes ou non validées : aucune conclusion clinique ni thérapeutique reconstruite." if compact_com_prebilan else "Les données absentes, non calculables ou non validées restent explicitement non résolues. Aucune conclusion clinique ou thérapeutique n'est reconstruite pour compléter le document.")])
+        else:
+            elements.append(para("État documentaire : COMPLETE", small))
         if context["clinical_validation_reason"]:
-            elements.append(Paragraph(escape(str(context["clinical_validation_reason"])), body))
+            elements.append(para(context["clinical_validation_reason"], small))
+        if context["is_pre_bilan"]:
+            elements.append(para("PRÉ-BILAN - document de travail non archivé.", warning))
+        if context["validation_warnings"]:
+            if compact_com_prebilan:
+                elements.append(para("Points à vérifier : "+" ; ".join(str(item) for item in context["validation_warnings"]), small))
+            else:
+                elements.append(para("Points à vérifier :", h2))
+                elements.extend(para("• "+str(item), small) for item in context["validation_warnings"])
 
-        elements.append(Paragraph("Mesures scientifiques", h2))
-        rows = [["Mesure", "Valeur / disponibilité", "Méthode", "Source"]]
-        for measurement in context["measurements"]:
-            rows.append([
-                measurement["measurement_id"],
-                measurement["value"],
-                measurement["method"],
-                measurement["source"],
-            ])
-        if len(rows) == 1:
-            rows.append(["Aucune mesure typée autoritaire disponible", "NOT_COMPUTABLE", "-", "-"])
-        table = Table(rows, repeatRows=1, colWidths=[6.0*cm, 4.0*cm, 3.5*cm, 3.2*cm])
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), p_color),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
-            ("FONTSIZE", (0, 0), (-1, -1), 7.5),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        elements.extend([table, Spacer(1, 0.4*cm)])
+        if compact_com_prebilan:
+            from reportlab.platypus import PageBreak
+            elements.extend([para("1. Céphalométrie COM — 10 mesures historiques", h2),
+                para("Valeurs géométriques descriptives du même graphe. Aucun seuil, référence clinique ni classification. Le rapport détaillé reste disponible séparément.", small)])
+            display_status={"AVAILABLE":"Disponible","MISSING":"Non renseigné","INVALID":"Invalide","NOT_APPLICABLE":"Non applicable","NOT_COMPUTABLE":"Non calculable"}
+            def com_value(m):
+                return f"{m['value']:g} {'°' if m['unit']=='deg' else m['unit']}" if m["availability_status"]=="AVAILABLE" else "Non calculable"
+            for heading, measure_group in (("Dento-alvéolaire",raw_com_rows[:5]),("Osseux",raw_com_rows[5:])):
+                elements.append(para(heading,h2))
+                rows=[[m["label"],com_value(m),display_status.get(m["availability_status"],"Non calculable")] for m in measure_group]
+                elements.append(render_table(["Mesure","Valeur brute","Disponibilité"],rows,[.53,.23,.24]))
+            elements.extend([PageBreak(),para("2. Moulages et photographies",h2),
+                para("Observations manuelles non validées ; ne constituent ni un diagnostic ni une indication thérapeutique.",warning)])
+            if manual_draft_groups:
+                for section,group_rows in manual_draft_groups:
+                    elements.extend([para(section,h2),render_table(["Observation","Valeur descriptive"],group_rows,[.46,.54])])
+            else:
+                elements.append(para("Observations manuelles non renseignées."))
+            elements.extend([Spacer(1,0.15*cm),para("3. Diagnostic — non validé",h2),
+                para("À établir et confirmer par le praticien à partir du dossier clinique complet."),
+                para("4. Traitement — non validé",h2),
+                para("Aucune indication ni prescription automatique. La décision, les alternatives, le suivi et le consentement relèvent du praticien."),
+                para("État et limites scientifiques : les blocages, données manquantes, contradictions, contre-indications et provenances de la projection restent visibles ci-dessous.",small)])
+        else:
+            elements.append(para("Mesures scientifiques", h2))
+            rows = [[short_label(m["measurement_id"].rsplit(":",1)[-1]), m["value"]+" / "+m["availability_status"],m["method"],m["source"],m["calibration"]] for m in context["measurements"]]
+            if not rows:
+                rows=[["Aucune mesure typée autoritaire disponible", "NOT_COMPUTABLE / indisponible selon la preuve backend", "-", "-", "-"]]
+            elements.append(render_table(["Mesure","Valeur / disponibilité","Méthode","Source","Calibration"],rows,[.24,.24,.19,.15,.18]))
+            steiner=context["steiner_protocol"]
+            if steiner:
+                elements.extend([para("Analyse protocolaire Steiner",h2),
+                    para(f"{steiner.get('protocol_profile_id') or 'Steiner'} - source-lock {steiner.get('source_lock_status') or 'non vérifié'}. Références historiques affichées à titre comparatif uniquement. Elles ne constituent pas une classification clinique universelle.",small)])
+                rows=[[r["label"],r["value"],r["reference"],r["delta"],r["interpretation_status"]] for r in steiner.get("rows",[])]
+                elements.append(render_table(["Mesure","Valeur","Réf. hist.","Écart réf.","État interprétatif"],rows,[.24,.13,.14,.14,.35]))
+            tweed=context["tweed_merrifield_protocol"]
+            if tweed:
+                elements.extend([para("Analyse protocolaire Tweed–Merrifield",h2),
+                    para(f"{tweed.get('protocol_profile_id') or 'Tweed–Merrifield'} - source-lock {tweed.get('source_lock_status') or 'non vérifié'}. Variante Digital Crown Po_anatomic-Or / Go-Me. Aucune équivalence géométrique stricte avec Tweed 1954 n'est revendiquée; les références historiques restent contextuelles et non classificatoires.",small)])
+                rows=[[r["label"],r["value"],r["profile_section"],r["reference_authority"],r["interpretation_status"]] for r in tweed.get("rows",[])]
+                elements.append(render_table(["Mesure","Valeur","Profil","Autorité","État"],rows,[.22,.14,.18,.22,.24]))
 
-        if context["steiner_protocol"]:
-            steiner = context["steiner_protocol"]
-            elements.append(Paragraph("Analyse protocolaire Steiner", h2))
-            elements.append(Paragraph(
-                f"{escape(str(steiner.get('protocol_profile_id') or 'Steiner'))} — "
-                f"source-lock {escape(str(steiner.get('source_lock_status') or 'non vérifié'))}. "
-                "Références historiques affichées à titre comparatif uniquement; aucune classification clinique universelle n'est produite.",
-                body,
-            ))
-            protocol_rows = [["Mesure", "Valeur", "Réf. hist.", "Écart réf.", "Statut"]]
-            for row in steiner.get("rows", []):
-                protocol_rows.append([
-                    row["label"], row["value"], row["reference"], row["delta"], row["interpretation_status"]
-                ])
-            protocol_table = Table(protocol_rows, repeatRows=1, colWidths=[4.2*cm, 2.8*cm, 2.8*cm, 2.8*cm, 4.0*cm])
-            protocol_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), p_color),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
-                ("FONTSIZE", (0, 0), (-1, -1), 7.0),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            elements.extend([protocol_table, Spacer(1, 0.4*cm)])
-
-        if context["tweed_merrifield_protocol"]:
-            tweed = context["tweed_merrifield_protocol"]
-            elements.append(Paragraph("Analyse protocolaire Tweed–Merrifield", h2))
-            elements.append(Paragraph(
-                f"{escape(str(tweed.get('protocol_profile_id') or 'Tweed-Merrifield'))} — "
-                f"source-lock {escape(str(tweed.get('source_lock_status') or 'non vérifié'))}. "
-                "Variante Digital Crown Po_anatomic-Or / Go-Me; aucune équivalence géométrique stricte avec Tweed 1954 n'est revendiquée. "
-                "Références historiques affichées comme contexte uniquement; aucune classification automatique.",
-                body,
-            ))
-            protocol_rows = [["Mesure", "Valeur", "Profil", "Autorité", "Statut"]]
-            for row in tweed.get("rows", []):
-                protocol_rows.append([
-                    row["label"], row["value"], row["profile_section"],
-                    row["reference_authority"], row["interpretation_status"],
-                ])
-            protocol_table = Table(protocol_rows, repeatRows=1, colWidths=[4.0*cm, 2.4*cm, 4.2*cm, 3.2*cm, 3.4*cm])
-            protocol_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), p_color),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#cbd5e1")),
-                ("FONTSIZE", (0, 0), (-1, -1), 6.6),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            elements.extend([protocol_table, Spacer(1, 0.4*cm)])
-
-        elements.append(Paragraph("Chaîne clinique R11 -&gt; R14", h2))
+        elements.append(para("Chaîne clinique R11 → R14",h2))
         for stage in context["stages"]:
-            label = (
-                f"{stage.get('stage_id') or ''} - {stage.get('title') or ''}: "
-                f"{stage.get('presentation_state') or 'INCONNU'}"
-            )
-            elements.append(Paragraph(f"<b>{escape(label)}</b>", body))
+            stage_elements = []
+            stage_elements.append(para(f"{stage.get('stage_id') or ''} - {stage.get('title') or ''} : {stage.get('presentation_state') or 'INCONNU'}",h2))
             if stage.get("summary"):
-                elements.append(Paragraph(escape(str(stage["summary"])), body))
-            for heading, key in (
-                ("Blockers", "blocking_gates"),
-                ("Données manquantes", "missing_data_refs"),
-                ("Contradictions", "contradictions"),
-                ("Contre-indications", "contraindications"),
-            ):
-                values = stage.get(key) or []
-                if values:
-                    rendered_values = "; ".join(escape(str(value)) for value in values)
-                    elements.append(Paragraph(f"{heading}: {rendered_values}", body))
-            provenance = stage.get("provenance") or []
-            if provenance:
-                text = "; ".join(
-                    f"{escape(str(item.get('label')))}: {escape(str(item.get('value')))}"
-                    for item in provenance
-                )
-                elements.append(Paragraph("Provenance: " + text, body))
-
+                stage_elements.append(para(stage["summary"]))
+            for heading,key in (("Blockers","blocking_gates"),("Données manquantes","missing_data_refs"),("Contradictions","contradictions"),("Contre-indications","contraindications")):
+                if stage.get(key):
+                    stage_elements.append(para(heading+":",small))
+                    stage_elements.extend(para("• "+str(v),small) for v in stage[key])
+            if stage.get("provenance"):
+                stage_elements.append(para("Provenance :",small))
+                stage_elements.extend(para("• "+str(it.get("label"))+" : "+str(it.get("value")),small) for it in stage["provenance"])
+            elements.append(KeepTogether(stage_elements))
         if context["blocking_gates"]:
-            elements.append(Paragraph("Blockers globaux", h2))
-            elements.append(
-                Paragraph(
-                    "; ".join(escape(str(value)) for value in context["blocking_gates"]),
-                    body,
-                )
-            )
-
-        draw_method = lambda canv, d: self.draw_static_elements(canv, d, config=config)
-        doc.build(elements, onFirstPage=draw_method, onLaterPages=draw_method)
+            elements.append(para("Blockers globaux",h2))
+            elements.append(para(" ; ".join(str(v) for v in context["blocking_gates"]),small))
+        elements.extend([Spacer(1,0.3*cm),para(f"Praticien responsable : {vm.doctor_name or 'non renseigné'}.",small),
+            para("Ce document restitue l'état clinique autoritaire disponible. EVALUABLE n'implique jamais sélection ; BLOCKED n'implique jamais DROPPED ; une validation finale R14 exige une preuve praticien autoritaire.",small)])
+        if raw_com_rows is not None and not compact_com_prebilan:
+            from reportlab.platypus import PageBreak
+            elements.extend([PageBreak(),para("COM - MESURES GÉOMÉTRIQUES DESCRIPTIVES NON VALIDÉES",warning),
+                para("Mesures brutes du graphe typé contrôlé. Aucun seuil, référence clinique, diagnostic ni traitement. Le document clinique autoritaire reste incomplet.",small)])
+            display_status={"AVAILABLE":"Disponible","MISSING":"Non renseigné","INVALID":"Invalide","NOT_APPLICABLE":"Non applicable","NOT_COMPUTABLE":"Non calculable"}
+            rows=[[m["label"],f"{m['value']:g} {'°' if m['unit']=='deg' else m['unit']}" if m["availability_status"]=="AVAILABLE" else "Non calculable",display_status.get(m["availability_status"],"Non calculable")] for m in raw_com_rows]
+            elements.append(render_table(["Mesure COM","Valeur brute non validée","Disponibilité"],rows,[.50,.27,.23]))
+        if manual_draft_groups is not None and not compact_com_prebilan:
+            from reportlab.platypus import PageBreak
+            elements.extend([PageBreak(), para("ANNEXE - OBSERVATIONS MANUELLES NON VALIDÉES", warning),
+                para("Pré-bilan descriptif. Les observations et mesures saisies ne constituent ni un diagnostic, ni une indication thérapeutique, ni une validation clinique. Révision scientifique du dossier à vérifier.", small)])
+            for section, group_rows in manual_draft_groups:
+                elements.extend([para(section,h2),render_table(["Observation","Valeur descriptive non validée"],group_rows,[.46,.54])])
+        def draw_method(canv,d):
+            self.draw_static_elements(canv,d,config=config)
+            canv.saveState()
+            canv.setFont(font,DOCUMENT_FOOTER_SIZE)
+            canv.setFillColor(secondary)
+            canv.drawCentredString(A4[0]/2,0.42*cm,f"Page {d.page}")
+            canv.restoreState()
+        page_counter=PageCounter()
+        doc.build(elements,onFirstPage=draw_method,onLaterPages=draw_method,
+                  canvasmaker=page_counter.make_canvas_class())
         return file_path

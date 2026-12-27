@@ -70,6 +70,25 @@ def _merge_calibration_projection(previous: Any, results: Dict[str, Any]) -> Dic
         if key in previous and key not in merged:
             merged[key] = previous[key]
 
+    # Optional, study-scoped observations are not erased by a legacy client or
+    # a recomputation that omits this field. Explicit retirement requires its
+    # own reviewed operation; an unknown existing version must not be replaced.
+    old_clinical = previous.get("clinical_data")
+    new_clinical = merged.get("clinical_data")
+    prior_pre = old_clinical.get("pre_diagnostic_v1") if isinstance(old_clinical, dict) else None
+    incoming_pre = new_clinical.get("pre_diagnostic_v1") if isinstance(new_clinical, dict) else None
+    if prior_pre is not None:
+        if incoming_pre is None:
+            merged["clinical_data"] = {**(new_clinical if isinstance(new_clinical, dict) else {}), "pre_diagnostic_v1": prior_pre}
+        else:
+            from backend.schemas.cephalo_prediagnostic import PreDiagnosticV1
+            # Validate prior and incoming versions; no migration/overwrite of unknown formats.
+            PreDiagnosticV1.model_validate(prior_pre)
+            PreDiagnosticV1.model_validate(incoming_pre)
+    elif incoming_pre is not None:
+        from backend.schemas.cephalo_prediagnostic import PreDiagnosticV1
+        PreDiagnosticV1.model_validate(incoming_pre)
+
     previous_status = previous.get("calibration_status")
     if (
         merged.get("calibration_status") == "verified"
@@ -130,8 +149,9 @@ class CephaloRepository:
         if not db_analysis:
             return None
 
+        merged_results = _merge_calibration_projection(db_analysis.angles_data, results)
         db_analysis.landmarks_data = landmarks
-        db_analysis.angles_data = _merge_calibration_projection(db_analysis.angles_data, results)
+        db_analysis.angles_data = merged_results
         if mm_per_pixel is not None:
             db_analysis.mm_per_pixel = mm_per_pixel
 

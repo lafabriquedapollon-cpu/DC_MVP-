@@ -172,6 +172,9 @@
   --accent: #60a5fa;
   --text-on-primary: #ffffff;
 
+  --control-border: var(--text-muted);
+  --control-focus: var(--text-main);
+
   /* Semantic status tokens: UI code consumes meaning, never palette names. */
   --status-success: #047857;
   --status-success-surface: #ecfdf5;

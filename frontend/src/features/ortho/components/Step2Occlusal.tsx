@@ -5,6 +5,7 @@ import { cn } from '../../../utils/cn';
 
 import { useOrthoStore } from '../stores/useOrthoStore';
 import { OrthoMediaRecordPanel } from './OrthoMediaRecordPanel';
+import {PreDiagnosticEditor} from './PreDiagnosticEditor';
 
 
 interface Step2OcclusalProps {
@@ -47,6 +48,8 @@ export const Step2Occlusal: React.FC<Step2OcclusalProps> = ({ P, patientId }) =>
   return (
     <>
       <OrthoMediaRecordPanel patientId={patientId} P={P} />
+      <PreDiagnosticEditor value={data.pre_diagnostic_v1} error={data.preDiagnosticError} onChange={pre=>onChange(prev=>({...prev,pre_diagnostic_v1:pre}))} P={P}/>
+      <details><summary className="cursor-pointer text-sm font-bold mb-4" style={{color:P.text}}>Données historiques (conservées)</summary>
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">
       
       {/* SECTION 1: DDM (MOULAGES) */}
@@ -180,6 +183,7 @@ export const Step2Occlusal: React.FC<Step2OcclusalProps> = ({ P, patientId }) =>
         )}
       </div>
     </div>
+    </details>
     </>
   );
 };

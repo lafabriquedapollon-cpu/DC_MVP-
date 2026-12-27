@@ -109,7 +109,7 @@ class DocumentFactory:
         render_user_id = effective_document_practitioner_id(user_id)
         return self.libre_gen.generate(patient, data, db=db, user_id=render_user_id)
 
-    def create_cephalo_report(self, patient, analysis, db: Session = None, user_id: int = None):
+    def create_cephalo_report(self, patient, analysis, db: Session = None, user_id: int = None, *, bound_manual_source=None, compact_com_prebilan=False):
         """Generate a cephalometric PDF strictly from backend scientific authority."""
         try:
             cabinet, user = None, None
@@ -157,6 +157,21 @@ class DocumentFactory:
                 patient_id=patient_id,
                 analysis=schemas.CephaloAnalysisResult.model_validate(display_results),
                 cabinet_config={
+                    # The same already-authorized cabinet's document presentation settings.
+                    # No additional lookup, tenant change, or scientific authority.
+                    **({key: getattr(cabinet, key) for key in (
+                        "selected_template", "font_fr", "font_ar", "accent_color",
+                        "nom_cabinet", "nom_praticien", "nom_praticien_ar",
+                        "header_lines_fr", "header_lines_ar", "header_customized",
+                        "specialty_ids", "custom_specialty_fr", "custom_specialty_ar",
+                        "footer_address", "footer_phones",
+                        "header_scale", "header_font_scale", "header_logo_scale", "header_line_height",
+                        "header_logo_offset_x", "header_logo_offset_y",
+                        "footer_font_scale", "footer_qr_scale", "footer_line_height",
+                        "qr_code_type", "qr_code_value", "qr_code_label",
+                        "qr_code_offset_x", "qr_code_offset_y",
+                        "watermark_enabled", "watermark_opacity", "letterhead_path", "use_letterhead", "hide_header", "hide_footer",
+                    )} if cabinet else {}),
                     "primary_color": cabinet.primary_color if cabinet else "#1A365D",
                     "secondary_color": cabinet.secondary_color if cabinet else "#64748B",
                     "logo_path": cabinet.logo_path if cabinet else None,
@@ -166,11 +181,44 @@ class DocumentFactory:
                     "qr_code_color": cabinet.qr_code_color if cabinet else None,
                     "qr_code_enabled": cabinet.qr_code_enabled if cabinet else False
                 },
-                doctor_name=user.nom_complet if user and user.nom_complet.startswith("Dr") else (f"Dr. {user.nom_complet}" if user and user.nom_complet else "Dr. Saninova"),
+                doctor_name=(user.nom_complet if user.nom_complet.startswith("Dr") else f"Dr. {user.nom_complet}") if user and user.nom_complet else None,
                 radio_image_path=radio_image_path,
                 is_pre_bilan=is_pre_bilan,
                 validation_warnings=validation_warnings
             )
+            if compact_com_prebilan and bound_manual_source is None:
+                raise ValueError("Observations enregistrées requises pour le pré-bilan COM compact.")
+            if bound_manual_source is not None:
+                # The product route binds the persisted study before requesting presentation.
+                from backend.services.cephalo_bound_manual_source import prepare_bound_manual_source
+                if not isinstance(bound_manual_source, tuple) or len(bound_manual_source) != 2 or not isinstance(bound_manual_source[0], models.CephaloAnalysis):
+                    raise ValueError("Source persistée de pré-bilan obligatoire.")
+                selected, expected_revision = bound_manual_source
+                if is_pre_bilan is not True:
+                    raise ValueError("Observations manuelles réservées au pré-bilan.")
+                # A complete authoritative document must keep its established
+                # rendering; never append an unvalidated manual claim to it.
+                if projection.get("document_state") == "COMPLETE" and projection.get("clinical_validation_available") is True:
+                    if compact_com_prebilan:
+                        raise ValueError("Format COM compact réservé au pré-bilan non validé.")
+                    return self.ceph_gen.generate(vm, projection=projection)
+                manual_draft = prepare_bound_manual_source(
+                    selected=selected, expected_revision=expected_revision,
+                    patient_id=patient_id, analysis_id=analysis_id,
+                    results=results_dict, projection=projection, is_pre_bilan=is_pre_bilan,
+                )
+                if compact_com_prebilan:
+                    from backend.services.cephalo_runtime_evidence import EVIDENCE_GRAPH_KEY
+                    stored = selected.angles_data
+                    geometry = {
+                        "patient_id": patient_id, "analysis_id": analysis_id,
+                        "case_id": stored[EVIDENCE_GRAPH_KEY].get("case_id"),
+                        "revision": expected_revision, "angles_data": stored,
+                    }
+                    return self.ceph_gen.generate(vm, projection=projection,
+                        manual_observation_draft=manual_draft, com_geometry_draft=geometry,
+                        compact_com_prebilan=True)
+                return self.ceph_gen.generate(vm, projection=projection, manual_observation_draft=manual_draft)
             return self.ceph_gen.generate(vm, projection=projection)
         except Exception as e:
             logger.error(f"Erreur rapport céphalo: {e}")

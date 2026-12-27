@@ -1,6 +1,7 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import datetime
-from typing import Optional, Dict, List, Any, Tuple
+from typing import Optional, Dict, List, Any, Tuple, Literal
+from .cephalo_prediagnostic import PreDiagnosticV1
 
 
 # --- SLM & DIAGNOSTIC ---
@@ -90,6 +91,7 @@ class DDMComponent(BaseModel):
 
 
 class ClinicalData(BaseModel):
+    pre_diagnostic_v1: Optional[PreDiagnosticV1] = None
     # DDM
     ddm_maxillaire: Optional[DDMComponent] = None
     ddm_mandibulaire: Optional[DDMComponent] = None
@@ -172,6 +174,13 @@ class CephaloPDFRequest(BaseModel):
     ai_diagnostic: Optional[Dict[str, str]] = None
     clinical_data: Optional[ClinicalData] = None
     archive: bool = False
+    preview_format: Literal["DETAILED", "COM_COMPACT"] = "DETAILED"
+
+    @model_validator(mode="after")
+    def compact_is_preview_only(self):
+        if self.preview_format == "COM_COMPACT" and self.archive:
+            raise ValueError("Le format COM compact est réservé au pré-bilan non archivé.")
+        return self
 
 
 # --- CALIBRATION CÉPHALOMÉTRIQUE ---

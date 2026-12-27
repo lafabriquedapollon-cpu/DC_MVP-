@@ -427,11 +427,11 @@ export const CephaloWorkspace: React.FC<CephaloWorkspaceProps> = ({
       <div data-tour="cephalo-stepper" aria-label="Étapes du chantier céphalométrique" aria-describedby="cephalo-keyboard-help" className="flex max-w-full flex-wrap items-center gap-2 px-4 py-3 sm:px-6" style={{ background: P.bg }}>
         <StepTab id={1} label="Céphalométrie" isActive={step === 1} isCompleted={completedSteps.has(1)} onClick={() => goToStep(1)} P={P} />
         <ChevronRight size={16} style={{ color: P.textDim, opacity: 0.5 }} />
-        <StepTab id={2} label="Moulages" isActive={step === 2} isCompleted={completedSteps.has(2)} onClick={() => goToStep(2)} P={P} />
+        <StepTab id={2} label="Moulages & photos" isActive={step === 2} isCompleted={completedSteps.has(2)} onClick={() => goToStep(2)} P={P} />
         <ChevronRight size={16} style={{ color: P.textDim, opacity: 0.5 }} />
-        <StepTab id={3} label="Synthèse clinique" isActive={step === 3} isCompleted={completedSteps.has(3)} onClick={() => goToStep(3)} P={P} />
+        <StepTab id={3} label="Diagnostic" isActive={step === 3} isCompleted={completedSteps.has(3)} onClick={() => goToStep(3)} P={P} />
         <ChevronRight size={16} style={{ color: P.textDim, opacity: 0.5 }} />
-        <StepTab id={4} label="Documents & stratégie" isActive={step === 4} isCompleted={completedSteps.has(4)} onClick={() => goToStep(4)} P={P} />
+        <StepTab id={4} label="Traitement & bilan" isActive={step === 4} isCompleted={completedSteps.has(4)} onClick={() => goToStep(4)} P={P} />
       </div>
 
       <AnimatePresence>
@@ -468,8 +468,8 @@ export const CephaloWorkspace: React.FC<CephaloWorkspaceProps> = ({
                 {step < 4 && (
                   <button type="button" onClick={() => goToStep((step + 1) as StepId)} className="flex min-h-11 items-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-all hover:opacity-90 shadow-lg sm:px-6" style={{ background: P.accent, color: 'white', boxShadow: `0 4px 12px ${P.accent}40` }}>
                     {step === 1 && 'Passer aux moulages'}
-                    {step === 2 && 'Passer à la synthèse'}
-                    {step === 3 && 'Préparer les documents et la stratégie'}
+                    {step === 2 && 'Passer au diagnostic'}
+                    {step === 3 && 'Passer au traitement et au bilan'}
                     <ChevronRight size={18} />
                   </button>
                 )}

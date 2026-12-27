@@ -1068,9 +1068,27 @@ def generate_patient_report(
         "_is_pre_bilan": True,
         "_validation_warnings": validation.warnings,
     }
-    pdf_path = doc_factory.create_cephalo_report(
-        patient, analysis_data, db=db, user_id=current_user.id
-    )
+    from backend.services.cephalo_bound_manual_source import select_persisted_pre_bilan_source
+    manual_source = select_persisted_pre_bilan_source(analysis, revision, archive=req.archive)
+    compact = req.preview_format == "COM_COMPACT"
+    if compact and manual_source is None:
+        raise HTTPException(status_code=422, detail="Pré-bilan COM compact indisponible : enregistrez d’abord les observations.")
+    if manual_source is None:
+        pdf_path = doc_factory.create_cephalo_report(
+            patient, analysis_data, db=db, user_id=current_user.id
+        )
+    else:
+        try:
+            pdf_path = doc_factory.create_cephalo_report(
+                patient, analysis_data, db=db, user_id=current_user.id,
+                bound_manual_source=manual_source,
+                compact_com_prebilan=compact,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Pré-bilan non généré : vérifiez les observations enregistrées et la révision de l’étude.",
+            ) from exc
     audit_service.log(
         db=db, user_id=current_user.id,
         employer_id=current_user.get_employer_id(),

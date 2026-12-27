@@ -1,3 +1,4 @@
+import {parsePreDiagnostic} from './cephaloPreDiagnostic';
 /** P2ter++: clinical fields belong to one study, never a patient-wide fallback. */
 import type { DDMState, DiagnosticTexts, DonneesEtape2, DonneesEtape3 } from './cephaloTypes';
 
@@ -68,6 +69,8 @@ export function hydrateStudyClinicalContext(angles: unknown): StudyClinicalConte
     type_arcade: clinical.forme_arcade === 'U' || clinical.forme_arcade === 'V'
       || clinical.forme_arcade === 'CARREE' ? clinical.forme_arcade : null,
   };
+  try { const pre = parsePreDiagnostic(clinical.pre_diagnostic_v1); if (pre) fresh.etape2Data.pre_diagnostic_v1=pre; }
+  catch { fresh.etape2Data.preDiagnosticError='Bilan prédiagnostique incompatible : aucune donnée ne sera remplacée.'; }
   if (typeof clinical.age === 'number' && Number.isFinite(clinical.age)) fresh.etape3Data.age = clinical.age;
   if (clinical.cvm === 'CS1' || clinical.cvm === 'CS2' || clinical.cvm === 'CS3'
       || clinical.cvm === 'CS4' || clinical.cvm === 'CS5' || clinical.cvm === 'CS6') {

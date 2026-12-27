@@ -63,6 +63,10 @@ const EvidenceRefs: React.FC<{ title: string; items: string[]; authoritative: bo
       {items.length > 0 && <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[8px] font-black" style={{ background: `${P.accentWarning}14`, color: P.accentWarning }}>{items.length}</span>}
     </div>
     <p className="mt-1 text-[9px] leading-3.5" style={{ color: P.textDim }}>{items.length ? `${items.length} élément${items.length === 1 ? '' : 's'} à examiner.` : authoritative ? 'Aucun élément déclaré.' : 'Informations cliniques insuffisantes.'}</p>
+    {items.length>0 && <details className="mt-1 text-xs" style={{color:P.text}}>
+      <summary className="cursor-pointer font-semibold">Afficher les éléments</summary>
+      <ul className="mt-1 list-disc space-y-1 pl-4 break-words">{items.map((item,i)=><li key={i}>{LABELS[item] ?? item}</li>)}</ul>
+    </details>}
   </div>
 );
 
@@ -81,21 +85,31 @@ export const ClinicalScientificStudio: React.FC<Props> = ({ patientId, analysisI
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      setLoading(true); setError(null);
+      setSnapshot(null); setError(null); setSelectedId('R11');
+      if (!Number.isSafeInteger(patientId) || patientId<=0 || typeof analysisId!=='number' || !Number.isSafeInteger(analysisId) || analysisId<=0) {
+        setLoading(false);setError("Sélectionnez explicitement une étude céphalométrique. Aucune validation n'est autorisée.");return;
+      }
+      setLoading(true);
       try {
-        const analysisQuery = analysisId != null ? `?analysis_id=${encodeURIComponent(String(analysisId))}` : '';
-        const { data } = await api.get<StudioSnapshot>(`/patients/${patientId}/cephalo-clinical-studio${analysisQuery}`);
-        if (!cancelled) setSnapshot(data);
+        const { data } = await api.get<StudioSnapshot>(`/patients/${patientId}/cephalo-clinical-studio?analysis_id=${encodeURIComponent(String(analysisId))}`);
+        if (cancelled) return;
+        if (!data || data.patient_id!==patientId || data.analysis_id!==analysisId || !Number.isSafeInteger(data.blocking_gate_count) || data.blocking_gate_count<0 || !Array.isArray(data.stages) || data.stages.some(stage=>!stage || !['R11','R12','R13','R14'].includes(stage.stage_id) || !['BLOCKED','AWAITING_CLINICIAN','EVALUABLE','VALIDATED','REJECTED'].includes(stage.presentation_state) || !stage.clinician_action || typeof stage.clinician_action.available!=='boolean' || typeof stage.clinician_action.label!=='string' || [stage.blocking_gates,stage.missing_data_refs,stage.contradictions,stage.contraindications].some(items=>!Array.isArray(items)||items.some(item=>typeof item!=='string')))) {
+          setSnapshot(null);setError("Les informations ne correspondent pas à l’étude sélectionnée. Aucune validation n'est autorisée.");return;
+        }
+        setSnapshot(data);
       } catch (err) {
         console.error('R15 clinical studio snapshot unavailable:', err);
-        if (!cancelled) setError("Les informations cliniques ne sont pas disponibles. Aucune validation n'est autorisée.");
+        if (!cancelled) {setSnapshot(null);setError("Les informations cliniques ne sont pas disponibles. Aucune validation n'est autorisée.");}
       } finally { if (!cancelled) setLoading(false); }
     };
     void load();
     return () => { cancelled = true; };
   }, [patientId, analysisId]);
 
-  const selected = useMemo(() => snapshot?.stages.find(stage => stage.stage_id === selectedId) ?? snapshot?.stages[0] ?? null, [snapshot, selectedId]);
+  // Prop changes are reflected synchronously in rendering; before the effect
+  // resets React state, no previous patient's selected study can be displayed.
+  const visibleSnapshot = snapshot && typeof analysisId==='number' && snapshot.patient_id===patientId && snapshot.analysis_id===analysisId ? snapshot : null;
+  const selected = useMemo(() => visibleSnapshot?.stages.find(stage => stage.stage_id === selectedId) ?? visibleSnapshot?.stages[0] ?? null, [visibleSnapshot, selectedId]);
   const statusColor = (state: ClinicalStage['presentation_state']) => {
     if (state === 'VALIDATED') return P.accentSuccess;
     if (state === 'REJECTED') return P.accentError;
@@ -114,16 +128,16 @@ export const ClinicalScientificStudio: React.FC<Props> = ({ patientId, analysisI
               <p className="mt-1 max-w-3xl text-[10px] leading-4" style={{ color: P.textMuted }}>Les mesures guident l’analyse, mais la validation clinique reste sous la responsabilité du praticien.</p>
             </div>
           </div>
-          {snapshot && snapshot.blocking_gate_count > 0 && <div className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5" style={{ borderColor: P.border, background: P.bgCard }}><LockKeyhole size={12} style={{ color: P.accentWarning }} /><span className="text-[8px] font-black uppercase tracking-wider" style={{ color: P.textMuted }}>{snapshot.blocking_gate_count} point{snapshot.blocking_gate_count === 1 ? '' : 's'} à vérifier</span></div>}
+          {visibleSnapshot && visibleSnapshot.blocking_gate_count > 0 && <div className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5" style={{ borderColor: P.border, background: P.bgCard }}><LockKeyhole size={12} style={{ color: P.accentWarning }} /><span className="text-[8px] font-black uppercase tracking-wider" style={{ color: P.textMuted }}>{visibleSnapshot.blocking_gate_count} point{visibleSnapshot.blocking_gate_count === 1 ? '' : 's'} à vérifier</span></div>}
         </div>
       </div>
 
       {loading && <div className="flex items-center gap-3 px-4 py-4 text-xs font-bold" style={{ color: P.textMuted }}><RefreshCw size={15} className="animate-spin" /> Vérification des informations cliniques…</div>}
       {!loading && error && <div className="m-3 flex gap-3 rounded-xl border p-3.5" style={{ borderColor: `${P.accentError}55`, background: `${P.accentError}10` }}><AlertTriangle className="mt-0.5 shrink-0" size={17} style={{ color: P.accentError }} /><div><p className="text-xs font-black" style={{ color: P.text }}>Validation indisponible</p><p className="mt-1 text-xs leading-5" style={{ color: P.textMuted }}>{error}</p></div></div>}
 
-      {!loading && snapshot && <div className="p-3 sm:p-4">
+      {!loading && visibleSnapshot && <div className="p-3 sm:p-4">
         <div data-testid="r15-stage-rail" className="grid grid-cols-4 gap-1.5 sm:gap-2" aria-label="Étapes du parcours clinique">
-          {snapshot.stages.map(stage => { const active = selected?.stage_id === stage.stage_id; const color = statusColor(stage.presentation_state); return <button key={stage.stage_id} type="button" aria-pressed={active} aria-label={`${SHORT_TITLES[stage.stage_id]} — ${stateLabel(stage.presentation_state)}`} onClick={() => setSelectedId(stage.stage_id)} className="min-h-[58px] min-w-0 rounded-[11px] border px-2 py-2 text-left transition-all hover:-translate-y-0.5 sm:min-h-[62px] sm:px-3" style={{ background: active ? `${P.accent}0F` : P.bgCard, borderColor: active ? `${P.accent}70` : P.border, boxShadow: active ? `0 0 0 1px ${P.accent}14` : 'none' }}><div className="flex items-center justify-between gap-1"><span className="truncate text-[9px] font-black sm:text-[10px]" style={{ color: P.text }}>{SHORT_TITLES[stage.stage_id]}</span><StageStatusIcon stage={stage} color={color} /></div><div className="mt-1 truncate text-[8px] font-bold" style={{ color }}>{stateLabel(stage.presentation_state)}</div></button>; })}
+          {visibleSnapshot.stages.map(stage => { const active = selected?.stage_id === stage.stage_id; const color = statusColor(stage.presentation_state); return <button key={stage.stage_id} type="button" aria-pressed={active} aria-label={`${SHORT_TITLES[stage.stage_id]} — ${stateLabel(stage.presentation_state)}`} onClick={() => setSelectedId(stage.stage_id)} className="min-h-[58px] min-w-0 rounded-[11px] border px-2 py-2 text-left transition-all hover:-translate-y-0.5 sm:min-h-[62px] sm:px-3" style={{ background: active ? `${P.accent}0F` : P.bgCard, borderColor: active ? `${P.accent}70` : P.border, boxShadow: active ? `0 0 0 1px ${P.accent}14` : 'none' }}><div className="flex items-center justify-between gap-1"><span className="truncate text-[9px] font-black sm:text-[10px]" style={{ color: P.text }}>{SHORT_TITLES[stage.stage_id]}</span><StageStatusIcon stage={stage} color={color} /></div><div className="mt-1 truncate text-[8px] font-bold" style={{ color }}>{stateLabel(stage.presentation_state)}</div></button>; })}
         </div>
 
         {selected && <div className="mt-2.5 overflow-hidden rounded-[16px] border" style={{ borderColor: P.border, background: P.bgCard }}>
