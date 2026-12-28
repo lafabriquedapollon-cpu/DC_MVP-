@@ -1,10 +1,10 @@
 ; Full R12 owner-local install candidate. External verified admission before launch.
 ; No cabinet data, credentials, automatic start, services or clinical activation.
 [Setup]
-AppId=DigitalCrown-R12-LocalOwner
+AppId=DigitalCrown-R12-LocalOwner-Programs
 AppName=Digital Crown R12
 AppVersion=12.0
-DefaultDirName={localappdata}\DigitalCrown-R12
+DefaultDirName={localappdata}\Programs\DigitalCrown-R12
 OutputDir=output
 OutputBaseFilename=DigitalCrown_Setup
 PrivilegesRequired=lowest
@@ -23,7 +23,7 @@ RestartApplications=no
 [Files]
 Source: "dist\DigitalCrown\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
-Name: "{userprograms}\Digital Crown R12"; Filename: "{app}\DigitalCrown.exe"
+Name: "{userprograms}\Digital Crown R12 (Programs)"; Filename: "{app}\DigitalCrown.exe"
 [Code]
 function GetFileAttributesW(lpFileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -43,13 +43,14 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var P: String;
 begin
-  P := ExpandConstant('{localappdata}\DigitalCrown-R12');
+  P := ExpandConstant('{localappdata}\Programs\DigitalCrown-R12');
   Result := 'LOCAL OWNER INSTALL SCOPE REFUSED';
   if (CompareText(WizardDirValue,P) = 0) and SafeAncestors(ExtractFileDir(P))
-     and (GetFileAttributesW(P) = $FFFFFFFF) then Result := '';
+     and (GetFileAttributesW(P) = $FFFFFFFF)
+     and (GetFileAttributesW(ExpandConstant('{localappdata}\Programs\DigitalCrown-Platform-R12')) = $FFFFFFFF) then Result := '';
 end;
 function InitializeUninstall(): Boolean;
 begin
-  Result := (CompareText(ExpandConstant('{app}'),ExpandConstant('{localappdata}\DigitalCrown-R12')) = 0)
+  Result := (CompareText(ExpandConstant('{app}'),ExpandConstant('{localappdata}\Programs\DigitalCrown-R12')) = 0)
     and SafeAncestors(ExpandConstant('{app}'));
 end;

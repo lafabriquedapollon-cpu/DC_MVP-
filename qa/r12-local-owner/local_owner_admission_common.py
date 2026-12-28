@@ -78,7 +78,11 @@ def fixed_roots():
     base=Path(os.environ.get("LOCALAPPDATA",""))
     require(base.is_absolute() and base.is_dir() and base.resolve(strict=True)==base and
             all(_ordinary(p) for p in (base,*base.parents)),"LOCAL_OWNER_ROOT")
-    return base/INSTALL_NAME,base/STORE_NAME
+    programs=base/"Programs"
+    require(programs.is_dir() and programs.resolve(strict=True)==programs and _ordinary(programs),
+            "LOCAL_OWNER_PROGRAMS_ROOT")
+    verify_private_acl([programs])
+    return programs/INSTALL_NAME,programs/STORE_NAME
 
 def digest_file(path):
     require(path.is_file() and _ordinary(path),"ORDINARY_FILE_REQUIRED")

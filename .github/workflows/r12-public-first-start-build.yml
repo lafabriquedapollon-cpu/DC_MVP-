@@ -1,4 +1,4 @@
-name: DC R12 full Windows QA encrypted relay (no plaintext asset)
+name: DC R12 Programs Windows QA encrypted relay (no plaintext asset)
 on:
   push:
     branches: [qa/r12-ucrt-public-build-20261228]
@@ -41,15 +41,15 @@ jobs:
           $expected=@('qa/.gitattributes','.github/workflows/r12-public-first-start-build.yml','qa/r12-local-owner/DigitalCrown_local_owner.iss','qa/r12-local-owner/build_full.py','qa/r12-local-owner/digitalcrown_local_owner_entry.py','qa/r12-local-owner/full_r12_packaging_candidate.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/platform_first_start_ui_candidate.py','qa/r12-local-owner/platform_owner_google_candidate.py','qa/u3-ucrt-gpg-diag/diagnostic.py','qa/u3-ucrt-public-r1/cipher.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','qa/u3-ucrt-r1/cipher.py','qa/u3-ucrt-r1/native_imports.py','qa/u3-ucrt-r1/packages.json','qa/u3-ucrt-r1/stage.py','qa/u3-ucrt-r2/acquire.py','qa/u3-ucrt-r3/candidate-native.lock.json','qa/u3-ucrt-r3/candidate-signatures.lock.json','qa/u3-ucrt-r3/verify_candidate.py','qa/u3-ucrt-r4-font/font-assets.lock.json') | Sort-Object
           $actual=@(git diff --name-only $base HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'ALLOWED_DELTA' }
-          if ((git rev-parse HEAD^) -cne 'cba84205c03ff21f25eb807777d4f166b4cc5f65') { throw 'EXACT_GREEN_PARENT' }
-          if ((@(git diff --name-only HEAD^ HEAD) -join '|') -cne '.github/workflows/r12-public-first-start-build.yml') { throw 'DELIVERY_ONLY_DELTA' }
+          if ((git rev-parse HEAD^) -cne 'a13db58077bf05418db6dc1120dae8d98e728362') { throw 'EXACT_GREEN_PARENT' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join '|') -cne '.github/workflows/r12-public-first-start-build.yml|qa/r12-local-owner/DigitalCrown_local_owner.iss|qa/r12-local-owner/local_owner_admission_common.py') { throw 'DELIVERY_ONLY_DELTA' }
           # File bytes must match audited LF source, before downloads or dependency work.
           $pins=@{
             'qa/r12-local-owner/build_full.py'='c0fb7ccca199dfb0a72350c5987fdd96abcc9a1adee52ae517a1c4523c91a4dc'
             'qa/r12-local-owner/digitalcrown_local_owner_entry.py'='5cfa2267388949e71f5d63dcdb557bb1196601dfaf5a654be79de2e179583f77'
-            'qa/r12-local-owner/DigitalCrown_local_owner.iss'='1624598cf56f3722b5f8dd5514470b4bf3aca42bf58dbca8b34518db60aa92ba'
+            'qa/r12-local-owner/DigitalCrown_local_owner.iss'='a8b6375387fc8760b9a378592191f4ee3cb27495da71afa0eb3e5dbcbefb9664'
             'qa/r12-local-owner/full_r12_packaging_candidate.py'='284f16e4a884bc1c8fa8acc33d051ea35781f81cd1beb96f0efe85a687115833'
-            'qa/r12-local-owner/local_owner_admission_common.py'='5956afacd133b130a88e23fd4862ba5ef26526a20fd04b2452bdfb9aa9e102b9'
+            'qa/r12-local-owner/local_owner_admission_common.py'='c5051ddfa09537e558d7cdd4e9bae32b85a9b8c6e187e015a5631d7dab547673'
             'qa/r12-local-owner/platform_first_start_controller_candidate.py'='094e777831bfd26e4210f8ddfc731bd538a1841bba6173e6d6ad9ced3ade6b5c'
             'qa/r12-local-owner/platform_first_start_store_candidate.py'='ee1b6388dacf69666eceeeef8dae6339225575b52cca45f4e8cab7db7b70f1ae'
             'qa/r12-local-owner/platform_first_start_ui_candidate.py'='3fdd87b3b71a87c5fbe6b6b1458e6d92241ceb871e4e8d87a3022497847006a9'
@@ -90,8 +90,8 @@ jobs:
           if (Test-Path -LiteralPath $root) { throw 'DELIVERY_ROOT_EXISTS' }
           New-Item -ItemType Directory -Path $root | Out-Null
           $recipient=Join-Path $root 'recipient.public'
-          [IO.File]::WriteAllText($recipient,'age1pq1ylvftxs6kfgqp933ds2z9ukyjavfhs7r8sr4qg80nzywjpg0ahaxu8wfqk3wg466g3y2t5fj29uyy2fuk9gu8qwa7pm59spmkp3k5r9nw5w4h29uyylj8dnd9uc3wruch8j4xpauucffalz6kufev22egre6xtrmkzlag8yx37pygssqvx3n9zwrkvgl2w7264rz26t9s8xgzandk08cqwfhs628nt5yf39zex5vfqu29gd4zfyu6y3efrfu22u6q9hez6qhjt9yznx2w6us5l5elvz6fdadmpzse4h3ztz4cl0cxysfpdf4sr5y8qfe83m2jdtzmykuxd6sqs2es764puvr09a64zgjdkq5ffzm0sc8yf6rcrscg9x2xun9la4n6y0mt8r3wxaclgchnv2qzknrfu733y5xnd3ecuq00kx0lwaenqxhq9982qms2uzj2fnhqsm3nmeq8ekgh025jf0j0fvgw2qzvfvr5srvsr9ztsjsjezr4ltvc8ypfzmwwxnauyvkc2vvze6n2jxgr3xzsgx4et9r24zdj4zvwvxp2yqq8sspyw39n5dgxhux9c4xem9p2z4njxlfsk9fgptq6ppmyg76pjjtaxh05cyt9pqp4wp6s5j2txhfm349rkyg3at9dlcj58d4v2xnf9ccqtqxmaqmv9kxh3dcn22uuge4nlx0jszsqr7j5spx0x902hqxg56lph5rtqufxucasnsgcemg9769tfdna9638mthktzs4jy7x22ymlffhyx5xwzkykdfmg5ne76dhn48r39c0lem0t3h57ds7y2n36qpfdvfw3nl5zy9k7shc8r86hkfz0x5jmvd0xxcujkfqvqpjutcdurtdyl23tlqanprtjqf6gd9s6xrxhwr50qs55gsq6q3xvscdfmv5r5tvh09nxurj3y42wfpznj2ng60d2nrws5gavt8vcjqaf4f0esvk3wv0d3x3edx57ycf9q3yjgw2fnd9wzknlqdxrgca975zm0dg00654avxeugnm5ttxvv4rpx9pyvspayf7dwsjz47qlf3nfm98nhk68257qe9skqv2j4gnj6q8r66qzahg52tw5n8hc3j3xt005cpfvjtc3l5lr8869npstv2w4zltpz38ph2ftvdr9tnlptk08xsk3t3v44re56zrzmdhmqppjdmfz04k22tr9tsp6njs4jczrw9xx7hj2kn0q98urnga3hcz8jgrzxtansfdk9eeagktqj80u47f49x7plc0decaxxqgd2fdvnl9ps865hdfxzuy4cvwmqgutp257zjzvzh642l8szt5sl5wwznv9w6hy5thjkdrv40fhj2snzjdsk6dc7xu3v9lamw7dw2snfp394n79lyhf6zzk5ywg9s2f5kezkcynjc8nkeehsznq8y8v6kzhr7vclx9xzhmhewhygqwvh3qp054tns5p55glsy4smjnugkpfx0c9vejq5s8c4yeqh5gdmw9t0d3gye36vym8ssj4dcdegugn3wk48xtv52g5znq9lhddk424uj4t9ktr2kswcc9cz8q326wdwtcesq9599l0th723ef6ltv42ery50w267653etepz7eaysxkdgav9djkktg3sjd429h699lw95z7xsy890qz20g7qac2nje0vkqqdemz9ju9qqs5tgqlnfdlq4e6wwxzpxvt464ncmkn7xemej3kl8uva23jqr3jkjwpdytxwjzmetq2hngun8l04dvcjxxvutqahyy2pl32rau3juesskcrw7pmetm6qn6uf4rhrrgz8pdguxq4vwtssh7k9furwspwpfshsxd4mmm3m6385dvlsqn8eve88s2k8h4rxh6uz3c2n8kcx3eddvtafqrfe5zweyjfa33um2zcek97rpdlv68vllhyhy7y393554wadve93wmp'+[char]10,[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $recipient -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f54d3680bf913eb1384d0c26cc53658d8e87d5809c386fd9d326b4b201146e20') { throw 'RECIPIENT_PIN' }
+          [IO.File]::WriteAllText($recipient,'age1pq15vpyahd2ndjkrjtjvgm4lam5emmxtgm3nqmkwxryfxazfpam6ttr3penganxq9g9lyh9qweu22dxvpa890r8q8s22aty5cm8laqkz9gczszfzvugeqpa9zg869usyx73yzgxshmnjdpml9qjz2rfgj4tt0auqvcrwk23fc9vz0vvlnkq36krsd50nzd5m6ntffqfxsq6yqeqgtwcafh883yuwhn5mllkkvtkxff9svfq0f5nqvy8mpfk06hm82lk5ff735c550cm3q4qc649ermpu38qhwaqf2j32ak644pgd8g5qfcshl9a0ut3s26qqk2n4v030vzhy529hd26e9mckx68vwjpxjuuu2k0kjskr3rp4p9a2lf773z5d9na23u6ewf892774gxvzuu72f2229cmpq4h8mnz03xkhjvykq54746nxawpsm8w9zy7tyag4wc9npymrse2tn63nswlzp3v0yacq4arwyxjfsd7y8229gnkk7gxa0m945dcpnx8psa0ayejzaeh04ned4a8hyv3gpsjzkrwpugmsudxrwr3k0j0qkjlspfxefzjnde8audxpxc9k3qwfv3fypxfkmwp49nvsmemtg7lgseuzsj6ycrcgrhjjvxqgj00jacsltyc6j2hffd2s4lywlpr5xvmrxmrgfuxx3m8tsjnxrk0l9lzxpd6fxjhm7ccgkfchzd2hjxu2nr20waz8pfjgetzsjumfzk56z72yaxgt97kvcymgwyyw659hfatn0m9kp8vf8e7fvvq5vzn5cxqe2uy9ze5xzjlxfnlg6sh6c3evzwftassr44jqzyxzcp6ga2dl268q2jy90fyqw8sy8putc9dydjjvwmhs3evyms3qe6rs73t9a93m3dxrax8tf36fgut629ey53pwatgryxhxtqvdf4a8k9een3t9kf4v2kcswq75usj8jzuzl2vtvnmsgm8xfgfzyxayuntstzre2gxpxfnnrmwyrp5946fntkfvrrn27gy43pcv9janpn5yneqcgjgx2ry5z4rhwzcfwf42atqmsf2xfnz2htx5dt646jlh978pfjevmk54z8tvaylryjhxac27e7ksvpzzk3urwcx694fxujpfztg4wwy5ncw5rzjysehayjzfd6632xc425qyq0atccw9xq9ppw5y274wfntzpwgydu7c8d8cjh98vs2g6e0qvkncdstz0ckwlqu577t3888tjxt4xyylu3hyv9svpfesdfqtssjx7vntzpy5n933vksgkq5rzy8edrp7ecg0qhkpvcsxnczg9jrkvjd9nc64pf3nqf027lzj3ca4k45vlkgxezqksvzjrdmlzv8qec05a48dr8qergfkh7gwa6yxu49s3frlwdce3nnhskcj50dtkfxt7q6jacfgdcupt0pucwx9yt3dgzsg3w69ng6skq5asup3pj6zndu3vpsvka30wahtfqmqdgm9272t47jd4cm8jxmy59a4xnaujug69vch30sz33at08nnscf7aytpfpvnfn7tzmj6k47k3qlg0sx3ndff22j9zfv0puzxwd5avnvgqu85tzaqtfpr3hwp7dgztaeq0e5ggxddn6qyju96s3d7st2jt78jy4k5stpk8xtf7mgt8aj9zekn2kjf0znpqw4awru0km6l8trpw6vzvfajwtfq22yk7n6yaajghezjwc4e2kvme7q78j2x4p95vgcn324j0zrafyhss7pajmnty7l9q7tr2f9qpprzh5c3n685784fp98xjn4ld5wkp4jfs4zrxjsk26lz9lueyftt7acqrmynuw8sqjnxq8ylhgxkajf88e8ekmls305q69aems2me6rt0k7f7p7fz8x905l9jfruqmjvc3fx4x42vwl0z6yvkcskdrgklvmhruulpdq2zkvud6uqyfaqk9r'+[char]10,[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $recipient -Algorithm SHA256).Hash.ToLowerInvariant() -cne '7239fe2f46eabfec960241594aaa7718b2a80fb11f0c51eec57111c4b2dc6ca1') { throw 'RECIPIENT_PIN' }
           $zip=Join-Path $root 'age-windows.zip'
           Invoke-WebRequest -Uri 'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip' -OutFile $zip
           if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f') { throw 'AGE_WINDOWS_PIN' }
@@ -287,6 +287,7 @@ jobs:
             $receipt=[ordered]@{
               schema=1
               scope='OWNER_LOCAL_INSTALL_PLATFORM_ONLY_NOT_CLINICAL'
+              install_layout='LOCALAPPDATA_PROGRAMS_SEPARATE_APP_AND_STORE'
               repository_id='1468617084'
               base_commit='5dd27662f262f35142a90b2b95d0d69a65fd3662'
               base_tree='06b74cfb1b1f9adf838c8c8c3f05739af20aac70'
@@ -306,7 +307,7 @@ jobs:
             if ($archive.Length -lt $setupItem.Length -or $archive.Length -gt 510000000) { throw 'ARCHIVE_SCOPE' }
             $age=@(Get-ChildItem -LiteralPath (Join-Path $root 'tool') -Recurse -Filter age.exe -File)
             if ($age.Count -ne 1) { throw 'AGE_BINARY_SCOPE' }
-            $cipher=Join-Path $root 'DigitalCrown-R12-QA.zip.age'
+            $cipher=Join-Path $root 'DigitalCrown-R12-Programs-QA.zip.age'
             & $age[0].FullName -e -R (Join-Path $root 'recipient.public') -o $cipher $plainZip
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $cipher -PathType Leaf)) { throw 'SEAL_FAILED' }
             $cipherItem=Get-Item -LiteralPath $cipher
@@ -339,14 +340,14 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $root=Join-Path $env:RUNNER_TEMP ('dc-r12-cipher-'+$env:GITHUB_RUN_ID)
-          $asset=Join-Path $root 'DigitalCrown-R12-QA.zip.age'
+          $asset=Join-Path $root 'DigitalCrown-R12-Programs-QA.zip.age'
           if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw 'CIPHERTEXT_MISSING' }
-          $tag='qa-r12-sealed-relay-20261228-'+$env:GITHUB_RUN_ID
+          $tag='qa-r12-programs-sealed-relay-20261228-'+$env:GITHUB_RUN_ID
           if ($env:GITHUB_REPOSITORY_ID -cne '1468617084' -or $env:GITHUB_REF -cne 'refs/heads/qa/r12-ucrt-public-build-20261228') { throw 'DELIVERY_SCOPE' }
-          gh release create $tag $asset --repo 'lafabriquedapollon-cpu/DC_MVP-' --target $env:GITHUB_SHA --prerelease --title 'Digital Crown R12 QA — encrypted owner relay' --notes 'Ciphertext-only QA package for authorized owner relay. Not clinical, not a certified release. No plaintext setup asset.'
+          gh release create $tag $asset --repo 'lafabriquedapollon-cpu/DC_MVP-' --target $env:GITHUB_SHA --prerelease --title 'Digital Crown R12 Programs QA — encrypted owner relay' --notes 'Ciphertext-only QA package for authorized owner relay. Not clinical, not a certified release. No plaintext setup asset.'
           if ($LASTEXITCODE -ne 0) { throw 'CIPHERTEXT_RELEASE_FAILED' }
           $released=gh release view $tag --repo 'lafabriquedapollon-cpu/DC_MVP-' --json tagName,isPrerelease,assets | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $released.tagName -cne $tag -or -not $released.isPrerelease -or @($released.assets).Count -ne 1 -or $released.assets[0].name -cne 'DigitalCrown-R12-QA.zip.age' -or $released.assets[0].size -ne (Get-Item -LiteralPath $asset).Length) { throw 'RELEASE_ASSET_IDENTITY' }
+          if ($LASTEXITCODE -ne 0 -or $released.tagName -cne $tag -or -not $released.isPrerelease -or @($released.assets).Count -ne 1 -or $released.assets[0].name -cne 'DigitalCrown-R12-Programs-QA.zip.age' -or $released.assets[0].size -ne (Get-Item -LiteralPath $asset).Length) { throw 'RELEASE_ASSET_IDENTITY' }
           Write-Host ('R12_RELAY_CIPHERTEXT_RELEASE_PASS tag='+$tag)
       - name: Cleanup encrypted staging
         if: always()
