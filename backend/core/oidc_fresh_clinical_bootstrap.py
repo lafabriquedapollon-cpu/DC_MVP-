@@ -147,8 +147,33 @@ def _verify_schema(connection,metadata):
     expected_triggers={f"dc_immutable_{table}_{op}" for table in PROTECTED_PRINT_AUDITS for op in ("update","delete")}|{"dc_appointment_revision_update"}
     triggers=set(connection.execute(text("SELECT name FROM sqlite_master WHERE type=\'trigger\'")).scalars())
     require(expected_triggers<=triggers,"CLINICAL_DDL_GUARDS_REQUIRED")
-    index_names={row["name"] for row in insp.get_indexes("appointments")}
-    require({"ix_appointments_tenant_clinical_end","ix_appointments_resource_clinical_end"}<=index_names,"APPOINTMENT_GUARD_INDEXES")
+    # SQLAlchemy 2.0.28 does not reflect SQLite expression-based indexes.
+    # Verify the exact historical definitions through SQLite's own catalog instead.
+    expected_indexes={
+        "ix_appointments_tenant_clinical_end":("employer_id",),
+        "ix_appointments_resource_clinical_end":("employer_id","resource_id"),
+    }
+    rows=connection.exec_driver_sql("PRAGMA index_list('appointments')").all()
+    listed={row[1]:row for row in rows}
+    for name,columns in expected_indexes.items():
+        require(name in listed and len(listed[name])>=5 and listed[name][2]==0 and
+                listed[name][3]=="c" and listed[name][4]==0,"APPOINTMENT_GUARD_INDEX_LIST")
+        catalog=connection.execute(text("SELECT tbl_name,sql FROM sqlite_master WHERE type='index' AND name=:name"),{"name":name}).all()
+        expected_sql="CREATE INDEX "+name+" ON appointments ( "+", ".join(columns)+", (julianday(datetime_start) + duration_minutes / 1440.0) )"
+        require(len(catalog)==1 and catalog[0][0]=="appointments" and type(catalog[0][1]) is str and
+                " ".join(catalog[0][1].split())==expected_sql,"APPOINTMENT_GUARD_INDEX_DDL")
+        # Names are fixed source constants above, never user-controlled identifiers.
+        info=connection.exec_driver_sql("PRAGMA index_info('"+name+"')").all()
+        xinfo=connection.exec_driver_sql("PRAGMA index_xinfo('"+name+"')").all()
+        expected_keys=list(columns)+[None]
+        require([row[2] for row in info]==expected_keys and
+                [row[0] for row in info]==list(range(len(expected_keys))) and info[-1][1]==-2 and
+                all(row[1]>=0 for row in info[:-1]),"APPOINTMENT_GUARD_INDEX_KEYS")
+        keyrows=[row for row in xinfo if len(row)>=6 and row[5]==1]
+        require([row[2] for row in keyrows]==expected_keys and
+                [row[0] for row in keyrows]==list(range(len(expected_keys))) and keyrows[-1][1]==-2 and
+                all(row[1]>=0 for row in keyrows[:-1]) and all(row[3]==0 and row[4]=="BINARY" for row in keyrows),
+                "APPOINTMENT_GUARD_INDEX_XINFO")
     require(connection.execute(text("PRAGMA cipher_version")).scalar() and
             connection.execute(text("PRAGMA foreign_keys")).scalar()==1 and
             connection.execute(text("PRAGMA integrity_check")).scalar()=="ok" and

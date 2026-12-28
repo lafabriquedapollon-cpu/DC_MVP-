@@ -32,8 +32,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'd936fee6155829f06b4a342103983976510b4f4b') { throw 'QA_SOURCE_SCOPE' }
-          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','backend/models_mobile_bridge_context.py','backend/routers/mobile_resource_bridge.py','backend/core/oidc_fresh_clinical_bootstrap.py') | Sort-Object
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'c4a32de9230fa085cbcca9a115932fc66591535a') { throw 'QA_SOURCE_SCOPE' }
+          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','backend/core/oidc_fresh_clinical_bootstrap.py','qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py','qa/r12-local-owner/qa_onboarding_036/run_cumulative.py') | Sort-Object
           $delta=@(git diff --name-only HEAD^ HEAD) | Sort-Object
           if (($delta -join '|') -cne ($expectedDelta -join '|')) { throw 'QA_DELTA_SCOPE' }
           $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/r12-local-owner/qa_browser_sandbox_probe.py','qa/r12-local-owner/qa_prepack_source.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py','backend/models.py','backend/routers/auth.py','backend/services/signup_email_otp_rehearsal.py','backend/main.py','backend/routers/workstation_mode.py','backend/routers/superadmin.py','backend/core/oidc_pending_practitioner_candidate.py','backend/core/oidc_independent_admission.py','qa/r12-local-owner/digitalcrown_pending_owner_entry.py','qa/r12-local-owner/platform_pending_first_start_ui_candidate.py','backend/core/oidc_fresh_clinical_bootstrap.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/pending_r12_packaging_candidate.py','qa/r12-local-owner/DigitalCrown_pending_owner.iss','qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py','qa/r12-local-owner/qa_onboarding_036/run_cumulative.py','backend/models_mobile_bridge_context.py','backend/routers/mobile_resource_bridge.py') | Sort-Object
@@ -77,15 +77,15 @@ jobs:
             'backend/core/oidc_independent_admission.py'='ae807ff1a2ceffdecbc5a140f787ff68771638c9a7adb2e79d23a13f723b8b4d'
             'qa/r12-local-owner/digitalcrown_pending_owner_entry.py'='0c7d7aebbb85a0e5596adbea39b759b18479dc41dba26f6ffbc336fb9ac68334'
             'qa/r12-local-owner/platform_pending_first_start_ui_candidate.py'='4275f2d045988fc642320c95d50ba3ccffe19188bf0f61a03eecd41915469d48'
-            'backend/core/oidc_fresh_clinical_bootstrap.py'='1a4dc48813e151b05c5de1de0225fd33e83864576b1834ccfa78ab8dccf8ff58'
+            'backend/core/oidc_fresh_clinical_bootstrap.py'='0e86cc3288ce2f730eb1c2093c381c8a578a330aef771cf990b8c3c6f891fc7f'
             'qa/r12-local-owner/local_owner_admission_common.py'='bcb798f46b2805c26b7216f7a57c759017c04990a19ee09d8ac21eb56b801e22'
             'qa/r12-local-owner/platform_first_start_controller_candidate.py'='c2106068a4910f17e77a6b72114c9fb089d8e58f68ba5882d8d1b621db0378ee'
             'qa/r12-local-owner/platform_first_start_store_candidate.py'='d0e2606293d2c23553cb4fc560e27f862c6dc2740d7e1375acec91bc785c547a'
             'qa/r12-local-owner/platform_owner_google_candidate.py'='ab2d5aeb7d7e873da285290080f88d4bb4d8a4680f5dd16100621fa245f3c82e'
             'qa/r12-local-owner/pending_r12_packaging_candidate.py'='943d4d6aa0aeda088fc00ff9d740670815cbe5f9aefeb0ec25c8648bae354cbf'
             'qa/r12-local-owner/DigitalCrown_pending_owner.iss'='239e8ddb9bdc041de21db4008056753b357793db25a74e268f69e3ae9c9eeaaf'
-            'qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py'='d9c03960b49a0004dcec0b87bf95e3b88e102b2eb5689aab3081688dab660405'
-            'qa/r12-local-owner/qa_onboarding_036/run_cumulative.py'='e034b96bd1f773b00eaf544fd3ee84a4a516de71a50c6d496cfaaf6994e610f9'
+            'qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py'='d56f8756a8f322d10e6457a2e03fd53158f3707379640f271123fd1e9426f563'
+            'qa/r12-local-owner/qa_onboarding_036/run_cumulative.py'='0e4c6c552ce31a7c062c9e103689844e25e0c8f581797f96a9e5d693b9494bed'
           }
           foreach ($file in $overlayPins.Keys) {
             $source=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $file)).Replace("`r`n","`n")

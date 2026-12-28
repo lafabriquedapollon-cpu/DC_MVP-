@@ -37,7 +37,7 @@ def main():
         prefix="QA_R12_REFERENCE_METADATA_JSON="
         snapshots=[line[len(prefix):] for line in reference.stdout.splitlines() if line.startswith(prefix)]
         if reference.returncode!=0:
-            diagnostics=[line for line in reference.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+",line)]
+            diagnostics=[line for line in reference.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+ refusal=[A-Z_]+",line)]
             print(diagnostics[0] if len(diagnostics)==1 else "QA_REFERENCE_METADATA_CHILD_EXIT",flush=True)
         need(reference.returncode==0 and len(snapshots)==1 and not (root/"fresh-rehearsal.db").exists(),"QA_REFERENCE_READ_ONLY_REFUSED")
         snapshot=json.loads(snapshots[0])
@@ -51,7 +51,7 @@ def main():
         if p.returncode!=0:
             for line in p.stdout.splitlines():
                 if re.fullmatch(r"QA_036_METADATA_DIFF (MISSING|EXTRA|SHAPE)=[a-z_][a-z0-9_,]*",line):print(line,flush=True)
-            diagnostics=[l for l in p.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+",l)]
+            diagnostics=[l for l in p.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+ refusal=[A-Z_]+",l)]
             print(diagnostics[0] if len(diagnostics)==1 else "QA_036_DIAGNOSTIC child_exit_no_category",flush=True)
         for marker in ("QA_036_REFERENCE_METADATA_EXACT_PASS reference=129 pending=131","QA_CUMULATIVE_036_METADATA_SQLCIPHER_PASS","QA_CUMULATIVE_036_SOURCE_AUTHORITY_REFUSALS_PASS","QA_CUMULATIVE_036_PENDING_FIXTURE_REOPEN_ROLLBACK_DENY_PASS; NO_AUTHORITY_OR_LICENCE"):
             if marker in p.stdout.splitlines(): print(marker,flush=True)
