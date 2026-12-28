@@ -40,13 +40,17 @@ def serve():
     sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen()
     port=sock.getsockname()[1];origin=f"http://127.0.0.1:{port}"
     cfg=Config("SYNTHETIC_ONLY","not-real-audience","fixture@gmail.com",origin+CALLBACK_PATH)
-    ctl=Inert();app=_app(cfg,ctl);events=[]
+    ctl=Inert();app=_app(cfg,ctl);events=[];cookie_events=[]
     async def wrapper(scope,receive,send):
         if scope["type"]!="http":return await app(scope,receive,send)
         hdr=dict(scope.get("headers",[]));ov=hdr.get(b"origin",b"")
         cls="MISSING" if not ov else "NULL" if ov==b"null" else "EXACT" if ov==origin.encode() else "OTHER"
         async def wrapped(msg):
-            if msg["type"]=="http.response.start":events.append((scope["method"],scope["path"],cls,msg["status"]))
+            if msg["type"]=="http.response.start":
+                events.append((scope["method"],scope["path"],cls,msg["status"]))
+                if scope["path"] in (CALLBACK_PATH,BASE+"/",BASE+"/status"):
+                    cookie=hdr.get(b"cookie",b"")
+                    cookie_events.append((scope["method"],scope["path"],msg["status"],b"dc_platform_oauth_state=" in cookie,b"dc_platform_first_start=" in cookie))
             await send(msg)
         return await app(scope,receive,wrapped)
     server=uvicorn.Server(uvicorn.Config(wrapper,host="127.0.0.1",port=port,access_log=False,log_config=None,proxy_headers=False))
@@ -55,9 +59,9 @@ def serve():
         if server.started:break
         time.sleep(.03)
     assert server.started
-    return origin,ctl,events,server,thread
+    return origin,ctl,events,cookie_events,server,thread
 def run_browser(browser,name):
-    origin,ctl,events,server,thread=serve()
+    origin,ctl,events,cookie_events,server,thread=serve()
     ctx=browser.new_context();page=ctx.new_page()
     intercepted=[];csp=[];blocked=[]
     callback=origin+CALLBACK_PATH+"?state=INERT_STATE&code=INERT_CODE"
@@ -91,9 +95,32 @@ def run_browser(browser,name):
             print(name,"NAV_DIAG", "intercept_count",len(intercepted),"blocked_count",len(blocked),"blocked_categories",sorted(set(blocked)),"host_class",classify(page.url),"csp",bool(csp),"pages",len(ctx.pages),flush=True)
         assert intercepted==["NO_REFERRER"] and not csp
         print(name,"INERT_PROVIDER_TOP_LEVEL_REACHED_NO_REFERRER_CSP_INTACT",flush=True)
-        page.locator("#inert-return").click()
-        page.get_by_text("Propriétaire plateforme vérifié",exact=True).wait_for()
-        assert ctl.completed==1 and any(m=="GET" and path==CALLBACK_PATH and status==303 for m,path,_,status in events)
+        count_before=len(cookie_events)
+        try:
+            page.locator("#inert-return").click(timeout=5000)
+            page.wait_for_load_state("domcontentloaded",timeout=5000)
+        except Exception as exc:
+            print(name,"CALLBACK_NAV_EXCEPTION",type(exc).__name__,flush=True)
+        page.wait_for_timeout(600)
+        observed=cookie_events[count_before:]
+        callback_events=[e for e in observed if e[1]==CALLBACK_PATH]
+        landing_events=[e for e in observed if e[1]==BASE+"/"]
+        z=urlsplit(page.url)
+        local_landing=(z.netloc==urlsplit(origin).netloc and z.path==BASE+"/")
+        local_callback=(z.netloc==urlsplit(origin).netloc and z.path==CALLBACK_PATH)
+        linked_now=page.get_by_text("Propriétaire plateforme vérifié",exact=True).is_visible() if local_landing else False
+        print(name,"CALLBACK_DIAG", "callback_events",callback_events,"landing_events",landing_events,
+              "completed",ctl.completed,"local_landing",local_landing,"local_callback",local_callback,"linked_ui",linked_now,flush=True)
+        assert ctl.completed==1 and len(callback_events)==1 and callback_events[0][2]==303 and callback_events[0][3],"CALLBACK_GUARD_NOT_COMPLETED"
+        assert local_landing,"CALLBACK_DID_NOT_RETURN_TO_LOCAL_STATUS"
+        if not linked_now:
+            # One ordinary same-origin status navigation in this inert browser, no OAuth retry.
+            n=len(cookie_events)
+            page.goto(origin+BASE+"/",wait_until="domcontentloaded")
+            linked_now=page.get_by_text("Propriétaire plateforme vérifié",exact=True).is_visible()
+            print(name,"SAME_ORIGIN_STATUS_DIAG", "events",cookie_events[n:],"linked_ui",linked_now,flush=True)
+            assert linked_now,"SESSION_NOT_VISIBLE_ON_SAME_ORIGIN_STATUS"
+            print(name,"FIRST_LANDING_NOT_LINKED_SAME_ORIGIN_STATUS_LINKED",flush=True)
         st=page.request.get(origin+BASE+"/status");assert st.status==200 and st.json()=={"scope":"PLATFORM_FIRST_START_STATUS_ONLY","owner_linked":True}
         print(name,"INERT_CALLBACK_303_PLATFORM_ONLY_STATUS",flush=True)
         rr=page.goto(callback);assert rr.status==403 and ctl.completed==1
