@@ -38,9 +38,41 @@ jobs:
               (git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'SOURCE_IDENTITY' }
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw 'R12_PARENT' }
-          $expected=@('.github/workflows/r12-public-first-start-build.yml','qa/r12-local-owner/DigitalCrown_local_owner.iss','qa/r12-local-owner/build_full.py','qa/r12-local-owner/digitalcrown_local_owner_entry.py','qa/r12-local-owner/full_r12_packaging_candidate.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/platform_first_start_ui_candidate.py','qa/r12-local-owner/platform_owner_google_candidate.py','qa/u3-ucrt-gpg-diag/diagnostic.py','qa/u3-ucrt-public-r1/cipher.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','qa/u3-ucrt-r1/cipher.py','qa/u3-ucrt-r1/native_imports.py','qa/u3-ucrt-r1/packages.json','qa/u3-ucrt-r1/stage.py','qa/u3-ucrt-r2/acquire.py','qa/u3-ucrt-r3/candidate-native.lock.json','qa/u3-ucrt-r3/candidate-signatures.lock.json','qa/u3-ucrt-r3/verify_candidate.py','qa/u3-ucrt-r4-font/font-assets.lock.json') | Sort-Object
+          $expected=@('qa/.gitattributes','.github/workflows/r12-public-first-start-build.yml','qa/r12-local-owner/DigitalCrown_local_owner.iss','qa/r12-local-owner/build_full.py','qa/r12-local-owner/digitalcrown_local_owner_entry.py','qa/r12-local-owner/full_r12_packaging_candidate.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/platform_first_start_ui_candidate.py','qa/r12-local-owner/platform_owner_google_candidate.py','qa/u3-ucrt-gpg-diag/diagnostic.py','qa/u3-ucrt-public-r1/cipher.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','qa/u3-ucrt-r1/cipher.py','qa/u3-ucrt-r1/native_imports.py','qa/u3-ucrt-r1/packages.json','qa/u3-ucrt-r1/stage.py','qa/u3-ucrt-r2/acquire.py','qa/u3-ucrt-r3/candidate-native.lock.json','qa/u3-ucrt-r3/candidate-signatures.lock.json','qa/u3-ucrt-r3/verify_candidate.py','qa/u3-ucrt-r4-font/font-assets.lock.json') | Sort-Object
           $actual=@(git diff --name-only $base HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'ALLOWED_DELTA' }
+          # File bytes must match audited LF source, before downloads or dependency work.
+          $pins=@{
+            'qa/r12-local-owner/build_full.py'='c0fb7ccca199dfb0a72350c5987fdd96abcc9a1adee52ae517a1c4523c91a4dc'
+            'qa/r12-local-owner/digitalcrown_local_owner_entry.py'='5cfa2267388949e71f5d63dcdb557bb1196601dfaf5a654be79de2e179583f77'
+            'qa/r12-local-owner/DigitalCrown_local_owner.iss'='1624598cf56f3722b5f8dd5514470b4bf3aca42bf58dbca8b34518db60aa92ba'
+            'qa/r12-local-owner/full_r12_packaging_candidate.py'='284f16e4a884bc1c8fa8acc33d051ea35781f81cd1beb96f0efe85a687115833'
+            'qa/r12-local-owner/local_owner_admission_common.py'='5956afacd133b130a88e23fd4862ba5ef26526a20fd04b2452bdfb9aa9e102b9'
+            'qa/r12-local-owner/platform_first_start_controller_candidate.py'='094e777831bfd26e4210f8ddfc731bd538a1841bba6173e6d6ad9ced3ade6b5c'
+            'qa/r12-local-owner/platform_first_start_store_candidate.py'='ee1b6388dacf69666eceeeef8dae6339225575b52cca45f4e8cab7db7b70f1ae'
+            'qa/r12-local-owner/platform_first_start_ui_candidate.py'='3fdd87b3b71a87c5fbe6b6b1458e6d92241ceb871e4e8d87a3022497847006a9'
+            'qa/r12-local-owner/platform_owner_google_candidate.py'='ab2d5aeb7d7e873da285290080f88d4bb4d8a4680f5dd16100621fa245f3c82e'
+            'qa/u3-ucrt-gpg-diag/diagnostic.py'='475158415a28c245c9dc63a6d544b5f1d35fcfa040fe98538c33d89896083f1b'
+            'qa/u3-ucrt-public-r1/cipher.py'='2192ef6e36b52e58a09379c3ad36a195fbb285b0803a81fa69e46477f12485f3'
+            'qa/u3-ucrt-public-r1/stage.py'='b540848204646991d69aff5166350749b76ba12f4b3101c769f81fdf10661506'
+            'qa/u3-ucrt-public-r2/acquire.py'='70c3f168fa86b45e52ba771d219a546bd3899255ba94a457a723e5c0624dbc9e'
+            'qa/u3-ucrt-public-r3/verify_candidate.py'='1c1217042331016e4d0e7a2eafa67e58c0cf9b81723f2cc6bb7b49c8b577b72b'
+            'qa/u3-ucrt-r1/cipher.py'='d1e1a7eb18fc74d288896e8714b4bbe114bc111dfa13f83ecd608e6ce884ef11'
+            'qa/u3-ucrt-r1/native_imports.py'='108b0ddab8294bdd02559c10ff104c16a376c1b20f00e3d6e23ac676783fe606'
+            'qa/u3-ucrt-r1/packages.json'='3dc35461604443af2adb53e39b7ef16becd32ab1f701583e8b5b3a155efb5720'
+            'qa/u3-ucrt-r1/stage.py'='78dc876b057471fc243b88978436ee99610de32e60ce2b4cac23e1e096cc1167'
+            'qa/u3-ucrt-r2/acquire.py'='5644930a1c12b1d525b1b416c2ec976b1fe7aff26688db5004042dfa5682fb8b'
+            'qa/u3-ucrt-r3/candidate-native.lock.json'='644da1349c40e6328f91405c2cc501b0733613bda1fe9a0540eaeb95819d7018'
+            'qa/u3-ucrt-r3/candidate-signatures.lock.json'='caedd2d313cb51a9dda722f697cb7c8ecbb4b44818322be519bb4ef42b84a208'
+            'qa/u3-ucrt-r3/verify_candidate.py'='b03bea2a8e1402d443f8da7ce88e806758d8f074982507005f17b6ad9de7faf1'
+            'qa/u3-ucrt-r4-font/font-assets.lock.json'='16b9e5d2c2d80167f95889b7d556b18f245decbe2a89c80c857b814f0292dc0f'
+          }
+          foreach ($p in $pins.Keys) {
+            $actual=(Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $p) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $pins[$p]) { throw ("QA_CHECKOUT_BYTE_DRIFT " + $p + " actual=" + $actual) }
+            Write-Host ("QA_CHECKOUT_LF_PIN_PASS " + $p)
+          }
+          Write-Host ("QA_CHECKOUT_LF_ALL_PASS count=" + $pins.Count)
           $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
           New-Item -ItemType Directory -Path $root | Out-Null
           $zip=Join-Path $root 'source.zip'

@@ -1,0 +1,24 @@
+# Preserve audited QA source bytes on Windows checkout; no product paths.
+r12-local-owner/build_full.py text eol=lf
+r12-local-owner/digitalcrown_local_owner_entry.py text eol=lf
+r12-local-owner/DigitalCrown_local_owner.iss text eol=lf
+r12-local-owner/full_r12_packaging_candidate.py text eol=lf
+r12-local-owner/local_owner_admission_common.py text eol=lf
+r12-local-owner/platform_first_start_controller_candidate.py text eol=lf
+r12-local-owner/platform_first_start_store_candidate.py text eol=lf
+r12-local-owner/platform_first_start_ui_candidate.py text eol=lf
+r12-local-owner/platform_owner_google_candidate.py text eol=lf
+u3-ucrt-gpg-diag/diagnostic.py text eol=lf
+u3-ucrt-public-r1/cipher.py text eol=lf
+u3-ucrt-public-r1/stage.py text eol=lf
+u3-ucrt-public-r2/acquire.py text eol=lf
+u3-ucrt-public-r3/verify_candidate.py text eol=lf
+u3-ucrt-r1/cipher.py text eol=lf
+u3-ucrt-r1/native_imports.py text eol=lf
+u3-ucrt-r1/packages.json text eol=lf
+u3-ucrt-r1/stage.py text eol=lf
+u3-ucrt-r2/acquire.py text eol=lf
+u3-ucrt-r3/candidate-native.lock.json text eol=lf
+u3-ucrt-r3/candidate-signatures.lock.json text eol=lf
+u3-ucrt-r3/verify_candidate.py text eol=lf
+u3-ucrt-r4-font/font-assets.lock.json text eol=lf
