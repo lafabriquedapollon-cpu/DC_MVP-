@@ -1,0 +1,57 @@
+{
+  "files": {
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSans-Bold.ttf": {
+      "bytes": 704128,
+      "sha256": "b184b89e3c1075f22f6b71575b6fc20d4972b3cfd3b23322ca6fd596dcaef167"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSans-BoldOblique.ttf": {
+      "bytes": 641720,
+      "sha256": "6edf0283160186af451cbee71e7b845f2e4cabf264bb992ce668c83c25465e6f"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSans-Oblique.ttf": {
+      "bytes": 633840,
+      "sha256": "ccdf74b350f11fd3dd5774de50e5e6346a1a5da1f5b7d5fb83590665e97a5213"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSans.ttf": {
+      "bytes": 756072,
+      "sha256": "3fdf69cabf06049ea70a00b5919340e2ce1e6d02b0cc3c4b44fb6801bd1e0d22"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSansMono-Bold.ttf": {
+      "bytes": 331536,
+      "sha256": "baada9a5172fe20886251aff0433fc38461912d5daf07287e7bee56620a8da96"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSansMono-BoldOblique.ttf": {
+      "bytes": 253116,
+      "sha256": "a69081c15c76c827e0a27a5a7f5c74b6135c843499955495ffa8c20d3a98288b"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSansMono-Oblique.ttf": {
+      "bytes": 251472,
+      "sha256": "28052813f7a709fc89f52d192dc995ef4f0fdc5c3d7b73a49d6849b1916d0cd0"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSansMono.ttf": {
+      "bytes": 340240,
+      "sha256": "602ec86b8948cfcd956482fe64f94c36c867770149ef2f791d4613f443bcecb3"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSerif-Bold.ttf": {
+      "bytes": 355692,
+      "sha256": "c3753f2ed6bc673f15846dc45addbeb3b9c872f32fb18fd53a21f1bef1ed7676"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSerif-BoldItalic.ttf": {
+      "bytes": 347064,
+      "sha256": "d93efec7a9d2e826768d1a2ee95b95870e15e29599a84f3484af1de1cec2e181"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSerif-Italic.ttf": {
+      "bytes": 345612,
+      "sha256": "3e7994fbc54fa10ce3352a42d548fadd7d9cadb69cb1109bc9d960f6dac57f04"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/DejaVuSerif.ttf": {
+      "bytes": 379740,
+      "sha256": "107244956e9962b9e96faccdc551825e0ae0898ae13737133e1b921a2fd35ffa"
+    },
+    "backend/static/assets/fonts/dc-latin-v1/LICENSE_DEJAVU": {
+      "bytes": 4816,
+      "sha256": "d75938dec098f06f0ac3c00853065d94f020be1c3c62ef1dc2975ba15b4d9b0e"
+    }
+  },
+  "matplotlib": "3.10.8"
+}

@@ -1,0 +1,294 @@
+{
+  "schema": 1,
+  "scope": "UCRT64 qualification candidate, not adopted",
+  "source": "https://packages.msys2.org/packages/",
+  "signing_keys": [
+    "87771331B3F1FF5263856A6D974C8BE49078F532",
+    "5F944B027F7FE2091985AA2EFA11531AA0AA7F57"
+  ],
+  "packages": [
+    {
+      "name": "brotli",
+      "version": "1.2.1-2",
+      "sha": "bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "bzip2",
+      "version": "1.0.8-4",
+      "sha": "f03a2174034ddd2d96cecd34f617c5f8e2ef86c812b8d2bb3b8875257f2c8bfa",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "cairo",
+      "version": "1.18.6-2",
+      "sha": "021c0a4d1df463d08d0cac170818a7cbaccaa5b09ac6edc7948e461cb5a46e85",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-cairo-1.18.6-2-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs",
+        "fontconfig",
+        "freetype",
+        "gettext-runtime",
+        "glib2",
+        "libpng",
+        "lzo2",
+        "pixman",
+        "zlib"
+      ]
+    },
+    {
+      "name": "cc-libs",
+      "version": "16.2.0-8",
+      "sha": "6c8823be8eb5631d68eeb38d7101942a5dfef5822dd2b1c92116f75c4bd08727",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-cc-libs-16.2.0-8-any.pkg.tar.zst",
+      "deps": [
+        "libgcc",
+        "libstdc++"
+      ]
+    },
+    {
+      "name": "expat",
+      "version": "2.11.0-1",
+      "sha": "7bdbb4069fa5540252e03dd91e4914278d1f3735514da7adf45396fba071e7a7",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-expat-2.11.0-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "fontconfig",
+      "version": "2.18.4-1",
+      "sha": "27e97626d0c9198f4967a8256c98f3ed4f46ec82956dc671cbc2c1de631e45de",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs",
+        "expat",
+        "freetype"
+      ]
+    },
+    {
+      "name": "freetype",
+      "version": "2.15.0-1",
+      "sha": "a9a691f71d1a553099c54ca666e611abfb2b4ff08dae24f2a5af72e22a7e5feb",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-freetype-2.15.0-1-any.pkg.tar.zst",
+      "deps": [
+        "brotli",
+        "bzip2",
+        "cc-libs",
+        "harfbuzz",
+        "libpng",
+        "zlib"
+      ]
+    },
+    {
+      "name": "fribidi",
+      "version": "1.0.18-1",
+      "sha": "4837d3626349c617aaa2db3d116f9b7ea208b11644f507a6a83eab36bb3ac920",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "gettext-runtime",
+      "version": "1.0-1",
+      "sha": "ba693dda4ac375af76ce481ff3a6e7481286546cc7dc6d56c7021dae34084157",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs",
+        "libiconv"
+      ]
+    },
+    {
+      "name": "glib2",
+      "version": "2.90.3-1",
+      "sha": "4ac92b7196ad96467ce4606133bcc116dc22de52035bba3f1979ed9780105701",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-glib2-2.90.3-1-any.pkg.tar.zst",
+      "deps": [
+        "gettext-runtime",
+        "libffi",
+        "pcre2",
+        "zlib"
+      ]
+    },
+    {
+      "name": "graphite2",
+      "version": "1.3.15-1",
+      "sha": "34ca1f88bff10ef182a6b1c8e5622d5029f13b05748e361af13b552b422ea849",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs"
+      ]
+    },
+    {
+      "name": "harfbuzz",
+      "version": "15.2.0-3",
+      "sha": "0d6a8f5154759e8f16c2ab7ec1b45905459d12a73a14db3ccdf23e21b4a7117f",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-harfbuzz-15.2.0-3-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs",
+        "freetype",
+        "glib2",
+        "graphite2",
+        "libpng",
+        "zlib"
+      ]
+    },
+    {
+      "name": "libdatrie",
+      "version": "0.2.14-1",
+      "sha": "ea92777801ad325278193a362967540752ae37035016df2f6bcee2d89928a195",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst",
+      "deps": [
+        "libiconv"
+      ]
+    },
+    {
+      "name": "libffi",
+      "version": "3.8.3-1",
+      "sha": "b34142533d04a900377450afd19f634a520cb2bd22d44ab42bdd6de4c35191f5",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libffi-3.8.3-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "libgcc",
+      "version": "16.2.0-8",
+      "sha": "433e7e569d38ceae215c996aa60ed3c0a554c83e021799d942895ab2bf47f517",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libgcc-16.2.0-8-any.pkg.tar.zst",
+      "deps": [
+        "libwinpthread"
+      ]
+    },
+    {
+      "name": "libiconv",
+      "version": "1.19.1-1",
+      "sha": "8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "libmagic",
+      "version": "5.48-2",
+      "sha": "784decfd1eefdb86ac0a868330233f530210961902d731c53759d1c94a76bb92",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libmagic-5.48-2-any.pkg.tar.zst",
+      "deps": [
+        "libsystre"
+      ]
+    },
+    {
+      "name": "libpng",
+      "version": "1.6.59-2",
+      "sha": "6cc296f5029220e1a226c4bc50294212b20ab8fcabeb00b5a002667f4a882edc",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libpng-1.6.59-2-any.pkg.tar.zst",
+      "deps": [
+        "zlib"
+      ]
+    },
+    {
+      "name": "libstdc++",
+      "version": "16.2.0-8",
+      "sha": "6da2ca3989e0f9c35ba9e7caad102a4d616d579985c68dd0f03169c950a524af",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libstdc%2B%2B-16.2.0-8-any.pkg.tar.zst",
+      "deps": [
+        "libgcc",
+        "libwinpthread",
+        "tzdata"
+      ]
+    },
+    {
+      "name": "libsystre",
+      "version": "1.0.2-3",
+      "sha": "62f564b1395d4862db1599b77f6588c32de5c80936845751cf369b31eee1560b",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst",
+      "deps": [
+        "libtre"
+      ]
+    },
+    {
+      "name": "libthai",
+      "version": "0.1.30-1",
+      "sha": "c90ebbca3e7b4c34f4b3ffa501ba8d00cdaf6340cff7db3c46d79d5e01ef207c",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libthai-0.1.30-1-any.pkg.tar.zst",
+      "deps": [
+        "libdatrie"
+      ]
+    },
+    {
+      "name": "libtre",
+      "version": "0.9.0-2",
+      "sha": "d50f22545c50d7c0cd584474bba83f0c7a2cd8aab1aed1ad6c1f9c6452f3c4fc",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libtre-0.9.0-2-any.pkg.tar.zst",
+      "deps": [
+        "gettext-runtime"
+      ]
+    },
+    {
+      "name": "libwinpthread",
+      "version": "14.0.0.r777.g38da246f8-2",
+      "sha": "521ff237e112e56378d0a29457e88dabdccc1d8d1718d26cd813ab22e25ea875",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "lzo2",
+      "version": "2.10-3",
+      "sha": "717c8065996bea51543518a0d3ab46837bf9a990c41886348bd2fa9484ea23f3",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-lzo2-2.10-3-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "pango",
+      "version": "1.59.0-1",
+      "sha": "28358ded1df195f4c9838f4be0de12a5762299709a97c5850b160399899316ed",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-pango-1.59.0-1-any.pkg.tar.zst",
+      "deps": [
+        "cairo",
+        "fontconfig",
+        "freetype",
+        "fribidi",
+        "glib2",
+        "harfbuzz",
+        "libthai"
+      ]
+    },
+    {
+      "name": "pcre2",
+      "version": "10.50-2",
+      "sha": "27d024ddb232d43f899f7f0e858a27606d4948b97b206d9cd1046b0bffc3e9c2",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst",
+      "deps": [
+        "bzip2",
+        "wineditline",
+        "zlib"
+      ]
+    },
+    {
+      "name": "pixman",
+      "version": "0.46.4-3",
+      "sha": "4c01b986563d2b5f7ad6fcec2d0ec9915d2f242ddac5eacddc19971964241cc5",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
+      "deps": [
+        "cc-libs"
+      ]
+    },
+    {
+      "name": "tzdata",
+      "version": "2026f-1",
+      "sha": "dd8af2f770b3241d8c299343c12cd4d7e3b94c47195608158d28788a01575323",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tzdata-2026f-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "wineditline",
+      "version": "2.208-1",
+      "sha": "b07b34de1669e16cfd6743691914f5a66ad4013500bbf0e4c7a7644046ae7b1c",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-wineditline-2.208-1-any.pkg.tar.zst",
+      "deps": []
+    },
+    {
+      "name": "zlib",
+      "version": "1.4-3",
+      "sha": "6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356",
+      "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst",
+      "deps": []
+    }
+  ]
+}
