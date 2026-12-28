@@ -1,4 +1,4 @@
-name: DC R12 secure first-start intermediate browser QA (inert)
+name: DC R12 secure intermediate browser QA fixture diagnostics (inert)
 on:
   push:
     branches: [qa/r12-owner-form-header-20261228]
@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = '0fde1144e2128717eb7ad8fca625952fd1d87aaa'
+          test "$(git rev-parse HEAD^)" = 'e869f0b453245d6ed081bc3255a931e179e2f118'
           test "$(git diff --name-only HEAD^ HEAD | paste -sd'|' -)" = '.github/workflows/r12-owner-form-header-qa.yml|qa/r12-local-owner/owner_form_header_browser_qa.py'
       - name: Install official pinned browser QA dependencies
         shell: bash

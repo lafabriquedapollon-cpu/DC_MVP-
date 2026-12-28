@@ -59,15 +59,17 @@ def serve():
 def run_browser(browser,name):
     origin,ctl,events,server,thread=serve()
     ctx=browser.new_context();page=ctx.new_page()
-    intercepted=[];csp=[]
+    intercepted=[];csp=[];blocked=[]
     callback=origin+CALLBACK_PATH+"?state=INERT_STATE&code=INERT_CODE"
     def route(r):
         u=urlsplit(r.request.url)
         if u.scheme=="http" and u.netloc==urlsplit(origin).netloc:r.continue_()
         elif r.request.url==TARGET:
             intercepted.append("NO_REFERRER" if "referer" not in r.request.headers else "REFERRER_PRESENT")
-            r.fulfill(status=200,content_type="text/html",headers={"referrer-policy":"no-referrer"},body="<html><title>INERT PROVIDER</title><a href='"+html.escape(callback,quote=True)+"' rel='noreferrer'>Retour simulé</a></html>")
-        else:r.abort()
+            r.fulfill(status=200,content_type="text/html; charset=utf-8",headers={"referrer-policy":"no-referrer"},body="<html><meta charset='utf-8'><title>INERT PROVIDER</title><a id='inert-return' href='"+html.escape(callback,quote=True)+"' rel='noreferrer'>INERT_RETURN</a></html>")
+        else:
+            blocked.append("PROVIDER_PATH_QUERY_MISMATCH" if u.scheme=="https" and u.netloc=="accounts.google.com" and u.path=="/o/oauth2/v2/auth" else "OTHER_BLOCKED")
+            r.abort()
     ctx.route("**/*",route)
     page.on("console",lambda x:csp.append(True) if "content security policy" in x.text.lower() or "form-action" in x.text.lower() else None)
     try:
@@ -79,11 +81,17 @@ def run_browser(browser,name):
         assert page.get_by_role("link",name="Continuer avec Google").get_attribute("rel")=="noreferrer"
         assert page.request.get(origin+BASE+"/status").status==401
         print(name,"BEGIN_REAL_FORM_EXACT_200_PLATFORM_NOT_LINKED",flush=True)
-        page.get_by_role("link",name="Continuer avec Google").click()
-        page.get_by_role("link",name="Retour simulé").wait_for()
+        try:
+            page.get_by_role("link",name="Continuer avec Google").click()
+            page.locator("#inert-return").wait_for(timeout=10000)
+        finally:
+            def classify(u):
+                z=urlsplit(u)
+                return "LOCAL" if z.netloc==urlsplit(origin).netloc else "INERT_PROVIDER" if z.netloc=="accounts.google.com" else "OTHER"
+            print(name,"NAV_DIAG", "intercept_count",len(intercepted),"blocked_count",len(blocked),"blocked_categories",sorted(set(blocked)),"host_class",classify(page.url),"csp",bool(csp),"pages",len(ctx.pages),flush=True)
         assert intercepted==["NO_REFERRER"] and not csp
         print(name,"INERT_PROVIDER_TOP_LEVEL_REACHED_NO_REFERRER_CSP_INTACT",flush=True)
-        page.get_by_role("link",name="Retour simulé").click()
+        page.locator("#inert-return").click()
         page.get_by_text("Propriétaire plateforme vérifié",exact=True).wait_for()
         assert ctl.completed==1 and any(m=="GET" and path==CALLBACK_PATH and status==303 for m,path,_,status in events)
         st=page.request.get(origin+BASE+"/status");assert st.status==200 and st.json()=={"scope":"PLATFORM_FIRST_START_STATUS_ONLY","owner_linked":True}
