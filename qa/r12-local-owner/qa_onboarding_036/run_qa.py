@@ -1,5 +1,5 @@
 """One synthetic Windows QA: baseline init, exact new Alembic DDL, fresh encrypted platform schema."""
-import hashlib,json,os,runpy,subprocess,sys,tempfile
+import hashlib,json,os,re,runpy,subprocess,sys,tempfile
 from pathlib import Path
 def need(ok,code):
     if not ok:raise RuntimeError(code)
@@ -36,6 +36,11 @@ def main():
         probe=repo/"scripts/ci_r02_backend_rehearsal_probe.py"
         run([sys.executable,"-I","-B",str(probe),"init",str(source),str(native)],env,root,"R02_BACKEND_SOURCE_INIT_PASS",150)
         p=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("exercise_sqlcipher.py")),str(repo),str(source),str(native)],env=env,cwd=root,capture_output=True,text=True,timeout=180)
+        if p.returncode!=0:
+            diagnostic=[line for line in p.stdout.splitlines() if re.fullmatch(r"QA_DIAGNOSTIC phase=(BOOT|ENTRY|ROOT|NATIVE|DLL|RUNTIME|DATABASE|REVISIONS|CONNECT|BASELINE|UPGRADE|TABLES|EMPTY_ROLLBACK|REUPGRADE|INTENT|DENIALS|HISTORY|INTEGRITY|DISPOSE|PLATFORM_IMPORT|PLATFORM_ROOT|PLATFORM_INIT|PLATFORM_OPEN|PLAIN_REFUSAL) category=(RuntimeError|Refused|IntegrityError|OperationalError|DatabaseError|ImportError|ModuleNotFoundError|AttributeError|TypeError|ValueError|OSError|FileNotFoundError|PermissionError|AssertionError|ProgrammingError|InvalidRequestError|NameError|KeyError|NotImplementedError|OtherError)",line)]
+            print(diagnostic[0] if len(diagnostic)==1 else "QA_DIAGNOSTIC child_exit_no_category",flush=True)
+            if "QA_ACTUAL_ALEMBIC_DDL_034_035_PASS BASELINE_STAMP_UNCHANGED NO_HISTORIC_CHAIN" in p.stdout.splitlines():
+                print("QA_PARTIAL_NEW_REVISION_MARKER_OBSERVED",flush=True)
         for marker in ("QA_ACTUAL_ALEMBIC_DDL_034_035_PASS BASELINE_STAMP_UNCHANGED NO_HISTORIC_CHAIN","QA_FRESH_PLATFORM_SQLCIPHER_SCHEMA_PASS NO_IDENTITY_OR_GRANT"):
             need(p.returncode==0 and marker in p.stdout,"QA_SQLCIPHER_PROOF_REFUSED")
             print(marker,flush=True)
