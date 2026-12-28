@@ -1,4 +1,4 @@
-name: DC R12 owner-dentist synthetic Windows navigation QA (no release)
+name: DC R12 authentic Windows source prepack QA (no PE or Setup)
 on:
   workflow_dispatch:
 permissions:
@@ -32,14 +32,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'efd32ba7cbb4477ef00db24cb2feb9fea4f7d2e0') { throw 'QA_SOURCE_SCOPE' }
-          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py') | Sort-Object
-          $r3=@(git diff --name-only HEAD^ HEAD) | Sort-Object
-          $expectedR3=@('.github/workflows/dc-mvp-desktop-integration.yml','scripts/ci_r02_windows_desktop.py') | Sort-Object
-          if (($r3 -join '|') -cne ($expectedR3 -join '|')) { throw 'QA_R3_DELTA_SCOPE' }
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne '3b17d98608ca11f86586b728c2cac5de5524de90') { throw 'QA_SOURCE_SCOPE' }
+          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_prepack_source.py') | Sort-Object
+          $r4=@(git diff --name-only HEAD^ HEAD) | Sort-Object
+          $expectedR4=@('.github/workflows/dc-mvp-desktop-integration.yml','qa/r12-local-owner/qa_prepack_source.py') | Sort-Object
+          if (($r4 -join '|') -cne ($expectedR4 -join '|')) { throw 'QA_R4_DELTA_SCOPE' }
           $actual=@(git diff --name-only 009eb6d0599c2cf79a5177aa7b95e5886a3f4036 HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'QA_DELTA_SCOPE' }
           $pins=@{
+            'qa/r12-local-owner/qa_prepack_source.py'='2713d1f1eafe6d086dd225d71f90ff9279198ababa9394740c9caa08341b4fc3'
             'scripts/ci_r02_windows_desktop.py'='8b2aed9607c2e93739a59be04884b3bb98a9d74344d429e4806e37c8a213eba5'
             'frontend/scripts/ci-desktop-integration.mjs'='17c4e52d366609b755322094cabbdd468ad3050a55f7cbca470ed129ea41cd46'
             'scripts/ci_r02_backend_rehearsal_harness.py'='976ed69267ce82b1d617dddc5ae98fb462beff5b5259f2906274e47a2c0b1767'
@@ -53,6 +54,7 @@ jobs:
             'qa/u3-ucrt-public-r1/stage.py'='629590a877e52886bfab161505c5486308816154eb172fff5536fb37d158cf6b'
             'qa/u3-ucrt-public-r2/acquire.py'='510c76c7329103505a06789025208dd0ca4cad976db897104239d5f02ecebf3f'
             'qa/u3-ucrt-public-r3/verify_candidate.py'='a33b96b68edae7a5158bf6a96564b5a7c75ba9e15c54bd95fe7abe7fb6dbeb30'
+            'qa/u3-ucrt-r4-font/font-assets.lock.json'='16b9e5d2c2d80167f95889b7d556b18f245decbe2a89c80c857b814f0292dc0f'
             'qa/u3-ucrt-r1/packages.json'='3dc35461604443af2adb53e39b7ef16becd32ab1f701583e8b5b3a155efb5720'
             'qa/u3-ucrt-r3/candidate-native.lock.json'='644da1349c40e6328f91405c2cc501b0733613bda1fe9a0540eaeb95819d7018'
             'qa/u3-ucrt-r3/candidate-signatures.lock.json'='caedd2d313cb51a9dda722f697cb7c8ecbb4b44818322be519bb4ef42b84a208'
@@ -62,7 +64,7 @@ jobs:
           }
           node --check frontend/scripts/ci-desktop-integration.mjs
           if ($LASTEXITCODE -ne 0) { throw 'NAV_DRIVER_SYNTAX' }
-          Write-Host 'QA_EXACT_SEVEN_FILE_DELTA_PASS'
+          Write-Host 'QA_EXACT_EIGHT_FILE_DELTA_PASS'
           $base='5dd27662f262f35142a90b2b95d0d69a65fd3662'
           if ((git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'QA_BASE_TREE' }
           $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
@@ -117,23 +119,7 @@ jobs:
           python -I -B -c $preflight
           if ($LASTEXITCODE -ne 0) { throw 'QA_R12_ASSET_PREFLIGHT_FAILED' }
           Write-Host 'QA_R12_ASSET_PREFLIGHT_PASS'
-      - name: Install isolated Playwright Chromium test tooling
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tools = Join-Path $env:RUNNER_TEMP ("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
-          New-Item -ItemType Directory -Path $tools | Out-Null
-          '{"private":true,"name":"dc-browser-ci","version":"0.0.0"}' | Set-Content -LiteralPath (Join-Path $tools 'package.json') -Encoding ascii
-          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact --registry https://registry.npmjs.org playwright-core@1.61.0
-          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_TOOL_INSTALL_FAILED' }
-          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $tools 'browsers'
-          node (Join-Path $tools 'node_modules\playwright-core\cli.js') install chromium
-          if ($LASTEXITCODE -ne 0) { throw 'PLAYWRIGHT_CHROMIUM_INSTALL_FAILED' }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value ("DC_BROWSER_TOOLS=" + $tools) -Encoding utf8
-          node --check frontend/scripts/ci-r02-windows-browser.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'PIPE_CONTROLLER_SYNTAX_FAILED' }
-          Write-Host 'R02_DESKTOP_PLAYWRIGHT_TOOLING_PASS'
-      - name: Resolve exact UCRT inputs and run synthetic desktop PE only
+      - name: Resolve exact UCRT and run authentic R12 source prepack only
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -224,11 +210,7 @@ jobs:
             $env:PYTHONDONTWRITEBYTECODE='1'
             $basePy=(& $py -I -B -c "import sys;print(sys._base_executable)").Trim()
             $node=(Get-Command node.exe).Source
-            $tools=(Get-Item -LiteralPath $env:DC_BROWSER_TOOLS).FullName
-            $chrome=@(Get-ChildItem -LiteralPath (Join-Path $tools 'browsers') -Recurse -File | Where-Object {$_.Name -in @('chrome.exe','chrome-headless-shell.exe')} | ForEach-Object {$_.FullName})
-            if ($chrome.Count -lt 1 -or $chrome.Count -gt 2) { throw 'BROWSER_EXECUTABLE_SCOPE' }
-            $pe=Join-Path $lab 'dist/dc_backend_rehearsal/dc_backend_rehearsal.exe'
-            $programs=@($py,$basePy,$node,$pe)+$chrome | Select-Object -Unique
+            $programs=@($py,$basePy,$node) | Select-Object -Unique
             $rules=@()
             try {
               if ((Get-Service MpsSvc).Status -ne 'Running' -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled -ne $true}).Count -ne 0) { throw 'FIREWALL_REQUIRED' }
@@ -251,8 +233,8 @@ jobs:
               $env:FONTCONFIG_PATH=Join-Path $lab 'fontconfig'
               & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'scripts/ci_r02_desktop_proven_versions.py')
               if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
-              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'scripts/ci_r02_backend_rehearsal_harness.py') --desktop-final-only
-              if ($LASTEXITCODE -ne 0) { throw 'SYNTHETIC_DESKTOP_RUNTIME_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/r12-local-owner/qa_prepack_source.py')
+              if ($LASTEXITCODE -ne 0) { throw 'AUTHENTIC_R12_PREPACK_FAILED' }
               & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
               if ($LASTEXITCODE -ne 0) { throw 'POST_RUNTIME_NATIVE_DRIFT' }
             } finally {
