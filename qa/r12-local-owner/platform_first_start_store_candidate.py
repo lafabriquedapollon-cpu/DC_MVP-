@@ -10,7 +10,7 @@ import stat
 from platform_owner_google_candidate import Refused, require
 from platform_first_start_controller_candidate import MIGRATION
 
-TABLES={"dc_local_owner_identity","dc_local_owner_attempt","dc_local_owner_session"}
+TABLES={"dc_local_owner_identity","dc_local_owner_attempt","dc_local_owner_session","dc_local_cabinet_intent"}
 
 def _ordinary(path):
     st=path.lstat()

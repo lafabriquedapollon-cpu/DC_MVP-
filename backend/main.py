@@ -86,6 +86,8 @@ def _effective_user_license_status(db, user):
     """Combine l'état propre du compte avec la licence source-of-truth du cabinet."""
     if not user:
         return (False, "USER_NOT_FOUND")
+    if getattr(user, "principal_kind", "legacy") != "legacy":
+        return (False, "SUSPENDED")
     from backend.services import signup_email_otp_rehearsal as signup_otp
     if signup_otp.superadmin_allowed(user):
         return (True, "OK")
@@ -109,6 +111,12 @@ def _effective_user_license_status(db, user):
     if license_owner.license_expires_at and datetime.utcnow() > license_owner.license_expires_at:
         return (False, "LICENSE_EXPIRED")
     return (True, "OK")
+
+
+def _legacy_reserved_subject_sync(email: str) -> bool:
+    with database.SessionLocal() as db:
+        user = db.query(models.User).filter(models.User.email == email).first()
+        return user is not None and getattr(user, "principal_kind", "legacy") == "legacy"
 
 
 def _get_user_status_sync(email: str):
@@ -352,6 +360,8 @@ async def _sync_all_licenses_from_firebase() -> None:
                 owner = db.query(models.User).filter(models.User.id == config.owner_id).first()
                 if not owner:
                     continue
+                if getattr(owner, "principal_kind", "legacy") != "legacy":
+                    continue  # Pending OIDC has no license authority in this candidate.
 
                 # SuperAdmin : toujours licencié, jamais bloqué
                 if owner.email == _SUPERADMIN_EMAIL:
@@ -597,12 +607,20 @@ async def license_check_middleware(request: Request, call_next):
         except (TypeError, ValueError, KeyError):
             return JSONResponse(status_code=401, content={"detail": "TOKEN_INVALID"})
         is_ok, reason = await get_mobile_user_license_status(patient_tenant_id)
+    elif token_type == "dc_local_clinic_access":
+        # Never interpret this reserved future clinical type as legacy email.
+        # No admission provider is enabled in this candidate.
+        return JSONResponse(status_code=401, content={"detail": "TOKEN_INVALID"})
     else:
         email = subject
         # SuperAdmin : bypass total, jamais bloqué
         from backend.services import signup_email_otp_rehearsal as signup_otp
         if not signup_otp.enabled() and email.lower() == _SUPERADMIN_EMAIL:
-            return await call_next(request)
+            try:
+                if await run_in_threadpool(_legacy_reserved_subject_sync, email):
+                    return await call_next(request)
+            except Exception:
+                return JSONResponse(status_code=401, content={"detail": "TOKEN_INVALID"})
         is_ok, reason = await get_user_license_status(email)
     if not is_ok:
         if request.method in ["POST", "PUT", "PATCH", "DELETE"]:

@@ -112,6 +112,9 @@ def validate_client(
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
 
+    if getattr(user, "principal_kind", "legacy") != "legacy":
+        raise HTTPException(status_code=403, detail="Access refused")
+
     if signup_otp.approval_required(db,user):
         signup_otp.stage_approval(db,user)
         add_license_history(db,user_id,admin.id,"COMPTE_VALIDE_ESSAI_30J",30)
@@ -222,6 +225,9 @@ def grant_license(
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
 
+    if getattr(user, "principal_kind", "legacy") != "legacy":
+        raise HTTPException(status_code=403, detail="Access refused")
+
     if signup_otp.approval_required(db,user) and not signup_otp.auth_allowed(db,user):
         raise HTTPException(409,"Verification et approbation requises.")
     now = datetime.utcnow()
@@ -290,6 +296,9 @@ def suspend_client(user_id: int, db: Session = Depends(database.get_db), admin: 
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+
+    if getattr(user, "principal_kind", "legacy") != "legacy":
+        raise HTTPException(status_code=403, detail="Access refused")
 
     user.is_suspended = not user.is_suspended
     add_license_history(db, user_id, admin.id, "suspend" if user.is_suspended else "unsuspend")

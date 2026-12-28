@@ -34,6 +34,16 @@ MIGRATION = (OWNER_SCHEMA[0],
         token_digest TEXT NOT NULL,
         expires_at INTEGER NOT NULL
     )""",
+    """CREATE TABLE dc_local_cabinet_intent (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        installation_id TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        installation_reference TEXT NOT NULL,
+        consent_version TEXT NOT NULL,
+        consent_at INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending_review' CHECK(state IN ('pending_review','withdrawn'))
+    )""",
 )
 
 @dataclass(frozen=True)
@@ -173,3 +183,66 @@ def logout(db,cfg,token):
     _encrypted(db)
     _config(cfg)
     _logout(db,cfg,token,int(time.time()))
+
+def record_cabinet_intent(db,cfg,token,*,installation_reference,consent_version):
+    """Internal pending journal only; no public route, User, cabinet, licence or token.
+    Caller must be the already admitted first-start controller with validated form consent.
+    The reference records the external admission context; it is not authority by itself.
+    """
+    _encrypted(db)
+    _config(cfg)
+    require(type(installation_reference) is str and len(installation_reference)==64 and
+            all(c in "0123456789abcdef" for c in installation_reference),"INSTALL_REFERENCE_REQUIRED")
+    require(type(consent_version) is str and 0<len(consent_version)<=64,"CONSENT_VERSION_REQUIRED")
+    require(not db.in_transaction,"TRANSACTION_REQUIRED")
+    now=int(time.time())
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        _status(db,cfg,token,now)
+        identity=db.execute("SELECT installation_id,issuer,subject FROM dc_local_owner_identity WHERE singleton=1").fetchone()
+        require(identity is not None and identity[0]==cfg.installation_id,"PLATFORM_IDENTITY_REQUIRED")
+        desired=tuple(identity)+(installation_reference,consent_version)
+        previous=db.execute("SELECT installation_id,issuer,subject,installation_reference,consent_version,state FROM dc_local_cabinet_intent WHERE singleton=1").fetchone()
+        if previous is None:
+            db.execute("INSERT INTO dc_local_cabinet_intent VALUES(1,?,?,?,?,?,?,'pending_review')",desired+(now,))
+        else:
+            require(tuple(previous)==desired+("pending_review",),"EXISTING_INTENT_REVIEW_REQUIRED")
+        db.commit()
+        return {"state":"pending_review"}
+    except BaseException:
+        db.rollback()
+        raise
+
+def read_pending_owner_evidence(db,cfg,token,*,installation_reference):
+    """Internal read-only evidence for pending cabinet review, never admission.
+    No public route. Caller has rechecked the external installation receipt.
+    The current platform-only receipt cannot authorize clinical provisioning.
+    """
+    _encrypted(db)
+    _config(cfg)
+    require(type(installation_reference) is str and len(installation_reference)==64 and
+            all(c in "0123456789abcdef" for c in installation_reference),"INSTALL_REFERENCE_REQUIRED")
+    require(not db.in_transaction,"TRANSACTION_REQUIRED")
+    now=int(time.time())
+    db.execute("BEGIN")
+    try:
+        _status(db,cfg,token,now)
+        row=db.execute(
+            "SELECT i.installation_id,i.issuer,i.subject,i.verified_email,"
+            "c.installation_reference,c.consent_version,c.consent_at,c.state "
+            "FROM dc_local_owner_identity i JOIN dc_local_cabinet_intent c ON c.singleton=i.singleton "
+            "WHERE i.singleton=1 AND c.installation_id=i.installation_id "
+            "AND c.issuer=i.issuer AND c.subject=i.subject"
+        ).fetchone()
+        require(row is not None and row[0]==cfg.installation_id and row[3]==cfg.expected_email and
+                secrets.compare_digest(row[4],installation_reference) and
+                row[5] and type(row[6]) is int and 0<row[6]<=now and row[7]=="pending_review",
+                "PENDING_OWNER_EVIDENCE_REFUSED")
+        result={"scope":"PLATFORM_PENDING_REVIEW_ONLY","installation_id":row[0],
+                "issuer":row[1],"subject":row[2],"verified_email":row[3],
+                "installation_reference":row[4],"consent_version":row[5],"consent_at":row[6]}
+        db.commit()
+        return result
+    except BaseException:
+        db.rollback()
+        raise

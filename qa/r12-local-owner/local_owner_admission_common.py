@@ -172,3 +172,59 @@ def _dpapi(data,protect):
 
 def seal(data):return _dpapi(data,True)
 def unseal(data):return _dpapi(data,False)
+
+# New final candidate policy only; old platform mode/parser remain unchanged.
+PENDING_MODE="OWNER_LOCAL_INSTALL_PENDING_CABINET_ONLY"
+PENDING_INSTALL_NAME="DigitalCrown-R12-Final"
+PENDING_STORE_NAME="DigitalCrown-Platform-R12-Final"
+PENDING_FIELDS=FIELDS|{"pending_scope","install_root_name","store_root_name"}
+
+def parse_pending_reference(raw,owner_channel_digest):
+    require(type(raw) is bytes and 0<len(raw)<=MAX_REF and _sha(owner_channel_digest,64),
+            "REFERENCE_SCHEMA")
+    require(hmac.compare_digest(hashlib.sha256(raw).hexdigest(),owner_channel_digest),
+            "INDEPENDENT_REFERENCE_MISMATCH")
+    try:r=json.loads(raw.decode("utf-8"),object_pairs_hook=_strict_pairs)
+    except (UnicodeError,ValueError):raise Refused("REFERENCE_PARSE") from None
+    require(type(r) is dict and set(r)==PENDING_FIELDS and r["mode"]==PENDING_MODE and
+            r["pending_scope"]=="PENDING_UNLICENSED_CABINET_ONLY" and
+            r["install_root_name"]==PENDING_INSTALL_NAME and r["store_root_name"]==PENDING_STORE_NAME and
+            r["base_tree"]==BASE_TREE,"REFERENCE_SCOPE")
+    require(_sha(r["build_commit"],40) and _sha(r["build_tree"],40) and
+            _sha(r["setup_sha256"],64) and type(r["setup_bytes"]) is int and r["setup_bytes"]>0,
+            "REFERENCE_PINS")
+    require(type(r["installation_id"]) is str and re.fullmatch(r"[A-Za-z0-9_-]{8,64}",r["installation_id"]),
+            "INSTALLATION_ID")
+    require(type(r["expected_email"]) is str and r["expected_email"].endswith("@gmail.com") and
+            type(r["audience"]) is str and bool(r["audience"]),"OWNER_GOOGLE_CONFIG")
+    require(type(r["redirect_uri"]) is str and r["redirect_uri"].startswith("http://127.0.0.1:"),
+            "CALLBACK_SCOPE")
+    payload=r["payload"]
+    require(type(payload) is dict and 0<len(payload)<=20000,"PAYLOAD_SCHEMA")
+    seen=set()
+    for name,entry in payload.items():
+        rel=PurePosixPath(name)
+        require(type(name) is str and name==rel.as_posix() and not rel.is_absolute() and
+                ".." not in rel.parts and ":" not in name and "\\" not in name and
+                all(re.fullmatch(r"[A-Za-z0-9_. @()+,=-]{1,160}",part) and
+                    part not in (".","..") and not part.endswith(("."," ")) for part in rel.parts),
+                "PAYLOAD_PATH")
+        folded=name.casefold()
+        require(folded not in seen and folded not in UNINSTALL_ARTIFACTS,"PAYLOAD_COLLISION")
+        seen.add(folded)
+        require(type(entry) is dict and set(entry)=={"size","sha256"} and
+                type(entry["size"]) is int and entry["size"]>=0 and _sha(entry["sha256"],64),
+                "PAYLOAD_ITEM")
+    require("DigitalCrown.exe" in payload,"FULL_EXECUTABLE_REQUIRED")
+    return r
+
+def fixed_pending_roots():
+    require(os.name=="nt","WINDOWS_ONLY")
+    base=Path(os.environ.get("LOCALAPPDATA",""))
+    require(base.is_absolute() and base.is_dir() and base.resolve(strict=True)==base and
+            all(_ordinary(p) for p in (base,*base.parents)),"LOCAL_OWNER_ROOT")
+    programs=base/"Programs"
+    require(programs.is_dir() and programs.resolve(strict=True)==programs and _ordinary(programs),
+            "LOCAL_OWNER_PROGRAMS_ROOT")
+    verify_private_acl([programs])
+    return programs/PENDING_INSTALL_NAME,programs/PENDING_STORE_NAME

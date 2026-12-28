@@ -2,7 +2,7 @@ import uuid
 import enum
 from datetime import datetime
 from typing import List, Optional, Dict, Any
-from sqlalchemy import String, Boolean, Float, DateTime, ForeignKey, Enum as SQLEnum, Text, JSON, func, Integer, UniqueConstraint, Index
+from sqlalchemy import String, Boolean, Float, DateTime, ForeignKey, Enum as SQLEnum, Text, JSON, func, Integer, UniqueConstraint, Index, CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.models_base import Base
 
@@ -95,10 +95,28 @@ class PlanStatus(str, enum.Enum):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("oidc_installation_id", "oidc_issuer", "oidc_subject", name="uq_user_oidc_principal"),
+        CheckConstraint(
+            "(principal_kind = 'legacy' AND hashed_password IS NOT NULL "
+            "AND oidc_installation_id IS NULL AND oidc_issuer IS NULL AND oidc_subject IS NULL) OR "
+            "(principal_kind = 'oidc_clinic_pending' AND hashed_password IS NULL "
+            "AND oidc_installation_id IS NOT NULL AND length(oidc_installation_id) > 0 "
+            "AND oidc_issuer IS NOT NULL AND length(oidc_issuer) > 0 "
+            "AND oidc_subject IS NOT NULL AND length(oidc_subject) > 0 "
+            "AND role = 'DENTISTE' AND is_active = false AND is_licensed = false "
+            "AND is_suspended = true AND employer_id IS NULL AND approval_status = 'pending')",
+            name="ck_user_principal_credential_scope",
+        ),
+    )
     
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
-    hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    principal_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="legacy", server_default="legacy")
+    oidc_installation_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    oidc_issuer: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    oidc_subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     role: Mapped[UserRole] = mapped_column(SQLEnum(UserRole), default=UserRole.DENTISTE)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     
@@ -979,3 +997,33 @@ from backend.models_bot_settings import (
     CabinetSettings,
     AgendaException,
 )
+
+
+# Additive only; imports already available in backend/models.py, add CheckConstraint if absent.
+class OidcOwnerOnboardingIntent(Base):
+    __tablename__ = "oidc_owner_onboarding_intents"
+    __table_args__ = (
+        UniqueConstraint("installation_id", "oidc_issuer", "oidc_subject", name="uq_oidc_intent_install_identity"),
+        CheckConstraint("status IN ('pending_review', 'withdrawn')", name="ck_oidc_intent_non_authorizing_status"),
+    )
+    intent_id: Mapped[str] = mapped_column(String(36), primary_key=True, nullable=False)
+    installation_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    oidc_issuer: Mapped[str] = mapped_column(String(255), nullable=False)
+    oidc_subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    installation_reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    consent_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending_review")
+
+
+# Additive candidate in backend/models.py; CheckConstraint import as in 034.
+class OidcClinicalRelationReview(Base):
+    __tablename__ = "oidc_clinical_relation_reviews"
+    __table_args__ = (
+        UniqueConstraint("cabinet_id", "practitioner_id", name="uq_oidc_relation_candidate"),
+        CheckConstraint("state IN ('pending_review', 'withdrawn')", name="ck_oidc_relation_review_only"),
+    )
+    intent_id: Mapped[str] = mapped_column(String(36), ForeignKey("oidc_owner_onboarding_intents.intent_id", ondelete="RESTRICT"), primary_key=True, nullable=False)
+    cabinet_id: Mapped[str] = mapped_column(String(36), ForeignKey("cabinet_configs.id", ondelete="RESTRICT"), nullable=False)
+    practitioner_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending_review")

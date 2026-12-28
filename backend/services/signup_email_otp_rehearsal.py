@@ -59,9 +59,12 @@ def stage_bind_superadmin(db, *, user_id, rotation_secret=None):
         raise EmailVerificationRefused("binding refused")
     db.execute(insert(superadmin_identity).values(singleton=1,user_id=u.id,email=u.email.strip().lower(),credential_binding=_binding(u),generation=secrets.token_hex(32),rotation_digest=_rotation_digest(rotation_secret) if rotation_secret is not None else None))
 
+def _legacy_principal(user):
+    return user is None or getattr(user, "principal_kind", "legacy") == "legacy"
+
 def superadmin_allowed(user):
     """No email-only privilege within enabled candidate. Detached/missing DB fails closed."""
-    if user is None or not user.email or not reserved(user.email):
+    if not _legacy_principal(user) or user is None or not user.email or not reserved(user.email):
         return False
     if not enabled():
         return True  # Legacy runtime unchanged until explicit release gate.
@@ -78,6 +81,8 @@ def superadmin_allowed(user):
 
 
 def desktop_claims(db,user):
+    if not _legacy_principal(user):
+        raise HTTPException(403,"Access refused")
     data={"sub":user.email}
     if enabled() and reserved(user.email):
         if not superadmin_allowed(user):
@@ -86,6 +91,8 @@ def desktop_claims(db,user):
     return data
 
 def desktop_token_allowed(db,user,payload):
+    if not _legacy_principal(user):
+        return False
     if not enabled():
         return True
     if reserved(user.email):
@@ -168,6 +175,8 @@ def managed(db,user):
     return enabled() and user is not None and _row(db,user.id) is not None
 
 def auth_allowed(db,user):
+    if not _legacy_principal(user):
+        return False
     if not enabled() or user is None:
         return True
     if reserved(user.email):

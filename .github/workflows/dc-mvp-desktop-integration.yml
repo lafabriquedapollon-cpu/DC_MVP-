@@ -1,4 +1,4 @@
-name: DC R12 actual SQLCipher new-revision QA (no browser or Setup)
+name: DC R12 cumulative pending 036 QA (source-only)
 on:
   workflow_dispatch:
 permissions:
@@ -32,11 +32,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'e62cf7edfc7723ea6a3bcade24e303d517610238') { throw 'QA_SOURCE_SCOPE' }
-          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py') | Sort-Object
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne '3bf9b0b7133f6f022c7fa0d20ee44b8fbe503340') { throw 'QA_SOURCE_SCOPE' }
+          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','backend/models.py','backend/routers/auth.py','backend/services/signup_email_otp_rehearsal.py','backend/main.py','backend/routers/workstation_mode.py','backend/routers/superadmin.py','backend/core/oidc_pending_practitioner_candidate.py','backend/core/oidc_independent_admission.py','qa/r12-local-owner/digitalcrown_pending_owner_entry.py','qa/r12-local-owner/platform_pending_first_start_ui_candidate.py','backend/core/oidc_fresh_clinical_bootstrap.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/pending_r12_packaging_candidate.py','qa/r12-local-owner/DigitalCrown_pending_owner.iss','qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py','qa/r12-local-owner/qa_onboarding_036/run_cumulative.py') | Sort-Object
           $delta=@(git diff --name-only HEAD^ HEAD) | Sort-Object
           if (($delta -join '|') -cne ($expectedDelta -join '|')) { throw 'QA_DELTA_SCOPE' }
-          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/r12-local-owner/qa_browser_sandbox_probe.py','qa/r12-local-owner/qa_prepack_source.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py') | Sort-Object
+          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/r12-local-owner/qa_browser_sandbox_probe.py','qa/r12-local-owner/qa_prepack_source.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py','backend/models.py','backend/routers/auth.py','backend/services/signup_email_otp_rehearsal.py','backend/main.py','backend/routers/workstation_mode.py','backend/routers/superadmin.py','backend/core/oidc_pending_practitioner_candidate.py','backend/core/oidc_independent_admission.py','qa/r12-local-owner/digitalcrown_pending_owner_entry.py','qa/r12-local-owner/platform_pending_first_start_ui_candidate.py','backend/core/oidc_fresh_clinical_bootstrap.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/pending_r12_packaging_candidate.py','qa/r12-local-owner/DigitalCrown_pending_owner.iss','qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py','qa/r12-local-owner/qa_onboarding_036/run_cumulative.py') | Sort-Object
           $actual=@(git diff --name-only 009eb6d0599c2cf79a5177aa7b95e5886a3f4036 HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'QA_CUMULATIVE_SCOPE' }
           $pins=@{
@@ -64,6 +64,32 @@ jobs:
           foreach ($file in $pins.Keys) {
             if ((Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $file) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins[$file]) { throw 'QA_UCRT_SCOPE' }
           }
+          $overlayPins=@{
+            'backend/models.py'='b5ead9dc963fbda0cb86d319597c6b3d109bc9aba6c06518f9eae5a7ce2e1339'
+            'backend/routers/auth.py'='f1c1d4525806032dccb910c77e0d4f6d1849e3fdb9397d671e5a09109349ee0c'
+            'backend/services/signup_email_otp_rehearsal.py'='f73e5a1a891a581657f05601f2be489c3689706f9e570f907c083ced5d65ca1e'
+            'backend/main.py'='af521a6347cd2d4bcd080a278832f3165840f4d89b76b8ea730529a1f061aade'
+            'backend/routers/workstation_mode.py'='a721426a5977841b38887863422a9b47afd7e066070ba27d4cfafbcdce9309e5'
+            'backend/routers/superadmin.py'='d016f0075baffb22a04a2dedf18a5a16bfd8f91056127c0fcb5fb11a97ccba53'
+            'backend/core/oidc_pending_practitioner_candidate.py'='61d634a34084a3cb464268900fc3110ad02d677bcfcf8e0e559f2f0a86925925'
+            'backend/core/oidc_independent_admission.py'='ae807ff1a2ceffdecbc5a140f787ff68771638c9a7adb2e79d23a13f723b8b4d'
+            'qa/r12-local-owner/digitalcrown_pending_owner_entry.py'='0c7d7aebbb85a0e5596adbea39b759b18479dc41dba26f6ffbc336fb9ac68334'
+            'qa/r12-local-owner/platform_pending_first_start_ui_candidate.py'='4275f2d045988fc642320c95d50ba3ccffe19188bf0f61a03eecd41915469d48'
+            'backend/core/oidc_fresh_clinical_bootstrap.py'='a92f8a4590ace637ef174f8058085f2f6334502242f0d59c778b8923a9566c8c'
+            'qa/r12-local-owner/local_owner_admission_common.py'='bcb798f46b2805c26b7216f7a57c759017c04990a19ee09d8ac21eb56b801e22'
+            'qa/r12-local-owner/platform_first_start_controller_candidate.py'='c2106068a4910f17e77a6b72114c9fb089d8e58f68ba5882d8d1b621db0378ee'
+            'qa/r12-local-owner/platform_first_start_store_candidate.py'='d0e2606293d2c23553cb4fc560e27f862c6dc2740d7e1375acec91bc785c547a'
+            'qa/r12-local-owner/platform_owner_google_candidate.py'='ab2d5aeb7d7e873da285290080f88d4bb4d8a4680f5dd16100621fa245f3c82e'
+            'qa/r12-local-owner/pending_r12_packaging_candidate.py'='943d4d6aa0aeda088fc00ff9d740670815cbe5f9aefeb0ec25c8648bae354cbf'
+            'qa/r12-local-owner/DigitalCrown_pending_owner.iss'='239e8ddb9bdc041de21db4008056753b357793db25a74e268f69e3ae9c9eeaaf'
+            'qa/r12-local-owner/qa_onboarding_036/exercise_cumulative.py'='f00ceb87d8593dda83d7df7955c314b0af58210a331d2523ebf27d8731e2cf83'
+            'qa/r12-local-owner/qa_onboarding_036/run_cumulative.py'='3e4ab15c4296ed0abb91288ad4cde7f36e7d2ca90ae045dd621499357449ddd7'
+          }
+          foreach ($file in $overlayPins.Keys) {
+            $source=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $file)).Replace("`r`n","`n")
+            $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source))).ToLowerInvariant()
+            if ($digest -cne $overlayPins[$file]) { throw 'QA_CUMULATIVE_OVERLAY_HASH' }
+          }
           $base='5dd27662f262f35142a90b2b95d0d69a65fd3662'
           if ((git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'QA_BASE_TREE' }
           $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
@@ -74,7 +100,7 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'source')
           if (@(Get-ChildItem -LiteralPath (Join-Path $root 'source') -Recurse -File).Count -ne 2130) { throw 'SOURCE_COUNT' }
           Write-Host 'QA_EXACT_R12_ARCHIVE_PASS count=2130'
-      - name: Resolve exact UCRT and qualify new SQLCipher revisions only
+      - name: Resolve exact UCRT and qualify cumulative pending 036 only
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -188,8 +214,8 @@ jobs:
               $env:FONTCONFIG_PATH=Join-Path $lab 'fontconfig'
               & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'scripts/ci_r02_desktop_proven_versions.py')
               if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
-              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/r12-local-owner/qa_onboarding_036/run_qa.py')
-              if ($LASTEXITCODE -ne 0) { throw 'QA_NEW_REVISION_PROOF_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/r12-local-owner/qa_onboarding_036/run_cumulative.py')
+              if ($LASTEXITCODE -ne 0) { throw 'QA_CUMULATIVE_PROOF_FAILED' }
               & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
               if ($LASTEXITCODE -ne 0) { throw 'POST_RUNTIME_NATIVE_DRIFT' }
             } finally {

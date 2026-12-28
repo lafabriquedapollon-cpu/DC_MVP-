@@ -977,7 +977,8 @@ def enroll_workstation(
             request=request,
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Primary owner required")
-    if not is_superadmin_user(current_user) and not verify_password(payload.accountPassword, current_user.hashed_password):
+    if (getattr(current_user, "principal_kind", "legacy") != "legacy" or
+            (not is_superadmin_user(current_user) and not verify_password(payload.accountPassword, current_user.hashed_password))):
         record_rate_limit_failure(request, scope)
         _commit_with_audit(
             db,
@@ -1040,7 +1041,8 @@ def configure_owner_pin(
             request=request,
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Primary owner required")
-    if not is_superadmin_user(current_user) and not verify_password(payload.accountPassword, current_user.hashed_password):
+    if (getattr(current_user, "principal_kind", "legacy") != "legacy" or
+            (not is_superadmin_user(current_user) and not verify_password(payload.accountPassword, current_user.hashed_password))):
         record_rate_limit_failure(request, scope)
         _commit_with_audit(
             db,

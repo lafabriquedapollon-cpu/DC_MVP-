@@ -92,6 +92,11 @@ async def get_current_user(
         token_type: str = payload.get("type")
         jti: str = payload.get("jti")
 
+        # OIDC clinical admission is explicitly unavailable until a separately
+        # authenticated authority and the reviewed scoped principal resolver exist.
+        if token_type == "dc_local_clinic_access":
+            raise credentials_exception
+
         if token_type != "access":
             raise credentials_exception
 
@@ -258,7 +263,7 @@ async def login_for_access_token(
     user = db.query(models.User).filter(models.User.email == form_data.username).first()
 
     password_is_valid = False
-    if user:
+    if user and getattr(user, "principal_kind", "legacy") == "legacy":
         password_is_valid = verify_password(form_data.password, user.hashed_password)
     else:
         verify_dummy_password()
