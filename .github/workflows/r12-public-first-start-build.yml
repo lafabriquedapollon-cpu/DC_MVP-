@@ -1,0 +1,242 @@
+name: DC R12 full local-owner Windows compile (no artifact)
+on:
+  push:
+    branches: [qa/r12-ucrt-public-build-20261228]
+permissions:
+  contents: read
+concurrency:
+  group: dc-r12-local-owner-compile-public
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.repository_id == '1468617084' && github.repository_owner_id == '262976758' && github.ref == 'refs/heads/qa/r12-ucrt-public-build-20261228' && github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 80
+    env:
+      DC_EXPECTED_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Exact R12 base and admitted candidate paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='5dd27662f262f35142a90b2b95d0d69a65fd3662'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
+              (git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'SOURCE_IDENTITY' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'R12_PARENT' }
+          $expected=@('.github/workflows/r12-public-first-start-build.yml','qa/r12-local-owner/DigitalCrown_local_owner.iss','qa/r12-local-owner/build_full.py','qa/r12-local-owner/digitalcrown_local_owner_entry.py','qa/r12-local-owner/full_r12_packaging_candidate.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/platform_first_start_ui_candidate.py','qa/r12-local-owner/platform_owner_google_candidate.py','qa/u3-ucrt-gpg-diag/diagnostic.py','qa/u3-ucrt-public-r1/cipher.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','qa/u3-ucrt-r1/cipher.py','qa/u3-ucrt-r1/native_imports.py','qa/u3-ucrt-r1/packages.json','qa/u3-ucrt-r1/stage.py','qa/u3-ucrt-r2/acquire.py','qa/u3-ucrt-r3/candidate-native.lock.json','qa/u3-ucrt-r3/candidate-signatures.lock.json','qa/u3-ucrt-r3/verify_candidate.py','qa/u3-ucrt-r4-font/font-assets.lock.json') | Sort-Object
+          $actual=@(git diff --name-only $base HEAD) | Sort-Object
+          if (($actual -join '|') -cne ($expected -join '|')) { throw 'ALLOWED_DELTA' }
+          $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip=Join-Path $root 'source.zip'
+          git archive --format=zip --output=$zip $base
+          if ($LASTEXITCODE -ne 0) { throw 'BASE_ARCHIVE' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'source')
+          if (@(Get-ChildItem -LiteralPath (Join-Path $root 'source') -Recurse -File).Count -ne 2130) { throw 'SOURCE_COUNT' }
+      - name: Rebuild exact R12 frontend
+        working-directory: frontend
+        shell: pwsh
+        env:
+          VITE_API_URL: http://127.0.0.1:8008
+          VITE_ENABLE_HTTPS: 'false'
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((node --version) -cne 'v24.22.3') { throw 'NODE_VERSION' }
+          foreach ($file in @('.env','.env.local','.env.production','.env.production.local')) {
+            if (Test-Path -LiteralPath $file) { throw 'PRIVATE_ENV_REFUSED' }
+          }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'NPM_CI_FAILED' }
+          $node=(Get-Command node.exe).Source
+          $rule="DC-R12-FRONTEND-$env:GITHUB_RUN_ID"
+          try {
+            if ((Get-Service MpsSvc).Status -ne 'Running' -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled -ne $true}).Count -ne 0) { throw 'FIREWALL_REQUIRED' }
+            New-NetFirewallRule -Name $rule -DisplayName $rule -Program $node -Direction Outbound -Action Block -RemoteAddress Any -Profile Any -Enabled True | Out-Null
+            $r=Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule
+            $a=Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r
+            $p=Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r
+            $ports=Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r
+            if ($r.Action -ne 'Block' -or $r.Direction -ne 'Outbound' -or $r.Enabled -ne 'True' -or $r.Profile -ne 'Any' -or $a.RemoteAddress -ne 'Any' -or $a.LocalAddress -ne 'Any' -or $p.Program -ine $node -or $ports.Protocol -ne 'Any' -or $ports.RemotePort -ne 'Any' -or $ports.LocalPort -ne 'Any') { throw 'NODE_EGRESS_SCOPE' }
+            npm run build:rehearsal
+            if ($LASTEXITCODE -ne 0) { throw 'FRONTEND_BUILD_FAILED' }
+          } finally {
+            if (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name $rule -ErrorAction Stop }
+          }
+      - name: Verify preinstalled Inno compiler version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'INNO_COMPILER_MISSING' }
+          # Check a real compiler invocation; PE metadata and /? do not identify the engine.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $probe = Join-Path $env:RUNNER_TEMP ('dc-inno-version-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          try {
+            $iss = Join-Path $probe 'version.iss'
+            @('[Setup]','AppName=Digital Crown synthetic tool probe','AppVersion=0.0.0','CreateAppDir=no','Uninstallable=no','Output=no','PrivilegesRequired=lowest') | Set-Content -LiteralPath $iss -Encoding ascii
+            $banner = (& $iscc $iss 2>&1 | Out-String)
+            $rc = $LASTEXITCODE
+            Write-Host $banner
+            if ($rc -ne 0 -or $banner -notmatch '(?m)^\s*Compiler engine version:\s*Inno Setup 6\.7\.1(?:\s|\(|$)') {
+              throw 'INNO_COMPILER_ENGINE_VERSION_MISMATCH'
+            }
+            if (@(Get-ChildItem -LiteralPath $probe -Recurse -File | Where-Object { $_.Extension -ne '.iss' }).Count -ne 0) { throw 'VERSION_PROBE_OUTPUT_REFUSED' }
+          } finally {
+            Remove-Item -LiteralPath $probe -Recurse -Force
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value 'DC_INNO_VERSION=6.7.1' -Encoding utf8
+          Write-Host 'R02_INNO_COMPILER_VERSION_PASS 6.7.1'
+      - name: Resolve exact public dependency graph and compile full R12 (no execution)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $lab
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $lab 'Scripts\python.exe'
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_WHEEL_INSTALL_FAILED' }
+            # Build only explicitly reviewed, hash-pinned source-only distributions.
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'setuptools==82.0.0' 'wheel==0.46.3'
+            if ($LASTEXITCODE -ne 0) { throw 'PINNED_WHEEL_BUILDER_INSTALL_FAILED' }
+            $wheelhouse = Join-Path $lab 'verified-wheelhouse'
+            New-Item -ItemType Directory -Path $wheelhouse | Out-Null
+            $approved = @(
+              @{ project='svglib'; version='1.5.1'; file='svglib-1.5.1.tar.gz'; sha='3ae765d3a9409ee60c0fb4d24c2deb6a80617aa927054f5bcd7fc98f0695e587'; wheelPattern='^svglib-1\.5\.1-py3-none-any\.whl$' },
+              @{ project='http-ece'; version='1.2.1'; file='http_ece-1.2.1.tar.gz'; sha='8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff'; wheelPattern='^http_ece-1\.2\.1-(py3|py2\.py3)-none-any\.whl$' }
+            )
+            $constraints = Join-Path $lab 'reviewed-source-constraints.txt'
+            # Use the complete qualified graph before resolution.
+            $qualified = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\r02-desktop-proven-versions.json') -Raw | ConvertFrom-Json
+            $pins = @($qualified.packages.PSObject.Properties)
+            if ($qualified.schema -ne 1 -or $qualified.python -cne '3.12.10' -or $pins.Count -ne 187) { throw 'INVALID_QUALIFIED_GRAPH' }
+            foreach ($pin in $pins) {
+              if ($pin.Name -notmatch '^[a-z0-9][a-z0-9_.-]*$' -or $pin.Value -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_QUALIFIED_PIN' }
+              Add-Content -LiteralPath $constraints -Value ($pin.Name + '==' + $pin.Value) -Encoding ascii
+            }
+            Write-Host ('J5_03C_QUALIFIED_CONSTRAINTS_PASS count=' + $pins.Count)
+            foreach ($entry in $approved) {
+              $sdist = Join-Path $lab $entry.file
+              $release = Invoke-RestMethod -Uri ("https://pypi.org/pypi/{0}/{1}/json" -f $entry.project,$entry.version)
+              $source = @($release.urls | Where-Object { $_.filename -ceq $entry.file -and $_.packagetype -ceq 'sdist' })
+              if ($source.Count -ne 1 -or $source[0].digests.sha256 -cne $entry.sha -or $source[0].yanked) { throw ("SOURCE_IDENTITY_MISMATCH " + $entry.project) }
+              $uri = [uri]$source[0].url
+              if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'files.pythonhosted.org' -or $uri.UserInfo) { throw 'SOURCE_ORIGIN_REFUSED' }
+              Invoke-WebRequest -Uri $uri -OutFile $sdist
+              if ((Get-FileHash -LiteralPath $sdist -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha) { throw ("SOURCE_HASH_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_SOURCE_SHA256_PASS " + $entry.project)
+              & $py -m pip --isolated wheel --disable-pip-version-check --no-cache-dir --no-index --no-deps --no-build-isolation --wheel-dir $wheelhouse $sdist
+              if ($LASTEXITCODE -ne 0) { throw ("LOCAL_WHEEL_BUILD_FAILED " + $entry.project) }
+              $wheels = @(Get-ChildItem -LiteralPath $wheelhouse -File | Where-Object { $_.Name -cmatch $entry.wheelPattern })
+              if ($wheels.Count -ne 1) { throw ("WHEEL_IDENTITY_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_LOCAL_WHEEL_SHA256 " + $entry.project + "=" + (Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant())
+              $pin = $qualified.packages.PSObject.Properties[$entry.project]
+              if ($null -eq $pin -or $pin.Value -cne $entry.version) { throw ('UNQUALIFIED_SOURCE_VERSION ' + $entry.project) }
+            }
+            if (@(Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne $approved.Count) { throw 'UNEXPECTED_WHEELHOUSE_CONTENT' }
+            # Resolve the entire dependency graph before mutating the full environment.
+            # No generic source fallback, including transitive packages.
+            $report = Join-Path $lab 'wheel-resolution.json'
+            $requirements = Join-Path $env:GITHUB_WORKSPACE 'backend\requirements-windows-build.txt'
+            $resolver = @('--disable-pip-version-check','--no-cache-dir','--only-binary=:all:','--index-url','https://pypi.org/simple','--find-links',$wheelhouse,'-c',$constraints,'-r',$requirements)
+            & $py -m pip --isolated install @resolver --dry-run --report $report
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_FAILED' }
+            $plan = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            foreach ($item in $plan.install) {
+              $url = [uri]$item.download_info.url
+              if (-not $url.AbsolutePath.EndsWith('.whl',[StringComparison]::OrdinalIgnoreCase)) { throw 'NON_WHEEL_IN_RESOLUTION' }
+              if ($url.Scheme -eq 'file') {
+                if ((Split-Path -Parent $url.LocalPath) -ne $wheelhouse) { throw 'UNAPPROVED_LOCAL_WHEEL' }
+              } elseif ($url.Scheme -cne 'https' -or $url.Host -cne 'files.pythonhosted.org') {
+                throw 'UNAPPROVED_RESOLVER_ORIGIN'
+              }
+              # Constrain resolved versions so actual installation cannot silently re-resolve.
+              if ($item.metadata.name -notmatch '^[A-Za-z0-9_.-]+$' -or $item.metadata.version -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_RESOLVER_METADATA' }
+              $canonical = $item.metadata.name.ToLowerInvariant() -replace '[-_.]+','-'
+              $pin = $qualified.packages.PSObject.Properties[$canonical]
+              if ($null -eq $pin -or $pin.Value -cne $item.metadata.version) { throw ('UNQUALIFIED_RESOLUTION ' + $canonical) }
+            }
+            Write-Host ("R02_FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_PASS count=" + @($plan.install).Count)
+            & $py -m pip --isolated install @resolver
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_WHEEL_INSTALL_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            # Official signed UCRT inputs first (no product execution).
+            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r2/acquire.py')
+            if ($LASTEXITCODE -ne 0) { throw 'UCRT_ACQUIRE_FAILED' }
+            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') signatures
+            if ($LASTEXITCODE -ne 0) { throw 'UCRT_SIGNATURE_DRIFT' }
+            $env:HOME=$lab
+            $env:USERPROFILE=$lab
+            $env:APPDATA=$lab
+            $env:LOCALAPPDATA=$lab
+            $env:DC_UCRT_NATIVE_BIN=Join-Path $lab 'native-bundle/bin'
+            $env:HF_HUB_OFFLINE='1'
+            $env:TRANSFORMERS_OFFLINE='1'
+            $env:PYTHONDONTWRITEBYTECODE='1'
+            $basePy=(& $py -I -B -c "import sys;print(sys._base_executable)").Trim()
+            $iscc=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            $programs=@($py,$basePy,$iscc) | Select-Object -Unique
+            $rules=@()
+            try {
+              if ((Get-Service MpsSvc).Status -ne 'Running' -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled -ne $true}).Count -ne 0) { throw 'FIREWALL_REQUIRED' }
+              for ($i=0;$i -lt $programs.Count;$i++) {
+                $name="DC-R12-PUBLIC-QA-$env:GITHUB_RUN_ID-$i"
+                $rules += $name
+                New-NetFirewallRule -Name $name -DisplayName $name -Program $programs[$i] -Direction Outbound -Action Block -RemoteAddress Any -Profile Any -Enabled True | Out-Null
+                $r=Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
+                $a=Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r
+                $p=Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r
+                $ports=Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r
+                if ($r.Action -ne 'Block' -or $r.Direction -ne 'Outbound' -or $r.Enabled -ne 'True' -or $r.Profile -ne 'Any' -or $a.RemoteAddress -ne 'Any' -or $a.LocalAddress -ne 'Any' -or $p.Program -ine $programs[$i] -or $ports.Protocol -ne 'Any' -or $ports.RemotePort -ne 'Any' -or $ports.LocalPort -ne 'Any') { throw 'BUILD_EGRESS_SCOPE' }
+              }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r1/stage.py')
+              if ($LASTEXITCODE -ne 0) { throw 'UCRT_STAGE_FAILED' }
+              $native=Join-Path $lab 'native-bundle'
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
+              if ($LASTEXITCODE -ne 0) { throw 'NATIVE_DRIFT' }
+              $env:FONTCONFIG_FILE=Join-Path $lab 'fontconfig/fonts.conf'
+              $env:FONTCONFIG_PATH=Join-Path $lab 'fontconfig'
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-r1/native_imports.py')
+              if ($LASTEXITCODE -ne 0) { throw 'NATIVE_IMPORTS_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r1/cipher.py')
+              if ($LASTEXITCODE -ne 0) { throw 'SQLCIPHER_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/r12-local-owner/build_full.py')
+              if ($LASTEXITCODE -ne 0) { throw 'FULL_SETUP_BUILD_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
+              if ($LASTEXITCODE -ne 0) { throw 'POST_COMPILE_NATIVE_DRIFT' }
+            } finally {
+              foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction Stop }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+          }
+          if (Test-Path -LiteralPath $lab) { throw 'LAB_RESIDUE' }
+          Write-Host 'R12_COMPILE_ONLY_CLEANUP_PASS'
+      - name: Cleanup transient signed archive inputs
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($name in @('dc-u3-r12-source','dc-ucrt-r1-input')) {
+            $p=Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+            if (Test-Path -LiteralPath $p) { throw 'CLEANUP_FAILED' }
+          }
