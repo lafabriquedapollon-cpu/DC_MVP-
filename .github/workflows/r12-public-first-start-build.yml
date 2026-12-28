@@ -1,9 +1,9 @@
-name: DC R12 full local-owner Windows compile (no artifact)
+name: DC R12 full Windows QA encrypted relay (no plaintext asset)
 on:
   push:
     branches: [qa/r12-ucrt-public-build-20261228]
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: dc-r12-local-owner-compile-public
   cancel-in-progress: false
@@ -41,6 +41,8 @@ jobs:
           $expected=@('qa/.gitattributes','.github/workflows/r12-public-first-start-build.yml','qa/r12-local-owner/DigitalCrown_local_owner.iss','qa/r12-local-owner/build_full.py','qa/r12-local-owner/digitalcrown_local_owner_entry.py','qa/r12-local-owner/full_r12_packaging_candidate.py','qa/r12-local-owner/local_owner_admission_common.py','qa/r12-local-owner/platform_first_start_controller_candidate.py','qa/r12-local-owner/platform_first_start_store_candidate.py','qa/r12-local-owner/platform_first_start_ui_candidate.py','qa/r12-local-owner/platform_owner_google_candidate.py','qa/u3-ucrt-gpg-diag/diagnostic.py','qa/u3-ucrt-public-r1/cipher.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','qa/u3-ucrt-r1/cipher.py','qa/u3-ucrt-r1/native_imports.py','qa/u3-ucrt-r1/packages.json','qa/u3-ucrt-r1/stage.py','qa/u3-ucrt-r2/acquire.py','qa/u3-ucrt-r3/candidate-native.lock.json','qa/u3-ucrt-r3/candidate-signatures.lock.json','qa/u3-ucrt-r3/verify_candidate.py','qa/u3-ucrt-r4-font/font-assets.lock.json') | Sort-Object
           $actual=@(git diff --name-only $base HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'ALLOWED_DELTA' }
+          if ((git rev-parse HEAD^) -cne 'cba84205c03ff21f25eb807777d4f166b4cc5f65') { throw 'EXACT_GREEN_PARENT' }
+          if ((@(git diff --name-only HEAD^ HEAD) -join '|') -cne '.github/workflows/r12-public-first-start-build.yml') { throw 'DELIVERY_ONLY_DELTA' }
           # File bytes must match audited LF source, before downloads or dependency work.
           $pins=@{
             'qa/r12-local-owner/build_full.py'='c0fb7ccca199dfb0a72350c5987fdd96abcc9a1adee52ae517a1c4523c91a4dc'
@@ -80,6 +82,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'BASE_ARCHIVE' }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'source')
           if (@(Get-ChildItem -LiteralPath (Join-Path $root 'source') -Recurse -File).Count -ne 2130) { throw 'SOURCE_COUNT' }
+      - name: Verify official age recipient and Windows tool (no credentials)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP ('dc-r12-cipher-'+$env:GITHUB_RUN_ID)
+          if (Test-Path -LiteralPath $root) { throw 'DELIVERY_ROOT_EXISTS' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $recipient=Join-Path $root 'recipient.public'
+          [IO.File]::WriteAllText($recipient,'age1pq1ylvftxs6kfgqp933ds2z9ukyjavfhs7r8sr4qg80nzywjpg0ahaxu8wfqk3wg466g3y2t5fj29uyy2fuk9gu8qwa7pm59spmkp3k5r9nw5w4h29uyylj8dnd9uc3wruch8j4xpauucffalz6kufev22egre6xtrmkzlag8yx37pygssqvx3n9zwrkvgl2w7264rz26t9s8xgzandk08cqwfhs628nt5yf39zex5vfqu29gd4zfyu6y3efrfu22u6q9hez6qhjt9yznx2w6us5l5elvz6fdadmpzse4h3ztz4cl0cxysfpdf4sr5y8qfe83m2jdtzmykuxd6sqs2es764puvr09a64zgjdkq5ffzm0sc8yf6rcrscg9x2xun9la4n6y0mt8r3wxaclgchnv2qzknrfu733y5xnd3ecuq00kx0lwaenqxhq9982qms2uzj2fnhqsm3nmeq8ekgh025jf0j0fvgw2qzvfvr5srvsr9ztsjsjezr4ltvc8ypfzmwwxnauyvkc2vvze6n2jxgr3xzsgx4et9r24zdj4zvwvxp2yqq8sspyw39n5dgxhux9c4xem9p2z4njxlfsk9fgptq6ppmyg76pjjtaxh05cyt9pqp4wp6s5j2txhfm349rkyg3at9dlcj58d4v2xnf9ccqtqxmaqmv9kxh3dcn22uuge4nlx0jszsqr7j5spx0x902hqxg56lph5rtqufxucasnsgcemg9769tfdna9638mthktzs4jy7x22ymlffhyx5xwzkykdfmg5ne76dhn48r39c0lem0t3h57ds7y2n36qpfdvfw3nl5zy9k7shc8r86hkfz0x5jmvd0xxcujkfqvqpjutcdurtdyl23tlqanprtjqf6gd9s6xrxhwr50qs55gsq6q3xvscdfmv5r5tvh09nxurj3y42wfpznj2ng60d2nrws5gavt8vcjqaf4f0esvk3wv0d3x3edx57ycf9q3yjgw2fnd9wzknlqdxrgca975zm0dg00654avxeugnm5ttxvv4rpx9pyvspayf7dwsjz47qlf3nfm98nhk68257qe9skqv2j4gnj6q8r66qzahg52tw5n8hc3j3xt005cpfvjtc3l5lr8869npstv2w4zltpz38ph2ftvdr9tnlptk08xsk3t3v44re56zrzmdhmqppjdmfz04k22tr9tsp6njs4jczrw9xx7hj2kn0q98urnga3hcz8jgrzxtansfdk9eeagktqj80u47f49x7plc0decaxxqgd2fdvnl9ps865hdfxzuy4cvwmqgutp257zjzvzh642l8szt5sl5wwznv9w6hy5thjkdrv40fhj2snzjdsk6dc7xu3v9lamw7dw2snfp394n79lyhf6zzk5ywg9s2f5kezkcynjc8nkeehsznq8y8v6kzhr7vclx9xzhmhewhygqwvh3qp054tns5p55glsy4smjnugkpfx0c9vejq5s8c4yeqh5gdmw9t0d3gye36vym8ssj4dcdegugn3wk48xtv52g5znq9lhddk424uj4t9ktr2kswcc9cz8q326wdwtcesq9599l0th723ef6ltv42ery50w267653etepz7eaysxkdgav9djkktg3sjd429h699lw95z7xsy890qz20g7qac2nje0vkqqdemz9ju9qqs5tgqlnfdlq4e6wwxzpxvt464ncmkn7xemej3kl8uva23jqr3jkjwpdytxwjzmetq2hngun8l04dvcjxxvutqahyy2pl32rau3juesskcrw7pmetm6qn6uf4rhrrgz8pdguxq4vwtssh7k9furwspwpfshsxd4mmm3m6385dvlsqn8eve88s2k8h4rxh6uz3c2n8kcx3eddvtafqrfe5zweyjfa33um2zcek97rpdlv68vllhyhy7y393554wadve93wmp'+[char]10,[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $recipient -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f54d3680bf913eb1384d0c26cc53658d8e87d5809c386fd9d326b4b201146e20') { throw 'RECIPIENT_PIN' }
+          $zip=Join-Path $root 'age-windows.zip'
+          Invoke-WebRequest -Uri 'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f') { throw 'AGE_WINDOWS_PIN' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'tool')
+          $age=@(Get-ChildItem -LiteralPath (Join-Path $root 'tool') -Recurse -Filter age.exe -File)
+          if ($age.Count -ne 1 -or (& $age[0].FullName --version) -cne 'v1.4.0' -or $LASTEXITCODE -ne 0) { throw 'AGE_VERSION' }
+          Write-Host 'R12_RELAY_RECIPIENT_AND_TOOL_PASS'
       - name: Rebuild exact R12 frontend
         working-directory: frontend
         shell: pwsh
@@ -257,6 +276,47 @@ jobs:
             } finally {
               foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction Stop }
             }
+            # Preserve the validated build exactly; seal only after native post-compile verification.
+            $root=Join-Path $env:RUNNER_TEMP ('dc-r12-cipher-'+$env:GITHUB_RUN_ID)
+            $setup=Join-Path $lab 'output/DigitalCrown_Setup.exe'
+            $manifest=Join-Path $lab 'payload-manifest.json'
+            $setupItem=Get-Item -LiteralPath $setup
+            $payloadItem=Get-Item -LiteralPath $manifest
+            if ($setupItem.Length -lt 300000000 -or $setupItem.Length -gt 500000000 -or $payloadItem.Length -lt 1000 -or $payloadItem.Length -gt 5000000) { throw 'OUTPUT_SCOPE' }
+            $receiptPath=Join-Path $lab 'delivery-receipt.json'
+            $receipt=[ordered]@{
+              schema=1
+              scope='OWNER_LOCAL_INSTALL_PLATFORM_ONLY_NOT_CLINICAL'
+              repository_id='1468617084'
+              base_commit='5dd27662f262f35142a90b2b95d0d69a65fd3662'
+              base_tree='06b74cfb1b1f9adf838c8c8c3f05739af20aac70'
+              build_commit=$env:GITHUB_SHA
+              build_tree=(git rev-parse 'HEAD^{tree}').Trim()
+              run_id=$env:GITHUB_RUN_ID
+              attempt=1
+              setup_bytes=$setupItem.Length
+              setup_sha256=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+              payload_manifest_bytes=$payloadItem.Length
+              payload_manifest_sha256=(Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+            [IO.File]::WriteAllText($receiptPath,($receipt | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+            $plainZip=Join-Path $lab 'delivery-plaintext.zip'
+            Compress-Archive -LiteralPath @($setup,$manifest,$receiptPath) -DestinationPath $plainZip -CompressionLevel NoCompression
+            $archive=Get-Item -LiteralPath $plainZip
+            if ($archive.Length -lt $setupItem.Length -or $archive.Length -gt 510000000) { throw 'ARCHIVE_SCOPE' }
+            $age=@(Get-ChildItem -LiteralPath (Join-Path $root 'tool') -Recurse -Filter age.exe -File)
+            if ($age.Count -ne 1) { throw 'AGE_BINARY_SCOPE' }
+            $cipher=Join-Path $root 'DigitalCrown-R12-QA.zip.age'
+            & $age[0].FullName -e -R (Join-Path $root 'recipient.public') -o $cipher $plainZip
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $cipher -PathType Leaf)) { throw 'SEAL_FAILED' }
+            $cipherItem=Get-Item -LiteralPath $cipher
+            if ($cipherItem.Length -le $archive.Length -or $cipherItem.Length -gt 520000000) { throw 'CIPHER_SCOPE' }
+            $stream=[IO.File]::OpenRead($cipher)
+            try {
+              $header=[byte[]]::new(21)
+              if ($stream.Read($header,0,21) -ne 21 -or [Text.Encoding]::ASCII.GetString($header) -cne "age-encryption.org/v1") { throw 'AGE_HEADER' }
+            } finally { $stream.Dispose() }
+            Write-Host ('R12_RELAY_ENCRYPTED_PASS bytes='+$cipherItem.Length+' sha256='+(Get-FileHash -LiteralPath $cipher -Algorithm SHA256).Hash.ToLowerInvariant()+' plain_zip_sha256='+(Get-FileHash -LiteralPath $plainZip -Algorithm SHA256).Hash.ToLowerInvariant())
           } finally {
             if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
           }
@@ -272,3 +332,26 @@ jobs:
             if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
             if (Test-Path -LiteralPath $p) { throw 'CLEANUP_FAILED' }
           }
+      - name: Publish encrypted QA asset only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP ('dc-r12-cipher-'+$env:GITHUB_RUN_ID)
+          $asset=Join-Path $root 'DigitalCrown-R12-QA.zip.age'
+          if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw 'CIPHERTEXT_MISSING' }
+          $tag='qa-r12-sealed-relay-20261228-'+$env:GITHUB_RUN_ID
+          if ($env:GITHUB_REPOSITORY_ID -cne '1468617084' -or $env:GITHUB_REF -cne 'refs/heads/qa/r12-ucrt-public-build-20261228') { throw 'DELIVERY_SCOPE' }
+          gh release create $tag $asset --repo 'lafabriquedapollon-cpu/DC_MVP-' --target $env:GITHUB_SHA --prerelease --title 'Digital Crown R12 QA — encrypted owner relay' --notes 'Ciphertext-only QA package for authorized owner relay. Not clinical, not a certified release. No plaintext setup asset.'
+          if ($LASTEXITCODE -ne 0) { throw 'CIPHERTEXT_RELEASE_FAILED' }
+          $released=gh release view $tag --repo 'lafabriquedapollon-cpu/DC_MVP-' --json tagName,isPrerelease,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $released.tagName -cne $tag -or -not $released.isPrerelease -or @($released.assets).Count -ne 1 -or $released.assets[0].name -cne 'DigitalCrown-R12-QA.zip.age' -or $released.assets[0].size -ne (Get-Item -LiteralPath $asset).Length) { throw 'RELEASE_ASSET_IDENTITY' }
+          Write-Host ('R12_RELAY_CIPHERTEXT_RELEASE_PASS tag='+$tag)
+      - name: Cleanup encrypted staging
+        if: always()
+        shell: pwsh
+        run: |
+          $root=Join-Path $env:RUNNER_TEMP ('dc-r12-cipher-'+$env:GITHUB_RUN_ID)
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          if (Test-Path -LiteralPath $root) { throw 'CIPHERTEXT_STAGING_RESIDUE' }
