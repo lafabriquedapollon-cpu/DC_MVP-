@@ -35,7 +35,7 @@ def main():
         env["DC_UCRT_NATIVE_BIN"]=str(native/"bin")
         p=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("exercise_cumulative.py")),str(repo),str(source),str(native)],env=env,cwd=root,capture_output=True,text=True,timeout=180)
         if p.returncode!=0:
-            diagnostics=[l for l in p.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+",l)]
+            diagnostics=[l for l in p.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+",l)]
             print(diagnostics[0] if len(diagnostics)==1 else "QA_036_DIAGNOSTIC child_exit_no_category",flush=True)
         for marker in ("QA_CUMULATIVE_036_METADATA_SQLCIPHER_PASS","QA_CUMULATIVE_036_SOURCE_AUTHORITY_REFUSALS_PASS","QA_CUMULATIVE_036_PENDING_FIXTURE_REOPEN_ROLLBACK_DENY_PASS; NO_AUTHORITY_OR_LICENCE"):
             if marker in p.stdout.splitlines(): print(marker,flush=True)

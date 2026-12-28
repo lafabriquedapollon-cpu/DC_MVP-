@@ -1,10 +1,12 @@
 """Synthetic-only source QA. Never creates external approval or real login/session."""
-import os,sys,sqlite3,secrets
+import os,sys,sqlite3,secrets,re
 from pathlib import Path
 from datetime import datetime,timezone
 from contextlib import closing
 from dataclasses import replace
 PHASE="ENTRY"
+LAST_OPERATION="NONE"
+LAST_TABLE="NONE"
 def need(ok,code):
     if not ok:raise RuntimeError(code)
 def main(repo,source,native):
@@ -34,13 +36,36 @@ def main(repo,source,native):
         from local_owner_admission_common import Refused
         from platform_pending_first_start_ui_candidate import production_app
         from digitalcrown_pending_owner_entry import main as actual_entry
-        from sqlalchemy import inspect,text
+        from sqlalchemy import inspect,text,event
         from sqlalchemy.exc import IntegrityError
         need(database.engine.dialect.driver=="pysqlcipher" and Path(database.engine.url.database).resolve()==db,"SQLCIPHER_DRIVER")
-        PHASE="FRESH_METADATA"
+        tables={table.name for table in models.Base.metadata.sorted_tables}|{"alembic_version"}
+        @event.listens_for(database.engine,"before_cursor_execute")
+        def observe_statement(conn,cursor,statement,parameters,context,executemany):
+            # Diagnostic category only, never persist or emit statement, parameters or secrets.
+            global LAST_OPERATION,LAST_TABLE
+            sql=statement.strip().upper()
+            LAST_OPERATION="OTHER"
+            LAST_TABLE="NONE"
+            for prefix,operation in (("CREATE TABLE","CREATE_TABLE"),("CREATE UNIQUE INDEX","CREATE_INDEX"),("CREATE INDEX","CREATE_INDEX"),("CREATE TRIGGER","CREATE_TRIGGER"),("PRAGMA","PRAGMA"),("SELECT","SELECT"),("INSERT","INSERT"),("UPDATE","UPDATE"),("DELETE","DELETE")):
+                if sql.startswith(prefix):
+                    LAST_OPERATION=operation
+                    break
+            # Only recognise exact public schema identifiers; never report arbitrary SQL text.
+            if LAST_OPERATION=="CREATE_TABLE":
+                hit=re.match(r"CREATE TABLE (?:IF NOT EXISTS )?[\"\x60\[]?([A-Z_][A-Z0-9_]*)",sql)
+                if hit and hit.group(1).lower() in tables:LAST_TABLE=hit.group(1).lower()
+            elif LAST_OPERATION=="PRAGMA":
+                hit=re.match(r"PRAGMA (?:MAIN\.)?([A-Z_]+)",sql)
+                if hit and hit.group(1) in {"TABLE_INFO","TABLE_XINFO","INDEX_LIST","INDEX_INFO","FOREIGN_KEY_LIST","FOREIGN_KEY_CHECK","FOREIGN_KEYS","CIPHER_VERSION","INTEGRITY_CHECK","JOURNAL_MODE"}:
+                    LAST_OPERATION="PRAGMA_"+hit.group(1)
+        PHASE="CONNECT"
         with database.engine.begin() as c:
+            PHASE="INSPECT_EMPTY"
             need(not inspect(c).get_table_names(),"EMPTY_REQUIRED")
+            PHASE="METADATA_BOOTSTRAP"
             need(bootstrap_empty_sqlite_to_head(c,models.Base.metadata,[FRESH_HEAD]),"REAL_BASELINE")
+            PHASE="VERIFY_SCHEMA"
             _verify_schema(c,models.Base.metadata)
         print("QA_CUMULATIVE_036_METADATA_SQLCIPHER_PASS",flush=True)
         PHASE="AUTHORITY_REFUSALS"
@@ -118,5 +143,17 @@ if __name__=="__main__":
         main(*(Path(x).resolve(strict=True) for x in sys.argv[1:]))
     except Exception as exc:
         allowed={"RuntimeError","Refused","IntegrityError","OperationalError","DatabaseError","ImportError","ModuleNotFoundError","AttributeError","TypeError","ValueError","OSError","FileNotFoundError","PermissionError","AssertionError","ProgrammingError","InvalidRequestError","NameError","KeyError","NotImplementedError"}
-        print("QA_036_DIAGNOSTIC phase="+PHASE+" category="+(type(exc).__name__ if type(exc).__name__ in allowed else "OtherError"),flush=True)
+        origin=getattr(exc,"orig",exc)
+        rawcode=getattr(origin,"sqlite_errorcode",None)
+        code=str(rawcode) if type(rawcode) is int and 0<=rawcode<=65535 else "NONE"
+        rawname=getattr(origin,"sqlite_errorname","")
+        name=rawname if type(rawname) is str and re.fullmatch(r"SQLITE_[A-Z0-9_]{1,40}",rawname) else "NONE"
+        # Classify known error families without emitting any native error text.
+        msg=str(origin).lower()
+        family="OTHER"
+        for phrase,label in (("foreign key mismatch","FOREIGN_KEY_MISMATCH"),("no such table","MISSING_TABLE"),("no such column","MISSING_COLUMN"),("already exists","ALREADY_EXISTS"),("syntax error","SYNTAX"),("not a database","NOT_DATABASE"),("database is locked","LOCKED"),("unable to open database file","OPEN_FAILED"),("disk i/o error","IO"),("readonly database","READONLY"),("malformed","MALFORMED"),("constraint failed","CONSTRAINT"),("near ","NEAR_TOKEN")):
+            if phrase in msg:
+                family=label
+                break
+        print("QA_036_DIAGNOSTIC phase="+PHASE+" category="+(type(exc).__name__ if type(exc).__name__ in allowed else "OtherError")+" op="+LAST_OPERATION+" table="+LAST_TABLE+" sqlite_code="+code+" sqlite_name="+name+" family="+family,flush=True)
         raise SystemExit(1)
