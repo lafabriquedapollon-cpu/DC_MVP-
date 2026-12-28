@@ -236,6 +236,25 @@ try {
     assert(patientResponses.every(r=>!r.fromServiceWorker),'Patient API response intercepted by service worker');
     console.log('PWA_REAL_PATIENT_API_BYPASS_PASS');
   }
+  // Additional read-only navigation on the already authenticated SYNTHETIC cabinet fixture.
+  // Existing authorization, admission, authentication, workstation, and cross-tenant checks remain unchanged.
+  let navStart=responses.length;
+  await call('Page.navigate',{url:web+'/agenda'});
+  await wait('agenda route',async()=>await pagePath()==='/agenda');
+  await wait('agenda settings real API',()=>responses.slice(navStart).some(r=>r.path==='/api/agenda/settings'&&r.method==='GET'&&r.status===200));
+  console.log('CABINET_QA_AGENDA_READ_ONLY_PASS');
+  navStart=responses.length;
+  await call('Page.navigate',{url:web+'/patients/'+id+'/archives'});
+  await wait('archives route',async()=>await pagePath()==='/patients/'+id+'/archives');
+  await wait('archives real API',()=>responses.slice(navStart).some(r=>r.path==='/api/patients/'+id+'/documents'&&r.method==='GET'&&r.status===200));
+  await wait('empty synthetic archives',()=>evalPage('Boolean(document.body?.innerText.includes("Aucune archive médicale"))'));
+  console.log('CABINET_QA_EMPTY_ARCHIVES_READ_ONLY_PASS');
+  await call('Page.navigate',{url:web+'/dashboard'});
+  await wait('dashboard route return',async()=>await pagePath()==='/dashboard');
+  await wait('dashboard real stats UI',()=>visible('[data-tour="dashboard-stats"]'));
+  console.log('CABINET_QA_DASHBOARD_RETURN_PASS');
+  await call('Page.navigate',{url:web+'/patients/'+id});
+  await wait('return synthetic patient detail',async()=>await pagePath()==='/patients/'+id&&await verifyIdentity());
   const ownerCookie=await workstationCookie();
   const other=await login('ci-other@example.com');
   // A different tenant receives its own first workstation through the real API.

@@ -121,6 +121,20 @@ def main():
             require(subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"],
                                             text=True, timeout=20).strip() == os.environ.get("GITHUB_SHA"),
                     "CONVERGENCE_HEAD_REQUIRED")
+        elif branch == "qa/r12-owner-dentist-synthetic-20261228":
+            require(os.environ.get("GITHUB_REF") == "refs/heads/qa/r12-owner-dentist-synthetic-20261228"
+                    and os.environ.get("GITHUB_REPOSITORY") == "lafabriquedapollon-cpu/DC_MVP-"
+                    and os.environ.get("GITHUB_REPOSITORY_ID") == "1468617084"
+                    and os.environ.get("GITHUB_REPOSITORY_OWNER_ID") == "262976758"
+                    and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                    and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                    and os.environ.get("GITHUB_WORKFLOW_REF") == "lafabriquedapollon-cpu/DC_MVP-/.github/workflows/dc-mvp-desktop-integration.yml@refs/heads/qa/r12-owner-dentist-synthetic-20261228"
+                    and os.environ.get("GITHUB_WORKFLOW_SHA") == os.environ.get("GITHUB_SHA"),
+                    "OWNER_DENTIST_SYNTHETIC_CI_CONTEXT_REQUIRED")
+            require(subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                            text=True, timeout=20).strip() == os.environ.get("GITHUB_SHA"),
+                    "OWNER_DENTIST_SYNTHETIC_HEAD_REQUIRED")
         else:
             require(branch in {"ci/r02-desktop-final-20261126", "ci/r03-convergence-20261126"},
                     "FINAL_ONLY_BRANCH_REQUIRED")
