@@ -1,4 +1,4 @@
-name: DC R12 first-start form browser QA (inert)
+name: DC R12 secure first-start intermediate browser QA (inert)
 on:
   push:
     branches: [qa/r12-owner-form-header-20261228]
@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = '009eb6d0599c2cf79a5177aa7b95e5886a3f4036'
+          test "$(git rev-parse HEAD^)" = '0fde1144e2128717eb7ad8fca625952fd1d87aaa'
           test "$(git diff --name-only HEAD^ HEAD | paste -sd'|' -)" = '.github/workflows/r12-owner-form-header-qa.yml|qa/r12-local-owner/owner_form_header_browser_qa.py'
       - name: Install official pinned browser QA dependencies
         shell: bash
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           python -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'playwright==1.62.0' 'fastapi==0.141.1' 'uvicorn==0.52.1' 'httpx==0.28.1' 'starlette==1.6.0'
           python -m playwright install --with-deps chromium webkit
-      - name: Real browser form regression - local synthetic controller only
+      - name: Real browser intermediate route - local synthetic controller only
         shell: bash
         run: |
           set -euo pipefail

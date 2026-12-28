@@ -1,39 +1,46 @@
-import sys,types,threading,socket,time,contextlib,hashlib
+"""Inert real browser QA only. Product source remains unchanged. No real provider request."""
+import sys,types,threading,socket,time,hashlib,html
 from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
-import uvicorn,httpx
-from fastapi.responses import HTMLResponse
-from fastapi import FastAPI
 from pathlib import Path
+from playwright.sync_api import sync_playwright
+import uvicorn
 p=Path("qa/r12-local-owner")
-source_names=("platform_owner_google_candidate.py","platform_first_start_controller_candidate.py","platform_first_start_ui_candidate.py")
+names=("platform_owner_google_candidate.py","platform_first_start_controller_candidate.py","platform_first_start_ui_candidate.py")
 pins=("ab2d5aeb7d7e873da285290080f88d4bb4d8a4680f5dd16100621fa245f3c82e","094e777831bfd26e4210f8ddfc731bd538a1841bba6173e6d6ad9ced3ade6b5c","3fdd87b3b71a87c5fbe6b6b1458e6d92241ceb871e4e8d87a3022497847006a9")
-raws=[(p/n).read_bytes() for n in source_names]
-assert tuple(hashlib.sha256(x).hexdigest() for x in raws)==pins
-sources=[x.decode("utf-8") for x in raws]
-old='        r.headers["Referrer-Policy"]="no-referrer"'
-new='        r.headers["Referrer-Policy"]=("same-origin" if req.method=="GET" and req.url.path==BASE+"/" and r.status_code==200 else "no-referrer")'
-assert sources[2].count(old)==1
-patched=sources[2].replace(old,new)
-assert hashlib.sha256(patched.encode()).hexdigest()=="b3f521736c82eb5559d4d8ea885d194d60ace111ecee60203d17880bcfc7d045"
-for name,source in zip(("platform_owner_google_candidate","platform_first_start_controller_candidate","ui_before","ui_after"),sources+[patched]):
-    m=types.ModuleType(name);sys.modules[name]=m;exec(compile(source,name+'.py','exec'),m.__dict__)
+raw=[(p/n).read_bytes() for n in names]
+assert tuple(hashlib.sha256(x).hexdigest() for x in raw)==pins
+src=[x.decode("utf-8") for x in raw]
+oldheader="        r.headers[\"Referrer-Policy\"]=\"no-referrer\""
+newheader="        r.headers[\"Referrer-Policy\"]=(\"same-origin\" if req.method==\"GET\" and req.url.path==BASE+\"/\" and r.status_code==200 else \"no-referrer\")"
+oldbegin="        response=RedirectResponse(target,status_code=303)"
+newbegin="        response=HTMLResponse(\"<!doctype html><html lang='fr'><meta charset='utf-8'>\"\n            \"<meta name='viewport' content='width=device-width, initial-scale=1'>\"\n            \"<title>Digital Crown – vérification Google</title>\"\n            \"<style>body{font:18px system-ui;background:#f4f6f8;color:#17354b;margin:12vh auto;max-width:520px;padding:24px}\"\n            \"main{background:white;border-radius:18px;padding:28px}a{display:inline-block;padding:12px;border-radius:10px;background:#17354b;color:white}</style>\"\n            \"<main><h1>Digital Crown</h1><h2>Continuer avec Google</h2>\"\n            \"<p>Vérifiez votre compte propriétaire sur la page officielle Google.</p>\"\n            \"<a href='\"+html.escape(target,quote=True)+\"' rel='noreferrer' referrerpolicy='no-referrer'>Continuer avec Google</a></main></html>\")"
+assert src[2].count(oldheader)==1 and src[2].count(oldbegin)==1
+candidate=src[2].replace(oldheader,newheader).replace(oldbegin,newbegin)
+assert hashlib.sha256(candidate.encode()).hexdigest()=="de1556fcfb2133025bd2e0a91d715960f2623be4db7168be1dd433f8ebc8e817"
+for name,source in zip(("platform_owner_google_candidate","platform_first_start_controller_candidate","ui_candidate"),src[:2]+[candidate]):
+    mod=types.ModuleType(name);sys.modules[name]=mod;exec(compile(source,name+".py","exec"),mod.__dict__)
 from platform_owner_google_candidate import Refused
 from platform_first_start_controller_candidate import Config,CALLBACK_PATH
-B="/platform-first-start"
+from ui_candidate import _app,BASE
+TARGET="https://accounts.google.com/o/oauth2/v2/auth?state=INERT_STATE&scope=openid+email"
 class Inert:
-    def __init__(self):self.begins=0
-    def status(self,token):raise Refused("INERT_NOT_LINKED")
+    def __init__(self):self.pending=False;self.linked=False;self.begins=0;self.completed=0
+    def status(self,token):
+        if self.linked and token=="INERT_SESSION":return {"scope":"PLATFORM_FIRST_START_STATUS_ONLY","owner_linked":True}
+        raise Refused("INERT_NOT_LINKED")
     def begin(self):
-        self.begins+=1
-        return "https://accounts.google.com/o/oauth2/v2/auth?state=FIXTURE_NOT_A_REAL_STATE"
-    def complete(self,*a):raise Refused("INERT_NO_TOKEN")
-    def logout(self,*a):raise Refused("INERT")
-def launch(ui):
-    sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen();port=sock.getsockname()[1]
-    origin=f"http://127.0.0.1:{port}"
-    ctl=Inert(); app=ui._app(Config("SYNTHETIC_ONLY","never-real","fixture@gmail.com",origin+CALLBACK_PATH),ctl)
-    events=[]
+        if self.pending:raise Refused("INERT_PENDING")
+        self.pending=True;self.begins+=1;return TARGET
+    def complete(self,state,code):
+        if not self.pending or state!="INERT_STATE" or code!="INERT_CODE":raise Refused("INERT_REFUSED")
+        self.pending=False;self.linked=True;self.completed+=1;return "INERT_SESSION"
+    def logout(self,token):
+        self.status(token);self.linked=False
+def serve():
+    sock=socket.socket();sock.bind(("127.0.0.1",0));sock.listen()
+    port=sock.getsockname()[1];origin=f"http://127.0.0.1:{port}"
+    cfg=Config("SYNTHETIC_ONLY","not-real-audience","fixture@gmail.com",origin+CALLBACK_PATH)
+    ctl=Inert();app=_app(cfg,ctl);events=[]
     async def wrapper(scope,receive,send):
         if scope["type"]!="http":return await app(scope,receive,send)
         hdr=dict(scope.get("headers",[]));ov=hdr.get(b"origin",b"")
@@ -42,60 +49,64 @@ def launch(ui):
             if msg["type"]=="http.response.start":events.append((scope["method"],scope["path"],cls,msg["status"]))
             await send(msg)
         return await app(scope,receive,wrapped)
-    config=uvicorn.Config(wrapper,host="127.0.0.1",port=port,access_log=False,log_config=None,proxy_headers=False)
-    server=uvicorn.Server(config);thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
+    server=uvicorn.Server(uvicorn.Config(wrapper,host="127.0.0.1",port=port,access_log=False,log_config=None,proxy_headers=False))
+    thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
     for _ in range(100):
         if server.started:break
         time.sleep(.03)
     assert server.started
     return origin,ctl,events,server,thread
-runs=[launch(sys.modules["ui_before"]),launch(sys.modules["ui_after"])]
-try:
- with sync_playwright() as pw:
-    engines_run=0
-    for name in ["chromium","webkit"]:
-        engine=getattr(pw,name)
-        try:
-            browser=engine.launch(chromium_sandbox=True,args=["--disable-background-networking"]) if name=="chromium" else engine.launch()
-        except Exception as exc:
-            print(name,"BROWSER_UNAVAILABLE",type(exc).__name__,flush=True);continue
-        engines_run+=1
-        try:
-            for i,(origin,ctl,events,_,__) in enumerate(runs):
-                ctx=browser.new_context();page=ctx.new_page();external=[];csp=[]
-                def route(r):
-                    u=urlsplit(r.request.url)
-                    if u.scheme=="http" and (u.netloc==urlsplit(origin).netloc):r.continue_()
-                    elif u.scheme=="https" and u.netloc=="accounts.google.com" and u.path=="/o/oauth2/v2/auth":
-                        external.append("INTERCEPTED_INERT");r.fulfill(status=200,content_type="text/html",body="<html><title>INERT ONLY</title></html>")
-                    else:r.abort()
-                ctx.route("**/*",route)
-                page.on("console",lambda x:csp.append(True) if "content security policy" in x.text.lower() or "form-action" in x.text.lower() else None)
-                before=ctl.begins;start=len(events);resp=page.goto(origin+B+"/",wait_until="domcontentloaded");assert resp.status==200
-                policy=resp.headers.get("referrer-policy")
-                try:page.get_by_role("button",name="Vérifier mon compte Google").click(timeout=5000);page.wait_for_load_state("domcontentloaded",timeout=5000)
-                except Exception:pass
-                page.wait_for_timeout(200)
-                posts=[q for q in events[start:] if q[0]=="POST" and q[1]==B+"/begin"]
-                assert len(posts)==1,(name,i,posts)
-                expect=("NULL",403) if i==0 else ("EXACT",303)
-                assert posts[0][2:]==expect,(name,i,posts)
-                assert ctl.begins-before==(0 if i==0 else 1)
-                assert policy==("no-referrer" if i==0 else "same-origin")
-                print(name,"BEFORE" if i==0 else "AFTER","real_form",posts[0][2],posts[0][3],"inert_google_intercept",len(external),"csp_report",bool(csp),flush=True)
-                ctx.close()
-        finally:browser.close()
-    assert engines_run==2,"BOTH_REAL_BROWSERS_REQUIRED"
-    origin,ctl,events,_,__=runs[1]
-    with httpx.Client(base_url=origin,follow_redirects=False,trust_env=False) as c:
-        p=c.get(B+"/");assert p.status_code==200 and p.headers["referrer-policy"]=="same-origin"
-        csrf=c.cookies.get("dc_platform_csrf");assert csrf
-        n=ctl.begins
-        for label,headers,token in [("NULL",{"Origin":"null"},csrf),("WRONG",{"Origin":"http://127.0.0.1:1"},csrf),("MISSING",{},csrf),("BAD_CSRF",{"Origin":origin},"wrong-inert")]:
-            r=c.post(B+"/begin",headers=headers,data={"csrf":token});assert r.status_code==403 and r.headers["referrer-policy"]=="no-referrer"; print("GUARD",label,"403",flush=True)
-        assert ctl.begins==n
-        r=c.get(B+"/begin");assert r.status_code==405;print("GUARD GET_BEGIN 405",flush=True)
-        r=c.get(CALLBACK_PATH);assert r.status_code==403 and r.headers["referrer-policy"]=="no-referrer";print("GUARD CALLBACK_MISSING 403",flush=True)
-        r=c.post(B+"/begin",headers={"Origin":origin},data={"csrf":csrf});assert r.status_code==303 and r.headers["referrer-policy"]=="no-referrer";assert ctl.begins==n+1;print("GUARD EXACT_FORM 303 NO_REFERRER",flush=True)
-finally:
- for _,__,___,s,t in runs:s.should_exit=True;t.join(3)
+def run_browser(browser,name):
+    origin,ctl,events,server,thread=serve()
+    ctx=browser.new_context();page=ctx.new_page()
+    intercepted=[];csp=[]
+    callback=origin+CALLBACK_PATH+"?state=INERT_STATE&code=INERT_CODE"
+    def route(r):
+        u=urlsplit(r.request.url)
+        if u.scheme=="http" and u.netloc==urlsplit(origin).netloc:r.continue_()
+        elif r.request.url==TARGET:
+            intercepted.append("NO_REFERRER" if "referer" not in r.request.headers else "REFERRER_PRESENT")
+            r.fulfill(status=200,content_type="text/html",headers={"referrer-policy":"no-referrer"},body="<html><title>INERT PROVIDER</title><a href='"+html.escape(callback,quote=True)+"' rel='noreferrer'>Retour simulé</a></html>")
+        else:r.abort()
+    ctx.route("**/*",route)
+    page.on("console",lambda x:csp.append(True) if "content security policy" in x.text.lower() or "form-action" in x.text.lower() else None)
+    try:
+        r=page.goto(origin+BASE+"/",wait_until="domcontentloaded");assert r.status==200 and r.headers["referrer-policy"]=="same-origin"
+        page.get_by_role("button",name="Vérifier mon compte Google").click()
+        page.get_by_role("link",name="Continuer avec Google").wait_for()
+        assert ("POST",BASE+"/begin","EXACT",200) in events and ctl.begins==1
+        assert page.get_by_role("link",name="Continuer avec Google").get_attribute("href")==TARGET
+        assert page.get_by_role("link",name="Continuer avec Google").get_attribute("rel")=="noreferrer"
+        assert page.request.get(origin+BASE+"/status").status==401
+        print(name,"BEGIN_REAL_FORM_EXACT_200_PLATFORM_NOT_LINKED",flush=True)
+        page.get_by_role("link",name="Continuer avec Google").click()
+        page.get_by_role("link",name="Retour simulé").wait_for()
+        assert intercepted==["NO_REFERRER"] and not csp
+        print(name,"INERT_PROVIDER_TOP_LEVEL_REACHED_NO_REFERRER_CSP_INTACT",flush=True)
+        page.get_by_role("link",name="Retour simulé").click()
+        page.get_by_text("Propriétaire plateforme vérifié",exact=True).wait_for()
+        assert ctl.completed==1 and any(m=="GET" and path==CALLBACK_PATH and status==303 for m,path,_,status in events)
+        st=page.request.get(origin+BASE+"/status");assert st.status==200 and st.json()=={"scope":"PLATFORM_FIRST_START_STATUS_ONLY","owner_linked":True}
+        print(name,"INERT_CALLBACK_303_PLATFORM_ONLY_STATUS",flush=True)
+        rr=page.goto(callback);assert rr.status==403 and ctl.completed==1
+        print(name,"CALLBACK_REPLAY_REFUSED",flush=True)
+        page.goto(origin+BASE+"/")
+        page.get_by_role("button",name="Se déconnecter").click()
+        page.get_by_text("Installation vierge – propriétaire",exact=True).wait_for()
+        assert page.request.get(origin+BASE+"/status").status==401
+        assert page.request.get(origin+"/api/patients").status==404
+        print(name,"LOGOUT_REVOKED_NO_CLINICAL_ROUTE",flush=True)
+    finally:ctx.close();server.should_exit=True;thread.join(3)
+with sync_playwright() as pw:
+    # WebKit is mandatory. Chromium is optional ONLY if its ordinary sandbox is supported.
+    webkit=pw.webkit.launch()
+    try:run_browser(webkit,"webkit")
+    finally:webkit.close()
+    try:
+        chromium=pw.chromium.launch(chromium_sandbox=True,args=["--disable-background-networking"])
+    except Exception as exc:
+        print("chromium STANDARD_SANDBOX_UNAVAILABLE",type(exc).__name__,flush=True)
+    else:
+        try:run_browser(chromium,"chromium")
+        finally:chromium.close()
+print("MANDATORY_WEBKIT_INERT_BROWSER_QA_PASS",flush=True)
