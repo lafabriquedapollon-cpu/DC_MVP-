@@ -17,6 +17,11 @@ newbegin="        response=HTMLResponse(\"<!doctype html><html lang='fr'><meta c
 assert src[2].count(oldheader)==1 and src[2].count(oldbegin)==1
 candidate=src[2].replace(oldheader,newheader).replace(oldbegin,newbegin)
 assert hashlib.sha256(candidate.encode()).hexdigest()=="de1556fcfb2133025bd2e0a91d715960f2623be4db7168be1dd433f8ebc8e817"
+oldcallback="                response=RedirectResponse(BASE+\"/\",status_code=303)\n                cookie(response,SESSION_COOKIE,token,max_age=900)"
+newcallback="                response=HTMLResponse(\"<!doctype html><html lang='fr'><meta charset='utf-8'>\"\n                    \"<meta name='viewport' content='width=device-width, initial-scale=1'>\"\n                    \"<title>Digital Crown – compte vérifié</title>\"\n                    \"<h1>Digital Crown</h1><p>Compte propriétaire vérifié.</p>\"\n                    \"<a href='\"+BASE+\"/' rel='noreferrer' referrerpolicy='no-referrer'>Ouvrir Digital Crown</a></html>\")\n                cookie(response,SESSION_COOKIE,token,max_age=900)"
+assert candidate.count(oldcallback)==1
+candidate=candidate.replace(oldcallback,newcallback)
+assert hashlib.sha256(candidate.encode()).hexdigest()=="59ed65c5e11e2e7fb93b1f13ba83a9f186fc7dccf8bc62fa2eef1ff044210fa3"
 for name,source in zip(("platform_owner_google_candidate","platform_first_start_controller_candidate","ui_candidate"),src[:2]+[candidate]):
     mod=types.ModuleType(name);sys.modules[name]=mod;exec(compile(source,name+".py","exec"),mod.__dict__)
 from platform_owner_google_candidate import Refused
@@ -95,34 +100,20 @@ def run_browser(browser,name):
             print(name,"NAV_DIAG", "intercept_count",len(intercepted),"blocked_count",len(blocked),"blocked_categories",sorted(set(blocked)),"host_class",classify(page.url),"csp",bool(csp),"pages",len(ctx.pages),flush=True)
         assert intercepted==["NO_REFERRER"] and not csp
         print(name,"INERT_PROVIDER_TOP_LEVEL_REACHED_NO_REFERRER_CSP_INTACT",flush=True)
-        count_before=len(cookie_events)
-        try:
-            page.locator("#inert-return").click(timeout=5000)
-            page.wait_for_load_state("domcontentloaded",timeout=5000)
-        except Exception as exc:
-            print(name,"CALLBACK_NAV_EXCEPTION",type(exc).__name__,flush=True)
-        page.wait_for_timeout(600)
-        observed=cookie_events[count_before:]
-        callback_events=[e for e in observed if e[1]==CALLBACK_PATH]
-        landing_events=[e for e in observed if e[1]==BASE+"/"]
-        z=urlsplit(page.url)
-        local_landing=(z.netloc==urlsplit(origin).netloc and z.path==BASE+"/")
-        local_callback=(z.netloc==urlsplit(origin).netloc and z.path==CALLBACK_PATH)
-        linked_now=page.get_by_text("Propriétaire plateforme vérifié",exact=True).is_visible() if local_landing else False
-        print(name,"CALLBACK_DIAG", "callback_events",callback_events,"landing_events",landing_events,
-              "completed",ctl.completed,"local_landing",local_landing,"local_callback",local_callback,"linked_ui",linked_now,flush=True)
-        assert ctl.completed==1 and len(callback_events)==1 and callback_events[0][2]==303 and callback_events[0][3],"CALLBACK_GUARD_NOT_COMPLETED"
-        assert local_landing,"CALLBACK_DID_NOT_RETURN_TO_LOCAL_STATUS"
-        if not linked_now:
-            # One ordinary same-origin status navigation in this inert browser, no OAuth retry.
-            n=len(cookie_events)
-            page.goto(origin+BASE+"/",wait_until="domcontentloaded")
-            linked_now=page.get_by_text("Propriétaire plateforme vérifié",exact=True).is_visible()
-            print(name,"SAME_ORIGIN_STATUS_DIAG", "events",cookie_events[n:],"linked_ui",linked_now,flush=True)
-            assert linked_now,"SESSION_NOT_VISIBLE_ON_SAME_ORIGIN_STATUS"
-            print(name,"FIRST_LANDING_NOT_LINKED_SAME_ORIGIN_STATUS_LINKED",flush=True)
+        n=len(cookie_events)
+        page.locator("#inert-return").click(timeout=5000)
+        page.get_by_role("link",name="Ouvrir Digital Crown").wait_for(timeout=10000)
+        observed=cookie_events[n:]
+        assert ctl.completed==1 and len(observed)==1 and observed[0][1:]==(CALLBACK_PATH,200,True,False)
+        link=page.get_by_role("link",name="Ouvrir Digital Crown")
+        assert link.get_attribute("href")==BASE+"/"
+        print(name,"INERT_CALLBACK_200_CONFIRMATION_VISIBLE",flush=True)
+        n=len(cookie_events)
+        link.click()
+        page.get_by_text("Propriétaire plateforme vérifié",exact=True).wait_for(timeout=10000)
+        assert any(e[1:]==(BASE+"/",200,False,True) for e in cookie_events[n:])
         st=page.request.get(origin+BASE+"/status");assert st.status==200 and st.json()=={"scope":"PLATFORM_FIRST_START_STATUS_ONLY","owner_linked":True}
-        print(name,"INERT_CALLBACK_303_PLATFORM_ONLY_STATUS",flush=True)
+        print(name,"SAME_ORIGIN_CONFIRMATION_PLATFORM_ONLY_STATUS",flush=True)
         rr=page.goto(callback);assert rr.status==403 and ctl.completed==1
         print(name,"CALLBACK_REPLAY_REFUSED",flush=True)
         page.goto(origin+BASE+"/")
