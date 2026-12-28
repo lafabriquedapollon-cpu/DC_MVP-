@@ -1,16 +1,18 @@
-name: DC R12 isolated source browser cabinet QA (no installer)
+name: DC R12 actual SQLCipher new-revision QA (no browser or Setup)
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: dc-r12-owner-dentist-source-browser
+  group: dc-r12-owner-dentist-synthetic-windows
   cancel-in-progress: false
 jobs:
-  desktop-integration:
+  isolated-windows-synthetic:
     if: github.repository_id == '1468617084' && github.repository_owner_id == '262976758' && github.ref == 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: windows-2025
+    timeout-minutes: 70
+    env:
+      DC_EXPECTED_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -22,398 +24,189 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12.10'
+          architecture: x64
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.22.3'
-      - name: Verify exact R12 source-only delta
-        shell: bash
+      - name: Verify exact QA-only source and event
+        shell: pwsh
         run: |
-          set -euo pipefail
-          test "$GITHUB_ACTIONS" = true
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = '8a55d43a76d295c91cf21d0fe65f55c93f0dfc50'
-          test "$(git rev-parse '5dd27662f262f35142a90b2b95d0d69a65fd3662^{tree}')" = '06b74cfb1b1f9adf838c8c8c3f05739af20aac70'
-          test "$(git ls-tree -r --name-only 5dd27662f262f35142a90b2b95d0d69a65fd3662 | wc -l)" -eq 2130
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml qa/r12-local-owner/qa_browser_sandbox_probe.py | LC_ALL=C sort)"
-          test "$(git diff --name-only 009eb6d0599c2cf79a5177aa7b95e5886a3f4036 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/dc-mvp-desktop-integration.yml frontend/scripts/ci-desktop-integration.mjs qa/r12-local-owner/qa_browser_sandbox_probe.py qa/r12-local-owner/qa_prepack_source.py qa/u3-ucrt-public-r1/stage.py qa/u3-ucrt-public-r2/acquire.py qa/u3-ucrt-public-r3/verify_candidate.py scripts/ci_r02_backend_rehearsal_harness.py scripts/ci_r02_windows_desktop.py | LC_ALL=C sort)"
-          echo '17c4e52d366609b755322094cabbdd468ad3050a55f7cbca470ed129ea41cd46  frontend/scripts/ci-desktop-integration.mjs' | sha256sum -c -
-          echo '64c8674f231cb59408432197f7f5234ec8d593c95d4a3d915fbb7d8f77509342  qa/r12-local-owner/qa_browser_sandbox_probe.py' | sha256sum -c -
-          echo '16b9e5d2c2d80167f95889b7d556b18f245decbe2a89c80c857b814f0292dc0f  qa/u3-ucrt-r4-font/font-assets.lock.json' | sha256sum -c -
-          test ! -e backend/ai_models
-          test -z "$(git ls-files | grep -E '(^|/)\.env($|\.(local|production)$)|\.(onnx|pt|pth|ckpt|safetensors)$' || true)"
-          echo QA_R12_SOURCE_SCOPE_PASS
-      - name: Establish sandboxed Chromium before dependency work
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          lab=$(mktemp -d "$RUNNER_TEMP/dc-browser-preflight.XXXXXXXX")
-          ns="dc-browser-preflight-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
-          sudo ip netns add "$ns"
-          sudo ip netns exec "$ns" ip link set lo up
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" HOME="$lab" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_CHECKOUT="$GITHUB_WORKSPACE" bash -s <<'LAB'
-          set -euo pipefail
-          test "$(id -u)" -ne 0
-          test "$(ip -o link show | wc -l)" -eq 1
-          chrome=$(command -v google-chrome)
-          "$chrome" --headless --disable-dev-shm-usage --disable-background-networking --disable-sync --disable-extensions --no-first-run --no-default-browser-check --user-data-dir="$DC_LAB_ROOT/chrome" about:blank > "$DC_LAB_ROOT/chrome.log" 2>&1 &
-          child=$!
-          trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true' EXIT
-          python -I -B "$DC_CHECKOUT/qa/r12-local-owner/qa_browser_sandbox_probe.py" "$child"
-          echo QA_R12_CHROME_SANDBOX_PREFLIGHT_PASS
-          LAB
-      - name: Install locked frontend dependencies
-        working-directory: frontend
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Validate integration driver syntax
-        run: node --check frontend/scripts/ci-desktop-integration.mjs
-      - name: Validate all Python source syntax
-        run: |
-          python - <<'PY'
-          import ast
-          from pathlib import Path
-          files = sorted(Path('backend').rglob('*.py'))
-          for p in files:
-              ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))
-          print(f'BACKEND_AST_PASS files={len(files)}')
-          PY
-      - name: Install native runtime prerequisites
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libsqlcipher-dev libmagic1 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libgl1 libglib2.0-0t64
-      - name: Install pinned Python dependencies
-        run: |
-          set -euo pipefail
-          python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
-          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r backend/requirements.txt
-          python -m pip check
-          echo PYTHON_DEPENDENCIES_PASS
-      - name: Provision verified immutable PDF fonts (reuse LOT04)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -B -c "from backend.scripts.ci_v15_lot04_latin_fonts import provision; provision()"
-          python -I -B - <<'PY'
-          import hashlib,json,pathlib
-          root=pathlib.Path("backend/static/assets/fonts/dc-latin-v1")
-          ledger=json.loads(pathlib.Path("qa/u3-ucrt-r4-font/font-assets.lock.json").read_bytes())["files"]
-          actual={p.as_posix():{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in root.iterdir() if p.is_file() and not p.is_symlink()}
-          assert actual == ledger and len(actual)==13
-          print("QA_R12_BACKEND_FONT_LEDGER_PASS count=13")
-          PY
-      - name: Create fresh encrypted LAB and run actual FastAPI without external network
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          lab=$(mktemp -d "$RUNNER_TEMP/dc-rehearsal.XXXXXXXX")
-          ns="dc-rehearsal-$GITHUB_RUN_ID"
-          trap 'sudo ip netns del "$ns" 2>/dev/null || true; rm -rf -- "$lab"' EXIT
-          sudo ip netns add "$ns"
-          sudo ip netns exec "$ns" ip link set lo up
-          export DC_LAB_ROOT="$lab"
-          export DC_PYTHON="$(command -v python)"
-          export DC_CHECKOUT="$GITHUB_WORKSPACE"
-          export DC_EVIDENCE="$lab/evidence"
-          mkdir -p "$DC_EVIDENCE"
-          sudo ip netns exec "$ns" runuser -u "$USER" -- env -i PATH="$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REF_NAME="$GITHUB_REF_NAME" RUNNER_TEMP="$RUNNER_TEMP" DC_LAB_ROOT="$lab" DC_PYTHON="$DC_PYTHON" DC_CHECKOUT="$DC_CHECKOUT" DC_EVIDENCE="$DC_EVIDENCE" DC_BUILT_REHEARSAL=true bash -s <<'LAB'
-          set -euo pipefail
-          umask 077
-          cd "$DC_CHECKOUT"
-          export HOME="$DC_LAB_ROOT/home"
-          export XDG_CONFIG_HOME="$HOME/config" XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data"
-          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$DC_LAB_ROOT/rehearsal-media"
-          export ENVIRONMENT=e2e_install_rehearsal
-          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
-          export ALLOWED_ORIGINS=http://127.0.0.1:5173
-          export DC_SYNTH_PASSWORD="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_urlsafe(24))')"
-          export VITE_API_URL=http://127.0.0.1:8008 VITE_ENABLE_HTTPS=false
-          export DATABASE_URL="sqlite:///$DC_LAB_ROOT/fresh-rehearsal.db"
-          export MEDIA_ROOT="$DC_LAB_ROOT/rehearsal-media"
-          export SECRET_KEY="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
-          export CABINET_MASTER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
-          export SQLCIPHER_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
-          export MOBILE_PAIRING_KEY_HEX="$("$DC_PYTHON" -c 'import secrets; print(secrets.token_hex(32))')"
-          export DIGITALCROWN_ISOLATED_RUNTIME=true TELEMETRY_ENABLED=false
-          export GOOGLE_CLIENT_ID='' GOOGLE_CLIENT_SECRET='' SMTP_HOST='' PATIENT_COMPANION_RELAY_URL='' PATIENT_COMPANION_RELAY_BOOTSTRAP_SECRET=''
-          export DIGITALCROWN_ISOLATION_DB_FINGERPRINT="$("$DC_PYTHON" -c 'import os; from backend.core.runtime_safety import database_target_fingerprint; print(database_target_fingerprint(os.environ["DATABASE_URL"]))')"
-          test ! -e "$DC_LAB_ROOT/fresh-rehearsal.db"
-          test "$(ip -o link show | wc -l)" -eq 1
-          echo LAB_LOOPBACK_ONLY
-          "$DC_PYTHON" -m backend.scripts.ci_fresh_backend_rehearsal
-          "$DC_PYTHON" -m backend.scripts.ci_desktop_integration seed
-          # Deterministic regression of the receive/deadline contract in the LAB.
-          "$DC_PYTHON" - <<'PY'
-          import asyncio
-          from backend.routers.ai_feedback import _ghost_wait_for_disconnect
-
-          class Socket:
-              def __init__(self, messages=(), flood=False):
-                  self.messages = asyncio.Queue()
-                  for message in messages:
-                      self.messages.put_nowait(message)
-                  self.flood = flood
-              async def receive(self):
-                  if self.flood:
-                      await asyncio.sleep(0)
-                      return {"type": "websocket.receive", "text": "synthetic"}
-                  return await self.messages.get()
-
-          async def check():
-              disconnected = Socket([{"type": "websocket.disconnect", "code": 1001}])
-              assert await asyncio.wait_for(_ghost_wait_for_disconnect(disconnected), 1)
-              mixed = Socket([{"type": "websocket.receive", "text": "synthetic"},
-                              {"type": "websocket.disconnect", "code": 1000}])
-              assert await asyncio.wait_for(_ghost_wait_for_disconnect(mixed), 1)
-              assert not await asyncio.wait_for(_ghost_wait_for_disconnect(Socket(), .03), 1)
-              assert not await asyncio.wait_for(_ghost_wait_for_disconnect(Socket(flood=True), .03), 1)
-              pending = asyncio.create_task(_ghost_wait_for_disconnect(Socket()))
-              await asyncio.sleep(0)
-              pending.cancel()
-              try:
-                  await pending
-              except asyncio.CancelledError:
-                  pass
-              else:
-                  raise AssertionError("Cancellation swallowed")
-              print("GHOST_DISCONNECT_DEADLINE_CANCELLATION_PASS")
-          asyncio.run(check())
-          PY
-          # Diagnostic launcher exists only in this isolated LAB.
-          cat > "$DC_LAB_ROOT/uvicorn-diagnostic.py" <<'PY'
-          import asyncio
-          import faulthandler
-          import os
-          import signal
-          import re
-          import uvicorn
-
-          active_requests = {}
-
-          def safe_name(value):
-              return re.sub(r"[^a-zA-Z0-9_.<>-]", "_", str(value))[:120]
-
-          def await_chain(task):
-              coro = task.get_coro()
-              seen = set()
-              frames = []
-              while coro is not None and id(coro) not in seen and len(frames) < 30:
-                  seen.add(id(coro))
-                  code = getattr(coro, "cr_code", None) or getattr(coro, "gi_code", None)
-                  frame = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame", None)
-                  if code is not None:
-                      frames.append("%s:%s:%s" % (safe_name(os.path.basename(code.co_filename)),
-                                    frame.f_lineno if frame else 0, safe_name(code.co_name)))
-                  coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None) or getattr(coro, "ag_await", None)
-              return ">".join(frames) or "unknown"
-
-          def observe_app(app):
-              async def observed(scope, receive, send):
-                  task = asyncio.current_task()
-                  state = {"scope": scope, "disconnect": False, "response_complete": False}
-                  active_requests[task] = state
-                  async def observed_receive():
-                      message = await receive()
-                      if message["type"] in {"http.disconnect", "websocket.disconnect"}:
-                          state["disconnect"] = True
-                      return message
-                  async def observed_send(message):
-                      await send(message)
-                      if message["type"] == "http.response.body" and not message.get("more_body", False):
-                          state["response_complete"] = True
-                  try:
-                      await app(scope, observed_receive, observed_send)
-                  finally:
-                      active_requests.pop(task, None)
-                      if getattr(scope.get("endpoint"), "__name__", "") == "websocket_ghost_insights":
-                          print("R02_GHOST_HANDLER_EXIT disconnect=%d" % int(state["disconnect"]), flush=True)
-              return observed
-
-          class DiagnosticServer(uvicorn.Server):
-              async def shutdown(self, sockets=None):
-                  print("R02_UVICORN_SHUTDOWN_ENTER", flush=True)
-                  async def monitor():
-                      while True:
-                          print("R02_UVICORN_STATE connections=%d tasks=%d" %
-                                (len(self.server_state.connections), len(self.server_state.tasks)), flush=True)
-                          for pending in list(self.server_state.tasks):
-                              state = active_requests.get(pending, {})
-                              scope = state.get("scope", {})
-                              endpoint = scope.get("endpoint")
-                              print("R02_PENDING endpoint=%s method=%s disconnect=%s response_complete=%s chain=%s" %
-                                    (safe_name(getattr(endpoint, "__name__", "unresolved")),
-                                     scope.get("method") if scope.get("method") in {"GET","POST","PUT","PATCH","DELETE","OPTIONS","HEAD"} else "other",
-                                     int(state.get("disconnect", False)), int(state.get("response_complete", False)),
-                                     await_chain(pending)), flush=True)
-                          # Include child coroutines: Starlette task groups can hide the actual handler.
-                          if self.server_state.tasks:
-                              for child in sorted(asyncio.all_tasks(), key=lambda t: t.get_name()):
-                                  if child is not asyncio.current_task() and not child.done():
-                                      print("R02_ASYNC_CHAIN " + await_chain(child), flush=True)
-                          await asyncio.sleep(2)
-                  task = asyncio.create_task(monitor())
-                  try:
-                      await super().shutdown(sockets=sockets)
-                      print("R02_UVICORN_SHUTDOWN_RETURN", flush=True)
-                  finally:
-                      task.cancel()
-                      await asyncio.gather(task, return_exceptions=True)
-
-          if __name__ == "__main__":
-              with open(os.path.join(os.environ["DC_LAB_ROOT"], "shutdown-stacks.log"), "a") as stacks:
-                  faulthandler.register(signal.SIGUSR1, file=stacks, all_threads=True)
-                  config = uvicorn.Config("backend.main:app", host="127.0.0.1", port=8008)
-                  config.load()
-                  config.loaded_app = observe_app(config.loaded_app)
-                  DiagnosticServer(config).run()
-          PY
-          export PYTHONPATH="$DC_CHECKOUT"
-          backend_log="$DC_LAB_ROOT/uvicorn.log"
-          "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-          pid=$!
-          stop_lab_process() {
-            local label="$1" child="$2" attempt
-            echo "R02_STOP_BEGIN_$label"
-            kill -TERM "$child" 2>/dev/null || true
-            for attempt in $(seq 1 20); do
-              if ! kill -0 "$child" 2>/dev/null; then
-                local child_rc=0
-                wait "$child" 2>/dev/null || child_rc=$?
-                echo "R02_STOP_DONE_$label rc=$child_rc"
-                if [ "$label" = BACKEND ]; then
-                  [ "$child_rc" -eq 0 ] || return 1
-                  grep -Fx 'R02_UVICORN_SHUTDOWN_RETURN' "$backend_log" || return 1
-                fi
-                return 0
-              fi
-              sleep 1
-            done
-            echo "R02_STOP_TIMEOUT_$label"
-            if [ "$label" = BACKEND ]; then
-              grep -E '^(R02_UVICORN_(SHUTDOWN_(ENTER|RETURN)|STATE connections=[0-9]+ tasks=[0-9]+)|INFO: +(Shutting down|Waiting for application shutdown[.]|Application shutdown complete[.]|Waiting for connections to close[.] \(CTRL\+C to force quit\)|Waiting for background tasks to complete[.] \(CTRL\+C to force quit\)))$' "$backend_log" | tail -n 25 || true
-              grep -E '^R02_(PENDING endpoint=[a-zA-Z0-9_.<>-]+ method=(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|other) disconnect=[01] response_complete=[01] chain=[a-zA-Z0-9_.:<>-]+|ASYNC_CHAIN [a-zA-Z0-9_.:<>-]+)$' "$backend_log" | sort -u | head -n 60 || true
-              kill -USR1 "$child" 2>/dev/null || true
-              sleep 1
-              if [ -f "$DC_LAB_ROOT/shutdown-stacks.log" ]; then
-                sed -nE 's@^  File "([^"]*/)?([^/" ]+)", line ([0-9]+) in ([[:alnum:]_<>.-]+)$@R02_STACK \2:\3 \4@p' "$DC_LAB_ROOT/shutdown-stacks.log" | head -n 60 || true
-              fi
-            fi
-            kill -KILL "$child" 2>/dev/null || true
-            return 1
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne '918485f2bd711b356eb50d0fce0dcff7cf3a7c95') { throw 'QA_SOURCE_SCOPE' }
+          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py') | Sort-Object
+          $delta=@(git diff --name-only HEAD^ HEAD) | Sort-Object
+          if (($delta -join '|') -cne ($expectedDelta -join '|')) { throw 'QA_DELTA_SCOPE' }
+          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/r12-local-owner/qa_browser_sandbox_probe.py','qa/r12-local-owner/qa_prepack_source.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py') | Sort-Object
+          $actual=@(git diff --name-only 009eb6d0599c2cf79a5177aa7b95e5886a3f4036 HEAD) | Sort-Object
+          if (($actual -join '|') -cne ($expected -join '|')) { throw 'QA_CUMULATIVE_SCOPE' }
+          $pins=@{
+            'qa/r12-local-owner/qa_onboarding_036/migration034.py'='1f04104a3f7ddfdb0f6fa03337f953df9f8e8e91f53408032d781fb281d93907'
+            'qa/r12-local-owner/qa_onboarding_036/migration035.py'='9c5fa61422999f29977a63a347a43c3c6d4053d2be7585d02aafcd4222ce2449'
+            'qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py'='54861728502ab7c35c27de5e460838340b0d50eac6c834f1ed9381eeeb4f409f'
+            'qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py'='d0e2606293d2c23553cb4fc560e27f862c6dc2740d7e1375acec91bc785c547a'
+            'qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py'='f61d85e273fd28d9c06080e03e5d2933a7ff253f67bda1b585392923541f9f6d'
+            'qa/r12-local-owner/qa_onboarding_036/run_qa.py'='c8533418ea15a59220d61ba12912748a49f450c8d37cc1c99db5b116a99d146d'
           }
-          vite_pid=
-          chrome_pid=
-          cleanup_lab() {
-            local rc=$?
-            trap - EXIT
-            set +e
-            if [ -n "$pid" ]; then stop_lab_process BACKEND "$pid" || rc=1; fi
-            if [ -n "$vite_pid" ]; then stop_lab_process VITE "$vite_pid" || rc=1; fi
-            if [ -n "$chrome_pid" ]; then stop_lab_process CHROME "$chrome_pid" || rc=1; fi
-            echo "R02_CLEANUP_EXIT=$rc"
-            exit "$rc"
+          foreach ($file in $pins.Keys) {
+            $source=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $file)).Replace("`r`n","`n")
+            $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source))).ToLowerInvariant()
+            if ($digest -cne $pins[$file]) { throw 'QA_CANDIDATE_HASH' }
           }
-          trap cleanup_lab EXIT
-          "$DC_PYTHON" - <<'PY'
-          import json, time, urllib.request
-          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-          def get(path):
-              with opener.open('http://127.0.0.1:8008' + path, timeout=2) as r:
-                  assert r.status == 200
-                  return json.load(r)
-          for attempt in range(60):
-              try:
-                  root = get('/health')
-                  assert root['status'] == 'ok' and root['db'] == 'ok'
-                  break
-              except (OSError, AssertionError, ValueError, KeyError):
-                  time.sleep(1)
-          else:
-              raise SystemExit('BACKEND_HEALTH_BLOCKED')
-          result = get('/api/health')
-          assert result['status'] == 'ok' and result['database'] == 'ok'
-          assert result['environment'] == 'e2e_install_rehearsal'
-          assert get('/api/health/db')['status'] == 'ok'
-          assert get('/api/health/storage')['status'] == 'ok'
-          print('BACKEND_HTTP_PASS: /health, /api/health, /api/health/db, /api/health/storage')
-          PY
-          (
-            cd frontend
-            if [ "$DC_BUILT_REHEARSAL" = true ]; then
-              if [ "$GITHUB_REF_NAME" = qualification/lot07-j3-convergence-20261213 ]; then export VITE_B06_REVIEW_REHEARSAL=true; fi
-              npm run build:rehearsal
-              exec ./node_modules/.bin/vite preview --outDir dist-rehearsal --host 127.0.0.1 --port 5173 --strictPort
-            fi
-            exec ./node_modules/.bin/vite --host 127.0.0.1 --port 5173 --strictPort
-          ) > "$DC_LAB_ROOT/vite.log" 2>&1 &
-          vite_pid=$!
-          ready=false
-          for attempt in $(seq 1 100); do
-            if curl --noproxy '*' --fail --silent http://127.0.0.1:5173/login >/dev/null; then ready=true; break; fi
-            sleep 1
-          done
-          test "$ready" = true
-          "$DC_PYTHON" -I -B - <<'PY'
-          import hashlib,json,pathlib,subprocess
-          repo=pathlib.Path.cwd()
-          root=repo/"frontend/dist-rehearsal"
-          manifest=json.loads((root/"build-manifest.json").read_bytes())
-          assert manifest["mode"]=="rehearsal" and manifest["commit"]==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
-          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-          fonts={sha(p) for p in (repo/"frontend/src/assets/fonts").glob("*.ttf")}
-          notices={sha(p) for p in (repo/"frontend/public/fonts").glob("*-OFL.txt")}
-          allowed={".html",".js",".mjs",".css",".json",".svg",".png",".ico",".woff",".woff2",".wasm",".webp",".jpg",".jpeg"}
-          files=set()
-          count=0
-          for p in root.rglob("*"):
-              assert not p.is_symlink()
-              if p.is_dir():continue
-              rel=p.relative_to(root)
-              assert p.is_file() and not any(x.startswith(".") for x in rel.parts)
-              if p.suffix.lower() not in allowed:
-                  assert (p.suffix.lower()==".ttf" and sha(p) in fonts) or (p.name.endswith("-OFL.txt") and sha(p) in notices)
-                  count+=1
-              files.add(rel.as_posix())
-          assert len(files)==98 and count==19 and {"index.html","pwa-sw.js","push-sw.js","manifest.json","build-manifest.json"}<=files
-          print("QA_R12_FRONTEND_ASSET_SCOPE_PASS files=98 fonts_notices=19")
-          PY
-          chrome=$(command -v google-chrome)
-          "$chrome" --headless --disable-dev-shm-usage --disable-background-networking --disable-sync --disable-extensions --no-first-run --no-default-browser-check --window-size=1440,900 --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$DC_LAB_ROOT/chrome" http://127.0.0.1:5173/login > "$DC_LAB_ROOT/chrome.log" 2>&1 &
-          chrome_pid=$!
-          "$DC_PYTHON" -I -B "$DC_CHECKOUT/qa/r12-local-owner/qa_browser_sandbox_probe.py" "$chrome_pid"
-          echo R02_DRIVER_INITIAL_BEGIN
-          timeout --kill-after=10s 300s node frontend/scripts/ci-desktop-integration.mjs
-          echo R02_DRIVER_INITIAL_EXIT_PASS
-          stop_lab_process BACKEND "$pid"
-          pid=
-          grep -Fx 'R02_GHOST_HANDLER_EXIT disconnect=1' "$backend_log"
-          echo R02_REAL_GHOST_DISCONNECT_PASS
-          echo R02_PERSISTENCE_VERIFY_BEGIN
-          timeout --kill-after=10s 90s "$DC_PYTHON" -m backend.scripts.ci_desktop_integration verify
-          echo R02_PERSISTENCE_VERIFY_EXIT_PASS
-          echo R02_BACKEND_RESTART_BEGIN
-          : > "$DC_LAB_ROOT/shutdown-stacks.log"
-          backend_log="$DC_LAB_ROOT/uvicorn-restart.log"
-          "$DC_PYTHON" "$DC_LAB_ROOT/uvicorn-diagnostic.py" > "$backend_log" 2>&1 &
-          pid=$!
-          "$DC_PYTHON" - <<'PY'
-          import json, time, urllib.request
-          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-          for attempt in range(60):
-              try:
-                  with opener.open("http://127.0.0.1:8008/health", timeout=2) as r:
-                      assert json.load(r)["db"] == "ok"
-                  break
-              except (OSError, AssertionError, ValueError, KeyError):
-                  time.sleep(1)
-          else:
-              raise RuntimeError("Restart health failed")
-          PY
-          "$DC_PYTHON" -I -B "$DC_CHECKOUT/qa/r12-local-owner/qa_browser_sandbox_probe.py" "$chrome_pid"
-          echo R02_DRIVER_RESTART_BEGIN
-          timeout --kill-after=10s 150s node frontend/scripts/ci-desktop-integration.mjs --verify-restart
-          echo R02_DRIVER_RESTART_EXIT_PASS
-          LAB
+          $pins=@{
+            'qa/u3-ucrt-public-r1/stage.py'='629590a877e52886bfab161505c5486308816154eb172fff5536fb37d158cf6b'
+            'qa/u3-ucrt-public-r2/acquire.py'='510c76c7329103505a06789025208dd0ca4cad976db897104239d5f02ecebf3f'
+            'qa/u3-ucrt-public-r3/verify_candidate.py'='a33b96b68edae7a5158bf6a96564b5a7c75ba9e15c54bd95fe7abe7fb6dbeb30'
+            'qa/u3-ucrt-r4-font/font-assets.lock.json'='16b9e5d2c2d80167f95889b7d556b18f245decbe2a89c80c857b814f0292dc0f'
+            'qa/u3-ucrt-r1/packages.json'='3dc35461604443af2adb53e39b7ef16becd32ab1f701583e8b5b3a155efb5720'
+            'qa/u3-ucrt-r3/candidate-native.lock.json'='644da1349c40e6328f91405c2cc501b0733613bda1fe9a0540eaeb95819d7018'
+            'qa/u3-ucrt-r3/candidate-signatures.lock.json'='caedd2d313cb51a9dda722f697cb7c8ecbb4b44818322be519bb4ef42b84a208'
+          }
+          foreach ($file in $pins.Keys) {
+            if ((Get-FileHash -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $file) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins[$file]) { throw 'QA_UCRT_SCOPE' }
+          }
+          $base='5dd27662f262f35142a90b2b95d0d69a65fd3662'
+          if ((git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'QA_BASE_TREE' }
+          $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $zip=Join-Path $root 'source.zip'
+          git archive --format=zip --output=$zip $base
+          if ($LASTEXITCODE -ne 0) { throw 'BASE_ARCHIVE' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'source')
+          if (@(Get-ChildItem -LiteralPath (Join-Path $root 'source') -Recurse -File).Count -ne 2130) { throw 'SOURCE_COUNT' }
+          Write-Host 'QA_EXACT_R12_ARCHIVE_PASS count=2130'
+      - name: Resolve exact UCRT and qualify new SQLCipher revisions only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = Join-Path $env:RUNNER_TEMP ('dc-full-deps-' + [guid]::NewGuid().ToString('N'))
+          try {
+            python -m venv $lab
+            if ($LASTEXITCODE -ne 0) { throw 'VENV_FAILED' }
+            $py = Join-Path $lab 'Scripts\python.exe'
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0' 'torchvision==0.25.0' 'torchaudio==2.10.0'
+            if ($LASTEXITCODE -ne 0) { throw 'CPU_WHEEL_INSTALL_FAILED' }
+            # Build only explicitly reviewed, hash-pinned source-only distributions.
+            & $py -m pip --isolated install --disable-pip-version-check --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple 'setuptools==82.0.0' 'wheel==0.46.3'
+            if ($LASTEXITCODE -ne 0) { throw 'PINNED_WHEEL_BUILDER_INSTALL_FAILED' }
+            $wheelhouse = Join-Path $lab 'verified-wheelhouse'
+            New-Item -ItemType Directory -Path $wheelhouse | Out-Null
+            $approved = @(
+              @{ project='svglib'; version='1.5.1'; file='svglib-1.5.1.tar.gz'; sha='3ae765d3a9409ee60c0fb4d24c2deb6a80617aa927054f5bcd7fc98f0695e587'; wheelPattern='^svglib-1\.5\.1-py3-none-any\.whl$' },
+              @{ project='http-ece'; version='1.2.1'; file='http_ece-1.2.1.tar.gz'; sha='8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff'; wheelPattern='^http_ece-1\.2\.1-(py3|py2\.py3)-none-any\.whl$' }
+            )
+            $constraints = Join-Path $lab 'reviewed-source-constraints.txt'
+            # Use the complete qualified graph before resolution.
+            $qualified = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\r02-desktop-proven-versions.json') -Raw | ConvertFrom-Json
+            $pins = @($qualified.packages.PSObject.Properties)
+            if ($qualified.schema -ne 1 -or $qualified.python -cne '3.12.10' -or $pins.Count -ne 187) { throw 'INVALID_QUALIFIED_GRAPH' }
+            foreach ($pin in $pins) {
+              if ($pin.Name -notmatch '^[a-z0-9][a-z0-9_.-]*$' -or $pin.Value -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_QUALIFIED_PIN' }
+              Add-Content -LiteralPath $constraints -Value ($pin.Name + '==' + $pin.Value) -Encoding ascii
+            }
+            Write-Host ('J5_03C_QUALIFIED_CONSTRAINTS_PASS count=' + $pins.Count)
+            foreach ($entry in $approved) {
+              $sdist = Join-Path $lab $entry.file
+              $release = Invoke-RestMethod -Uri ("https://pypi.org/pypi/{0}/{1}/json" -f $entry.project,$entry.version)
+              $source = @($release.urls | Where-Object { $_.filename -ceq $entry.file -and $_.packagetype -ceq 'sdist' })
+              if ($source.Count -ne 1 -or $source[0].digests.sha256 -cne $entry.sha -or $source[0].yanked) { throw ("SOURCE_IDENTITY_MISMATCH " + $entry.project) }
+              $uri = [uri]$source[0].url
+              if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'files.pythonhosted.org' -or $uri.UserInfo) { throw 'SOURCE_ORIGIN_REFUSED' }
+              Invoke-WebRequest -Uri $uri -OutFile $sdist
+              if ((Get-FileHash -LiteralPath $sdist -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha) { throw ("SOURCE_HASH_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_SOURCE_SHA256_PASS " + $entry.project)
+              & $py -m pip --isolated wheel --disable-pip-version-check --no-cache-dir --no-index --no-deps --no-build-isolation --wheel-dir $wheelhouse $sdist
+              if ($LASTEXITCODE -ne 0) { throw ("LOCAL_WHEEL_BUILD_FAILED " + $entry.project) }
+              $wheels = @(Get-ChildItem -LiteralPath $wheelhouse -File | Where-Object { $_.Name -cmatch $entry.wheelPattern })
+              if ($wheels.Count -ne 1) { throw ("WHEEL_IDENTITY_MISMATCH " + $entry.project) }
+              Write-Host ("R02_REVIEWED_LOCAL_WHEEL_SHA256 " + $entry.project + "=" + (Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant())
+              $pin = $qualified.packages.PSObject.Properties[$entry.project]
+              if ($null -eq $pin -or $pin.Value -cne $entry.version) { throw ('UNQUALIFIED_SOURCE_VERSION ' + $entry.project) }
+            }
+            if (@(Get-ChildItem -LiteralPath $wheelhouse -File).Count -ne $approved.Count) { throw 'UNEXPECTED_WHEELHOUSE_CONTENT' }
+            # Resolve the entire dependency graph before mutating the full environment.
+            # No generic source fallback, including transitive packages.
+            $report = Join-Path $lab 'wheel-resolution.json'
+            $requirements = Join-Path $env:GITHUB_WORKSPACE 'backend\requirements-windows-build.txt'
+            $resolver = @('--disable-pip-version-check','--no-cache-dir','--only-binary=:all:','--index-url','https://pypi.org/simple','--find-links',$wheelhouse,'-c',$constraints,'-r',$requirements)
+            & $py -m pip --isolated install @resolver --dry-run --report $report
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_FAILED' }
+            $plan = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            foreach ($item in $plan.install) {
+              $url = [uri]$item.download_info.url
+              if (-not $url.AbsolutePath.EndsWith('.whl',[StringComparison]::OrdinalIgnoreCase)) { throw 'NON_WHEEL_IN_RESOLUTION' }
+              if ($url.Scheme -eq 'file') {
+                if ((Split-Path -Parent $url.LocalPath) -ne $wheelhouse) { throw 'UNAPPROVED_LOCAL_WHEEL' }
+              } elseif ($url.Scheme -cne 'https' -or $url.Host -cne 'files.pythonhosted.org') {
+                throw 'UNAPPROVED_RESOLVER_ORIGIN'
+              }
+              # Constrain resolved versions so actual installation cannot silently re-resolve.
+              if ($item.metadata.name -notmatch '^[A-Za-z0-9_.-]+$' -or $item.metadata.version -notmatch '^[A-Za-z0-9.+!_-]+$') { throw 'INVALID_RESOLVER_METADATA' }
+              $canonical = $item.metadata.name.ToLowerInvariant() -replace '[-_.]+','-'
+              $pin = $qualified.packages.PSObject.Properties[$canonical]
+              if ($null -eq $pin -or $pin.Value -cne $item.metadata.version) { throw ('UNQUALIFIED_RESOLUTION ' + $canonical) }
+            }
+            Write-Host ("R02_FULL_WINDOWS_BINARY_GRAPH_RESOLUTION_PASS count=" + @($plan.install).Count)
+            & $py -m pip --isolated install @resolver
+            if ($LASTEXITCODE -ne 0) { throw 'FULL_WINDOWS_WHEEL_INSTALL_FAILED' }
+            & $py -m pip check
+            if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_CONSISTENCY_FAILED' }
+            # Official signed UCRT inputs first (no product execution).
+            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r2/acquire.py')
+            if ($LASTEXITCODE -ne 0) { throw 'UCRT_ACQUIRE_FAILED' }
+            & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') signatures
+            if ($LASTEXITCODE -ne 0) { throw 'UCRT_SIGNATURE_DRIFT' }
+            $env:HOME=$lab
+            $env:USERPROFILE=$lab
+            $env:APPDATA=$lab
+            $env:LOCALAPPDATA=$lab
+            $env:DC_UCRT_NATIVE_BIN=Join-Path $lab 'native-bundle/bin'
+            $env:HF_HUB_OFFLINE='1'
+            $env:TRANSFORMERS_OFFLINE='1'
+            $env:PYTHONDONTWRITEBYTECODE='1'
+            $basePy=(& $py -I -B -c "import sys;print(sys._base_executable)").Trim()
+            $node=(Get-Command node.exe).Source
+            $programs=@($py,$basePy,$node) | Select-Object -Unique
+            $rules=@()
+            try {
+              if ((Get-Service MpsSvc).Status -ne 'Running' -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object {$_.Enabled -ne $true}).Count -ne 0) { throw 'FIREWALL_REQUIRED' }
+              for ($i=0;$i -lt $programs.Count;$i++) {
+                $name="DC-R12-PUBLIC-QA-$env:GITHUB_RUN_ID-$i"
+                $rules += $name
+                New-NetFirewallRule -Name $name -DisplayName $name -Program $programs[$i] -Direction Outbound -Action Block -RemoteAddress Any -Profile Any -Enabled True | Out-Null
+                $r=Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
+                $a=Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r
+                $p=Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r
+                $ports=Get-NetFirewallPortFilter -AssociatedNetFirewallRule $r
+                if ($r.Action -ne 'Block' -or $r.Direction -ne 'Outbound' -or $r.Enabled -ne 'True' -or $r.Profile -ne 'Any' -or $a.RemoteAddress -ne 'Any' -or $a.LocalAddress -ne 'Any' -or $p.Program -ine $programs[$i] -or $ports.Protocol -ne 'Any' -or $ports.RemotePort -ne 'Any' -or $ports.LocalPort -ne 'Any') { throw 'BUILD_EGRESS_SCOPE' }
+              }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r1/stage.py')
+              if ($LASTEXITCODE -ne 0) { throw 'UCRT_STAGE_FAILED' }
+              $native=Join-Path $lab 'native-bundle'
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
+              if ($LASTEXITCODE -ne 0) { throw 'NATIVE_DRIFT' }
+              $env:FONTCONFIG_FILE=Join-Path $lab 'fontconfig/fonts.conf'
+              $env:FONTCONFIG_PATH=Join-Path $lab 'fontconfig'
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'scripts/ci_r02_desktop_proven_versions.py')
+              if ($LASTEXITCODE -ne 0) { throw 'DEPENDENCY_REQUALIFICATION_REQUIRED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/r12-local-owner/qa_onboarding_036/run_qa.py')
+              if ($LASTEXITCODE -ne 0) { throw 'QA_NEW_REVISION_PROOF_FAILED' }
+              & $py -I -B (Join-Path $env:GITHUB_WORKSPACE 'qa/u3-ucrt-public-r3/verify_candidate.py') native $native
+              if ($LASTEXITCODE -ne 0) { throw 'POST_RUNTIME_NATIVE_DRIFT' }
+            } finally {
+              foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction Stop }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $lab) { Remove-Item -LiteralPath $lab -Recurse -Force }
+          }
+          if (Test-Path -LiteralPath $lab) { throw 'LAB_RESIDUE' }
+          Write-Host 'QA_SYNTHETIC_WINDOWS_CLEANUP_PASS'
+      - name: Cleanup disposable browser and signed inputs
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($name in @('dc-u3-r12-source','dc-ucrt-r1-input','dc-packaged-desktop-evidence',("dc-browser-tools-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT))) {
+            $p=Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+            if (Test-Path -LiteralPath $p) { throw 'CLEANUP_FAILED' }
+          }
