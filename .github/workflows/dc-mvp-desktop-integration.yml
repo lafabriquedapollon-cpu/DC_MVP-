@@ -32,13 +32,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'e9f3a0ead56a2c0150cfda061fbad8914797feff') { throw 'QA_SOURCE_SCOPE' }
-          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py') | Sort-Object
-          $r2=@(git diff --name-only HEAD^ HEAD)
-          if (($r2 -join '|') -cne '.github/workflows/dc-mvp-desktop-integration.yml') { throw 'QA_R2_DELTA_SCOPE' }
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'efd32ba7cbb4477ef00db24cb2feb9fea4f7d2e0') { throw 'QA_SOURCE_SCOPE' }
+          $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py') | Sort-Object
+          $r3=@(git diff --name-only HEAD^ HEAD) | Sort-Object
+          $expectedR3=@('.github/workflows/dc-mvp-desktop-integration.yml','scripts/ci_r02_windows_desktop.py') | Sort-Object
+          if (($r3 -join '|') -cne ($expectedR3 -join '|')) { throw 'QA_R3_DELTA_SCOPE' }
           $actual=@(git diff --name-only 009eb6d0599c2cf79a5177aa7b95e5886a3f4036 HEAD) | Sort-Object
           if (($actual -join '|') -cne ($expected -join '|')) { throw 'QA_DELTA_SCOPE' }
           $pins=@{
+            'scripts/ci_r02_windows_desktop.py'='8b2aed9607c2e93739a59be04884b3bb98a9d74344d429e4806e37c8a213eba5'
             'frontend/scripts/ci-desktop-integration.mjs'='17c4e52d366609b755322094cabbdd468ad3050a55f7cbca470ed129ea41cd46'
             'scripts/ci_r02_backend_rehearsal_harness.py'='976ed69267ce82b1d617dddc5ae98fb462beff5b5259f2906274e47a2c0b1767'
           }
@@ -60,7 +62,7 @@ jobs:
           }
           node --check frontend/scripts/ci-desktop-integration.mjs
           if ($LASTEXITCODE -ne 0) { throw 'NAV_DRIVER_SYNTAX' }
-          Write-Host 'QA_EXACT_SIX_FILE_DELTA_PASS'
+          Write-Host 'QA_EXACT_SEVEN_FILE_DELTA_PASS'
           $base='5dd27662f262f35142a90b2b95d0d69a65fd3662'
           if ((git rev-parse "$base^{tree}") -cne '06b74cfb1b1f9adf838c8c8c3f05739af20aac70') { throw 'QA_BASE_TREE' }
           $root=Join-Path $env:RUNNER_TEMP 'dc-u3-r12-source'
@@ -100,6 +102,21 @@ jobs:
           } finally {
             if (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name $rule -ErrorAction Stop }
           }
+      - name: Preflight current R12 frontend asset staging before dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $preflight=@'
+          import os, runpy, tempfile
+          from pathlib import Path
+          repo=Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+          module=runpy.run_path(str(repo/"scripts"/"ci_r02_windows_desktop.py"))
+          with tempfile.TemporaryDirectory(prefix="dc-r12-assets-",dir=os.environ["RUNNER_TEMP"]) as tmp:
+              module["stage_assets"](repo,Path(tmp))
+          '@
+          python -I -B -c $preflight
+          if ($LASTEXITCODE -ne 0) { throw 'QA_R12_ASSET_PREFLIGHT_FAILED' }
+          Write-Host 'QA_R12_ASSET_PREFLIGHT_PASS'
       - name: Install isolated Playwright Chromium test tooling
         shell: pwsh
         run: |

@@ -28,6 +28,40 @@ def stage_assets(repo, lab):
             and manifest["mode"] == "rehearsal", "UNQUALIFIED_FRONTEND_BUILD")
     allowed = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".png", ".ico",
                ".woff", ".woff2", ".wasm", ".webp", ".jpg", ".jpeg"}
+    # Dedicated public synthetic QA only; former qualification paths retain their original policy.
+    exact_r12_qa = (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_OS") == "Windows"
+        and os.environ.get("GITHUB_REPOSITORY_ID") == "1468617084"
+        and os.environ.get("GITHUB_REPOSITORY_OWNER_ID") == "262976758"
+        and os.environ.get("GITHUB_REF") == "refs/heads/qa/r12-owner-dentist-synthetic-20261228"
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+        and os.environ.get("GITHUB_WORKFLOW_REF") == "lafabriquedapollon-cpu/DC_MVP-/.github/workflows/dc-mvp-desktop-integration.yml@refs/heads/qa/r12-owner-dentist-synthetic-20261228"
+        and os.environ.get("GITHUB_WORKFLOW_SHA") == head
+        and subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == head
+    )
+    audited_fonts = {
+        "assets/amiri-DuMToiWY.ttf": (431116, "ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7"),
+        "assets/amiri-bold-CXwiyfIT.ttf": (413480, "cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827"),
+        "assets/amiri-bold-italic-C7ViExOR.ttf": (409692, "241300e2dcb2c541ac3617872960d99683d261e4f526dc4691d0727e7bef130b"),
+        "assets/amiri-italic-Ddho_Bwz.ttf": (428532, "770e4da44d0459c0ddd6484483d475b95f2d088dd27ce472427624081eb68c70"),
+        "assets/inter-VF2RPR_K.ttf": (876576, "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"),
+        "assets/inter-italic-CNBC7ArP.ttf": (906596, "acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6"),
+        "assets/jetbrains-mono--VKQJH3W.ttf": (187208, "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"),
+        "assets/jetbrains-mono-italic-ZW9MxbCs.ttf": (191556, "85ae2a5cd3f56baf1ce1c21a851322c58e3d8fbe8e8ad4a4d090a820dd7fe558"),
+        "assets/lora-C1B0tkav.ttf": (212196, "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7"),
+        "assets/lora-italic-DMGr7pHq.ttf": (221232, "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3"),
+        "assets/outfit-vXxiUg8D.ttf": (110884, "fc7287273e66929776e2ba54f144fe699080bec29f61bf649d70d871468aeade"),
+        "assets/playfair-TAkk4TxC.ttf": (300724, "c40f2293766a503bc70cce9e512ef844a4ccb7cbcde792fe2ea31d191917d8d6"),
+        "assets/playfair-italic-BxR_GMez.ttf": (278688, "a5e26dc5e2e77fb2803a0bf02fd4f81ee136ec8dea863ccdb0c59a263b21378b"),
+        "fonts/amiri-OFL.txt": (4389, "72de68e5954f4fdd24702292ef5a32f003ca960ec9330dc86e5eefb5dffb9b22"),
+        "fonts/inter-OFL.txt": (4377, "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57"),
+        "fonts/jetbrainsmono-OFL.txt": (4399, "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d"),
+        "fonts/lora-OFL.txt": (4423, "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716"),
+        "fonts/outfit-OFL.txt": (4389, "c676351bf8576b9aba743cd5eaa8c0e7ee0d51f805d720447b4df4ddb6a2e416"),
+        "fonts/playfairdisplay-OFL.txt": (4449, "566be814f8e96e93dfa16101331557eb6b5467e9e03f627c0910fe93ca12300e"),
+    } if exact_r12_qa else {}
     target = lab / "desktop-assets"
     target.mkdir()
     files = {}
@@ -38,7 +72,12 @@ def stage_assets(repo, lab):
         if file.is_dir():
             continue
         rel = file.relative_to(source)
-        require(file.is_file() and file.suffix.lower() in allowed
+        pin = audited_fonts.get(rel.as_posix())
+        allowed_exact_font = (
+            pin is not None and file.is_file()
+            and file.stat().st_size == pin[0] and sha(file) == pin[1]
+        )
+        require(file.is_file() and (file.suffix.lower() in allowed or allowed_exact_font)
                 and not any(part.startswith(".") for part in rel.parts), "UNAPPROVED_FRONTEND_ASSET_TYPE")
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +86,11 @@ def stage_assets(repo, lab):
         files[rel.as_posix()] = sha(dest)
     require({"index.html", "pwa-sw.js", "push-sw.js", "manifest.json", "build-manifest.json"} <= files.keys()
             and any(p.startswith("assets/") and p.endswith(".js") for p in files), "INCOMPLETE_FRONTEND_ASSETS")
+    if exact_r12_qa:
+        require(len(files) == 98 and audited_fonts.keys() <= files.keys()
+                and all(files[name] == record[1] for name, record in audited_fonts.items()),
+                "QA_R12_ASSET_SET_DRIFT")
+        print("QA_R12_EXACT_FONT_LICENSE_ASSETS_PASS count=19 total=98", flush=True)
     identity = lab / "desktop-assets.json"
     identity.write_text(json.dumps({"sha": head, "files": files}, sort_keys=True), encoding="utf-8")
     print(f"R02_DESKTOP_STAGED_ASSETS_PASS files={len(files)} sha256={sha(identity)}", flush=True)
