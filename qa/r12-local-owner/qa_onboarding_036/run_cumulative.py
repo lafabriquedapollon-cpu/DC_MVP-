@@ -29,15 +29,31 @@ def main():
     fonts=source/"backend/static/assets/fonts/dc-latin-v1"
     ledger=json.loads((repo/"qa/u3-ucrt-r4-font/font-assets.lock.json").read_bytes())["files"]
     need({p.relative_to(source).as_posix():{"bytes":p.stat().st_size,"sha256":sha(p)} for p in fonts.iterdir() if p.is_file()}==ledger,"FONT_LEDGER")
+    reference_source=(runner/"dc-u3-r12-source"/"source").resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-",dir=runner) as t:
+        root=Path(t);env=child_env(root,lab)
+        env["DC_UCRT_NATIVE_BIN"]=str(native/"bin")
+        reference=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("exercise_cumulative.py")),"--reference",str(repo),str(reference_source),str(native)],env=env,cwd=root,capture_output=True,text=True,timeout=180)
+        prefix="QA_R12_REFERENCE_METADATA_JSON="
+        snapshots=[line[len(prefix):] for line in reference.stdout.splitlines() if line.startswith(prefix)]
+        if reference.returncode!=0:
+            diagnostics=[line for line in reference.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+",line)]
+            print(diagnostics[0] if len(diagnostics)==1 else "QA_REFERENCE_METADATA_CHILD_EXIT",flush=True)
+        need(reference.returncode==0 and len(snapshots)==1 and not (root/"fresh-rehearsal.db").exists(),"QA_REFERENCE_READ_ONLY_REFUSED")
+        snapshot=json.loads(snapshots[0])
+        need(type(snapshot) is dict and 0<len(snapshot)<=200,"QA_REFERENCE_COUNT")
+        print("QA_R12_REFERENCE_METADATA_READ_ONLY_PASS count="+str(len(snapshot)),flush=True)
     with tempfile.TemporaryDirectory(prefix="dc-backend-rehearsal-",dir=runner) as t:
         root=Path(t)
         env=child_env(root,lab)
         env["DC_UCRT_NATIVE_BIN"]=str(native/"bin")
-        p=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("exercise_cumulative.py")),str(repo),str(source),str(native)],env=env,cwd=root,capture_output=True,text=True,timeout=180)
+        p=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("exercise_cumulative.py")),str(repo),str(source),str(native)],input=json.dumps(snapshot),env=env,cwd=root,capture_output=True,text=True,timeout=180)
         if p.returncode!=0:
+            for line in p.stdout.splitlines():
+                if re.fullmatch(r"QA_036_METADATA_DIFF (MISSING|EXTRA|SHAPE)=[a-z_][a-z0-9_,]*",line):print(line,flush=True)
             diagnostics=[l for l in p.stdout.splitlines() if re.fullmatch(r"QA_036_DIAGNOSTIC phase=[A-Z_]+ category=[A-Za-z]+ op=[A-Z_]+ table=(?:NONE|[a-z_][a-z0-9_]*) sqlite_code=(?:NONE|[0-9]{1,5}) sqlite_name=(?:NONE|SQLITE_[A-Z0-9_]{1,40}) family=[A-Z_]+",l)]
             print(diagnostics[0] if len(diagnostics)==1 else "QA_036_DIAGNOSTIC child_exit_no_category",flush=True)
-        for marker in ("QA_CUMULATIVE_036_METADATA_SQLCIPHER_PASS","QA_CUMULATIVE_036_SOURCE_AUTHORITY_REFUSALS_PASS","QA_CUMULATIVE_036_PENDING_FIXTURE_REOPEN_ROLLBACK_DENY_PASS; NO_AUTHORITY_OR_LICENCE"):
+        for marker in ("QA_036_REFERENCE_METADATA_EXACT_PASS reference=129 pending=131","QA_CUMULATIVE_036_METADATA_SQLCIPHER_PASS","QA_CUMULATIVE_036_SOURCE_AUTHORITY_REFUSALS_PASS","QA_CUMULATIVE_036_PENDING_FIXTURE_REOPEN_ROLLBACK_DENY_PASS; NO_AUTHORITY_OR_LICENCE"):
             if marker in p.stdout.splitlines(): print(marker,flush=True)
             need(p.returncode==0 and marker in p.stdout.splitlines(),"QA_CUMULATIVE_PROOF_REFUSED")
 if __name__=="__main__":main()

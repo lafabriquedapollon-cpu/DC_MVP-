@@ -103,6 +103,26 @@ def _configure(root,keys,context,state):
             mobile_pairing_key_hex()==keys["MOBILE_PAIRING_KEY_HEX"],"DEDICATED_KEY_BINDING")
     return dbpath
 
+def register_pending_baseline_metadata(models):
+    """Restore R12's explicit model declarations; never start the clinical application."""
+    require("backend.main" not in sys.modules,"CLINICAL_RUNTIME_NOT_ALLOWED")
+    from backend import (
+        models_agenda_a3, models_appointments_p0, models_catalog_plan, models_clinic_p2,
+        models_clinical_p3, models_document_layout, models_document_provenance_p3,
+        models_identity_p4, models_imaging_p4, models_insurance_linkage,
+        models_marketplace_dispatch, models_marketplace_finance, models_marketplace_governance,
+        models_marketplace_procurement, models_marketplace_receipts, models_marketplace_stock,
+        models_marketplace_sync, models_media_core, models_mobile_passkey, models_mobile_push,
+        models_ngap_reference, models_patient_clinical_context,
+        models_patient_companion, models_patient_companion_notifications,
+    )
+    models_document_layout.attach_document_layout_columns()
+    models_document_provenance_p3.install_document_provenance_p3()
+    models_insurance_linkage.install_insurance_linkage()
+    from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+    register_operator_baseline_metadata(models.Base.metadata)
+    require("backend.main" not in sys.modules,"CLINICAL_RUNTIME_NOT_ALLOWED")
+
 def _verify_schema(connection,metadata):
     from sqlalchemy import inspect,text
     insp=inspect(connection)
@@ -187,6 +207,8 @@ def _provision(platform_session_token):
         root,marker,state=_prepare_root(store,context)
         dbpath=_configure(root,keys,context,state)
         from backend import database,models
+        register_pending_baseline_metadata(models)
+        require(len(models.Base.metadata.tables)==131,"PENDING_R12_METADATA_COUNT")
         from sqlalchemy import inspect,text
         from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
         require(database.engine.dialect.driver=="pysqlcipher" and

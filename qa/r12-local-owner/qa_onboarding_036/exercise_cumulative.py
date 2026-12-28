@@ -1,5 +1,5 @@
 """Synthetic-only source QA. Never creates external approval or real login/session."""
-import os,sys,sqlite3,secrets,re
+import os,sys,sqlite3,secrets,re,json,runpy,hashlib
 from pathlib import Path
 from datetime import datetime,timezone
 from contextlib import closing
@@ -9,6 +9,89 @@ LAST_OPERATION="NONE"
 LAST_TABLE="NONE"
 def need(ok,code):
     if not ok:raise RuntimeError(code)
+def metadata_snapshot(metadata):
+    # Source schema only: public table/column names, type, nullability and constraint/index signatures.
+    def cols(items):return sorted(str(x.name) for x in items)
+    return {t.name:{"columns":{c.name:[str(c.type),bool(c.nullable)] for c in t.columns},
+                    "indexes":sorted([str(i.name),bool(i.unique),cols(i.columns)] for i in t.indexes),
+                    "constraints":sorted([type(k).__name__,str(k.name),cols(k.columns)] for k in t.constraints)}
+            for t in metadata.sorted_tables}
+
+def reference_inventory(repo,source,native):
+    """Read-only reference import under original QA policy, no DB connection or server start."""
+    global PHASE
+    PHASE="REFERENCE_BOOT"
+    sys.path.insert(0,str(repo/"scripts"))
+    import ci_r02_backend_rehearsal_probe as p
+    root,db=p.checked_root()
+    expected=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/"dc-u3-r12-source"/"source"
+    need(source==expected and not db.exists(),"EXACT_REFERENCE_SCOPE")
+    need(not (source/"backend/.env").exists() and not (source/"backend/.env.local").exists() and not (source/"backend/ai_models").exists(),"REFERENCE_PRIVATE_INPUT_REFUSED")
+    p.verify(native);p.verify_single_ffi(False)
+    win=Path(os.environ["SystemRoot"]).resolve(strict=True)
+    dlls=native/"bin"
+    os.environ["PATH"]=os.pathsep.join(map(str,(dlls,win/"System32",win)))
+    os.environ["MAGIC"]=str(native/"share"/"misc"/"magic.mgc")
+    os.environ["WEASYPRINT_DLL_DIRECTORIES"]=str(dlls)
+    sys.path.insert(0,str(source))
+    sys.addaudithook(p.network_guard)
+    runpy.run_path(str(source/"backend/scripts/ci_v15_lot04_latin_fonts.py"))["provision"]()
+    fonts=source/"backend/static/assets/fonts/dc-latin-v1"
+    ledger=json.loads((repo/"qa/u3-ucrt-r4-font/font-assets.lock.json").read_bytes())["files"]
+    need({p.relative_to(source).as_posix():{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in fonts.iterdir() if p.is_file()}==ledger,"REFERENCE_FONT_LEDGER")
+    p.check_network_guard()
+    with os.add_dll_directory(str(dlls)):
+        from types import SimpleNamespace
+        from backend.core.runtime_safety import REHEARSAL_MIGRATION_ONLY,assert_runtime_startup_allowed,database_target_fingerprint
+        os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"]=database_target_fingerprint(os.environ["DATABASE_URL"])
+        need(assert_runtime_startup_allowed(SimpleNamespace(ENVIRONMENT=os.environ["ENVIRONMENT"],DATABASE_URL=os.environ["DATABASE_URL"]))==REHEARSAL_MIGRATION_ONLY,"REFERENCE_BOOT_POLICY")
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+        @event.listens_for(Engine,"do_connect")
+        def deny_connection(*args,**kwargs):
+            raise RuntimeError("REFERENCE_DB_CONNECTION_REFUSED")
+        PHASE="REFERENCE_METADATA_IMPORT"
+        # Original GREEN preflight imports app here. Do NOT run lifespan/startup/serve or baseline.
+        from backend.main import app
+        from backend import models,database
+        from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
+        register_operator_baseline_metadata(models.Base.metadata)
+        need(app is not None and database.engine.dialect.driver=="pysqlcipher" and not db.exists(),"REFERENCE_READ_ONLY")
+        snapshot=metadata_snapshot(models.Base.metadata)
+        need(0<len(snapshot)<=200,"REFERENCE_METADATA_COUNT")
+        need(all(re.fullmatch(r"[a-z_][a-z0-9_]*",name) for name in snapshot),"REFERENCE_SCHEMA_NAME")
+        # Private parent pipe only; runner emits only verified table count or exact safe schema names.
+        print("QA_R12_REFERENCE_METADATA_JSON="+json.dumps(snapshot,separators=(",",":"),sort_keys=True),flush=True)
+        database.engine.dispose()
+        need(not db.exists(),"REFERENCE_DB_CREATED")
+
+def compare_metadata(reference,metadata):
+    actual=metadata_snapshot(metadata)
+    expected_names=set(reference)|{"oidc_owner_onboarding_intents","oidc_clinical_relation_reviews"}
+    missing=sorted(expected_names-set(actual));extra=sorted(set(actual)-expected_names)
+    changed=[]
+    for table in sorted(set(reference)&set(actual)):
+        expected=reference[table];got=actual[table]
+        if table=="users":
+            oldcols=dict(expected["columns"])
+            oldcols["hashed_password"]=[oldcols["hashed_password"][0],True]
+            for name in ("principal_kind","oidc_installation_id","oidc_issuer","oidc_subject"):
+                if name in got["columns"]:oldcols[name]=got["columns"][name]
+            need(set(got["columns"])-set(expected["columns"])=={"principal_kind","oidc_installation_id","oidc_issuer","oidc_subject"},"USER_ADDITIVE_SCOPE")
+            oldconstraints=expected["constraints"]
+            added=[item for item in got["constraints"] if item not in oldconstraints]
+            if got["columns"]!=oldcols or got["indexes"]!=expected["indexes"] or not all(item in got["constraints"] for item in oldconstraints) or sorted(x[1] for x in added)!=["ck_user_principal_credential_scope","uq_user_oidc_principal"]:
+                changed.append(table)
+        elif got!=expected:changed.append(table)
+    # No SQL, value, identity, key or arbitrary error text.
+    if missing or extra or changed:
+        for label,names in (("MISSING",missing),("EXTRA",extra),("SHAPE",changed)):
+            if names and all(re.fullmatch(r"[a-z_][a-z0-9_]*",x) for x in names):
+                print("QA_036_METADATA_DIFF "+label+"="+",".join(names),flush=True)
+        raise RuntimeError("PENDING_REFERENCE_METADATA_MISMATCH")
+    need(len(reference)==129 and len(actual)==131,"PENDING_R12_METADATA_COUNT")
+    print("QA_036_REFERENCE_METADATA_EXACT_PASS reference=129 pending=131",flush=True)
+
 def main(repo,source,native):
     global PHASE
     sys.path.insert(0,str(repo/"scripts"))
@@ -31,7 +114,7 @@ def main(repo,source,native):
         PHASE="IMPORTS"
         from backend import database,models
         from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
-        from backend.core.oidc_fresh_clinical_bootstrap import FRESH_HEAD,_verify_schema,_review_pending,provision_pending_cabinet
+        from backend.core.oidc_fresh_clinical_bootstrap import FRESH_HEAD,_verify_schema,_review_pending,provision_pending_cabinet,register_pending_baseline_metadata
         from backend.core.oidc_pending_practitioner_candidate import PendingOnboardingContext,stage_pending_practitioner
         from local_owner_admission_common import Refused
         from platform_pending_first_start_ui_candidate import production_app
@@ -39,6 +122,10 @@ def main(repo,source,native):
         from sqlalchemy import inspect,text,event
         from sqlalchemy.exc import IntegrityError
         need(database.engine.dialect.driver=="pysqlcipher" and Path(database.engine.url.database).resolve()==db,"SQLCIPHER_DRIVER")
+        PHASE="METADATA_REGISTER"
+        register_pending_baseline_metadata(models)
+        PHASE="METADATA_COMPARE"
+        compare_metadata(json.loads(sys.stdin.read()),models.Base.metadata)
         tables={table.name for table in models.Base.metadata.sorted_tables}|{"alembic_version"}
         @event.listens_for(database.engine,"before_cursor_execute")
         def observe_statement(conn,cursor,statement,parameters,context,executemany):
@@ -139,8 +226,11 @@ def main(repo,source,native):
         print("QA_CUMULATIVE_036_PENDING_FIXTURE_REOPEN_ROLLBACK_DENY_PASS; NO_AUTHORITY_OR_LICENCE",flush=True)
 if __name__=="__main__":
     try:
-        need(len(sys.argv)==4,"SCOPE_ARGS")
-        main(*(Path(x).resolve(strict=True) for x in sys.argv[1:]))
+        if len(sys.argv)==5 and sys.argv[1]=="--reference":
+            reference_inventory(*(Path(x).resolve(strict=True) for x in sys.argv[2:]))
+        else:
+            need(len(sys.argv)==4,"SCOPE_ARGS")
+            main(*(Path(x).resolve(strict=True) for x in sys.argv[1:]))
     except Exception as exc:
         allowed={"RuntimeError","Refused","IntegrityError","OperationalError","DatabaseError","ImportError","ModuleNotFoundError","AttributeError","TypeError","ValueError","OSError","FileNotFoundError","PermissionError","AssertionError","ProgrammingError","InvalidRequestError","NameError","KeyError","NotImplementedError"}
         origin=getattr(exc,"orig",exc)
