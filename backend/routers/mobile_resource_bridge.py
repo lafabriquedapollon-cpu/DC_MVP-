@@ -33,20 +33,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Server-side context. Neither resource id nor PHI is encoded in QR or mobile URL.
-BRIDGE_CONTEXT_TABLE = Table(
-    "mobile_bridge_contexts",
-    models.Base.metadata,
-    Column("id", Integer, primary_key=True),
-    Column("context_key", String(64), unique=True, index=True, nullable=False),
-    Column("pairing_id", Integer, ForeignKey("zka_pairing_tokens.id", ondelete="CASCADE"), unique=True, index=True, nullable=False),
-    Column("employer_id", Integer, index=True, nullable=False),
-    Column("target_user_id", Integer, index=True, nullable=False),
-    Column("device_id", String(64), index=True, nullable=True),
-    Column("resource_type", String(32), nullable=False),
-    Column("resource_id", Integer, nullable=False),
-    Column("created_at", DateTime, nullable=False, default=datetime.utcnow),
-    extend_existing=True,
-)
+from backend.models_mobile_bridge_context import BRIDGE_CONTEXT_TABLE
 
 _RESOURCE_SPECS = {
     "patient": {"permission": "clinical", "label": "Dossier patient"},

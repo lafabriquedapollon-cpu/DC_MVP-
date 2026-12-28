@@ -116,6 +116,9 @@ def register_pending_baseline_metadata(models):
         models_ngap_reference, models_patient_clinical_context,
         models_patient_companion, models_patient_companion_notifications,
     )
+    from backend.models_mobile_bridge_context import BRIDGE_CONTEXT_TABLE
+    require(models.Base.metadata.tables.get("mobile_bridge_contexts") is BRIDGE_CONTEXT_TABLE,
+            "MOBILE_BRIDGE_METADATA_REQUIRED")
     models_document_layout.attach_document_layout_columns()
     models_document_provenance_p3.install_document_provenance_p3()
     models_insurance_linkage.install_insurance_linkage()
