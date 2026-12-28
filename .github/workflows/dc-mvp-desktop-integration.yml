@@ -32,8 +32,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne '67c3bd20a62f62f70754ec4dcf2586612bd845ff') { throw 'QA_SOURCE_SCOPE' }
-          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py') | Sort-Object
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/r12-owner-dentist-synthetic-20261228' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse HEAD^) -cne 'e62cf7edfc7723ea6a3bcade24e303d517610238') { throw 'QA_SOURCE_SCOPE' }
+          $expectedDelta=@('.github/workflows/dc-mvp-desktop-integration.yml','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py') | Sort-Object
           $delta=@(git diff --name-only HEAD^ HEAD) | Sort-Object
           if (($delta -join '|') -cne ($expectedDelta -join '|')) { throw 'QA_DELTA_SCOPE' }
           $expected=@('.github/workflows/dc-mvp-desktop-integration.yml','frontend/scripts/ci-desktop-integration.mjs','qa/r12-local-owner/qa_browser_sandbox_probe.py','qa/r12-local-owner/qa_prepack_source.py','qa/u3-ucrt-public-r1/stage.py','qa/u3-ucrt-public-r2/acquire.py','qa/u3-ucrt-public-r3/verify_candidate.py','scripts/ci_r02_backend_rehearsal_harness.py','scripts/ci_r02_windows_desktop.py','qa/r12-local-owner/qa_onboarding_036/migration034.py','qa/r12-local-owner/qa_onboarding_036/migration035.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py','qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py','qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py','qa/r12-local-owner/qa_onboarding_036/run_qa.py') | Sort-Object
@@ -44,7 +44,7 @@ jobs:
             'qa/r12-local-owner/qa_onboarding_036/migration035.py'='9c5fa61422999f29977a63a347a43c3c6d4053d2be7585d02aafcd4222ce2449'
             'qa/r12-local-owner/qa_onboarding_036/platform_first_start_controller_candidate.py'='54861728502ab7c35c27de5e460838340b0d50eac6c834f1ed9381eeeb4f409f'
             'qa/r12-local-owner/qa_onboarding_036/platform_first_start_store_candidate.py'='d0e2606293d2c23553cb4fc560e27f862c6dc2740d7e1375acec91bc785c547a'
-            'qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py'='a7805d5348b3840b9372909750bf8515b364ec3baf95fa7ce4ec5eb26f0ad721'
+            'qa/r12-local-owner/qa_onboarding_036/exercise_sqlcipher.py'='a9d7b2c6585419154f6b06a698ecdbf4cfd2f48a04000fac790496dcdb0c9ebd'
             'qa/r12-local-owner/qa_onboarding_036/run_qa.py'='5344d008c993640c53baba4421f8d048b12f48398216685163f535d54c5007bc'
           }
           foreach ($file in $pins.Keys) {

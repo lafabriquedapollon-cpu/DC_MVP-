@@ -3,6 +3,7 @@ No token issuance, clinical admission, browser, PE, Setup or provider calls.
 """
 import importlib.util,os,sys,sqlite3,secrets,tempfile
 from pathlib import Path
+from contextlib import closing
 PHASE="BOOT"
 def diag_phase(value):
     global PHASE
@@ -118,7 +119,7 @@ def exercise(repo,source,native):
                 else:raise RuntimeError("EMPTY_OWNER_SESSION_ACCEPTED")
             diag_phase("PLAIN_REFUSAL")
             try:
-                with sqlite3.connect(path/"platform_owner.db") as plain:
+                with closing(sqlite3.connect(path/"platform_owner.db")) as plain, plain:
                     plain.execute("SELECT name FROM sqlite_master").fetchall()
             except sqlite3.DatabaseError:pass
             else:raise RuntimeError("PLATFORM_PLAINTEXT_ACCEPTED")
