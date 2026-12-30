@@ -101,10 +101,11 @@ def main():
     stage("MODEL_WEIGHTS")
     no_weights()
     stage("LOCAL_CONFIG")
-    need(not any(lab.iterdir()) and not any(os.path.lexists(ROOT / "backend" / x) for x in (".env", ".env.local", "firebase_creds.json")), "BACKEND_LOCAL_CONFIG_REFUSED")
+    need(not any(lab.iterdir()) and not any(os.path.lexists(ROOT / "backend" / x) for x in (".env", ".env.local", "firebase_creds.json", "core/firebase_creds.json")), "BACKEND_LOCAL_CONFIG_REFUSED")
     stage("EPHEMERAL_ENV")
-    for name in ("data", "config", "logs", "runtime", "roaming", "local", "home", "tmp"):
+    for name in ("data", "config", "logs", "runtime", "roaming", "local", "home", "tmp", "media-rehearsal"):
         (lab / name).mkdir()
+    need(ordinary_dir(lab/"media-rehearsal"), "BACKEND_ISOLATION")
     db = lab / "fresh-rehearsal.db"
     envfile = lab / "runtime.env"
     envfile.write_text("", encoding="utf-8")
@@ -114,6 +115,7 @@ def main():
         "DIGITALCROWN_USER_DATA_DIR": str(lab/"data"), "DIGITALCROWN_CONFIG_DIR": str(lab/"config"),
         "DIGITALCROWN_LOG_DIR": str(lab/"logs"), "DIGITALCROWN_RUNTIME_DIR": str(lab/"runtime"),
         "DIGITALCROWN_ENV_FILE": str(envfile), "ENVIRONMENT": "e2e_install_rehearsal",
+        "MEDIA_ROOT": str(lab/"media-rehearsal"),
         "DATABASE_URL": f"sqlite:///{db.as_posix()}", "SECRET_KEY": secrets.token_hex(32),
         "CABINET_MASTER_KEY_HEX": secrets.token_hex(32), "DIGITALCROWN_ISOLATED_RUNTIME": "1",
         "DIGITALCROWN_INSTANCE_ID": "r13-empty-rehearsal", "TELEMETRY_ENABLED": "false",
