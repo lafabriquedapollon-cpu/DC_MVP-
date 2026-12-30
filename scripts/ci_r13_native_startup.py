@@ -184,12 +184,37 @@ def main():
         print("DC_R13_NATIVE_SOURCE_FFI_PASS full_product=false setup=false clinical=false",flush=True)
         if backend_health:
             helper=ROOT/"scripts/ci_r13_backend_health.py"
-            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==12044,"BACKEND_HELPER_PATH")
+            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==14713,"BACKEND_HELPER_PATH")
             with helper.open("rb") as source_file:
-                actual=source_file.read(12045)
-            need(len(actual)==12044 and sha(actual)=="ee63fba82a7f7b608173860fd029d0e2a53e0957100b5792d8b442be2685b81b","BACKEND_HELPER_HASH")
+                actual=source_file.read(14714)
+            need(len(actual)==14713 and sha(actual)=="c106a659728725182f45e8df7910465f22470e2a3ce9703071c4a619ba342031","BACKEND_HELPER_HASH")
             lab=area/"backend-health";lab.mkdir()
-            output=run([sys.executable,"-I","-B",helper,root,lab],1000000,180).decode("utf-8","strict").splitlines()
+            # Diagnostic only: preserve the former returncode/output caps. Never emit child stderr or raw stdout.
+            try:
+                child=subprocess.run(list(map(str,[sys.executable,"-I","-B",helper,root,lab])),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180,check=False)
+            except subprocess.TimeoutExpired:
+                print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=TIMEOUT label=NONE",flush=True)
+                raise RuntimeError("NATIVE_TOOL_FAILED") from None
+            capped=len(child.stdout)<=1000000 and len(child.stderr)<=10000000
+            if child.returncode!=0 or not capped:
+                stages=frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE"])
+                kinds=frozenset(["MISSING_MODULE","IMPORT","PERMISSION","TIMEOUT","SQLITE","OS","VALUE","TYPE","ASSERTION","RUNTIME","OTHER"])
+                labels=frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","NONE"])
+                accepted=[]
+                if capped:
+                    for line in child.stdout.splitlines():
+                        match=re.fullmatch(rb"DC_R13_BACKEND_FAILURE stage=([A-Z_]+) kind=([A-Z_]+) label=([A-Z0-9_]+)",line)
+                        if match:
+                            stage,kind,label=(v.decode("ascii") for v in match.groups())
+                            if stage in stages and kind in kinds and label in labels:
+                                accepted.append((stage,kind,label))
+                if len(accepted)==1:
+                    stage,kind,label=accepted[0]
+                    print(f"DC_R13_BACKEND_FAILURE stage={stage} kind={kind} label={label}",flush=True)
+                else:
+                    print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=OTHER label=NONE",flush=True)
+                raise RuntimeError("NATIVE_TOOL_FAILED")
+            output=child.stdout.decode("utf-8","strict").splitlines()
             markers=[v for v in output if re.fullmatch(r"DC_R13_CURRENT_SOURCE_BACKEND_HEALTH_PASS tables=[0-9]+ revision=neo000000033 users=0 patients=0 setup=false clinical=false",v)]
             need(len(markers)==1,"BACKEND_HEALTH_MARKER")
             print(markers[0],flush=True)
