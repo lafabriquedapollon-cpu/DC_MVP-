@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STAGE = "ENTRY"
 STAGES = frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE","FONT_ASSETS"])
-GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","BACKEND_FONT_ROOT","BACKEND_FONT_DISTRIBUTION","BACKEND_FONT_SOURCE","BACKEND_FONT_HASH","BACKEND_FONT_DEST","BACKEND_FONT_EXACT_SET","BACKEND_POSTCHECK_TABLES","BACKEND_POSTCHECK_AUDIT","BACKEND_POSTCHECK_VERSION_REFUSAL"])
+GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","BACKEND_FONT_ROOT","BACKEND_FONT_DISTRIBUTION","BACKEND_FONT_SOURCE","BACKEND_FONT_HASH","BACKEND_FONT_DEST","BACKEND_FONT_EXACT_SET","BACKEND_POSTCHECK_TABLES","BACKEND_POSTCHECK_AUDIT","BACKEND_POSTCHECK_VERSION_REFUSAL","BACKEND_IPV6_PROBE_PROVENANCE","BACKEND_POSTCHECK_IPV6_REFUSAL"])
 
 
 def stage(value):
@@ -180,6 +180,75 @@ def is_expected_version_refusal(args, phase):
     return isinstance(argv, (list, tuple)) and tuple(argv) == ("git","rev-parse","--short","HEAD")
 
 
+# Provenance is checked against the exact retained offline wheel and installed source.
+# Compile only; do not import the dependency before PRODUCT_IMPORT.
+def expected_ipv6_probe(runner):
+    import io
+    import zipfile
+    import types
+    import base64
+    from importlib.metadata import distribution
+    member = "urllib3/util/connection.py"
+    filename = "urllib3-2.6.3-py3-none-any.whl"
+    wheel_digest = "bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4"
+    source_digest = "2633bbdb69731e5ccb5cf4e4afd65605d86c7979cc5633126f50c92d5ad74a74"
+    prefix = Path(sys.prefix)
+    work = prefix.parent.parent
+    wheel_dir = work/"wheels"
+    wheel = wheel_dir/filename
+    need(prefix.name=="env" and prefix.parent.name=="runtime" and work.parent==runner and all(ordinary_dir(p) for p in (work,prefix.parent,prefix,wheel_dir)), "BACKEND_IPV6_PROBE_PROVENANCE")
+    need(ordinary_file(wheel) and wheel.stat().st_size==131584, "BACKEND_IPV6_PROBE_PROVENANCE")
+    with wheel.open("rb") as stream:
+        raw=stream.read(131585)
+    need(len(raw)==131584 and hashlib.sha256(raw).hexdigest()==wheel_digest, "BACKEND_IPV6_PROBE_PROVENANCE")
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries=[v for v in archive.infolist() if v.filename==member]
+        need(len(entries)==1 and not entries[0].is_dir() and entries[0].file_size==4444, "BACKEND_IPV6_PROBE_PROVENANCE")
+        with archive.open(entries[0]) as stream:
+            source=stream.read(4445)
+    need(len(source)==4444 and source.count(b"\n")==137 and b"\r" not in source and hashlib.sha256(source).hexdigest()==source_digest, "BACKEND_IPV6_PROBE_PROVENANCE")
+    dist=distribution("urllib3")
+    files=[v for v in (dist.files or ()) if str(v)==member]
+    expected_record=base64.urlsafe_b64encode(bytes.fromhex(source_digest)).decode("ascii").rstrip("=")
+    need(dist.version=="2.6.3" and len(files)==1 and files[0].size==4444 and files[0].hash is not None and files[0].hash.mode=="sha256" and files[0].hash.value==expected_record, "BACKEND_IPV6_PROBE_PROVENANCE")
+    p=prefix/"Lib"/"site-packages"/"urllib3"/"util"/"connection.py"
+    need(Path(dist.locate_file(files[0]))==p and all(ordinary_dir(v) for v in (p.parent,p.parent.parent,p.parent.parent.parent,prefix/"Lib")) and ordinary_file(p) and p.stat().st_size==4444, "BACKEND_IPV6_PROBE_PROVENANCE")
+    with p.open("rb") as stream:
+        installed=stream.read(4445)
+    need(installed==source and "urllib3" not in sys.modules and "urllib3.util.connection" not in sys.modules, "BACKEND_IPV6_PROBE_PROVENANCE")
+    top=compile(source,str(p),"exec",dont_inherit=True,optimize=sys.flags.optimize)
+    nested=[v for v in top.co_consts if type(v) is types.CodeType and v.co_name=="_has_ipv6" and v.co_firstlineno==114]
+    need(len(nested)==1, "BACKEND_IPV6_PROBE_PROVENANCE")
+    return (str(p),top,nested[0])
+
+
+def is_expected_ipv6_refusal(args, phase, frame, expected):
+    # Classification only; the caller still raises the original refusal.
+    try:
+        from importlib.machinery import SourceFileLoader
+        if phase!="PRODUCT_IMPORT" or len(args)!=2 or type(args[1]) is not tuple or args[1]!=("::1",0):
+            return False
+        sock=args[0]
+        if type(sock) is not socket.socket or sock.family!=socket.AF_INET6 or sock.type!=socket.SOCK_STREAM or sock.proto!=0:
+            return False
+        path,top,code=expected
+        if frame is None or frame.f_lineno!=127 or frame.f_code!=code or frame.f_code.co_filename!=path or frame.f_locals.get("host")!="::1" or frame.f_locals.get("sock") is not sock:
+            return False
+        module=sys.modules.get("urllib3.util.connection")
+        if module is None or module.__dict__ is not frame.f_globals or module.__file__!=path:
+            return False
+        spec=module.__spec__
+        if spec is None or spec.name!="urllib3.util.connection" or spec.origin!=path or spec._initializing is not True or type(spec.loader) is not SourceFileLoader or spec.loader.path!=path:
+            return False
+        fn=module.__dict__.get("_has_ipv6")
+        if fn is None or fn.__code__ is not frame.f_code or fn.__globals__ is not frame.f_globals:
+            return False
+        caller=frame.f_back
+        return caller is not None and caller.f_globals is frame.f_globals and caller.f_lineno==137 and caller.f_code==top and caller.f_code.co_filename==path
+    except Exception:
+        return False
+
+
 def main():
     stage("HOST")
     need(os.name == "nt" and sys.version_info[:3] == (3, 12, 10), "BACKEND_TARGET")
@@ -227,15 +296,18 @@ def main():
     dll = os.add_dll_directory(str(native/"bin"))
     os.environ["PATH"] = str(native/"bin")+os.pathsep+os.environ["PATH"]
     sys.path.insert(0, str(ROOT))
+    expected_probe=expected_ipv6_probe(runner)
     blocked = []
+    expected_ipv6_refusals = []
     # Finite diagnostic counters only; every denial below is unchanged.
     denied_counts = {}
     denied_codes = {"socket.bind":"E01","socket.connect":"E02","socket.getaddrinfo":"E03","socket.gethostbyname":"E04","socket.gethostbyaddr":"E05","socket.getnameinfo":"E06","socket.sendto":"E07","os.system":"E08","os.startfile":"E09","subprocess.Popen":"E10"}
     expected_version_refusals = []
     port = 0
+    own_listener = None
     def audit(event, args):
         if event == "socket.bind":
-            allowed = len(args) == 2 and args[1] == ("127.0.0.1", 0)
+            allowed = STAGE=="UVICORN_LIFESPAN" and own_listener is not None and len(args)==2 and args[0] is own_listener and args[1]==("127.0.0.1", 0)
         elif event == "socket.connect":
             allowed = len(args) == 2 and port != 0 and args[1] == ("127.0.0.1", port)
         elif event == "socket.getaddrinfo":
@@ -251,6 +323,14 @@ def main():
         else:
             return
         if not allowed:
+            if event=="socket.bind":
+                try:
+                    origin=sys._getframe(1)
+                except Exception:
+                    origin=None
+                if is_expected_ipv6_refusal(args,STAGE,origin,expected_probe):
+                    expected_ipv6_refusals.append(1)
+                    raise PermissionError("BACKEND_EGRESS_OR_PROCESS_REFUSED")
             blocked.append(event)
             key = (STAGE if STAGE in STAGES else "UNKNOWN", denied_codes.get(event, "UNKNOWN"))
             denied_counts[key] = min(9999, denied_counts.get(key, 0) + 1)
@@ -294,11 +374,15 @@ def main():
     stage("EMPTY_DB")
     before = empty_check()
     async def actual_startup():
-        nonlocal port
+        nonlocal port, own_listener
         stage("UVICORN_LIFESPAN")
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=5, proxy_headers=False))
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-            listener.bind(("127.0.0.1", 0))
+            own_listener=listener
+            try:
+                listener.bind(("127.0.0.1", 0))
+            finally:
+                own_listener=None
             port = listener.getsockname()[1]
             listener.listen(8)
             listener.setblocking(False)
@@ -347,6 +431,8 @@ def main():
             print(f"DC_R13_DENIED_EVENT stage={phase} event={code} count={count}",flush=True)
     need(not blocked, "BACKEND_POSTCHECK_AUDIT")
     need(len(expected_version_refusals)==1, "BACKEND_POSTCHECK_VERSION_REFUSAL")
+    need(len(expected_ipv6_refusals)==1, "BACKEND_POSTCHECK_IPV6_REFUSAL")
+    print("DC_R13_EXPECTED_IPV6_PROBE_DENIED count=1",flush=True)
     database.engine.dispose()
     need(ordinary_file(db) and db.stat().st_size > 0, "BACKEND_DB_FILE")
     stage("SQLITE_OPEN")
