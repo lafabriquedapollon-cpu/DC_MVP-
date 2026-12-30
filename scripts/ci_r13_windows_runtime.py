@@ -292,9 +292,9 @@ def main(native_startup=False,backend_health=False):
                 str(graph),"--observe-installed"],env,runtime,60)
         print("DC_WIN187_RUNTIME_PASS full187=true dependency_check=true resolver_proven=false ffi=false product=false setup=false clinical=false",flush=True)
         if native_startup:
-            sources=[("scripts/ci_r13_native_startup.py",19004,233,"aa7b338eaec80a152e8ecc33ee7b98541056c8ea3fa5574338ce6d3b6a126059")]
+            sources=[("scripts/ci_r13_native_startup.py",20127,251,"485479af02bf829165984244d334400585d3bf7a50a4fd9b70bc079a6f317e88")]
             if backend_health:
-                sources.append(("scripts/ci_r13_backend_health.py",31988,369,"c8bd63d5c6aadf06dc810c814db6ee036aee896b2f5f2c1fe058df66080b824e"))
+                sources.append(("scripts/ci_r13_backend_health.py",32692,377,"b2d269f50e213f2997c64af3383768f484f9e3940d9d9f60d6e9470adeccfd48"))
             for name,size,lf,expected in sources:
                 helper=ROOT/name
                 def helper_regular():

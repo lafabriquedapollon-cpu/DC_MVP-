@@ -184,10 +184,10 @@ def main():
         print("DC_R13_NATIVE_SOURCE_FFI_PASS full_product=false setup=false clinical=false",flush=True)
         if backend_health:
             helper=ROOT/"scripts/ci_r13_backend_health.py"
-            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==31988,"BACKEND_HELPER_PATH")
+            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==32692,"BACKEND_HELPER_PATH")
             with helper.open("rb") as source_file:
                 actual=source_file.read(31989)
-            need(len(actual)==31988 and sha(actual)=="c8bd63d5c6aadf06dc810c814db6ee036aee896b2f5f2c1fe058df66080b824e","BACKEND_HELPER_HASH")
+            need(len(actual)==32692 and sha(actual)=="b2d269f50e213f2997c64af3383768f484f9e3940d9d9f60d6e9470adeccfd48","BACKEND_HELPER_HASH")
             lab=area/"backend-health";lab.mkdir()
             # Diagnostic only: preserve the former returncode/output caps. Never emit child stderr or raw stdout.
             try:
@@ -207,6 +207,24 @@ def main():
                         print("DC_R13_LOCKED_LATIN_ASSETS_PASS files=13 bytes=5345048",flush=True)
                     if child.stdout.splitlines().count(b"DC_R13_EXPECTED_VERSION_PROBE_DENIED count=1")==1:
                         print("DC_R13_EXPECTED_VERSION_PROBE_DENIED count=1",flush=True)
+                    denied_rows={}
+                    denied_valid=True
+                    for line in child.stdout.splitlines():
+                        if not line.startswith(b"DC_R13_DENIED_EVENT"):
+                            continue
+                        match=re.fullmatch(rb"DC_R13_DENIED_EVENT stage=([A-Z_]+) event=(E0[1-9]|E10|UNKNOWN) count=([1-9][0-9]{0,3})",line)
+                        if not match:
+                            denied_valid=False
+                            continue
+                        phase,code,count=(v.decode("ascii") for v in match.groups())
+                        key=(phase,code)
+                        if phase not in stages and phase!="UNKNOWN" or key in denied_rows or len(denied_rows)>=(len(stages)+1)*11:
+                            denied_valid=False
+                            continue
+                        denied_rows[key]=int(count)
+                    if denied_valid:
+                        for (phase,code),count in sorted(denied_rows.items()):
+                            print(f"DC_R13_DENIED_EVENT stage={phase} event={code} count={count}",flush=True)
                     for line in child.stdout.splitlines():
                         match=re.fullmatch(rb"DC_R13_BACKEND_FAILURE stage=([A-Z_]+) kind=([A-Z_]+) label=([A-Z0-9_]+) origin=(M[0-9]{3}|UNKNOWN) line=([0-9]{1,5})",line)
                         if match:
