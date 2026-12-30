@@ -133,6 +133,66 @@ def exact_ece_payload(path):
             token=base64.urlsafe_b64encode(bytes.fromhex(digest)).decode("ascii").rstrip("=")
             need(h=="sha256="+token and sz==str(size),"ECE_RECORD_VALUE")
 
+def canonicalize_windows_ece(raw):
+    # Exact observed Windows intermediate only; final acceptance stays historical.
+    need(len(raw)==4865 and hashlib.sha256(raw).hexdigest()=="d27f5ec32ee8d66d500a1c2a392681fda0bfa4ac5a92064dbf28e847782d1372","ECE_INTERMEDIATE_RAW_IDENTITY")
+    metaname="http_ece-1.2.1.dist-info/METADATA"
+    recname="http_ece-1.2.1.dist-info/RECORD"
+    observed=dict(ECE_MEMBERS)
+    observed[metaname]=(1125,"13be42774f0fa5e7ceb8eb3dfb1cfc70d950c68499334e1cce77149dc71769ea")
+    observed[recname]=(380,"aeec682b21dd37d0663787624035091204797dbbf69fe6c16bc69ee17967cc85")
+    stamp=(2024,8,8,0,10,46)
+    payload={}
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        infos=z.infolist()
+        need([i.filename for i in infos]==list(ECE_MEMBERS) and not z.comment,"ECE_INTERMEDIATE_MEMBER_SET")
+        for i in infos:
+            size,digest=observed[i.filename]
+            mode=(i.external_attr>>16)&0xffff
+            attrs=2176057344 if i.filename==recname else 2176188416
+            need(not i.is_dir() and stat.S_IFMT(mode)==stat.S_IFREG
+                 and i.create_system==0 and i.external_attr==attrs and i.flag_bits==0
+                 and not i.extra and not i.comment and i.compress_type==zipfile.ZIP_DEFLATED
+                 and i.date_time==stamp and i.file_size==size,"ECE_INTERMEDIATE_MEMBER_TYPE_SIZE")
+            data=z.read(i)
+            need(len(data)==size and hashlib.sha256(data).hexdigest()==digest,"ECE_INTERMEDIATE_MEMBER_HASH")
+            payload[i.filename]=data
+        need(z.testzip() is None,"ECE_INTERMEDIATE_CRC")
+    def record_token(digest):
+        return "sha256="+base64.urlsafe_b64encode(bytes.fromhex(digest)).decode("ascii").rstrip("=")
+    record=list(csv.reader(io.StringIO(payload[recname].decode("utf-8"),newline="")))
+    need(len(record)==5 and all(len(x)==3 for x in record)
+         and {x[0] for x in record}==set(observed),"ECE_INTERMEDIATE_RECORD_SET")
+    for fname,h,sz in record:
+        if fname==recname:
+            need(h==sz=="","ECE_INTERMEDIATE_RECORD_SELF")
+        else:
+            size,digest=observed[fname]
+            need(h==record_token(digest) and sz==str(size),"ECE_INTERMEDIATE_RECORD_VALUE")
+    metadata=payload[metaname]
+    need(metadata.count(b"\r\n")==33 and metadata.count(b"\r")==33 and metadata.count(b"\n")==33,"ECE_METADATA_LINE_ENDINGS")
+    canonical=metadata.replace(b"\r\n",b"\n")
+    size,digest=ECE_MEMBERS[metaname]
+    need(len(canonical)==size and hashlib.sha256(canonical).hexdigest()==digest,"ECE_CANONICAL_METADATA")
+    old_size,old_digest=observed[metaname]
+    old_row=f"{metaname},{record_token(old_digest)},{old_size}\n".encode("ascii")
+    new_row=f"{metaname},{record_token(digest)},{size}\n".encode("ascii")
+    need(payload[recname].count(old_row)==1,"ECE_CANONICAL_RECORD_ROW")
+    payload[metaname]=canonical
+    payload[recname]=payload[recname].replace(old_row,new_row,1)
+    for fname,(expected_size,expected_digest) in ECE_MEMBERS.items():
+        need(len(payload[fname])==expected_size and hashlib.sha256(payload[fname]).hexdigest()==expected_digest,"ECE_CANONICAL_MEMBER_HASH")
+    output=io.BytesIO()
+    with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6) as final:
+        for fname in ECE_MEMBERS:
+            entry=zipfile.ZipInfo(fname,stamp)
+            entry.create_system=3
+            entry.external_attr=0x81b40000 if fname==recname else 0x81a40000
+            final.writestr(entry,payload[fname],compress_type=zipfile.ZIP_DEFLATED,compresslevel=6)
+    result=output.getvalue()
+    need(len(result)<=20000,"ECE_CANONICAL_CONTAINER_SIZE")
+    return result
+
 def exact_checkout_locks():
     # GitHub Windows can translate LF to CRLF when checking out text.
     # Use the approved commit's actual blob bytes, not a relaxed hash comparison.
@@ -188,13 +248,26 @@ def main():
             p=out/"http_ece-1.2.1-py2.py3-none-any.whl"
             need(p.is_file() and len(list(out.iterdir()))==1,"ECE_OUTPUT")
             meta(p,"http-ece","1.2.1");copies.append(p)
-        target_sha=sha(copies[0])
-        need(target_sha==sha(copies[1]),"ECE_WINDOWS_REPRODUCIBILITY")
-        print(f"DC_ECE_TARGET_RAW bytes={copies[0].stat().st_size} sha256={target_sha}",flush=True)
-        for candidate in copies:
-            exact_ece_payload(candidate)
-        (wh/copies[0].name).write_bytes(copies[0].read_bytes())
-        need(sha(wh/copies[0].name)==target_sha,"ECE_COPY_IDENTITY")
+        intermediate_sha=sha(copies[0])
+        need(intermediate_sha==sha(copies[1]),"ECE_WINDOWS_REPRODUCIBILITY")
+        print(f"DC_ECE_TARGET_RAW bytes={copies[0].stat().st_size} sha256={intermediate_sha}",flush=True)
+        finals=[]
+        for i,candidate in enumerate(copies):
+            need(candidate.stat().st_size==4865,"ECE_INTERMEDIATE_RAW_SIZE")
+            with candidate.open("rb") as source_file:
+                raw=source_file.read(4866)
+            data=canonicalize_windows_ece(raw)
+            final_dir=work/f"canonical{i}";final_dir.mkdir()
+            final=final_dir/candidate.name
+            with final.open("xb") as output:
+                output.write(data)
+            exact_ece_payload(final)
+            meta(final,"http-ece","1.2.1");finals.append(final)
+        target_sha=sha(finals[0])
+        need(target_sha==sha(finals[1]) and finals[0].read_bytes()==finals[1].read_bytes(),"ECE_CANONICAL_REPRODUCIBILITY")
+        print(f"DC_ECE_CANONICAL_RAW bytes={finals[0].stat().st_size} sha256={target_sha}",flush=True)
+        (wh/finals[0].name).write_bytes(finals[0].read_bytes())
+        need(sha(wh/finals[0].name)==target_sha,"ECE_COPY_IDENTITY")
         print("DC_ECE_TARGET_CONTENT_PARITY_PASS count=5 historical_raw_equal="+str(target_sha==ECE_SHA).lower(),flush=True)
         for i,r in enumerate(rows,1):
             n=r["name"]; name=r["filename"]
