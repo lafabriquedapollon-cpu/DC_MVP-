@@ -1,5 +1,5 @@
 """One bounded Windows dependency qualification, no app or patient data."""
-import hashlib, json, os, platform, re, subprocess, sys, tempfile, venv, zipfile
+import base64, csv, hashlib, io, json, os, platform, re, stat, subprocess, sys, tempfile, venv, zipfile
 from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
@@ -17,6 +17,13 @@ BOOTSTRAP = [
 ]
 SDIST = ("7c/af/249d1576653b69c20b9ac30e284b63bd94af6a175d72d87813235caf2482/http_ece-1.2.1.tar.gz",8830,"8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff")
 ECE_SHA = "0208c2e59c9f636a2104bb05a7ae35c0c014a9f37d0cab36bc2716ff4717cb73"
+ECE_MEMBERS = {
+    "http_ece/__init__.py": (13073,"2ddd0f18e1b0c287fe6bea53be7fbab1d950fe15b7184bb80ffabd98c40433f9"),
+    "http_ece-1.2.1.dist-info/METADATA": (1092,"3b8e06fc02362bedcf735facecbd835149af5f339e6827a68496df5f53349d08"),
+    "http_ece-1.2.1.dist-info/WHEEL": (109,"b1d79969c780e8d17f44d95e0be20b5e9cf59027ced65d1261615d8df943f04d"),
+    "http_ece-1.2.1.dist-info/top_level.txt": (9,"fbbe03a364f0c71fa6a5da8082763a4a301f86771d8f92ce2bd2269976c3b63e"),
+    "http_ece-1.2.1.dist-info/RECORD": (380,"c7b929355ae65d9e77c00e49fdf680f8b41d30bfea2600806e161e63d6931473"),
+}
 PIP = ["-m","pip","--isolated","--disable-pip-version-check","--no-cache-dir"]
 
 def need(ok, label):
@@ -70,6 +77,35 @@ def install(py,env,cwd,wh,rows):
     lock=cwd/"pins.txt"
     lock.write_text("".join(f"{n}=={v} --hash=sha256:{h}\n" for n,v,h in rows),encoding="ascii")
     run(py,PIP+["install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",str(wh),"-r",str(lock)],env,cwd)
+
+def exact_ece_payload(path):
+    # Only ZIP container metadata may differ between Linux and Windows.
+    # Every uncompressed member, including WHEEL and RECORD, stays exact.
+    recname="http_ece-1.2.1.dist-info/RECORD"
+    need(path.stat().st_size<=20000,"ECE_CONTAINER_SIZE")
+    with zipfile.ZipFile(path) as z:
+        infos=z.infolist()
+        need(len(infos)==5 and {i.filename for i in infos}==set(ECE_MEMBERS)
+             and not z.comment,"ECE_MEMBER_SET")
+        for i in infos:
+            size,digest=ECE_MEMBERS[i.filename]
+            mode=(i.external_attr>>16)&0xffff
+            need(not i.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG) and not (i.flag_bits&1)
+                 and not i.extra and not i.comment and i.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED)
+                 and i.file_size==size,"ECE_MEMBER_TYPE_SIZE")
+            raw=z.read(i)
+            need(hashlib.sha256(raw).hexdigest()==digest,"ECE_MEMBER_HASH")
+        need(z.testzip() is None,"ECE_CRC")
+        record=list(csv.reader(io.StringIO(z.read(recname).decode("utf-8"),newline="")))
+    need(len(record)==5 and all(len(x)==3 for x in record)
+         and {x[0] for x in record}==set(ECE_MEMBERS),"ECE_RECORD_SET")
+    for fname,h,sz in record:
+        if fname==recname:
+            need(h==sz=="","ECE_RECORD_SELF")
+        else:
+            size,digest=ECE_MEMBERS[fname]
+            token=base64.urlsafe_b64encode(bytes.fromhex(digest)).decode("ascii").rstrip("=")
+            need(h=="sha256="+token and sz==str(size),"ECE_RECORD_VALUE")
 
 def exact_checkout_locks():
     # GitHub Windows can translate LF to CRLF when checking out text.
@@ -126,10 +162,14 @@ def main():
             p=out/"http_ece-1.2.1-py2.py3-none-any.whl"
             need(p.is_file() and len(list(out.iterdir()))==1,"ECE_OUTPUT")
             meta(p,"http-ece","1.2.1");copies.append(p)
-        need(sha(copies[0])==sha(copies[1]),"ECE_WINDOWS_REPRODUCIBILITY")
-        need(copies[0].stat().st_size==4848 and sha(copies[0])==ECE_SHA,"ECE_HISTORICAL_BYTE_PARITY")
+        target_sha=sha(copies[0])
+        need(target_sha==sha(copies[1]),"ECE_WINDOWS_REPRODUCIBILITY")
+        print(f"DC_ECE_TARGET_RAW bytes={copies[0].stat().st_size} sha256={target_sha}",flush=True)
+        for candidate in copies:
+            exact_ece_payload(candidate)
         (wh/copies[0].name).write_bytes(copies[0].read_bytes())
-        print("DC_ECE_EXACT_PASS",flush=True)
+        need(sha(wh/copies[0].name)==target_sha,"ECE_COPY_IDENTITY")
+        print("DC_ECE_TARGET_CONTENT_PARITY_PASS count=5 historical_raw_equal="+str(target_sha==ECE_SHA).lower(),flush=True)
         for i,r in enumerate(rows,1):
             n=r["name"]; name=r["filename"]
             need(re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl",name),"FILENAME")
@@ -137,7 +177,7 @@ def main():
             if i%20==0 or i==186: print(f"DC_WHEEL_BYTES {i}/186",flush=True)
         runtime=work/"runtime";runtime.mkdir();py=make_venv(runtime/"env")
         install(py,env,runtime,boot,[(BOOTSTRAP[0][0],BOOTSTRAP[0][1],BOOTSTRAP[0][4])])
-        install(py,env,runtime,wh,[(r["name"],r["version"],r["sha256"]) for r in rows]+[("http-ece","1.2.1",ECE_SHA)])
+        install(py,env,runtime,wh,[(r["name"],r["version"],r["sha256"]) for r in rows]+[("http-ece","1.2.1",target_sha)])
         run(py,PIP+["check"],env,runtime,60)
         run(py,[str(ROOT/"scripts/ci_r13_candidate_versions.py"),str(ROOT/"scripts/r02-desktop-proven-versions.json"),
                 str(graph),"--observe-installed"],env,runtime,60)
