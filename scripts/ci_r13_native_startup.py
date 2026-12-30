@@ -184,10 +184,10 @@ def main():
         print("DC_R13_NATIVE_SOURCE_FFI_PASS full_product=false setup=false clinical=false",flush=True)
         if backend_health:
             helper=ROOT/"scripts/ci_r13_backend_health.py"
-            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==14713,"BACKEND_HELPER_PATH")
+            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==14877,"BACKEND_HELPER_PATH")
             with helper.open("rb") as source_file:
-                actual=source_file.read(14714)
-            need(len(actual)==14713 and sha(actual)=="c106a659728725182f45e8df7910465f22470e2a3ce9703071c4a619ba342031","BACKEND_HELPER_HASH")
+                actual=source_file.read(14878)
+            need(len(actual)==14877 and sha(actual)=="2e2974ebe4cdd2270289a9d6bc04dd91972643590c202421334e00da0ebcd434","BACKEND_HELPER_HASH")
             lab=area/"backend-health";lab.mkdir()
             # Diagnostic only: preserve the former returncode/output caps. Never emit child stderr or raw stdout.
             try:
