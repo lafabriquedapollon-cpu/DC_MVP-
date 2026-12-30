@@ -186,7 +186,7 @@ def main():
             helper=ROOT/"scripts/ci_r13_backend_health.py"
             need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==32692,"BACKEND_HELPER_PATH")
             with helper.open("rb") as source_file:
-                actual=source_file.read(31989)
+                actual=source_file.read(32693)
             need(len(actual)==32692 and sha(actual)=="b2d269f50e213f2997c64af3383768f484f9e3940d9d9f60d6e9470adeccfd48","BACKEND_HELPER_HASH")
             lab=area/"backend-health";lab.mkdir()
             # Diagnostic only: preserve the former returncode/output caps. Never emit child stderr or raw stdout.
