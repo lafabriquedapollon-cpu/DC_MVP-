@@ -78,6 +78,31 @@ def install(py,env,cwd,wh,rows):
     lock.write_text("".join(f"{n}=={v} --hash=sha256:{h}\n" for n,v,h in rows),encoding="ascii")
     run(py,PIP+["install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",str(wh),"-r",str(lock)],env,cwd)
 
+def diagnostic_ece_members(z, infos):
+    # Diagnostic only: no change to acceptance, no member payload in logs.
+    for i in infos:
+        size,digest=ECE_MEMBERS[i.filename]
+        mode=(i.external_attr>>16)&0xffff
+        regular=not i.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG)
+        info={"name":i.filename,"expected_size":size,"actual_size":i.file_size,
+              "expected_sha256":digest,"create_system":i.create_system,
+              "external_attr":i.external_attr,"mode":mode,"regular":regular,
+              "flags":i.flag_bits,"extra_len":len(i.extra),"comment_len":len(i.comment),
+              "compression":i.compress_type,"date_time":i.date_time}
+        if regular and not (i.flag_bits&1) and 0<=i.file_size<=20000 and i.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            try:
+                with z.open(i) as member:
+                    raw=member.read(20001)
+                if len(raw)==i.file_size and len(raw)<=20000:
+                    info["actual_sha256"]=hashlib.sha256(raw).hexdigest()
+                else:
+                    info["hash_status"]="size_mismatch"
+            except Exception:
+                info["hash_status"]="read_refused"
+        else:
+            info["hash_status"]="not_regular_or_bounded"
+        print("DC_ECE_MEMBER_DIAGNOSTIC "+json.dumps(info,sort_keys=True,separators=(",",":")),flush=True)
+
 def exact_ece_payload(path):
     # Only ZIP container metadata may differ between Linux and Windows.
     # Every uncompressed member, including WHEEL and RECORD, stays exact.
@@ -87,6 +112,7 @@ def exact_ece_payload(path):
         infos=z.infolist()
         need(len(infos)==5 and {i.filename for i in infos}==set(ECE_MEMBERS)
              and not z.comment,"ECE_MEMBER_SET")
+        diagnostic_ece_members(z,infos)
         for i in infos:
             size,digest=ECE_MEMBERS[i.filename]
             mode=(i.external_attr>>16)&0xffff
