@@ -228,6 +228,9 @@ def main():
     os.environ["PATH"] = str(native/"bin")+os.pathsep+os.environ["PATH"]
     sys.path.insert(0, str(ROOT))
     blocked = []
+    # Finite diagnostic counters only; every denial below is unchanged.
+    denied_counts = {}
+    denied_codes = {"socket.bind":"E01","socket.connect":"E02","socket.getaddrinfo":"E03","socket.gethostbyname":"E04","socket.gethostbyaddr":"E05","socket.getnameinfo":"E06","socket.sendto":"E07","os.system":"E08","os.startfile":"E09","subprocess.Popen":"E10"}
     expected_version_refusals = []
     port = 0
     def audit(event, args):
@@ -249,6 +252,8 @@ def main():
             return
         if not allowed:
             blocked.append(event)
+            key = (STAGE if STAGE in STAGES else "UNKNOWN", denied_codes.get(event, "UNKNOWN"))
+            denied_counts[key] = min(9999, denied_counts.get(key, 0) + 1)
             raise PermissionError("BACKEND_EGRESS_OR_PROCESS_REFUSED")
     # Create the event loop before audit: Windows asyncio internally creates its local wakeup socket pair.
     stage("EVENT_LOOP")
@@ -337,6 +342,9 @@ def main():
     if len(expected_version_refusals)==1:
         print("DC_R13_EXPECTED_VERSION_PROBE_DENIED count=1",flush=True)
     need(empty_check() == before, "BACKEND_POSTCHECK_TABLES")
+    if blocked:
+        for (phase, code), count in sorted(denied_counts.items()):
+            print(f"DC_R13_DENIED_EVENT stage={phase} event={code} count={count}",flush=True)
     need(not blocked, "BACKEND_POSTCHECK_AUDIT")
     need(len(expected_version_refusals)==1, "BACKEND_POSTCHECK_VERSION_REFUSAL")
     database.engine.dispose()
