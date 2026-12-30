@@ -184,35 +184,38 @@ def main():
         print("DC_R13_NATIVE_SOURCE_FFI_PASS full_product=false setup=false clinical=false",flush=True)
         if backend_health:
             helper=ROOT/"scripts/ci_r13_backend_health.py"
-            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==14877,"BACKEND_HELPER_PATH")
+            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==27041,"BACKEND_HELPER_PATH")
             with helper.open("rb") as source_file:
-                actual=source_file.read(14878)
-            need(len(actual)==14877 and sha(actual)=="2e2974ebe4cdd2270289a9d6bc04dd91972643590c202421334e00da0ebcd434","BACKEND_HELPER_HASH")
+                actual=source_file.read(27042)
+            need(len(actual)==27041 and sha(actual)=="9490050c1e84d9af06182de4814b774d76978375c6843a38e3325aa7661f5bdc","BACKEND_HELPER_HASH")
             lab=area/"backend-health";lab.mkdir()
             # Diagnostic only: preserve the former returncode/output caps. Never emit child stderr or raw stdout.
             try:
                 child=subprocess.run(list(map(str,[sys.executable,"-I","-B",helper,root,lab])),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180,check=False)
             except subprocess.TimeoutExpired:
-                print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=TIMEOUT label=NONE",flush=True)
+                print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=TIMEOUT label=NONE origin=UNKNOWN line=0",flush=True)
                 raise RuntimeError("NATIVE_TOOL_FAILED") from None
             capped=len(child.stdout)<=1000000 and len(child.stderr)<=10000000
             if child.returncode!=0 or not capped:
                 stages=frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE"])
                 kinds=frozenset(["MISSING_MODULE","IMPORT","PERMISSION","TIMEOUT","SQLITE","OS","VALUE","TYPE","ASSERTION","RUNTIME","OTHER"])
-                labels=frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","NONE"])
+                labels=frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","PRODUCT_MEDIA_ROOT","PRODUCT_SQLITE_FK","PRODUCT_OTP_CONFIG","PRODUCT_OTP_DISABLED","PRODUCT_RESTORE_AMBIGUOUS","PRODUCT_RESTORE_PATH","NONE"])
+                origins={"M001":98,"M002":56,"M003":60,"M004":52,"M005":262,"M006":113,"M007":179,"M008":57,"M009":445,"M010":123,"M011":1213,"M012":24,"M013":105,"M014":981,"M015":330,"M016":778,"M017":420,"M018":54,"M019":489,"M020":352,"M021":117,"M022":751,"M023":730,"M024":433,"M025":262,"M026":155,"M027":191,"M028":528,"M029":157,"M030":173,"M031":384,"M032":1237,"M033":319,"M034":525,"M035":153,"M036":109,"M037":280,"M038":606,"M039":210,"M040":142,"M041":71,"M042":499,"M043":199,"M044":822,"M045":159,"M046":155,"M047":411,"M048":634,"M049":54,"M050":17,"M051":1803,"M052":385,"M053":250,"M054":256,"M055":1085,"M056":270,"M057":165,"M058":146,"M059":398,"M060":442,"M061":82,"M062":405,"M063":1224,"M064":339,"M065":905,"M066":59,"M067":742,"M068":102,"M069":69,"M070":274,"M071":150,"M072":223,"M073":368,"M074":381,"M075":224,"M076":323,"M077":256,"M078":300,"M079":294,"M080":217,"M081":126,"M082":198,"M083":72,"M084":173,"M085":29}
                 accepted=[]
                 if capped:
                     for line in child.stdout.splitlines():
-                        match=re.fullmatch(rb"DC_R13_BACKEND_FAILURE stage=([A-Z_]+) kind=([A-Z_]+) label=([A-Z0-9_]+)",line)
+                        match=re.fullmatch(rb"DC_R13_BACKEND_FAILURE stage=([A-Z_]+) kind=([A-Z_]+) label=([A-Z0-9_]+) origin=(M[0-9]{3}|UNKNOWN) line=([0-9]{1,5})",line)
                         if match:
-                            stage,kind,label=(v.decode("ascii") for v in match.groups())
-                            if stage in stages and kind in kinds and label in labels:
-                                accepted.append((stage,kind,label))
+                            stage,kind,label,origin,number=(v.decode("ascii") for v in match.groups())
+                            public_line=int(number)
+                            valid_origin=(origin=="UNKNOWN" and public_line==0) or (origin in origins and 1<=public_line<=origins[origin])
+                            if stage in stages and kind in kinds and label in labels and valid_origin:
+                                accepted.append((stage,kind,label,origin,public_line))
                 if len(accepted)==1:
-                    stage,kind,label=accepted[0]
-                    print(f"DC_R13_BACKEND_FAILURE stage={stage} kind={kind} label={label}",flush=True)
+                    stage,kind,label,origin,public_line=accepted[0]
+                    print(f"DC_R13_BACKEND_FAILURE stage={stage} kind={kind} label={label} origin={origin} line={public_line}",flush=True)
                 else:
-                    print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=OTHER label=NONE",flush=True)
+                    print("DC_R13_BACKEND_FAILURE stage=UNKNOWN kind=OTHER label=NONE origin=UNKNOWN line=0",flush=True)
                 raise RuntimeError("NATIVE_TOOL_FAILED")
             output=child.stdout.decode("utf-8","strict").splitlines()
             markers=[v for v in output if re.fullmatch(r"DC_R13_CURRENT_SOURCE_BACKEND_HEALTH_PASS tables=[0-9]+ revision=neo000000033 users=0 patients=0 setup=false clinical=false",v)]
