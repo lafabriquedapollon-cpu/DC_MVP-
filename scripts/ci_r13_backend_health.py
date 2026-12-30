@@ -12,6 +12,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+STAGE = "ENTRY"
+STAGES = frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE"])
+GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED"])
+
+
+def stage(value):
+    global STAGE
+    need(value in STAGES, "BACKEND_DIAGNOSTIC_STAGE")
+    STAGE = value
+
+
+def failure_kind(error):
+    for kind, cls in (("MISSING_MODULE", ModuleNotFoundError), ("IMPORT", ImportError), ("PERMISSION", PermissionError), ("TIMEOUT", TimeoutError), ("SQLITE", sqlite3.DatabaseError), ("OS", OSError), ("VALUE", ValueError), ("TYPE", TypeError), ("ASSERTION", AssertionError), ("RUNTIME", RuntimeError)):
+        if isinstance(error, cls):
+            return kind
+    return "OTHER"
+
 
 def need(ok, label):
     if not ok:
@@ -67,19 +84,25 @@ def no_weights():
 
 
 def main():
+    stage("HOST")
     need(os.name == "nt" and sys.version_info[:3] == (3, 12, 10), "BACKEND_TARGET")
     need(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "BACKEND_RUNNER")
     need(os.environ.get("GITHUB_REPOSITORY_ID") == "1468617084" and os.environ.get("GITHUB_REPOSITORY_OWNER_ID") == "262976758", "BACKEND_REPO")
     need(os.environ.get("GITHUB_REF") == "refs/heads/main" and os.environ.get("GITHUB_SHA") == os.environ.get("DC_EXPECTED_SHA"), "BACKEND_HEAD")
     need(len(sys.argv) == 3, "BACKEND_ARGS")
+    stage("RAW_PATHS")
     runner = Path(os.environ["RUNNER_TEMP"])
     native = Path(sys.argv[1])
     lab = Path(sys.argv[2])
     need(all(p.is_absolute() for p in (runner, native, lab)) and ordinary_dir(native.parent), "BACKEND_RAW_PATHS")
     need(ordinary_dir(runner) and ordinary_dir(native) and ordinary_dir(lab) and native.parent == lab.parent and native.parent.parent == runner and Path(sys.prefix).resolve().is_relative_to(runner), "BACKEND_ISOLATION")
+    stage("NATIVE_MANIFEST")
     verify_native(native)
+    stage("MODEL_WEIGHTS")
     no_weights()
+    stage("LOCAL_CONFIG")
     need(not any(lab.iterdir()) and not any(os.path.lexists(ROOT / "backend" / x) for x in (".env", ".env.local", "firebase_creds.json")), "BACKEND_LOCAL_CONFIG_REFUSED")
+    stage("EPHEMERAL_ENV")
     for name in ("data", "config", "logs", "runtime", "roaming", "local", "home", "tmp"):
         (lab / name).mkdir()
     db = lab / "fresh-rehearsal.db"
@@ -99,6 +122,7 @@ def main():
         "MAGIC": str(native/"share"/"misc"/"magic.mgc"),
     })
     need(not db.exists(), "BACKEND_DB_NOT_FRESH")
+    stage("DLL_DIR")
     dll = os.add_dll_directory(str(native/"bin"))
     os.environ["PATH"] = str(native/"bin")+os.pathsep+os.environ["PATH"]
     sys.path.insert(0, str(ROOT))
@@ -124,15 +148,21 @@ def main():
             blocked.append(event)
             raise PermissionError("BACKEND_EGRESS_OR_PROCESS_REFUSED")
     # Create the event loop before audit: Windows asyncio internally creates its local wakeup socket pair.
+    stage("EVENT_LOOP")
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     # Audit policy applies before any product import. Native modules are not an OS-level sandbox.
+    stage("AUDIT")
     sys.addaudithook(audit)
+    stage("RUNTIME_SAFETY_IMPORT")
     from backend.core.runtime_safety import database_target_fingerprint, assert_runtime_startup_allowed, REHEARSAL_MIGRATION_ONLY
     os.environ["DIGITALCROWN_ISOLATION_DB_FINGERPRINT"] = database_target_fingerprint(os.environ["DATABASE_URL"])
+    stage("POLICY_CONFIG")
     from backend.config import settings
     need(settings.ENVIRONMENT == "e2e_install_rehearsal" and settings.DATABASE_URL == os.environ["DATABASE_URL"] and assert_runtime_startup_allowed(settings) == REHEARSAL_MIGRATION_ONLY, "BACKEND_POLICY")
+    stage("PRODUCT_IMPORT")
     from backend.main import app
+    stage("ORM_AND_SQLCIPHER_IMPORT")
     from backend import models, database
     from backend.core.operator_baseline_metadata import register_operator_baseline_metadata
     from backend.core.sqlite_alembic_baseline import bootstrap_empty_sqlite_to_head
@@ -140,6 +170,7 @@ def main():
     from sqlalchemy import inspect, text
     import uvicorn
     need(database.engine.dialect.driver == "pysqlcipher" and CURRENT_ALEMBIC_HEAD == "neo000000033", "BACKEND_DRIVER_HEAD")
+    stage("BASELINE")
     register_operator_baseline_metadata(models.Base.metadata)
     with database.engine.begin() as conn:
         need(bool(conn.execute(text("PRAGMA cipher_version")).scalar()), "BACKEND_CIPHER")
@@ -152,9 +183,11 @@ def main():
             for table in ("users", "patients"):
                 need(conn.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar() == 0, "BACKEND_NOT_EMPTY")
         return len(tables)
+    stage("EMPTY_DB")
     before = empty_check()
     async def actual_startup():
         nonlocal port
+        stage("UVICORN_LIFESPAN")
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="on", access_log=False, log_level="warning", timeout_graceful_shutdown=5, proxy_headers=False))
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -168,6 +201,7 @@ def main():
                         need(not task.done(), "BACKEND_STARTUP_FAILED")
                         await asyncio.sleep(0.05)
                 await asyncio.wait_for(ready(), 60)
+                stage("HTTP_HEALTH")
                 reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 5)
                 try:
                     writer.write(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
@@ -190,17 +224,21 @@ def main():
             finally:
                 server.should_exit = True
                 await asyncio.wait_for(task, 15)
+            stage("SERVER_SHUTDOWN")
             need(not server.started or task.done(), "BACKEND_SHUTDOWN")
     try:
         loop.run_until_complete(actual_startup())
     finally:
         loop.close()
+    stage("POSTCHECK")
     need(empty_check() == before and not blocked, "BACKEND_POSTCHECK")
     database.engine.dispose()
     need(ordinary_file(db) and db.stat().st_size > 0, "BACKEND_DB_FILE")
+    stage("SQLITE_OPEN")
     plain = sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)
     try:
         try:
+            stage("SQLITE_QUERY")
             plain.execute("SELECT name FROM sqlite_master").fetchall()
         except sqlite3.DatabaseError as error:
             need(getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_NOTADB, "BACKEND_PLAINTEXT_UNEXPECTED_ERROR")
@@ -208,9 +246,15 @@ def main():
             raise RuntimeError("BACKEND_PLAINTEXT_READABLE")
     finally:
         plain.close()
+    stage("DONE")
     dll.close()
     print(f"DC_R13_CURRENT_SOURCE_BACKEND_HEALTH_PASS tables={before} revision={CURRENT_ALEMBIC_HEAD} users=0 patients=0 setup=false clinical=false", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        label = str(error) if type(error) is RuntimeError and str(error) in GUARD_LABELS else "NONE"
+        print(f"DC_R13_BACKEND_FAILURE stage={STAGE} kind={failure_kind(error)} label={label}", flush=True)
+        raise SystemExit(1)
