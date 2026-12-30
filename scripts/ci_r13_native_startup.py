@@ -87,6 +87,8 @@ def export_names(path):
     finally: pe.close()
 
 def main():
+    need(sys.argv[1:] in ([],["--backend-health"]),"NATIVE_INVALID_ARGUMENTS")
+    backend_health=sys.argv[1:]==["--backend-health"]
     need(os.name=="nt" and sys.version_info[:3]==(3,12,10) and os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
          and os.environ.get("GITHUB_REPOSITORY_ID")=="1468617084" and os.environ.get("GITHUB_REPOSITORY_OWNER_ID")=="262976758"
          and os.environ.get("GITHUB_REF")=="refs/heads/main" and re.fullmatch(r"[0-9a-f]{40}",os.environ.get("GITHUB_SHA",""))
@@ -180,5 +182,16 @@ def main():
         for line in output:
             if re.fullmatch(r"R02_RELOCATED_NATIVE_[A-Z_]+(?: dlls=[0-9]+)?",line): print(line,flush=True)
         print("DC_R13_NATIVE_SOURCE_FFI_PASS full_product=false setup=false clinical=false",flush=True)
+        if backend_health:
+            helper=ROOT/"scripts/ci_r13_backend_health.py"
+            need(ordinary(helper) and helper.resolve(strict=True)==helper and helper.stat().st_nlink==1 and helper.stat().st_size==12044,"BACKEND_HELPER_PATH")
+            with helper.open("rb") as source_file:
+                actual=source_file.read(12045)
+            need(len(actual)==12044 and sha(actual)=="ee63fba82a7f7b608173860fd029d0e2a53e0957100b5792d8b442be2685b81b","BACKEND_HELPER_HASH")
+            lab=area/"backend-health";lab.mkdir()
+            output=run([sys.executable,"-I","-B",helper,root,lab],1000000,180).decode("utf-8","strict").splitlines()
+            markers=[v for v in output if re.fullmatch(r"DC_R13_CURRENT_SOURCE_BACKEND_HEALTH_PASS tables=[0-9]+ revision=neo000000033 users=0 patients=0 setup=false clinical=false",v)]
+            need(len(markers)==1,"BACKEND_HEALTH_MARKER")
+            print(markers[0],flush=True)
 
 if __name__=="__main__":main()
