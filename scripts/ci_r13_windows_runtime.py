@@ -217,7 +217,7 @@ def exact_checkout_locks():
         need(sha(path)==digest,"LOCK_IDENTITY")
     print("DC_EXACT_CHECKOUT_LOCKS_PASS count=4",flush=True)
 
-def main():
+def main(native_startup=False):
     need(os.name=="nt" and sys.version_info[:3]==(3,12,10) and platform.machine().upper()=="AMD64"
          and os.environ.get("GITHUB_ACTIONS")=="true","TARGET")
     exact_checkout_locks()
@@ -228,7 +228,16 @@ def main():
          and {r["name"] for r in rows}==set(pins)-{"http-ece"} and len({r["filename"] for r in rows})==186
          and all(r["version"]==pins[r["name"]] for r in rows)
          and sum(r["bytes"] for r in rows)==538509742,"GRAPH_COVERAGE")
-    with tempfile.TemporaryDirectory(prefix="dc-r13-") as t:
+    native_temp=None
+    if native_startup:
+        need(os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_REPOSITORY_ID")=="1468617084"
+             and os.environ.get("GITHUB_REPOSITORY_OWNER_ID")=="262976758" and os.environ.get("GITHUB_REF")=="refs/heads/main"
+             and re.fullmatch(r"[0-9a-f]{40}",os.environ.get("GITHUB_SHA","")) and os.environ.get("GITHUB_SHA")==os.environ.get("DC_EXPECTED_SHA"),"NATIVE_PUBLIC_EXACT_HOST")
+        temp_path=Path(os.environ["RUNNER_TEMP"])
+        need(temp_path.is_absolute() and temp_path.is_dir() and not temp_path.is_symlink()
+             and not (getattr(temp_path.stat(),"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT),"NATIVE_RUNNER_TEMP")
+        native_temp=temp_path.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="dc-r13-",dir=native_temp) as t:
         work=Path(t); wh=work/"wheels"; wh.mkdir(); boot=work/"boot";boot.mkdir()
         env={k:os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","PATH","PATHEXT") if k in os.environ}
         env.update({"HOME":t,"USERPROFILE":t,"APPDATA":t,"LOCALAPPDATA":t,"TEMP":t,"TMP":t,
@@ -281,6 +290,40 @@ def main():
         run(py,[str(ROOT/"scripts/ci_r13_candidate_versions.py"),str(ROOT/"scripts/r02-desktop-proven-versions.json"),
                 str(graph),"--observe-installed"],env,runtime,60)
         print("DC_WIN187_RUNTIME_PASS full187=true dependency_check=true resolver_proven=false ffi=false product=false setup=false clinical=false",flush=True)
+        if native_startup:
+            name="scripts/ci_r13_native_startup.py"
+            helper=ROOT/name
+            expected="dfb5c2f51133af174b9c6a75386dd9989df876f24bc507e4a3eef1cb28668a2c"
+            def helper_regular():
+                directory=helper.parent
+                return directory.is_dir() and not directory.is_symlink() and directory.resolve(strict=True)==directory and not (getattr(directory.stat(),"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT) and helper.is_file() and not helper.is_symlink() and helper.resolve(strict=True)==helper and stat.S_ISREG(helper.stat().st_mode) and helper.stat().st_nlink==1 and not (getattr(helper.stat(),"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            need(helper_regular(),"NATIVE_HELPER_CHECKOUT_PATH")
+            head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True,timeout=20).strip()
+            need(head==os.environ.get("GITHUB_SHA") and head==os.environ.get("DC_EXPECTED_SHA"),"NATIVE_HELPER_CHECKOUT_HEAD")
+            tree_entry=subprocess.check_output(["git","ls-tree",head,"--",name],cwd=ROOT,text=True,timeout=20).strip()
+            need(re.fullmatch(r"100644 blob [0-9a-f]{40}\t"+re.escape(name),tree_entry),"NATIVE_HELPER_GIT_PATH")
+            blob_size=subprocess.check_output(["git","cat-file","-s",head+":"+name],cwd=ROOT,text=True,timeout=20).strip()
+            need(blob_size=="12486","NATIVE_HELPER_BLOB_SIZE")
+            raw=subprocess.check_output(["git","cat-file","blob",head+":"+name],cwd=ROOT,timeout=20)
+            need(len(raw)==12486 and b"\r" not in raw and raw.count(b"\n")==184 and hashlib.sha256(raw).hexdigest()==expected,"NATIVE_HELPER_GIT_BLOB")
+            need(helper_regular() and helper.stat().st_size in (12486,12670),"NATIVE_HELPER_CHECKOUT_SIZE")
+            with helper.open("rb") as source_file:
+                present=source_file.read(12671)
+            need(helper_regular() and len(present)==helper.stat().st_size,"NATIVE_HELPER_CHECKOUT_READ")
+            if present!=raw:
+                need(present==raw.replace(b"\n",b"\r\n"),"NATIVE_HELPER_SOURCE_HASH")
+                need(helper_regular(),"NATIVE_HELPER_RESTORE_PATH")
+                helper.write_bytes(raw)
+            need(helper_regular() and helper.stat().st_size==12486 and sha(helper)==expected,"NATIVE_HELPER_SOURCE_HASH")
+            native_env=dict(env)
+            win=Path(os.environ["SystemRoot"]).resolve(strict=True)
+            native_env["PATH"]=os.pathsep.join(map(str,(win/"System32",win)))
+            for key in ("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_REPOSITORY_ID","GITHUB_REPOSITORY_OWNER_ID","GITHUB_REF","GITHUB_SHA","DC_EXPECTED_SHA","RUNNER_TEMP"):
+                need(key in os.environ,"NATIVE_HOST_CONTEXT_MISSING")
+                native_env[key]=os.environ[key]
+            print("DC_NATIVE_STARTUP_PREREQUISITES_READY",flush=True)
+            run(py,[str(helper)],native_env,runtime,1200)
 
 if __name__=="__main__":
-    main()
+    need(sys.argv[1:] in ([],["--native-startup"]),"INVALID_ARGUMENTS")
+    main(sys.argv[1:]==["--native-startup"])
