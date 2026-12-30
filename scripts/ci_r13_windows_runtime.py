@@ -1,0 +1,122 @@
+"""One bounded Windows dependency qualification, no app or patient data."""
+import hashlib, json, os, platform, re, subprocess, sys, tempfile, venv, zipfile
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.parse import urlsplit, unquote
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+
+ROOT = Path(__file__).resolve().parents[1]
+GRAPH_SHA = "3cbb50acae773ce61b278fb3958103f0c21bf9e8265c81e7f2c8f70e27b89c36"
+REGISTER_SHA = "d685f7ecd50d30e2fa815fc9d10d2ea578ab3401078b5f5b44795655943e54e9"
+PREFIX = "https://files.pythonhosted.org/packages/"
+BOOTSTRAP = [
+ ("pip","26.3.1","81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl",1951159,"5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"),
+ ("setuptools","84.1.0","18/02/b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/setuptools-84.1.0-py3-none-any.whl",819380,"5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9"),
+ ("wheel","0.46.3","87/22/b76d483683216dde3d67cba61fb2444be8d5be289bf628c13fc0fd90e5f9/wheel-0.46.3-py3-none-any.whl",30557,"4b399d56c9d9338230118d705d9737a2a468ccca63d5e813e2a4fc7815d8bc4d"),
+ ("packaging","26.4","ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",140049,"81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"),
+]
+SDIST = ("7c/af/249d1576653b69c20b9ac30e284b63bd94af6a175d72d87813235caf2482/http_ece-1.2.1.tar.gz",8830,"8c6ab23116bbf6affda894acfd5f2ca0fb8facbcbb72121c11c75c33e7ce8cff")
+ECE_SHA = "0208c2e59c9f636a2104bb05a7ae35c0c014a9f37d0cab36bc2716ff4717cb73"
+PIP = ["-m","pip","--isolated","--disable-pip-version-check","--no-cache-dir"]
+
+def need(ok, label):
+    if not ok:
+        raise RuntimeError(label)
+
+def sha(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        raise RuntimeError("REDIRECT_REFUSED")
+
+OPENER = build_opener(ProxyHandler({}), NoRedirect())
+
+def fetch(url, path, size, digest):
+    u = urlsplit(url)
+    need(u.scheme=="https" and u.hostname in {"files.pythonhosted.org","download-r2.pytorch.org"}
+         and u.port in (None,443) and not (u.username or u.password or u.query or u.fragment)
+         and unquote(u.path.rsplit("/",1)[-1])==path.name and not path.exists(), "URL_OR_PATH")
+    need(0<size<=300_000_000 and re.fullmatch(r"[0-9a-f]{64}",digest), "SIZE_OR_HASH")
+    h=hashlib.sha256(); count=0
+    with OPENER.open(Request(url,headers={"Accept-Encoding":"identity","User-Agent":"DC-R13-runtime/1"}),timeout=60) as r, path.open("xb") as out:
+        need(r.geturl()==url,"FINAL_URL")
+        while chunk:=r.read(1024*1024):
+            count+=len(chunk)
+            need(count<=size,"OVER_SIZE")
+            h.update(chunk);out.write(chunk)
+    need(count==size and h.hexdigest()==digest,"DOWNLOAD_IDENTITY")
+
+def norm(s):
+    return re.sub(r"[-_.]+","-",s).lower()
+
+def meta(path,n,v):
+    with zipfile.ZipFile(path) as z:
+        m=[q for q in z.infolist() if re.fullmatch(r"[^/]+\.dist-info/METADATA",q.filename)]
+        need(len(m)==1 and m[0].file_size<=2_000_000,"META_SELECTION")
+        msg=BytesParser().parsebytes(z.read(m[0]))
+    need(len(msg.get_all("Name",[]))==1 and len(msg.get_all("Version",[]))==1
+         and norm(msg["Name"])==n and msg["Version"]==v,"META_IDENTITY")
+
+def run(py,args,env,cwd,timeout=600):
+    subprocess.run([str(py),"-I","-B",*args],env=env,cwd=cwd,timeout=timeout,check=True)
+
+def make_venv(p):
+    venv.EnvBuilder(with_pip=True,system_site_packages=False).create(p)
+    return p/"Scripts"/"python.exe"
+
+def install(py,env,cwd,wh,rows):
+    lock=cwd/"pins.txt"
+    lock.write_text("".join(f"{n}=={v} --hash=sha256:{h}\n" for n,v,h in rows),encoding="ascii")
+    run(py,PIP+["install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",str(wh),"-r",str(lock)],env,cwd)
+
+def main():
+    need(os.name=="nt" and sys.version_info[:3]==(3,12,10) and platform.machine().upper()=="AMD64"
+         and os.environ.get("GITHUB_ACTIONS")=="true","TARGET")
+    graph=ROOT/"scripts/r13-candidate-versions.json"; reg=ROOT/"scripts/r13-windows-wheel-register.json"
+    need(sha(graph)==GRAPH_SHA and sha(reg)==REGISTER_SHA,"LOCK_IDENTITY")
+    pins=json.loads(graph.read_bytes())["packages"]; register=json.loads(reg.read_bytes()); rows=register["wheels"]
+    need(len(pins)==187 and len(rows)==186 and not register["gaps"] and register["graph_sha256"]==GRAPH_SHA
+         and {r["name"] for r in rows}==set(pins)-{"http-ece"} and len({r["filename"] for r in rows})==186
+         and all(r["version"]==pins[r["name"]] for r in rows)
+         and sum(r["bytes"] for r in rows)==538509742,"GRAPH_COVERAGE")
+    with tempfile.TemporaryDirectory(prefix="dc-r13-") as t:
+        work=Path(t); wh=work/"wheels"; wh.mkdir(); boot=work/"boot";boot.mkdir()
+        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","PATH","PATHEXT") if k in os.environ}
+        env.update({"HOME":t,"USERPROFILE":t,"APPDATA":t,"LOCALAPPDATA":t,"TEMP":t,"TMP":t,
+                    "PIP_CONFIG_FILE":os.devnull,"PIP_NO_INDEX":"1","PYTHONNOUSERSITE":"1",
+                    "PYTHONDONTWRITEBYTECODE":"1","SOURCE_DATE_EPOCH":"1723075847","TZ":"UTC","LC_ALL":"C","PYTHONHASHSEED":"0"})
+        # Check the unique source exception before downloading the large runtime graph.
+        for n,v,s,size,digest in BOOTSTRAP:
+            p=boot/s.rsplit("/",1)[-1]; fetch(PREFIX+s,p,size,digest);meta(p,n,v)
+        s,size,digest=SDIST; source=boot/s.rsplit("/",1)[-1];fetch(PREFIX+s,source,size,digest)
+        copies=[]
+        for i in range(2):
+            build=work/f"build{i}";build.mkdir(); py=make_venv(build/"env")
+            install(py,env,build,boot,[(n,v,h) for n,v,_,_,h in BOOTSTRAP])
+            out=build/"out";out.mkdir()
+            run(py,PIP+["wheel","--no-index","--no-deps","--no-build-isolation","--check-build-dependencies",
+                         "--wheel-dir",str(out),str(source)],env,build,120)
+            p=out/"http_ece-1.2.1-py2.py3-none-any.whl"
+            need(p.is_file() and len(list(out.iterdir()))==1,"ECE_OUTPUT")
+            meta(p,"http-ece","1.2.1");copies.append(p)
+        need(sha(copies[0])==sha(copies[1]),"ECE_WINDOWS_REPRODUCIBILITY")
+        need(copies[0].stat().st_size==4848 and sha(copies[0])==ECE_SHA,"ECE_HISTORICAL_BYTE_PARITY")
+        (wh/copies[0].name).write_bytes(copies[0].read_bytes())
+        print("DC_ECE_EXACT_PASS",flush=True)
+        for i,r in enumerate(rows,1):
+            n=r["name"]; name=r["filename"]
+            need(re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl",name),"FILENAME")
+            p=wh/name;fetch(r["url"],p,r["bytes"],r["sha256"]);meta(p,n,pins[n])
+            if i%20==0 or i==186: print(f"DC_WHEEL_BYTES {i}/186",flush=True)
+        runtime=work/"runtime";runtime.mkdir();py=make_venv(runtime/"env")
+        install(py,env,runtime,boot,[(BOOTSTRAP[0][0],BOOTSTRAP[0][1],BOOTSTRAP[0][4])])
+        install(py,env,runtime,wh,[(r["name"],r["version"],r["sha256"]) for r in rows]+[("http-ece","1.2.1",ECE_SHA)])
+        run(py,PIP+["check"],env,runtime,60)
+        run(py,[str(ROOT/"scripts/ci_r13_candidate_versions.py"),str(ROOT/"scripts/r02-desktop-proven-versions.json"),
+                str(graph),"--observe-installed"],env,runtime,60)
+        print("DC_WIN187_RUNTIME_PASS full187=true dependency_check=true resolver_proven=false ffi=false product=false setup=false clinical=false",flush=True)
+
+if __name__=="__main__":
+    main()
