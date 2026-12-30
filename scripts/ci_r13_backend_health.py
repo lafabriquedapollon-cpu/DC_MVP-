@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STAGE = "ENTRY"
 STAGES = frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE","FONT_ASSETS"])
-GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","BACKEND_FONT_ROOT","BACKEND_FONT_DISTRIBUTION","BACKEND_FONT_SOURCE","BACKEND_FONT_HASH","BACKEND_FONT_DEST","BACKEND_FONT_EXACT_SET"])
+GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","BACKEND_FONT_ROOT","BACKEND_FONT_DISTRIBUTION","BACKEND_FONT_SOURCE","BACKEND_FONT_HASH","BACKEND_FONT_DEST","BACKEND_FONT_EXACT_SET","BACKEND_POSTCHECK_TABLES","BACKEND_POSTCHECK_AUDIT","BACKEND_POSTCHECK_VERSION_REFUSAL"])
 
 
 def stage(value):
@@ -166,6 +166,20 @@ def provision_latin_assets():
     print("DC_R13_LOCKED_LATIN_ASSETS_PASS files=13 bytes=5345048",flush=True)
 
 
+
+# Windows CPython 3.12.10 audits list2cmdline(argv), not the original list.
+# Recognize only this exact already-denied local version lookup; never execute it.
+def is_expected_version_refusal(args, phase):
+    if phase != "PRODUCT_IMPORT" or len(args) != 4:
+        return False
+    executable, argv, cwd, env = args
+    if executable is not None or env is not None or cwd != str(ROOT/"backend"):
+        return False
+    if isinstance(argv, str):
+        return argv == "git rev-parse --short HEAD"
+    return isinstance(argv, (list, tuple)) and tuple(argv) == ("git","rev-parse","--short","HEAD")
+
+
 def main():
     stage("HOST")
     need(os.name == "nt" and sys.version_info[:3] == (3, 12, 10), "BACKEND_TARGET")
@@ -214,6 +228,7 @@ def main():
     os.environ["PATH"] = str(native/"bin")+os.pathsep+os.environ["PATH"]
     sys.path.insert(0, str(ROOT))
     blocked = []
+    expected_version_refusals = []
     port = 0
     def audit(event, args):
         if event == "socket.bind":
@@ -226,7 +241,8 @@ def main():
             allowed = False
         elif event == "subprocess.Popen":
             # Product version lookup may be refused; never execute a child.
-            if isinstance(args[1], (list, tuple)) and list(args[1]) == ["git", "rev-parse", "--short", "HEAD"]:
+            if is_expected_version_refusal(args, STAGE):
+                expected_version_refusals.append(1)
                 raise PermissionError("BACKEND_VERSION_LOOKUP_BLOCKED")
             allowed = False
         else:
@@ -318,7 +334,11 @@ def main():
     finally:
         loop.close()
     stage("POSTCHECK")
-    need(empty_check() == before and not blocked, "BACKEND_POSTCHECK")
+    if len(expected_version_refusals)==1:
+        print("DC_R13_EXPECTED_VERSION_PROBE_DENIED count=1",flush=True)
+    need(empty_check() == before, "BACKEND_POSTCHECK_TABLES")
+    need(not blocked, "BACKEND_POSTCHECK_AUDIT")
+    need(len(expected_version_refusals)==1, "BACKEND_POSTCHECK_VERSION_REFUSAL")
     database.engine.dispose()
     need(ordinary_file(db) and db.stat().st_size > 0, "BACKEND_DB_FILE")
     stage("SQLITE_OPEN")
