@@ -71,9 +71,34 @@ def install(py,env,cwd,wh,rows):
     lock.write_text("".join(f"{n}=={v} --hash=sha256:{h}\n" for n,v,h in rows),encoding="ascii")
     run(py,PIP+["install","--no-index","--no-deps","--only-binary=:all:","--require-hashes","--find-links",str(wh),"-r",str(lock)],env,cwd)
 
+def exact_checkout_locks():
+    # GitHub Windows can translate LF to CRLF when checking out text.
+    # Use the approved commit's actual blob bytes, not a relaxed hash comparison.
+    expected = {
+        "scripts/r13-candidate-versions.json": GRAPH_SHA,
+        "scripts/r13-windows-wheel-register.json": REGISTER_SHA,
+        "scripts/r02-desktop-proven-versions.json": "df92e3da52fcb7961fb95659d7dd014f6e47d2fe26ad9a86b0593c6acf9061a3",
+        "scripts/ci_r13_candidate_versions.py": "e48ab17639f6ee314b20924a7886b8102970de05f445451423b8f0fddb9caae5",
+    }
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"],cwd=ROOT,text=True).strip()
+    need(head == os.environ.get("GITHUB_SHA"), "CHECKOUT_HEAD")
+    for name,digest in expected.items():
+        path=ROOT/name
+        need(path.is_file() and not path.is_symlink(),"CHECKOUT_LOCK_PATH")
+        raw=subprocess.check_output(["git","cat-file","blob",head+":"+name],cwd=ROOT)
+        need(hashlib.sha256(raw).hexdigest()==digest,"GIT_BLOB_IDENTITY")
+        present=path.read_bytes()
+        if present != raw:
+            need(b"\r" not in raw and present==raw.replace(b"\n",b"\r\n"),"UNEXPECTED_CHECKOUT_BYTES")
+            path.write_bytes(raw)
+            print("DC_CHECKOUT_CRLF_RESTORED "+name,flush=True)
+        need(sha(path)==digest,"LOCK_IDENTITY")
+    print("DC_EXACT_CHECKOUT_LOCKS_PASS count=4",flush=True)
+
 def main():
     need(os.name=="nt" and sys.version_info[:3]==(3,12,10) and platform.machine().upper()=="AMD64"
          and os.environ.get("GITHUB_ACTIONS")=="true","TARGET")
+    exact_checkout_locks()
     graph=ROOT/"scripts/r13-candidate-versions.json"; reg=ROOT/"scripts/r13-windows-wheel-register.json"
     need(sha(graph)==GRAPH_SHA and sha(reg)==REGISTER_SHA,"LOCK_IDENTITY")
     pins=json.loads(graph.read_bytes())["packages"]; register=json.loads(reg.read_bytes()); rows=register["wheels"]
