@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 STAGE = "ENTRY"
-STAGES = frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE"])
-GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED"])
+STAGES = frozenset(["ENTRY","HOST","RAW_PATHS","NATIVE_MANIFEST","MODEL_WEIGHTS","LOCAL_CONFIG","EPHEMERAL_ENV","DLL_DIR","EVENT_LOOP","AUDIT","RUNTIME_SAFETY_IMPORT","POLICY_CONFIG","PRODUCT_IMPORT","ORM_AND_SQLCIPHER_IMPORT","BASELINE","EMPTY_DB","UVICORN_LIFESPAN","HTTP_HEALTH","SERVER_SHUTDOWN","POSTCHECK","SQLITE_OPEN","SQLITE_QUERY","DONE","FONT_ASSETS"])
+GUARD_LABELS = frozenset(["BACKEND_ARGS","BACKEND_BASELINE","BACKEND_CIPHER","BACKEND_DB_FILE","BACKEND_DB_NOT_FRESH","BACKEND_DRIVER_HEAD","BACKEND_EGRESS_OR_PROCESS_REFUSED","BACKEND_HEAD","BACKEND_HEALTH_CAP","BACKEND_HEALTH_HTTP","BACKEND_HEALTH_JSON","BACKEND_ISOLATION","BACKEND_LOCAL_CONFIG_REFUSED","BACKEND_MODEL_DIR","BACKEND_MODEL_PARENT","BACKEND_MODEL_WEIGHT_PRESENT","BACKEND_NATIVE_COUNT","BACKEND_NATIVE_EXACT_SET","BACKEND_NATIVE_FILE","BACKEND_NATIVE_MANIFEST","BACKEND_NATIVE_MANIFEST_HASH","BACKEND_NATIVE_MEMBER","BACKEND_NATIVE_MEMBER_HASH","BACKEND_NATIVE_PARENT","BACKEND_NOT_EMPTY","BACKEND_PANORAMIC_WEIGHT_PRESENT","BACKEND_PLAINTEXT_READABLE","BACKEND_PLAINTEXT_UNEXPECTED_ERROR","BACKEND_POLICY","BACKEND_POSTCHECK","BACKEND_RAW_PATHS","BACKEND_REPO","BACKEND_RUNNER","BACKEND_SHUTDOWN","BACKEND_STARTUP_FAILED","BACKEND_TABLES","BACKEND_TARGET","BACKEND_VERSION_LOOKUP_BLOCKED","BACKEND_FONT_ROOT","BACKEND_FONT_DISTRIBUTION","BACKEND_FONT_SOURCE","BACKEND_FONT_HASH","BACKEND_FONT_DEST","BACKEND_FONT_EXACT_SET"])
 
 
 def stage(value):
@@ -117,6 +117,55 @@ def no_weights():
             need(all(ordinary_file(base/name) and (base/name).suffix.lower() not in suffixes for name in files), "BACKEND_MODEL_WEIGHT_PRESENT")
 
 
+
+# Public donor lock: 6e88f5fc/qa/u3-ucrt-r4-font/font-assets.lock.json (SHA 16b9e5d2...)
+FONT_LOCK = [["DejaVuSans-Bold.ttf",704128,"b184b89e3c1075f22f6b71575b6fc20d4972b3cfd3b23322ca6fd596dcaef167"],["DejaVuSans-BoldOblique.ttf",641720,"6edf0283160186af451cbee71e7b845f2e4cabf264bb992ce668c83c25465e6f"],["DejaVuSans-Oblique.ttf",633840,"ccdf74b350f11fd3dd5774de50e5e6346a1a5da1f5b7d5fb83590665e97a5213"],["DejaVuSans.ttf",756072,"3fdf69cabf06049ea70a00b5919340e2ce1e6d02b0cc3c4b44fb6801bd1e0d22"],["DejaVuSansMono-Bold.ttf",331536,"baada9a5172fe20886251aff0433fc38461912d5daf07287e7bee56620a8da96"],["DejaVuSansMono-BoldOblique.ttf",253116,"a69081c15c76c827e0a27a5a7f5c74b6135c843499955495ffa8c20d3a98288b"],["DejaVuSansMono-Oblique.ttf",251472,"28052813f7a709fc89f52d192dc995ef4f0fdc5c3d7b73a49d6849b1916d0cd0"],["DejaVuSansMono.ttf",340240,"602ec86b8948cfcd956482fe64f94c36c867770149ef2f791d4613f443bcecb3"],["DejaVuSerif-Bold.ttf",355692,"c3753f2ed6bc673f15846dc45addbeb3b9c872f32fb18fd53a21f1bef1ed7676"],["DejaVuSerif-BoldItalic.ttf",347064,"d93efec7a9d2e826768d1a2ee95b95870e15e29599a84f3484af1de1cec2e181"],["DejaVuSerif-Italic.ttf",345612,"3e7994fbc54fa10ce3352a42d548fadd7d9cadb69cb1109bc9d960f6dac57f04"],["DejaVuSerif.ttf",379740,"107244956e9962b9e96faccdc551825e0ae0898ae13737133e1b921a2fd35ffa"],["LICENSE_DEJAVU",4816,"d75938dec098f06f0ac3c00853065d94f020be1c3c62ef1dc2975ba15b4d9b0e"]]
+
+
+def provision_latin_assets():
+    from importlib.metadata import distribution
+    site=Path(sys.prefix)/"Lib"/"site-packages"
+    need(ordinary_dir(ROOT) and ordinary_dir(ROOT/"backend") and ordinary_dir(site), "BACKEND_FONT_ROOT")
+    dist=distribution("matplotlib")
+    need(dist.version=="3.10.8" and dist.files is not None, "BACKEND_FONT_DISTRIBUTION")
+    expected_dir=site/"matplotlib"/"mpl-data"/"fonts"/"ttf"
+    need(all(ordinary_dir(p) for p in expected_dir.parents if p.is_relative_to(site)) and ordinary_dir(expected_dir), "BACKEND_FONT_SOURCE")
+    contents={}
+    for name,size,digest in FONT_LOCK:
+        relative="matplotlib/mpl-data/fonts/ttf/"+name
+        matching=[f for f in dist.files if f.as_posix()==relative]
+        need(len(matching)==1, "BACKEND_FONT_SOURCE")
+        src=Path(dist.locate_file(matching[0]))
+        need(src==expected_dir/name and ordinary_file(src) and src.stat().st_size==size, "BACKEND_FONT_SOURCE")
+        before=src.stat()
+        with src.open("rb") as stream:
+            raw=stream.read(size+1)
+        after=src.stat()
+        need(ordinary_file(src) and before.st_size==after.st_size==size and before.st_mtime_ns==after.st_mtime_ns and len(raw)==size and hashlib.sha256(raw).hexdigest()==digest, "BACKEND_FONT_HASH")
+        contents[name]=raw
+    need(len(contents)==13 and sum(map(len,contents.values()))==5345048, "BACKEND_FONT_EXACT_SET")
+    parent=ROOT/"backend"
+    for component in ("static","assets","fonts"):
+        parent=parent/component
+        if not os.path.lexists(parent):
+            parent.mkdir()
+        need(ordinary_dir(parent), "BACKEND_FONT_DEST")
+    dest=parent/"dc-latin-v1"
+    need(not os.path.lexists(dest), "BACKEND_FONT_DEST")
+    dest.mkdir()
+    need(ordinary_dir(dest), "BACKEND_FONT_DEST")
+    for name,size,digest in FONT_LOCK:
+        path=dest/name
+        with path.open("xb") as stream:
+            stream.write(contents[name])
+        need(ordinary_file(path) and path.stat().st_size==size, "BACKEND_FONT_DEST")
+        with path.open("rb") as stream:
+            actual=stream.read(size+1)
+        need(len(actual)==size and hashlib.sha256(actual).hexdigest()==digest, "BACKEND_FONT_HASH")
+    need(ordinary_dir(dest) and {p.name for p in dest.iterdir()}==set(contents), "BACKEND_FONT_EXACT_SET")
+    print("DC_R13_LOCKED_LATIN_ASSETS_PASS files=13 bytes=5345048",flush=True)
+
+
 def main():
     stage("HOST")
     need(os.name == "nt" and sys.version_info[:3] == (3, 12, 10), "BACKEND_TARGET")
@@ -158,6 +207,8 @@ def main():
         "MAGIC": str(native/"share"/"misc"/"magic.mgc"),
     })
     need(not db.exists(), "BACKEND_DB_NOT_FRESH")
+    stage("FONT_ASSETS")
+    provision_latin_assets()
     stage("DLL_DIR")
     dll = os.add_dll_directory(str(native/"bin"))
     os.environ["PATH"] = str(native/"bin")+os.pathsep+os.environ["PATH"]
