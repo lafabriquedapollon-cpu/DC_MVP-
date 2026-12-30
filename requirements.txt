@@ -29,7 +29,7 @@ fsspec==2026.2.0
 gast==0.7.0
 google-api-core==2.30.0
 google-api-python-client==2.190.0
-google-auth==2.49.0.dev0
+google-auth==2.49.0
 google-auth-httplib2==0.3.0
 googleapis-common-protos==1.72.0
 greenlet==3.3.1
@@ -111,7 +111,7 @@ six==1.17.0
 sqlcipher3==0.6.2
 SQLAlchemy==2.0.28
 starlette==0.41.3
-svglib==1.5.1
+svglib==2.5.0
 sympy==1.14.0
 tensorboard==2.20.0
 tensorboard-data-server==0.7.2
